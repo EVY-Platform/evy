@@ -2,8 +2,6 @@
 
 # Roadmap
 
-Each milestone is complete when its completion criteria are met. Work on different milestones can overlap.
-
 [What to build first](#what-to-build-first) · [Terms](#terms) · [1. Personal intelligence](#phase-1-personal-intelligence) · [2. Reusable skills and apps](#phase-2-reusable-skills-and-apps) · [3. Connected services](#phase-3-connected-services) · [4. People and markets](#phase-4-people-and-markets) · [5. Connected devices](#phase-5-connected-devices) · [6. Everyday computing](#phase-6-everyday-computing) · [7. EVY hardware](#phase-7-evy-hardware) · [What EVY builds and reuses](#what-evy-builds-and-reuses)
 
 ## What to build first
@@ -28,7 +26,7 @@ Each milestone is complete when its completion criteria are met. Work on differe
 | **Index** | The list of published skills and apps that EVY searches. |
 | **Shared catalogue** | A public list of things on offer, such as goods, drivers or restaurants. |
 | **Component set** | The controls a renderer can draw on a screen. |
-| <a id="sensitive-action"></a>**Sensitive action** | Paying, booking, sharing an address, or a device action with safety consequences, such as unlocking a door. EVY needs the user's permission before taking one. Users can withdraw permission at any time. |
+| <a id="sensitive-action"></a>**Sensitive action** | An action that needs explicit permission, such as paying, booking, sharing an address or unlocking a door. |
 | **EVY device** | Hardware sold or built to run EVY, described in [Phase 7](#phase-7-evy-hardware). |
 
 ## Phase 1: Personal intelligence
@@ -41,8 +39,8 @@ Each milestone is complete when its completion criteria are met. Work on differe
 - The user links two channels of their choice. For example, they request a quiz in Telegram and answer by email. Before linking email, they see that their mail provider will handle the questions and replies. The lecture notes can stay on their device.
 - A recurring task runs on schedule and survives a restart.
 - Each Sunday, EVY uses the saved steps with that week's notes. It can replay local steps offline without asking a model to plan them again. If a new request could match two routines, EVY asks which one to run.
-- A user can give a skill or app permission in advance: what to share, with whom, for what purpose and for how long. They can revoke it. Before sharing data outside that permission or using a new paid service or model provider, EVY shows what it would send and what it would cost, and asks for approval.
-- The owner can revoke a device or channel. Work and group chats have no access to private task history. [Sensitive actions](#sensitive-action) run only on explicit consent given beforehand. When that consent expires, EVY asks again.
+- You can give a skill or app permission in advance. You choose what it can share, with whom, for what purpose and for how long. Before sharing anything else or using a new paid service or model provider, EVY shows what it would send and what it would cost, then asks for approval.
+- When permission for a [sensitive action](#sensitive-action) expires, EVY asks again.
 
 ### Open questions
 
@@ -55,7 +53,9 @@ Each milestone is complete when its completion criteria are met. Work on differe
 
 - <a id="runtime-checks"></a>On each candidate runtime, run the same four checks: a scheduled job, a restart mid-task, a tool call limited to one folder, and an approval prompt. On a laptop and a low-memory ARM board, measure setup time, peak RAM and power for the runtime and model separately.
 - Try single, mixed and ambiguous requests. Record routing accuracy, false activations, completion time, full model calls and remote spend. Compare a local classifier with a small model.
-- Pair a phone from outside the home network and revoke it. Confirm that its linked channels can be revoked separately. Run a task across two channels on both the paired and standalone phone. Reject private-history requests from unknown senders and group chats. Resend a message and check that the action happens once.
+- Pair a phone from outside the home network. Start a task in one channel and continue it in another. Repeat with EVY running on a standalone phone.
+- Disconnect one channel and confirm the other still works. Then revoke the paired phone's access and confirm it can no longer reach the computer.
+- Request private task history from an unknown sender and from a group chat. EVY should reject both requests. Resend an authorised message and confirm EVY takes the requested action only once.
 
 Candidates · [Agent runtimes](tools.md#agent-runtimes) · [Messaging](tools.md#messaging) · [Models and costs](tools.md#models-and-costs) · [Pairing and remote access](tools.md#pairing-and-remote-access) · [Workflows and permissions](tools.md#workflows-and-permissions)
 
@@ -96,7 +96,8 @@ Setup downloads a local copy of a public index that anyone can mirror. Entries p
 - Ask EVY to build a grocery basket and a surf forecast app. Verify default publication, discovery by a second user, and private creation on request. Generate both screens with each UI candidate, including EVY's existing server-driven UI. Compare valid output, token use, accessibility, task completion and whether a model can operate the controls without screenshots.
 - Count the prompt tokens each option's component set needs. Render both screens natively on iOS with each option and record the adapter code and missing features. Rerun a saved screen offline with no model call.
 - Search a synthetic index of 100,000 entries with local text and vector search. Compare skill metadata and structured records for lookup accuracy, latency, download size, disk, RAM and model input tokens. Add an entry without retraining anything. Fetch it on demand and rerun the pinned copy offline.
-- Restart EVY after the simulated payment provider accepts a charge but before EVY records the result. Resume the job and check that the provider charged the user once. Try reading an unrelated file, sending private data and calling a tool the app was not granted. Exercise process isolation as well as approval and recovery.
+- Restart EVY after the simulated payment provider accepts a charge but before EVY records the result. Resume the task and check that the provider charged the user once.
+- Run an app with limited permissions. Try to read an unrelated file, send private data and call an unapproved tool. Check that EVY blocks each operation. For an app that ships executable code, repeat the checks inside its sandbox.
 
 Candidates · [Apps and interfaces](tools.md#apps-and-interfaces) · [Workflows and permissions](tools.md#workflows-and-permissions) · [Searching the index](tools.md#searching-the-index) · [Publishing skills and apps](tools.md#publishing-skills-and-apps)
 
@@ -119,7 +120,7 @@ Candidates · [Apps and interfaces](tools.md#apps-and-interfaces) · [Workflows 
 2. **MCP.** MCP is a standard way for a service to offer tools to an assistant. Use the service provider's MCP tools if they cover the task.
 3. **Agent-ready website.** Some websites publish actions an assistant can call directly in the page, using WebMCP. Use those where offered.
 4. **API discovery.** Only when the user asks, investigate undocumented interfaces where the service provider permits it and the use is lawful. Never bypass access controls, rate limits or security measures. Test and maintain the resulting connector.
-5. **Phone call.** With permission, contact the service provider directly, such as a restaurant. Identify Intelligence as an AI at the start of the call and confirm any booking or order within the user's authority.
+5. **Phone call.** With your permission, EVY can call a provider, such as a restaurant. EVY introduces itself as an AI assistant and confirms only the booking or order you authorised.
 6. **Android automation.** As a last resort, test agent-controlled Android apps on a supported device or emulator, where permitted. Avoid bypassing app restrictions.
 
 When a provider offers no suitable structured interface, a permitted browser workflow is another fallback.
@@ -146,10 +147,10 @@ Candidates · [Service connectors and commerce](tools.md#service-connectors-and-
 ### Completion criteria
 
 - With permission, EVY reads each person's own calendar.
-- Each person chooses what to share, with whom, for what purpose and for how long. Revoking access stops future requests. It cannot erase personal data someone already copied. If I share my free evenings to plan dinner and later take that back, their EVY can't ask again, but they still know I was free on Thursday.
+- I choose who can see my availability, for what purpose and for how long. If I stop sharing, their EVY can no longer read my availability. They still know I was free on Thursday.
 - Users can choose where to shop, for example Amazon, eBay or an EVY marketplace. For a purchase, the app shows fees, available buyer protection and who handles refunds or disputes. EVY aims to charge no platform fee.
-- A seller exposes an item using a common listing standard. Independent apps can read the same listing, including while the seller's device is offline.
-- Each service applies its own trading rules and provides a route for human review.
+- A seller publishes a listing using the shared standard. Independent apps can read it even when the seller's device is offline.
+- On the EVY marketplace, buyers and sellers deal directly with each other. For a purchase through an external provider, the provider applies its own trading rules and handles questions through its usual support channels, such as phone or chat.
 
 ### Publishing a listing
 
@@ -167,7 +168,8 @@ The shared standard covers what a seller offers. A grocery network, a secondhand
 <summary>What to test</summary>
 
 - Share free/busy times between two people without disclosing their calendar entries. Check expiry and revocation.
-- Publish a secondhand item once. Find it in one app and share it through another. Try a purchase with agreed pickup, check the fees before payment, then test a failed delivery, a refund and a prohibited listing.
+- Publish a secondhand item once on the EVY marketplace. Find it in one app and share it through another. Confirm the buyer can contact the seller directly to arrange pickup.
+- Order an item for delivery from an external provider. Check that the buyer sees any fees before paying. Simulate a failed delivery, contact the provider through its usual support channel and verify that the buyer receives the refund.
 - Publish a listing to a Freenet shared catalogue, take the publisher offline and read it from another node. Update and remove the listing, then try an unauthorized write. Measure node RAM and power on a low-memory ARM board. Compare with Beckn and with signed JSON over HTTPS.
 
 Candidates · [Calendars](tools.md#calendars) · [Identity and listings](tools.md#identity-and-listings) · [Service connectors and commerce](tools.md#service-connectors-and-commerce) · [Payments](tools.md#payments)
@@ -180,8 +182,8 @@ Candidates · [Calendars](tools.md#calendars) · [Identity and listings](tools.m
 
 ### Completion criteria
 
-- EVY triggers a permitted device action from a service event and says so when it cannot confirm the result. When a delivery arrives, EVY turns on the porch light if the user has allowed it. If the switch stops responding, EVY tells the user it couldn't confirm the light came on.
-- Manual control still works. Device permissions and safety checks run independently of the model, and [sensitive actions](#sensitive-action) require explicit consent given beforehand.
+- When the groceries arrive after dark, EVY turns on the porch light if I’ve allowed it and lets my kids know it’s time to help unpack.
+- To keep [sensitive actions](#sensitive-action) fast and reliable, EVY checks permissions without using AI.
 
 ### Open questions
 
@@ -192,7 +194,7 @@ Candidates · [Calendars](tools.md#calendars) · [Identity and listings](tools.m
 <summary>What to test</summary>
 
 - Switch a light and read its state with the internet disconnected. Interrupt the connection, return stale state and deny a command. Check what the user sees in each case.
-- Switch a light and check its reported state. Read a sensor and detect a stale reading. Test the local command offline, then test the full delivery event with the service connected.
+- Switch a light and check its reported state. Read a sensor and detect a stale reading. Test the local command offline. Then simulate a grocery delivery after dark with the service connected and permission to turn on the light. Confirm the porch light comes on and the kids receive the message asking them to help unpack.
 
 Candidates · [Home devices](tools.md#home-devices)
 
@@ -229,7 +231,7 @@ Candidates · [Phones](tools.md#phones) · [Apps and interfaces](tools.md#apps-a
 
 ### Completion criteria
 
-- The complete home device has a $50 item-price target and runs the [Phase 1 assistant](#phase-1-personal-intelligence). Users choose how they run it and pay their own running costs.
+- Our target price for the complete home device is $50. It runs the [Phase 1 assistant](#phase-1-personal-intelligence).
 - An EVY phone supports the everyday tasks in [Phase 6](#phase-6-everyday-computing), including handoffs to secure apps.
 - People can build the home device from published parts and instructions.
 
@@ -237,7 +239,6 @@ Candidates · [Phones](tools.md#phones) · [Apps and interfaces](tools.md#apps-a
 
 - Which Phase 6 tasks need hardware or platform access that a stock phone cannot provide?
 - Should a reference phone run Android or Linux?
-- Which complete home device can meet the purchase-price target?
 
 <details>
 <summary>What to test</summary>
