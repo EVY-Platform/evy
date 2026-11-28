@@ -2,32 +2,16 @@
 
 # Roadmap
 
-[What to build first](#what-to-build-first) · [Terms](#terms) · [1. Personal intelligence](#phase-1-personal-intelligence) · [2. Reusable skills and apps](#phase-2-reusable-skills-and-apps) · [3. Connected services](#phase-3-connected-services) · [4. People and markets](#phase-4-people-and-markets) · [5. Connected devices](#phase-5-connected-devices) · [6. Everyday computing](#phase-6-everyday-computing) · [7. EVY hardware](#phase-7-evy-hardware) · [What EVY builds and reuses](#what-evy-builds-and-reuses)
-
-## What to build first
-
-1. Use the [runtime checks](#runtime-checks) to shortlist candidates. Try a local model and job store, pair a phone with a computer, then run the same recurring task on a standalone phone. Choose a runtime after the task works across two channels.
-2. Ask EVY to build a personal app. Test [publishing and discovery](#phase-2-reusable-skills-and-apps) from a second user's device.
-3. Try the [same app with two providers](#phase-3-connected-services). A marketplace is a likely early service.
-4. Have two people [share their availability](#phase-4-people-and-markets) to plan an activity. Separately, publish one listing and open it in two independently built apps.
-
-## Terms
-
 | Term | Meaning |
 | --- | --- |
 | **Intelligence** | The part of EVY that understands a request and decides what to run. |
 | **Skill** | Instructions for carrying out a task. A skill may include tools that run code with the user's permission. |
 | **App** | A screen and the logic behind it. A person can use an app without a language model. |
-| **Routine** | A saved set of steps that EVY can run on request or on a schedule. |
 | **Connector** | The piece that talks to one service provider, such as one ride company. |
 | **Service provider** | A shop, driver or other business that fulfils a request. |
 | **Model provider** | A company that runs an AI model on its own servers. |
 | **Marketplace** | A group of buyers and sellers with its own rules. |
-| **Index** | The list of published skills and apps that EVY searches. |
-| **Shared catalogue** | A public list of things on offer, such as goods, drivers or restaurants. |
-| **Component set** | The controls a renderer can draw on a screen. |
-| <a id="sensitive-action"></a>**Sensitive action** | An action that needs explicit permission, such as paying, booking, sharing an address or unlocking a door. |
-| **EVY device** | Hardware sold or built to run EVY, described in [Phase 7](#phase-7-evy-hardware). |
+| **UI Catalogue** | The controls a renderer can draw on a screen. |
 
 ## Phase 1: Personal intelligence
 
@@ -38,9 +22,9 @@
 - A first-time user can install EVY on a supported computer in one click, including a local model. They can pair a phone as its client or run EVY directly on a supported phone without a computer or model-provider account.
 - The user links two channels of their choice. For example, they request a quiz in Telegram and answer by email. Before linking email, they see that their mail provider will handle the questions and replies. The lecture notes can stay on their device.
 - A recurring task runs on schedule and survives a restart.
-- Each Sunday, EVY uses the saved steps with that week's notes. It can replay local steps offline without asking a model to plan them again. If a new request could match two routines, EVY asks which one to run.
+- Each Sunday, EVY uses the saved steps with that week's notes. It can replay local steps offline without asking a model to plan them again. If a new request could match two schedules skills, EVY asks which one to run.
 - You can give a skill or app permission in advance. You choose what it can share, with whom, for what purpose and for how long. Before sharing anything else or using a new paid service or model provider, EVY shows what it would send and what it would cost, then asks for approval.
-- When permission for a [sensitive action](#sensitive-action) expires, EVY asks again.
+- When permission for a sensitive action expires, EVY asks again.
 
 ### Open questions
 
@@ -67,26 +51,26 @@ Candidates · [Agent runtimes](tools.md#agent-runtimes) · [Messaging](tools.md#
 
 ### Completion criteria
 
-- The creator can use the app on their device. EVY publishes its definition by default unless the creator asks to keep that app private. Credentials, personal settings, logs and user data stay private. Contributors can also publish reusable skills.
-- A fresh install searches a local index, fetches the release it needs, verifies its source and caches that version. A download grants no access to the user's files or accounts.
+- The creator can use the app on their device. EVY publishes its definition in the app catalogue by default unless the creator asks to keep that app private. Credentials, personal settings, logs and user data stay private. Contributors can also publish reusable skills in the skill catalogue.
+- A fresh install searches the skill and app catalogues locally, fetches the release it needs, verifies its source and caches that version. A download grants no access to the user's files or accounts.
 - A downloaded app has controls the user can operate again without asking a model to recreate the screen.
 - EVY limits executable code in both skills and apps to the operations the user approved.
 
-### What the index stores
+### What the skill and app catalogues store
 
-| Index entry | What Intelligence uses it for |
+| Fields in each catalogue entry | What Intelligence uses it for |
 | --- | --- |
 | Name, description, example intents, tags | Find relevant skills and apps using local search or a decision model. |
 | Inputs, outputs and supported operations | Determine whether a skill or app fits the request. |
 | Service provider, region, permissions and prerequisites | Filter options before downloading or requesting access. |
 | Version, source, integrity hash and dependencies | Fetch and verify the correct release and reuse it later. |
 
-Setup downloads a local copy of a public index that anyone can mirror. Entries point to releases, identify their publishers and include hashes to verify the downloaded contents. Each task loads the tool definitions it needs.
+Setup downloads a local copy of each catalogue. Both are public and anyone can mirror them. Entries point to releases, identify their publishers and include hashes to verify the downloaded contents. Each task loads the tool definitions it needs.
 
 ### Open questions
 
 - Which screen format, event transport and renderer work best together on EVY devices?
-- Which index format fits a small device?
+- Which catalogue format fits a small device?
 - How should contributors review releases and revoke unsafe versions? When should an offline device stop using a cached release, and how should it handle revocation when it reconnects?
 - Do skills and apps belong in one repository or several?
 
@@ -94,12 +78,12 @@ Setup downloads a local copy of a public index that anyone can mirror. Entries p
 <summary>What to test</summary>
 
 - Ask EVY to build a grocery basket and a surf forecast app. Verify default publication, discovery by a second user, and private creation on request. Generate both screens with each UI candidate, including EVY's existing server-driven UI. Compare valid output, token use, accessibility, task completion and whether a model can operate the controls without screenshots.
-- Count the prompt tokens each option's component set needs. Render both screens natively on iOS with each option and record the adapter code and missing features. Rerun a saved screen offline with no model call.
-- Search a synthetic index of 100,000 entries with local text and vector search. Compare skill metadata and structured records for lookup accuracy, latency, download size, disk, RAM and model input tokens. Add an entry without retraining anything. Fetch it on demand and rerun the pinned copy offline.
+- Count the prompt tokens each option's UI Catalogue needs. Render both screens natively on iOS with each option and record the adapter code and missing features. Rerun a saved screen offline with no model call.
+- Search the skill and app catalogues with local text and vector search across 100,000 synthetic entries in total. Compare skill metadata and structured records for lookup accuracy, latency, download size, disk, RAM and model input tokens. Add an entry without retraining anything. Fetch it on demand and rerun the pinned copy offline.
 - Restart EVY after the simulated payment provider accepts a charge but before EVY records the result. Resume the task and check that the provider charged the user once.
 - Run an app with limited permissions. Try to read an unrelated file, send private data and call an unapproved tool. Check that EVY blocks each operation. For an app that ships executable code, repeat the checks inside its sandbox.
 
-Candidates · [Apps and interfaces](tools.md#apps-and-interfaces) · [Workflows and permissions](tools.md#workflows-and-permissions) · [Searching the index](tools.md#searching-the-index) · [Publishing skills and apps](tools.md#publishing-skills-and-apps)
+Candidates · [Apps and interfaces](tools.md#apps-and-interfaces) · [Workflows and permissions](tools.md#workflows-and-permissions) · [Local search](tools.md#searching-the-skill-and-app-catalogues) · [Publishing skills and apps](tools.md#publishing-skills-and-apps)
 
 </details>
 
@@ -160,7 +144,7 @@ The shared standard covers what a seller offers. A grocery network, a secondhand
 
 - Which identity, insurance, payment and dispute arrangements does each activity need?
 - Which duties fall to EVY, each service provider and each participant in the market where it operates?
-- Who may write to each shared catalogue, and who removes spam and stale listings?
+- Who may write to each catalogue, and who removes spam and stale listings?
 - For activities such as rides with strangers, how can participants check eligibility and insurance while keeping ID documents private?
 - Do sellers gain customers without a subsidy?
 
@@ -170,7 +154,7 @@ The shared standard covers what a seller offers. A grocery network, a secondhand
 - Share free/busy times between two people without disclosing their calendar entries. Check expiry and revocation.
 - Publish a secondhand item once on the EVY marketplace. Find it in one app and share it through another. Confirm the buyer can contact the seller directly to arrange pickup.
 - Order an item for delivery from an external provider. Check that the buyer sees any fees before paying. Simulate a failed delivery, contact the provider through its usual support channel and verify that the buyer receives the refund.
-- Publish a listing to a Freenet shared catalogue, take the publisher offline and read it from another node. Update and remove the listing, then try an unauthorized write. Measure node RAM and power on a low-memory ARM board. Compare with Beckn and with signed JSON over HTTPS.
+- Publish a listing to a Freenet catalogue, take the publisher offline and read it from another node. Update and remove the listing, then try an unauthorized write. Measure node RAM and power on a low-memory ARM board. Compare with Beckn and with signed JSON over HTTPS.
 
 Candidates · [Calendars](tools.md#calendars) · [Identity and listings](tools.md#identity-and-listings) · [Service connectors and commerce](tools.md#service-connectors-and-commerce) · [Payments](tools.md#payments)
 
@@ -183,7 +167,7 @@ Candidates · [Calendars](tools.md#calendars) · [Identity and listings](tools.m
 ### Completion criteria
 
 - When the groceries arrive after dark, EVY turns on the porch light if I’ve allowed it and lets my kids know it’s time to help unpack.
-- To keep [sensitive actions](#sensitive-action) fast and reliable, EVY checks permissions without using AI.
+- To keep sensitive actions fast and reliable, EVY checks permissions without using AI.
 
 ### Open questions
 
@@ -235,6 +219,8 @@ Candidates · [Phones](tools.md#phones) · [Apps and interfaces](tools.md#apps-a
 - An EVY phone supports the everyday tasks in [Phase 6](#phase-6-everyday-computing), including handoffs to secure apps.
 - People can build the home device from published parts and instructions.
 
+## How to action this roadmap
+
 ### Open questions
 
 - Which Phase 6 tasks need hardware or platform access that a stock phone cannot provide?
@@ -251,14 +237,21 @@ Candidates · [EVY hardware](tools.md#evy-hardware) · [Phones](tools.md#phones)
 
 </details>
 
-## What EVY builds and reuses
+### What EVY builds and reuses
 
 | Reuse | Build or extend for EVY |
 | --- | --- |
-| [Local and hosted models](tools.md#models-and-costs) | Route familiar requests to saved routines. Apply the user's permissions before anything goes to a model provider. |
+| [Local and hosted models](tools.md#models-and-costs) | Route familiar requests to saved scheduled skills. Apply the user's permissions before anything goes to a model provider. |
 | [An existing agent runtime](tools.md#agent-runtimes) and [messaging gateways](tools.md#messaging) | Package a one-click install, pair devices and keep private task state across linked channels. |
 | [EVY's server-driven UI or existing UI projects](tools.md#apps-and-interfaces) (undecided) | Generate and render apps. Contribute missing controls upstream. |
 | [Operating systems, browsers and isolation tools](tools.md#workflows-and-permissions) | Enforce file, network and account permissions when an app runs. |
-| [Skill formats](tools.md#publishing-skills-and-apps), [local search](tools.md#searching-the-index) and package distribution | Search the index, verify downloads and cache pinned versions. |
+| [Skill formats](tools.md#publishing-skills-and-apps), [local search](tools.md#searching-the-skill-and-app-catalogues) and package distribution | Search the skill and app catalogues, verify downloads and cache pinned versions. |
 | [Service and data protocols](tools.md#service-connectors-and-commerce) | Keep connectors reusable. Share only the data an activity requires. |
-| [A peer-to-peer network](tools.md#identity-and-listings) | Publish shared catalogues that stay available without an EVY server. |
+| [A peer-to-peer network](tools.md#identity-and-listings) | Publish catalogues that stay available without an EVY server. |
+
+### What to build first
+
+1. Use the [runtime checks](#runtime-checks) to shortlist candidates. Try a local model and job store, pair a phone with a computer, then run the same recurring task on a standalone phone. Choose a runtime after the task works across two channels.
+2. Ask EVY to build a personal app. Test [publishing and discovery](#phase-2-reusable-skills-and-apps) from a second user's device.
+3. Try the [same app with two providers](#phase-3-connected-services). A marketplace is a likely early service.
+4. Have two people [share their availability](#phase-4-people-and-markets) to plan an activity. Separately, publish one listing and open it in two independently built apps.

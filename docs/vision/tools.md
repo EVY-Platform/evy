@@ -2,10 +2,9 @@
 
 # Tools and protocols
 
-Desk research, 28 November 2026. EVY has yet to benchmark these candidates. Before adopting a release, check its security record, compatibility and licence for the intended use, including redistribution with GPL-3.0-only EVY. See the [roadmap glossary](roadmap.md#terms).
+Desk research, 28 November 2026. EVY has yet to benchmark these candidates. Before adopting a release, check its security record, compatibility and licence for the intended use, including redistribution with GPL-3.0-only EVY. See the [roadmap glossary](roadmap.md).
 
-<details>
-<summary>Tool groups and evaluation labels</summary>
+#### Tool groups and evaluation labels
 
 - **Start here**: the first experiment for this job.
 - **Compare**: Compare this option with the starting candidate, or compare the alternatives with each other.
@@ -14,10 +13,6 @@ Desk research, 28 November 2026. EVY has yet to benchmark these candidates. Befo
 - **Later**: defer the experiment until the phase or prerequisite named in the entry.
 - **Reference**: read for ideas or data; nothing to adopt.
 - **Restricted**: terms or access limit its use.
-
-[Agent runtimes](#agent-runtimes) · [Messaging](#messaging) · [Models and costs](#models-and-costs) · [Pairing and remote access](#pairing-and-remote-access) · [Apps and interfaces](#apps-and-interfaces) · [Workflows and permissions](#workflows-and-permissions) · [Searching the index](#searching-the-index) · [Publishing skills and apps](#publishing-skills-and-apps) · [Service connectors and commerce](#service-connectors-and-commerce) · [Payments](#payments) · [Calendars](#calendars) · [Identity and listings](#identity-and-listings) · [Home devices](#home-devices) · [Phones](#phones) · [EVY hardware](#evy-hardware)
-
-</details>
 
 ## Agent runtimes
 
@@ -68,7 +63,7 @@ Which requests can run locally, and what do they cost?
 | Tool or protocol | Evaluation status | What it is and what to test |
 | --- | --- | --- |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | Start here | Portable local inference baseline. Test quantized weights, RAM, context length and tool-call correctness on modest ARM and desktop hardware. |
-| [SetFit](https://huggingface.co/docs/setfit/index) | Start here | Few-shot classifier with multilabel and ONNX options. Use it for one question: is this a known routine or not. Its labels are fixed at training, so finding new index entries needs search. Measure unseen and mixed requests, confidence and abstention. Evaluate intent and slot extraction separately. |
+| [SetFit](https://huggingface.co/docs/setfit/index) | Start here | Few-shot classifier with multilabel and ONNX options. Use it for one question: is this a known skill, app or scheduled skill or not. Its labels are fixed at training, so EVY searches the skill and app catalogues to find new entries. Measure unseen and mixed requests, confidence and abstention. Evaluate intent and slot extraction separately. |
 | [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) / [E4B](https://huggingface.co/google/gemma-4-E4B-it) | Start here | Google's on-device models (April 2026, Apache 2.0) with built-in function calling; Google lists about 2.9 GB and 4.5 GB when quantized. Test tool-call accuracy on EVY tasks, peak RAM and tokens per second on a laptop and a low-memory ARM board. |
 | [Ollama](https://github.com/ollama/ollama) | Compare | Model packaging and local serving. Compare startup, offline installation, resource overhead and supported model licences. |
 | [Qwen3.5 2B / 4B](https://huggingface.co/Qwen/Qwen3.5-4B) | Compare | Apache 2.0 models (February 2026) with documented tool calling. Test the same EVY tool calls, context memory and thinking-mode latency against Gemma 4. |
@@ -109,9 +104,9 @@ Compare EVY's native rows with A2UI, OpenUI and json-render for describing a scr
 | Tool or protocol | Evaluation status | What it is and what to test |
 | --- | --- | --- |
 | [EVY server-driven UI](../evy/sdui.md) | Compare | EVY's flows, pages and rows: 19 JSON Schema row types, bindings to synced records and ordered actions that run on the device, rendered natively in SwiftUI. No accessibility fields or model output format yet. Test small-model generation of the same screens as the other formats. |
-| [A2UI](https://a2ui.org/) | Compare | Apache-2.0 protocol, 1.0 on 11 Nov 2026: flat components, JSON Pointer bindings, client-registered component sets and accessibility attributes. Renderers for React, Lit, Angular, Flutter and SwiftUI are still 0.x; Compose is alpha. Test EVY rows as an A2UI component set rendered in SwiftUI. |
+| [A2UI](https://a2ui.org/) | Compare | Apache-2.0 protocol, 1.0 on 11 Nov 2026: flat components, JSON Pointer bindings, client-registered UI Catalogues and accessibility attributes. Renderers for React, Lit, Angular, Flutter and SwiftUI are still 0.x; Compose is alpha. Test EVY rows as an A2UI UI Catalogue rendered in SwiftUI. |
 | [OpenUI](https://www.openui.com/) | Compare | MIT line-based UI language (OpenUI Lang 1.0) from Thesys, with a streaming parser and React, Vue, Svelte and Angular renderers. No native iOS or Android renderer. Test tokens and validity with a small local model, and the cost of a native renderer. |
-| [json-render](https://json-render.dev/) | Compare | Apache-2.0 Vercel Labs format: a root and flat elements, a component set you define, state bindings, visibility conditions and streamed patches. Web, React Native and a partial SwiftUI package. Test the same screens and the cost of mapping EVY rows. |
+| [json-render](https://json-render.dev/) | Compare | Apache-2.0 Vercel Labs format: a root and flat elements, a UI Catalogue you define, state bindings, visibility conditions and streamed patches. Web, React Native and a partial SwiftUI package. Test the same screens and the cost of mapping EVY rows. |
 | [AG-UI](https://docs.ag-ui.com/introduction) | Complement | MIT event protocol, 1.0: run lifecycle, messages, tool calls, interrupts and state patches over HTTP. Carries A2UI or MCP Apps payloads; its Swift SDK is community-maintained. Test streaming, resuming after an interrupt and reconnecting, against EVY's existing change notifications. Enforce auth separately. |
 | [UI SDK](https://ui-sdk.dev/) | Complement | Beta Apache-2.0 library of interaction behaviours (focus, selection, popups, drag-and-drop) for web frameworks. Not a UI format or third-party site integration, and no native support. Test accessible web controls a model can operate without screenshots. |
 | [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) | Complement | MCP extension, stable since January 2026: a service supplies HTML views that the host runs in a sandboxed frame. Web only; A2UI can run inside. Test one service screen in an iOS web view against the same screen as an EVY flow, enforcing sandbox and tool permissions. |
@@ -126,7 +121,7 @@ Compare EVY's native rows with A2UI, OpenUI and json-render for describing a scr
 | Format | Native rendering | Work to test on both example screens |
 | --- | --- | --- |
 | EVY rows | SwiftUI renderer with bindings and ordered actions. | Small-model generation, accessibility fields, Android rendering and streaming updates. |
-| A2UI | Map EVY rows to an A2UI component set in SwiftUI. | Bindings, accessibility, ordered actions, navigation and saving a screen for offline use. |
+| A2UI | Map EVY rows to an A2UI UI Catalogue in SwiftUI. | Bindings, accessibility, ordered actions, navigation and saving a screen for offline use. |
 | OpenUI | Prototype the missing native renderers. | Compare generation accuracy, accessibility and offline replay with the same controls. |
 | json-render | Partial SwiftUI support. Assess Android rendering separately. | Validation, navigation, accessibility and replay of saved state. |
 
@@ -134,7 +129,7 @@ For each format, render the grocery basket and surf dashboard, run their actions
 
 </details>
 
-[A2UI 1.0 release announcement](https://developers.googleblog.com/en/a2ui-10-build-delightful-fast-reliable-agentic-experiences/) (11 Nov 2026). [OpenUI format benchmark](https://www.openui.com/benchmarks/framework) reports fewer failures for OpenUI than A2UI or json-render in its test. This is a vendor-run benchmark using its own component set and hosted models; rerun on the current releases and small local models before choosing.
+[A2UI 1.0 release announcement](https://developers.googleblog.com/en/a2ui-10-build-delightful-fast-reliable-agentic-experiences/) (11 Nov 2026). [OpenUI format benchmark](https://www.openui.com/benchmarks/framework) reports fewer failures for OpenUI than A2UI or json-render in its test. This is a vendor-run benchmark using its own UI Catalogue and hosted models; rerun on the current releases and small local models before choosing.
 
 ## Workflows and permissions
 
@@ -146,7 +141,7 @@ EVY's own apps are declarative: their actions come from a closed set that is che
 
 | Tool or protocol | Evaluation status | What it is and what to test |
 | --- | --- | --- |
-| [SQLite](https://sqlite.org/) | Start here | Use a persistent local job and state store for simple routines. Test recovery and migrations. |
+| [SQLite](https://sqlite.org/) | Start here | Use a persistent local job and state store for simple scheduled skills. Test recovery and migrations. |
 | [DBOS](https://docs.dbos.dev/) | Compare | Library-based durable execution. Test database requirements, crash recovery and dependency footprint against a plain SQLite job store. |
 | [Wasmtime / WASI](https://docs.wasmtime.dev/security.html) | Compare | Run portable modules with only the host access each module needs. Compare resource limits and network denial with containers and operating-system sandboxes. |
 | [NanoClaw](https://github.com/nanocoai/nanoclaw/) | Compare | NanoClaw runs agents in containers and supplies credentials through a gateway. Needs Docker and defaults to Claude through Anthropic's agent SDK; local models go through an add-on. Test filesystem and network limits, Docker overhead and a local model. |
@@ -159,11 +154,11 @@ EVY's own apps are declarative: their actions come from a closed set that is che
 | [Temporal](https://docs.temporal.io/workflows) | Compare | Only if the local job store cannot recover or coordinate jobs. Durable workflows, timers and recovery. Deterministic orchestration still needs idempotent side effects. Test service footprint; avoid requiring a separate server on every small device. |
 | [BetterClaw (workflow enforcement)](https://github.com/jfan22/BetterClaw) | Reference | Early Apache 2.0 layer that compiles instructions into workflow graphs and gates tool calls. Attempt a tool call outside the approved workflow. Check whether BetterClaw blocks it and records the attempt. OpenClaw and Cowork integrations have documentation; Hermes support is on the project's roadmap. |
 
-## Searching the index
+## Searching the skill and app catalogues
 
 Used in [Phase 2](roadmap.md#phase-2-reusable-skills-and-apps).
 
-Can EVY find the right skill or app among 100,000 index entries on a small device, and add an entry without retraining anything?
+Can EVY find the right skill or app among 100,000 catalogue entries on a small device, and add an entry without retraining anything?
 
 | Tool or protocol | Evaluation status | What it is and what to test |
 | --- | --- | --- |
@@ -177,17 +172,17 @@ Can EVY find the right skill or app among 100,000 index entries on a small devic
 
 Used in [Phase 2](roadmap.md#phase-2-reusable-skills-and-apps).
 
-Can EVY publish an app definition by default, honour a request to keep one private and keep credentials and personal data out of every release? Test verification and revocation from a second user's device.
+Can EVY publish an app definition to the app catalogue by default, honour a request to keep one private and keep credentials and personal data out of every release? Test verification and revocation from a second user's device.
 
 | Tool or protocol | Evaluation status | What it is and what to test |
 | --- | --- | --- |
-| [Agent Skills](https://agentskills.io/specification) | Start here | Open format for a skill as a SKILL.md file (Apache 2.0, moving to the Linux Foundation), read by Hermes Agent, OpenClaw and Pi. It defines a name and description, not versions, hashes or signatures. Test validating skills and keeping version data in the index. |
+| [Agent Skills](https://agentskills.io/specification) | Start here | Open format for a skill as a SKILL.md file (Apache 2.0, moving to the Linux Foundation), read by Hermes Agent, OpenClaw and Pi. It defines a name and description, not versions, hashes or signatures. Test validating skills and keeping version data in the skill catalogue. |
 | [minisign](https://jedisct1.github.io/minisign/) | Start here | File signing with no server or account (ISC licence). Test pinning a contributor's key, losing a key, and rejecting an older release that is still validly signed. |
 | [Gitleaks](https://github.com/gitleaks/gitleaks) | Start here | MIT scanner for secrets in files and git history; its author now ships security patches only. Test scanning a skill or app before publishing, false positives on examples and blocking a planted key. |
-| [The Update Framework](https://theupdateframework.io/) | Compare | Specification for signed index metadata that resists rollback and supports key rotation and revocation; Python and Go implementations are maintained. One of its keys must stay online. Test revoking a release. |
+| [The Update Framework](https://theupdateframework.io/) | Compare | Test signing metadata for both catalogues with rollback protection, key rotation and revocation; Python and Go implementations are maintained. One of its keys must stay online. Test revoking a release. |
 | [Sigstore / Cosign](https://github.com/sigstore/cosign) | Compare | Sign and verify published skills and apps. Keyless signing needs a GitHub, Google or Microsoft login and Sigstore's public services unless someone runs their own; key-based signing avoids both. Review and secret scanning remain necessary. |
 | [Betterleaks](https://github.com/betterleaks/betterleaks) | Compare | MIT scanner from the Gitleaks maintainers, currently at release-candidate stage. Run both scanners on the same example files and count missed secrets and false alarms. Disable live secret checks during automated review. |
-| [MCP Registry](https://modelcontextprotocol.io/registry/about) | Reference | Official registry of MCP servers, still in preview in November 2026, with ownership checks on names. Read it for index fields and name verification; do not depend on it. |
+| [MCP Registry](https://modelcontextprotocol.io/registry/about) | Reference | Official registry of MCP servers, still in preview in November 2026, with ownership checks on names. Study its record fields and name verification for both catalogues; do not depend on it. |
 
 [Unit 42 (June 2026)](https://unit42.paloaltonetworks.com/openclaw-ai-supply-chain-risk/) found five malicious skills in OpenClaw's public registry that had passed its scanners. Test skills that pass a scanner, not only ones that fail.
 
