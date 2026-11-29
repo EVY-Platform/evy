@@ -1,4 +1,4 @@
-**EVY** · [Vision](vision.md) · [Roadmap](roadmap.md) · **Tools and protocols**
+[Vision](vision.md) · [Roadmap](roadmap.md) · **Tools and protocols**
 
 # Tools and protocols
 

@@ -1,4 +1,4 @@
-**EVY** · **Vision** · [Roadmap](roadmap.md) · [Tools and protocols](tools.md)
+**Vision** · [Roadmap](roadmap.md) · [Tools and protocols](tools.md)
 
 # Intelligence for living
 
