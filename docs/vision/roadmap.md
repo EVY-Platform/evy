@@ -4,7 +4,6 @@
 
 | Term | Meaning |
 | --- | --- |
-| **Intelligence** | The part of EVY that understands a request and decides what to run (combination of local LLM, code, decision models and if needed, frontier AI). |
 | **Skill** | Instructions for carrying out a task, including code and simply UI. |
 | **App** | A screen and the logic behind it. A person can use an app without an LLM. |
 | **Connector** | The piece that talks to one service provider, such as one ride company. |
