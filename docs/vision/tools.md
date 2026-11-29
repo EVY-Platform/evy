@@ -1,4 +1,4 @@
-[Vision](vision.md) · [Roadmap](roadmap.md) · **Tools and protocols**
+[Vision](vision.md) · [Roadmap](roadmap.md) · **Tools and protocols** · [LLM runtimes](llm_runtimes.md)
 
 # Tools and protocols
 
@@ -29,7 +29,7 @@ We check the [Thoughtworks Technology Radar](https://www.thoughtworks.com/radar)
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
-Which runtime resumes a scheduled task after a restart on low-memory hardware?
+EVY lets users hot-swap between allowlisted agent runtimes that meet EVY's [required runtime features](llm_runtimes.md#required-runtime-features). See [LLM agent runtimes](llm_runtimes.md) for the full 17-runtime scoring summary and conformance trials. Which candidates should make up the initial allowlist and default runtime, especially on low-memory hardware?
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
@@ -60,7 +60,7 @@ Which channels let someone start a private task in one place and continue it els
 | [Telegram Bot API](https://core.telegram.org/bots/api) | Start here | Bot messaging API. Bot chats are not end-to-end encrypted. | Direct messages, account linking and scoped access. |
 | [IMAP](https://www.rfc-editor.org/rfc/rfc9051.html) / [SMTP](https://www.rfc-editor.org/rfc/rfc5321.html) / [JMAP](https://jmap.io/) | Start here | Standard email protocols. | Account linking, threading, attachments, forwarded mail and unknown senders. Check the mail provider's DMARC result for domain authenticity, and verify that each reply matches the linked user and task before acting. |
 | [Web Push](https://www.rfc-editor.org/rfc/rfc8030.html) | Start here | Standard browser push with encrypted payloads and keys each EVY generates locally. On iPhone, the user adds the web app to the Home Screen and allows notifications. Apple, Google or Mozilla still route the message. | Subscribing, revoking, key rotation and delivery. |
-| [Hermes messaging gateway](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) / [OpenClaw channels](https://docs.openclaw.ai/channels/index.html) | Compare | Built-in channel adapters that follow whichever runtime we pick. | Setup, private identity linking, session continuity, media, access revocation and scheduled notifications. |
+| [Hermes messaging gateway](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) / [OpenClaw channels](https://docs.openclaw.ai/channels/index.html) | Compare | Built-in channel adapters tied to specific runtimes; compare against EVY-owned channels so swapping runtimes does not disconnect linked accounts. | Setup, private identity linking, session continuity, media, access revocation and scheduled notifications. |
 | [Slack API](https://docs.slack.dev/) | Compare | Work and group chat API. | Direct messages, account linking, workspace approvals and scoped access. |
 | [Matrix](https://spec.matrix.org/latest/) | Compare | Open, self-hostable messaging with federation and bridges to other networks. | Private rooms, encryption and access revocation. |
 | [signal-cli](https://github.com/AsamK/signal-cli) | Compare | Unofficial Signal client. | Maintenance risk, account setup, Signal's terms and end-to-end encryption boundaries. |

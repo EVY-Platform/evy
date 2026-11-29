@@ -1,4 +1,4 @@
-[Vision](vision.md) · **Roadmap** · [Tools and protocols](tools.md)
+[Vision](vision.md) · **Roadmap** · [Tools and protocols](tools.md) · [LLM runtimes](llm_runtimes.md)
 
 # Roadmap
 
@@ -10,6 +10,7 @@
 | **Service provider** | A shop, driver or other business that fulfils a request. |
 | **Model provider** | A company that runs an AI model on its own servers. |
 | **Marketplace** | A group of buyers and sellers with its own rules. |
+| **Agent runtime** | The local engine that runs the model loop, invokes EVY's tools and resumes waiting tasks. |
 
 ## Phase 1: Personal intelligence
 
@@ -24,6 +25,7 @@ A user can
 - schedule recurring tasks
 - give permissions to EVY to access data such as calendar or notes
 - give permissions to EVY to give access to data to other tools such as external model providers
+- hot-swap the agent runtime for another runtime on EVY's allowlist without losing tasks, schedules, permissions or history
 
 In order to perform these tasks, EVY can
 - use browsers and APIs
@@ -32,9 +34,13 @@ In order to perform these tasks, EVY can
 - connect to model providers if the user has existing accounts
 - budget and monitor external provider costs with the user
 
+### Hot-swappable agent runtimes
+
+EVY does not lock users into a single agent runtime. Users can hot-swap between runtimes on EVY's allowlist while EVY keeps schedules, permissions, channels and history intact; runtimes join the allowlist by supplying install instructions, an adapter and passing EVY's conformance checks. See [LLM agent runtimes](llm_runtimes.md) for the required runtime features, allowlist criteria and candidate evaluation.
+
 ### Research remaining
 
-- Pick a runtime from Hermes, OpenBot, etc by testing scheduled jobs, a restart mid-task, a tool call limited to one folder, and an approval prompt. Using low-cost mobile devices and laptops
+- Define EVY's runtime interface, install manifest format and conformance test suite. Test at least two allowlisted runtimes on low-cost mobile devices and laptops for scheduled jobs, a restart mid-task, a tool call limited to one folder, an approval prompt and hot-swapping without losing state.
 - Try single, mixed and ambiguous requests. Record routing accuracy, false activations, completion time, full model calls and remote spend. Compare a local classifier with a small model.
 - Pair a phone from outside the home network. Start a task in one channel and continue it in another. Repeat with EVY running on a standalone phone.
 - Disconnect one channel and confirm the other still works. Then revoke the paired phone's access and confirm it can no longer reach the computer.
