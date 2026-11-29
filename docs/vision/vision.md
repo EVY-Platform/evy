@@ -2,16 +2,16 @@
 
 # Intelligence for living
 
-I want my kids and my grandma to be able to ask for a lift home, order groceries from the shop down the road, or find a night when we're all free for dinner. They shouldn't have to know which app to open or how it works.
+I want my kids and my grandma to be able to ask for a lift home, order groceries from the shop down the road, or find a night when we're all free for dinner. They shouldn't have to know which app to open, how they work or what local LLMs are.
 
 ## What it could look like
 
-> **"I want to go surfing on Tuesday."**
+> **"I want to go surfing on Tuesday with Bob and Alice."**
 >
 > 1. EVY checks Tuesday's forecast at my usual surf spots.
-> 2. If the surf looks good, EVY suggests Tuesday. If the forecast is poor, it checks my calendar for a free day with better surf.
-> 3. With my permission, EVY asks my friends whether that day works for them.
-> 4. Once we agree on a day, EVY shows us ways to get there, including shared rides and parking. It books what I approve.
+> 2. If the forecast is poor, it checks my calendar for a free day with better surf.
+> 3. EVY checks my friends' availabilities and lets me know if I want to contact them or it should
+> 4. Once we agree on a day, EVY shows us ways to get there, including how to share a ride and parking, and books if necessary.
 
 > **"Can I still get the train to Grandma's on Sunday?"**
 >
@@ -22,10 +22,11 @@ I want my kids and my grandma to be able to ask for a lift home, order groceries
 ## What we believe
 
 - Software that connects people should be free and open.
-- You own your data and your devices. Tools need your permission to act on your behalf.
-- Your accounts should be under your control, and your credentials should stay on your own devices.
+- You own your data and your devices.
+- Tools need your permission to act on your behalf.
+- Your accounts should be under your control, and your credentials should stay on your devices.
 - Anyone should be able to offer a service, build an app, change the software they use and share what they build.
-- Notifications should respect your attention and tell you what you need to know.
+- Notifications should respect your attention and tell you what you need to know, nothing more.
 
 ## Milestones
 
