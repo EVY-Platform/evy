@@ -22,18 +22,19 @@ I want my kids and my grandma to be able to ask for a lift home, order groceries
 ## What we believe
 
 - Software that connects people should be free and open.
-- You own your data and your devices.
-- Tools need your permission to act on your behalf.
-- Your accounts should be under your control, and your credentials should stay on your devices.
-- Anyone should be able to offer a service, build an app, change the software they use and share what they build.
-- Notifications should respect your attention and tell you what you need to know, nothing more.
+- People should own their data and devices, they decide what is shared and what remains private.
+- Anyone should be able to build an app, offer a service, and share what they build.
+- Software should be customizable and personalized by the users.
+- People should be able to communicate, buy and sell directly.
+- Notifications should respect people's attention, not prioritise engagement.
+- People's devices should be useful offline.
 
 ## Milestones
 
 | Phase | What someone can do |
 | --- | --- |
-| **[1. Personal intelligence](roadmap.md#phase-1-personal-intelligence)** | I use EVY on my phone, on its own or paired with my computer. I ask for a Sunday quiz in a chat and answer the questions by email. |
-| **[2. Reusable skills and apps](roadmap.md#phase-2-reusable-skills-and-apps)** | I ask EVY to build me a surf forecast app. Someone else finds the published app and uses it with their own favourite spots. |
+| **[1. Personal intelligence](roadmap.md#phase-1-personal-intelligence)** | I can start with EVY on my phone or computer and pair the other device later. I ask EVY on WhatsApp to quiz me every Sunday, and I answer by email. |
+| **[2. Reusable skills and apps](roadmap.md#phase-2-reusable-skills-and-apps)** | I ask EVY to summarise my Instagram notifications and get a skill I can run again. I can also ask it to build me a surf forecast app. EVY publishes the skills and apps I create unless I ask to keep them private. Someone else can use the surf app with their own favourite spots. My settings and data stay private. |
 | **[3. Connected services](roadmap.md#phase-3-connected-services)** | I ask for a lift home. EVY shows the price from two ride companies and books the one I pick. If only one of them offers a child seat, I can still ask for it. |
 | **[4. People and markets](roadmap.md#phase-4-people-and-markets)** | My friends and I find a free evening without sharing calendar entries. I list my surfboard once. Someone finds it in their own app and arranges pickup. |
 | **[5. Connected devices](roadmap.md#phase-5-connected-devices)** | When the groceries arrive after dark, EVY turns on the porch light if I’ve allowed it and lets my kids know it’s time to help unpack. |
