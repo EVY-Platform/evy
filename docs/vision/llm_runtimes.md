@@ -24,8 +24,8 @@ To run EVY, an agent runtime must support eight requirements:
 Runtimes can add themselves to EVY's allowlist by supplying:
 
 - **Install and lifecycle manifest:** a pinned release with integrity verification, declared platforms and resource footprint (desktop, standalone phone or low-RAM ARM box), licence details, and automated install, upgrade and uninstall instructions. EVY only offers runtimes compatible with the current device, with a default runtime covering all EVY targets.
-- **Runtime adapter:** connects the runtime's native SDK or RPC to EVY's runtime interface for the eight requirements above.
-- **Conformance checks:** passes EVY's automated suite covering mid-task restart, denied folder and tool grants, local-only model routing, duplicate event handling, and hot-swapping without losing history or scheduled jobs.
+- **Runtime adapter:** connects the runtime's native SDK or RPC to EVY's [runtime interface](runtime_interface.md) for the eight requirements above.
+- **Conformance checks:** passes EVY's automated [conformance test suite](runtime_interface.md#3-conformance-test-suite-evy-runtime-tck) covering mid-task restart, denied folder and tool grants, local-only model routing, duplicate event handling, and hot-swapping without losing history or scheduled jobs.
 
 ## Responsibility boundary
 
@@ -69,7 +69,7 @@ Candidates are sorted by their **Base mean** across the 6 pure base requirements
 
 ## Candidate fit by tier
 
-### Tier 1 · Strongest candidates for the default and initial allowlist
+### Tier 1 · Strongest candidates
 
 All five score 3.17–3.33 on the 6 pure base requirements with MIT or MIT/Apache-2.0 licensing, local APIs/SDKs and documented durable wait mechanics:
 
@@ -111,7 +111,7 @@ Four cross-cutting conclusions drive the roadmap's runtime contract:
 
 ## Conformance trials and open decisions
 
-Every runtime joining EVY's allowlist — and the comparison selecting EVY's default runtime — should be tested on the same hardware, model, tool schemas and fixtures across five end-to-end trials (derived from the [runtime requirements inventory](roadmap.md#phase-1-personal-intelligence)):
+Initial conformance testing targets **Pi Durable** and **Hermes**. Every runtime joining EVY's allowlist should be tested on the same hardware, model, tool schemas and fixtures across five end-to-end trials (derived from the [runtime requirements inventory](roadmap.md#phase-1-personal-intelligence)):
 
 | Phase | Trial |
 | --- | --- |
@@ -121,7 +121,7 @@ Every runtime joining EVY's allowlist — and the comparison selecting EVY's def
 | **4** | Share revocable free/busy times without exposing calendar entries. Publish a signed listing offline, verify signed edits/withdrawals from another client, and race two buyers across two seller devices for the final unit (one order, one charge). |
 | **5** | Toggle one permitted light offline, read back observed state, detect a stale sensor or disconnected controller, and handle a repeated after-dark delivery event without double notifications. |
 
-**Open product decisions affecting the initial allowlist:**
+**Open product decisions affecting runtime conformance:**
 
 - Which phone operating systems must host unattended jobs at launch (vs. acting as paired remote clients)?
 - Which messaging channels and launch regions are mandatory on day one?

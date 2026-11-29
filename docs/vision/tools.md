@@ -29,7 +29,7 @@ We check the [Thoughtworks Technology Radar](https://www.thoughtworks.com/radar)
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
-EVY lets users hot-swap between allowlisted agent runtimes that meet EVY's [required runtime features](llm_runtimes.md#required-runtime-features). See [LLM agent runtimes](llm_runtimes.md) for the full 17-runtime scoring summary and conformance trials. Which candidates should make up the initial allowlist and default runtime, especially on low-memory hardware?
+EVY lets users hot-swap between allowlisted agent runtimes that meet EVY's [required runtime features](llm_runtimes.md#required-runtime-features). Initial integration testing targets Pi Durable and Hermes; see [LLM agent runtimes](llm_runtimes.md) for the full 17-runtime scoring summary and conformance trials.
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
