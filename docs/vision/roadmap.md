@@ -29,7 +29,9 @@ A user can
 
 In order to perform these tasks, EVY can
 - use browsers and APIs
-- use code, decision models and local LLM to use the right tools and skills
+- ship a preset list of trusted tool releases and run every tool call through EVY’s local tool and credential broker
+- use code, decision models and LoRA-trained intent models to select tools, judge whether a proposed action fits the user's request and pick which permissions to check
+- provide workspace file access through EVY’s ACP tools while keeping the agent runtime isolated from the live workspace
 - subcribe to model providers if approved
 - connect to model providers if the user has existing accounts
 - budget and monitor external provider costs with the user
@@ -47,6 +49,7 @@ In order to perform these tasks, EVY can
 - Skills and Apps are automatically published unless the creator asks to keep private
 - Credentials, personal settings, logs and user data stay private
 - A fresh install searches the skill and app catalogues locally, fetches the release it needs, verifies its source and caches that version
+- A user can add a tool outside the preset list through automated verification, personal review or a signed community review accepted by their device. The broker checks permissions every time that tool is used.
 - Local LLM is used for simple skills and apps, Frontier model providers are called for complex code and skills
 
 [Research and notes](phase_2.md)
@@ -91,7 +94,7 @@ In order to perform these tasks, EVY can
 ### Completion criteria
 
 - When the groceries arrive after dark, EVY turns on the porch light if I’ve allowed it and lets my kids know it’s time to help unpack.
-- To keep sensitive actions fast and reliable, EVY checks permissions without using AI.
+- EVY checks the actual device, action and user grant in code before issuing a sensitive command. It can consult a decision model when the requested action is ambiguous.
 
 [Research and notes](phase_5.md)
 
