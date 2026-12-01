@@ -1,4 +1,4 @@
-[Vision](vision.md) · [Roadmap](roadmap.md) · **Tools and protocols** · [LLM runtimes](llm_runtimes.md)
+[Vision](vision.md) · [Roadmap](roadmap.md) · **Tools and protocols** · [LLM runtimes](phase_1.md#pi-and-hermes)
 
 # Tools and protocols
 
@@ -22,52 +22,32 @@ We check the [Thoughtworks Technology Radar](https://www.thoughtworks.com/radar)
 
 - Scan the Tools and Techniques quadrants for new entries and moved rings.
 - Read why an entry moved, especially when Thoughtworks flags a drawback on something EVY is considering.
-- When an entry answers an open roadmap question, link it in the right section below and add one test that settles the question for EVY. For example, a new agent isolation technique is worth testing if it lets a booking skill look up a reservation while blocking cancellation on our target ARM board.
+- When an entry answers an open roadmap question, link it in the right section below and add one test that settles the question for EVY. For example, test whether a booking workflow can resume after the provider accepts an order but the device restarts before receiving the reply.
 - Supplement the Radar with cross-protocol catalogues such as [agenticweb.wiki](https://agenticweb.wiki/map/index.md) and the [Unfold Agent Standards Catalogue](https://docs.unfoldhq.dev/unfold/research/agent-standards/). Radar Vol. 35 (4 Nov 2026, which renamed "Hold" to "Caution" and moved NIST post-quantum cryptography to Adopt) did not cover open commerce wire protocols.
 
 ## Agent runtimes
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
-EVY does not invent a new universal agent wire protocol. Each allowlisted runtime owns its internal agent loop, while EVY owns the host boundary (sandbox, secretless model/egress proxy, fail-closed MCP tool gate and canonical state) and communicates with runtimes over open standards where they fit (**MCP**, **Zed/JetBrains ACP** or native SDK/RPC, **Open Responses**, optional **AG-UI**, with **A2A** reserved for remote delegation). Initial integration testing targets Pi Durable and Hermes; see [LLM agent runtimes](llm_runtimes.md) for the protocol seams, host contract, 17-runtime scoring summary and conformance trials.
-
-| Tool or protocol | Status | What it is | What to test |
-| --- | --- | --- | --- |
-| [Zed/JetBrains ACP](https://agentclientprotocol.com/) & [ACP Registry](https://github.com/agentclientprotocol/registry) | Complement | Apache-2.0 local subprocess protocol (`v1` stable; `v2` preview Nov 2026) and `agent.json` manifest format for controlling local agents over stdio. Distinct from IBM's merged ACP, AGNTCY's archived `acp-spec` and commerce ACP. | Subprocess lifecycle, `mcpServers` injection, `session/resume`, and verifying that EVY's sandbox and MCP gate catch adapters that bypass `fs/*` callbacks or drop approvals on restart. |
-| [Omnigent](https://omnigent.ai/releases) | Reference | Apache-2.0 multi-runtime engineering host (~1M-LOC Python) wrapping 23 harnesses behind OS sandboxes, a secretless L7 egress proxy and mid-session harness switching. | Study its cross-harness policy plane, L7 egress proxy and adapter layout; too heavy for mobile or a $50 ARM box. |
-| [Hermes Agent](https://hermes-agent.nousresearch.com/docs) | Compare | Personal assistant with memory, skills and scheduling. | Offline setup, small models, task recovery and permission checks. |
-| [Linger](https://heylinger.com/) | Compare | Desktop personal agent that stores memory locally and works with Pi, Claude Code or Codex. | Run a scheduled routine offline with Pi and a local model. Restart Linger and check whether the routine resumes with its saved context. |
-| [minimind](https://minimind.org/) | Compare | Hosted agent platform with scheduled workflows that can wait for events. | Schedule a reminder that waits for a reply, disconnect the client, then reconnect and reply. Check whether the workflow resumes exactly once. |
-| [OpenClaw](https://docs.openclaw.ai/) | Compare | Full personal-agent runtime built on Pi. | Compare install footprint, channels, scheduling, local models, isolation and extension maintenance against Hermes. |
-| [Pi](https://pi.dev/) | Compare | MIT harness with an SDK and RPC interface; [1.7.0](https://github.com/earendil-works/pi/releases) as of 27 Nov 2026. | Embedding, skill reuse, model routing and durable execution. Measure how much scheduling, permissions and personal memory EVY would have to build on top. |
-| [OpenBot (getopenbot)](https://docs.getopenbot.com/introduction/) | Compare | Local-first event harness with file storage and plugins. Unrelated to OpenBot (CopilotKit) under Apps and interfaces. | State recovery, plugin boundaries, local inference and remote access. |
-| [PicoClaw](https://github.com/sipeed/picoclaw) | Compare | Go assistant for small boards. Pre-1.0, and the maintainer warns against production use. Its tiny RAM figure leaves out model inference. | Idle RAM, CPU, power draw and tool reliability on ARM. |
-| [ZeroClaw](https://github.com/zeroclaw-labs/zeroclaw) | Compare | Modular Rust personal agent. | Compare ARM builds, idle resource use, local model support, scheduling and security against PicoClaw. |
-| [QwenPaw (formerly CoPaw)](https://github.com/agentscope-ai/QwenPaw/releases/tag/v2.3.0.post1) | Compare | Personal assistant with built-in llama.cpp inference. A [scheduled task](https://github.com/agentscope-ai/QwenPaw/blob/v2.3.0.post1/website/public/docs/cron.en.md) can reuse an existing conversation. | Pick a quiz topic in chat, schedule the quiz, then restart the device. Does the local model use the original topic and deliver the quiz once? |
-| [nanobot (HKUDS)](https://github.com/HKUDS/nanobot/releases/tag/v0.4.2) | Compare | Python assistant with Telegram, email and local model support. Its [scheduler](https://github.com/HKUDS/nanobot/blob/v0.4.2/docs/automations.md#delivery-and-reliability) skips reminders due while the gateway is down. | Take the gateway offline across both a one-off and a recurring reminder. Check what the user sees about the missed reminders and when delivery resumes. |
-| [AstrBot](https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.0-beta.2) | Compare | Messaging assistant with Ollama support. It reloads saved schedules but removes a [one-off reminder](https://github.com/AstrBotDevs/AstrBot/wiki/en-use-proactive-agent) after a failed delivery attempt. | Disconnect the chat channel just before a reminder fires. Reconnect and check whether the user can see the failure and retry. |
-| [goose](https://github.com/aaif-goose/goose/releases/tag/v1.61.1) | Compare | Rust agent EVY can drive through the Agent Client Protocol. It supports local models and [scheduled recipes](https://goose-docs.ai/docs/guides/recipes/session-recipes/). | Enable the scheduler in headless mode. Restart goose after a recipe sends a message and count deliveries. Compare idle RAM with Pi on the same board. |
-| [Letta Code](https://github.com/letta-ai/letta-code/releases/tag/v0.34.72) | Compare | Agent with on-device memory across conversations. [Local schedules](https://docs.letta.com/configuration/schedules) require an open CLI or desktop session. | Save a study preference, close the session across a quiz deadline, then reopen it. Check whether the quiz arrives and whether a new conversation recalls the preference. |
-| [Mastra](https://github.com/mastra-ai/mastra/releases/tag/%40mastra/core%401.86.0) | Compare | Embeddable TypeScript agent and workflow engine with local libSQL storage. [Scheduled delivery](https://mastra.ai/docs/workflows/scheduled-workflows#delivery-guarantees) can miss an occurrence, and [workflow recovery](https://mastra.ai/docs/workflows/overview#restarting-active-workflow-runs) can repeat an interrupted step. | With Bun on ARM, stop the runtime after a test inbox accepts a message but before the workflow saves the result. Restart and count deliveries. |
-| [LangGraph](https://github.com/langchain-ai/langgraphjs/releases/tag/%40langchain/langgraph%401.7.5) | Compare | Embeddable agent engine with [SQLite checkpoints](https://docs.langchain.com/oss/javascript/langgraph/persistence). Its documented [cron API](https://docs.langchain.com/langsmith/cron-jobs) runs in LangSmith Agent Server. | Use a local timer to start a task under Bun on ARM. Reboot while it waits for approval, then approve it and check that the tool runs once. |
+EVY bundles Pi and downloads Hermes when a user first switches to it. Use the [starter profiles](phase_1.md#starter-profiles) for scheduling, channels, tools, MCP servers, model routing and approvals. EVY opens native configuration and activates one profile at a time. See [Runtime selection](phase_1.md#switching-runtimes).
 
 ## Messaging
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
-Which channels let someone start a private task in one place and continue it elsewhere? Telegram and email are a good first pair, with push services for reminders.
+Test WhatsApp and email first through each runtime’s channel integrations. The following protocols are candidates for integrations that can link a sender, receive a reply and wake the runtime.
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
 | [Telegram Bot API](https://core.telegram.org/bots/api) | Start here | Bot messaging API. Bot chats are not end-to-end encrypted. | Direct messages, account linking and scoped access. |
 | [IMAP](https://www.rfc-editor.org/rfc/rfc9051.html) / [SMTP](https://www.rfc-editor.org/rfc/rfc5321.html) / [JMAP](https://jmap.io/) | Start here | Standard email protocols. | Account linking, threading, attachments, forwarded mail and unknown senders. Check the mail provider's DMARC result for domain authenticity, and verify that each reply matches the linked user and task before acting. |
 | [Web Push](https://www.rfc-editor.org/rfc/rfc8030.html) | Start here | Standard browser push with encrypted payloads and keys each EVY generates locally. On iPhone, the user adds the web app to the Home Screen and allows notifications. Apple, Google or Mozilla still route the message. | Subscribing, revoking, key rotation and delivery. |
-| [Hermes messaging gateway](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) / [OpenClaw channels](https://docs.openclaw.ai/channels/index.html) | Compare | Built-in channel adapters tied to specific runtimes; compare against EVY-owned channels so swapping runtimes does not disconnect linked accounts. | Setup, private identity linking, session continuity, media, access revocation and scheduled notifications. |
+| [Hermes messaging gateway](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) | Start here | Built-in channel adapters for the Hermes profile. | Sender pairing, media, revocation and scheduled notifications. Repeat with the channel plugins in the Pi profile. |
 | [Slack API](https://docs.slack.dev/) | Compare | Work and group chat API. | Direct messages, account linking, workspace approvals and scoped access. |
 | [Matrix](https://spec.matrix.org/latest/) | Compare | Open, self-hostable messaging with federation and bridges to other networks. | Private rooms, encryption and access revocation. |
 | [signal-cli](https://github.com/AsamK/signal-cli) | Compare | Unofficial Signal client. | Maintenance risk, account setup, Signal's terms and end-to-end encryption boundaries. |
 | [ntfy](https://docs.ntfy.sh/) | Compare | Self-hostable notification server (Apache-2.0 or GPLv2). Its iOS app relies on ntfy.sh to pass a message ID, then fetches the body from the user's server. | Evaluate both as a ready-made tool and as a blueprint for an EVY relay. |
-| [Twilio Messaging](https://www.twilio.com/docs/messaging) | Later | Phase 6 paid SMS service. Never send sensitive data or approve sensitive actions by SMS alone. | Delivery, number provisioning, opt-in and carrier costs. |
+| [Twilio Messaging](https://www.twilio.com/docs/messaging) | Later | Phase 6 paid SMS service. Never send sensitive data by SMS alone. | Delivery, number provisioning, opt-in and carrier costs. |
 | [UnifiedPush](https://unifiedpush.org/) | Later | Phase 6 push standard for the Android launcher with self-hostable distributors like ntfy. Works without Google services, not on iOS. | Compare against Google FCM, which requires a Firebase project and service account. |
 | [APNs](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) | Restricted | Apple's only way to notify a native iOS app. Sending requires a signing key from the app publisher's Apple account, so a self-hosted EVY needs the publisher's relay. | Relay an ID only, with the app fetching and decrypting the message from EVY. |
 
@@ -77,18 +57,18 @@ Third-party messaging providers may retain messages, require accounts or charge 
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
-Which requests can run locally, and what do they cost?
+Which requests can run locally, and what do they cost? Configure inference endpoints, routing and spend reporting in each runtime or its provider integration.
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | Start here | Portable local inference baseline. | Quantized weights, peak RAM, context length and tool-call accuracy on modest ARM and desktop hardware. |
-| [SetFit](https://huggingface.co/docs/setfit/index) | Start here | Few-shot classifier with multilabel and ONNX support. Answers one question: does this match a known skill, app or scheduled skill? Labels stay fixed at training, so EVY searches the skill and app catalogues for new entries. | Unseen and mixed requests, confidence thresholds and abstention. Evaluate intent and slot extraction separately. |
+| [SetFit](https://huggingface.co/docs/setfit/index) | Start here | Few-shot classifier with multilabel and ONNX support. Answers one question: does this match a known skill, app or scheduled skill? Labels stay fixed at training, so a catalogue search tool must discover new entries. | Unseen and mixed requests, confidence thresholds and abstention. Evaluate intent and slot extraction separately. |
 | [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) / [E4B](https://huggingface.co/google/gemma-4-E4B-it) | Start here | Google on-device models (April 2026, Apache 2.0) with built-in function calling; Google lists ~2.9 GB and ~4.5 GB quantized. | Tool-call accuracy on EVY tasks, peak RAM and tokens per second on a laptop and a low-memory ARM board. |
 | [Ollama](https://github.com/ollama/ollama) | Compare | Model packaging and local serving wrapper. | Startup time, offline install, resource overhead and supported model licences. |
 | [Qwen3.5 2B / 4B](https://huggingface.co/Qwen/Qwen3.5-4B) | Compare | Apache 2.0 models (February 2026) with documented tool calling. | Run the same EVY tool calls against Gemma 4; compare context memory and thinking-mode latency. |
 | [Granite 4.2 3B](https://huggingface.co/ibm-granite/granite-4.2-3b) | Compare | IBM Apache 2.0 model (August 2026) trained for tool calling, with thinking and non-thinking modes. | Run the same tool calls in both modes on the ARM board; record correct calls and response time. |
 | [LiteLLM](https://github.com/berriai/litellm) | Complement | Optional gateway and spend tracker for hosted model calls alongside local inference. | Bring-your-own credentials, data minimisation, hard budget caps and dependency audit. |
-| [Open Responses](https://agenticweb.wiki/protocols/open-responses/) | Start here | Apache-2.0 multi-provider inference API (`2026-04-24`, hosted at LF AAIF) defining `/v1/responses`, WebSocket streaming and structured items. Used as the inference seam at EVY's local secretless model/egress proxy. | Local proxy routing, budget caps, synthetic `run_token` isolation and stripping provider-bound `encrypted_content` on runtime switch. |
+| [Open Responses](https://agenticweb.wiki/protocols/open-responses/) | Start here | Apache-2.0 multi-provider inference API (`2026-04-24`, hosted at LF AAIF) defining `/v1/responses`, WebSocket streaming and structured items. A runtime provider integration may use this wire format. | Local and hosted model routing, spend tracking and stripping provider-bound `encrypted_content` on backend changes. |
 | [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) | Later | Phase 6 edge inference runtime. | Compare supported hardware, real RAM and power draw against llama.cpp; do not assume an accelerator exists. |
 | [RouteLLM](https://arxiv.org/abs/2406.18665) | Reference | 2024 paper on routing between stronger and weaker models. | Use its framework to measure escalation cost and quality on EVY tasks. |
 | [BFCL v4](https://gorilla.cs.berkeley.edu/leaderboard.html) | Reference | Independent academic function-calling benchmark (last updated 12 April 2026). None of the small models above appear on it; their published scores are vendor-run. | Use it to design EVY test cases, not to rank models. Check weight redistribution and commercial terms for every model. |
@@ -170,12 +150,12 @@ flowchart LR
 | [A2UI](https://a2ui.org/) | Compare | Apache-2.0 protocol (1.0 on 11 Nov 2026) with flat components, JSON Pointer bindings, client-registered UI Catalogues and accessibility attributes. React, Lit, Angular, Flutter and SwiftUI renderers are still 0.x; Compose is alpha. | Render EVY rows as an A2UI UI Catalogue in SwiftUI. |
 | [OpenUI](https://www.openui.com/) | Compare | MIT line-based UI language (OpenUI Lang 1.0) from Thesys, with a streaming parser and React, Vue, Svelte and Angular renderers. No native iOS or Android renderer. | Token count and validity with a small local model, plus the cost of writing a native renderer. |
 | [json-render](https://json-render.dev/) | Compare | Apache-2.0 Vercel Labs format with a root, flat elements, custom UI Catalogue, state bindings, visibility rules and streamed patches. Supports web, React Native and partial SwiftUI. | Same two screens and the effort to map EVY rows. |
-| [AG-UI](https://docs.ag-ui.com/introduction) | Complement | MIT 1.0 event protocol over HTTP covering run lifecycle, messages, tool calls, interrupts and state patches. Optional client UI stream from EVY/runtime adapters; carries A2UI or MCP Apps payloads (Swift SDK is community-maintained). Cannot enforce permissions or runtime policy. | Streaming, resuming after an interrupt and reconnecting against EVY's change notifications. Enforce auth and permissions separately in EVY's host contract. |
+| [AG-UI](https://docs.ag-ui.com/introduction) | Complement | MIT 1.0 event protocol over HTTP covering run lifecycle, messages, tool calls, interrupts and state patches. Optional client UI stream from EVY/runtime adapters; carries A2UI or MCP Apps payloads (Swift SDK is community-maintained). | Streaming, resuming after an interrupt and reconnecting against EVY's change notifications. |
 | [UI SDK](https://ui-sdk.dev/) | Complement | Beta Apache-2.0 web library for focus, selection, popups and drag-and-drop. Not a UI format, third-party integration or native toolkit. | Accessible web controls a model can drive without screenshots. |
-| [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) | Complement | MCP extension (stable Jan 2026) where a service returns HTML rendered in a sandboxed frame. Web only; can host A2UI inside. | Compare one service screen in an iOS web view against an EVY flow while enforcing sandbox and tool permissions. |
-| [OpenBot (CopilotKit)](https://github.com/CopilotKit/OpenBot) | Reference | MIT app template with AG-UI agents and Mac/Windows desktop apps (mobile in early access). Depends on proprietary CopilotKit Intelligence, which requires an account and phones home every 30 days to renew a licence. Neither account-free nor offline. Unrelated to OpenBot (getopenbot) under Agent runtimes. | Study its client UX, approvals and agent switching; do not adopt the stack. |
+| [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) | Complement | MCP extension (stable Jan 2026) where a service returns HTML rendered in a sandboxed frame. Web only; can host A2UI inside. | Compare one service screen in an iOS web view against an EVY flow and test the behaviour of the embedded frame. |
+| [OpenBot (CopilotKit)](https://github.com/CopilotKit/OpenBot) | Reference | MIT app template with AG-UI agents and Mac/Windows desktop apps (mobile in early access). Depends on proprietary CopilotKit Intelligence, which requires an account and phones home every 30 days to renew a licence. Neither account-free nor offline. Unrelated to OpenBot (getopenbot) under Agent runtimes. | Study its client UX and agent switching; do not adopt the stack. |
 | [BetterClaw (iOS companion)](https://github.com/BetterClaw-app/betterclaw/) | Reference | AGPL-3.0 OpenClaw companion plugin. | Study pairing, remote actions and context sync; check app licensing separately. |
-| [BetterClaw (hosted platform)](https://www.betterclaw.io/) | Reference | Commercial hosted agent service requiring a subscription. | Study onboarding, scheduling and approvals. |
+| [BetterClaw (hosted platform)](https://www.betterclaw.io/) | Reference | Commercial hosted agent service requiring a subscription. | Study onboarding and scheduling. |
 | [Shopify Reflex](https://shopify.engineering/reflex) | Reference | Native architecture separating logic from rendering so screen state is testable. Engineering reference, not a drop-in SDK. | Read for architecture patterns. |
 
 <details>
@@ -194,54 +174,19 @@ For each format, render the grocery basket and surf dashboard, run their actions
 
 See the [A2UI 1.0 announcement](https://developers.googleblog.com/en/a2ui-10-build-delightful-fast-reliable-agentic-experiences/) (11 Nov 2026). The [OpenUI format benchmark](https://www.openui.com/benchmarks/framework) reports fewer failures for OpenUI than A2UI or json-render, but Thesys ran it with its own UI Catalogue and hosted models. Rerun all four on current releases and small local models before picking one.
 
-## Workflows and permissions
+## Workflows
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence) and [Phase 2](roadmap.md#phase-2-reusable-skills-and-apps).
 
-Can a booking resume after a crash, charge once and stay within its permissions?
+Can a booking resume after a crash and charge once?
 
-EVY checks a declarative app’s actions against a closed set when you save it. At runtime its [local tool and credential broker](runtime_interface.md#local-tool-and-credential-broker) verifies the pinned tool, checks the action against the user’s request and enforces the applicable grants and budgets. The runtime uses EVY’s ACP handlers for workspace files. Executable jobs get a separate sandbox with scoped inputs.
-
-```mermaid
-flowchart LR
-  Decl["Declarative EVY app"] --> Gate["EVY broker: verify tool, assess intent, enforce grants"]
-  Code["Executable skill or app"] --> Box["Sandbox<br/>Wasmtime · nono · Landlock · Sandbox Runtime"] --> Gate
-  Gate --> Store["Durable job store<br/>SQLite · DBOS · Temporal"]
-```
+Use the selected runtime's scheduler, conversation store and recovery behaviour. A booking connector reuses the provider's operation ID to reconcile an interrupted order. Test a lost response after the provider accepts a booking.
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
-| [SQLite](https://sqlite.org/) | Start here | Local job and state store for scheduled skills. | Crash recovery and schema migrations. |
-| [DBOS](https://docs.dbos.dev/) | Compare | Library-based durable execution. | Database requirements, crash recovery and dependency weight against a plain SQLite job store. |
-| [Wasmtime / WASI](https://docs.wasmtime.dev/security.html) | Compare | Portable WASM runtime exposing only the host capabilities each module is granted. | Compare resource limits and network blocking against containers and OS sandboxes. |
-| [NanoClaw](https://github.com/nanocoai/nanoclaw/) | Compare | Container-based agent runner that injects credentials via a gateway. Requires Docker and defaults to Claude through Anthropic's SDK; local models need an add-on. | Filesystem and network limits, Docker overhead and a local model. |
-| [IronClaw](https://github.com/nearai/ironclaw) | Compare | Rust runtime with built-in WASM tool isolation and credential injection (full runtime, unlike standalone Wasmtime). | Dynamic tools, endpoint allowlists, crash recovery, database overhead, and how it stops malicious tools and prompt injection. |
-| EVY local tool and credential broker | Implement | Agent Vault-style on-device broker for ACP files, sandboxed commands, MCP tools and authenticated requests. Code rules, decision models and LoRA-trained models assess intent (reasoning-blind). Code enforces tool-specific permissions. | With a calendar read grant, read one approved calendar. Refuse an unrelated disclosure even when a separate send grant exists. |
-| [Sandbox Runtime](https://github.com/anthropics/sandbox-runtime) | Compare | Apache 2.0 OS-sandbox wrapper (0.0.x, Nov 2026) using Seatbelt on macOS, bubblewrap on Linux and a restricted account on Windows, plus network filtering. | Blocked reads of unrelated files, network denial and startup cost on ARM Linux. |
-| [NVIDIA OpenShell](https://docs.nvidia.com/openshell/latest/how-it-works/policies/overview) | Compare | Agent sandbox with filesystem and outbound network policies. | Confirm a skill can read its input, cannot read unrelated files, and loses endpoint access when you revoke network permission mid-task. |
-| [nono](https://nono.sh/) | Compare | Sandboxes executable skills with Landlock (Linux) and Seatbelt (macOS), with a proxy that injects credentials on approved requests. | On the ARM Linux board, give a booking skill read-only access to a mock provider; check lookup works, cancellation fails and the skill never sees the test token. |
-| [Varlock](https://www.thoughtworks.com/radar/tools/varlock) | Compare | Credential proxy (Radar Vol. 35, Assess) that keeps secrets out of language-model context. | Compare secret injection and audit logs against nono on the ARM board; needs further research. |
-| [agentgateway](https://github.com/agentgateway/agentgateway) | Compare | Linux Foundation Apache-2.0 Rust proxy (Radar Vol. 35, Assess) for LLM, MCP, OpenAPI and A2A traffic with spend limits and telemetry. | Measure ARM RAM footprint and test enforcing EVY's local permission grants at the proxy boundary; needs further research. |
-| [OpenID AuthZEN](https://openid.net/wg/authzen/specifications/) | Compare | Final (Jan 2026) JSON interface between a policy enforcement point and a policy decision point. | Evaluate only if EVY needs a standard boundary between external skills or gateways and EVY's local permission check; needs further research. |
-| [Landlock](https://docs.kernel.org/userspace-api/landlock.html) | Compare | Linux kernel self-sandboxing without extra privileges (files since 5.13, network ports since 6.7). | Check which kernel version the ARM board runs and test a safe fallback when features are absent. |
-| [bubblewrap](https://github.com/containers/bubblewrap) | Complement | Linux sandbox under Flatpak and Sandbox Runtime. Sets no policy itself and requires unprivileged user namespaces. | Check kernel and namespace support on the target ARM board. |
-| [Temporal](https://docs.temporal.io/workflows) | Compare | Heavyweight durable workflow engine with timers and recovery. Deterministic orchestration still requires idempotent side effects. | Reach for this only if SQLite cannot recover or coordinate jobs; avoid requiring a separate server on a small device. |
-| [Restate](https://restate.dev/) | Compare | Durable async workflow runtime (Radar Vol. 35, Trial) with human-in-the-loop checkpoints. MIT SDKs, but its server is BSL-licensed. | Check redistribution terms against GPL-3.0-only before considering; prefer plain SQLite on small hardware. |
+| [Pi scheduler extension](https://pi.dev/packages/pi-schedule) | Start here | Profile plugin for scheduled prompts. | Restart after a deadline and inspect its missed-run policy and delivery history. |
+| [Hermes cron](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron) | Start here | Scheduled jobs in the Hermes gateway. | Stop the gateway while a quiz is due and verify delivery after restart. |
 | [Quint](https://quint.sh/) / [TLA+](https://lamport.azurewebsites.net/tla/tla.html) | Complement | Formal specification tools (Radar Vol. 35, Assess) that coding agents can use to model-check async state machines before implementation. | Model EVY's async booking, double-charge recovery and offline listing-edit state machines; needs further research. |
-| [BetterClaw (workflow enforcement)](https://github.com/jfan22/BetterClaw) | Reference | Early Apache 2.0 layer that compiles instructions into workflow graphs and gates tool calls. Documented for OpenClaw and Cowork; Hermes on the roadmap. | Trigger a tool call outside the approved graph and check whether BetterClaw blocks and logs it. |
-| [CapScope](https://arxiv.org/abs/2609.08371) | Reference | Capability-scoped harness paper built on Pi (Sep 2026). Separates per-principal tool capabilities from model context. | Study its Pi hook layout and benchmark suite for EVY's broker tests. |
-| [CaMeL](https://arxiv.org/abs/2503.18813) | Reference | DeepMind paper (2025) separating control flow from data and checking tool calls with deterministic code policies outside the model. | Reference for deterministic policy checks and prompt-injection test cases. |
-| [From Approval to Abuse](https://arxiv.org/abs/2610.22987) | Reference | Paper (Oct 2026) showing how untrusted input steers coding agents into proposing broad persistent allow-rules. | Confirms why EVY authors every permission prompt itself and blocks agent-proposed scope changes. |
-| [Personal agents need a new kind of harness](https://kirahowe.com/2026/oct/23/agent-authority-and-context) | Reference | Kira Howe essay (Oct 2026) on why personal agents need a host-mediated typed-tool broker instead of direct shell access. | Reference for EVY's broker-first design and approval prompt clarity. |
-
-### Credential brokers to evaluate
-
-EVY will implement the local tool and credential broker. These projects offer designs to reuse and components to evaluate behind its interface.
-
-| Project | Potential use in EVY | Evaluation on the target device |
-| --- | --- | --- |
-| [Infisical Agent Vault](https://infisical.com/docs/documentation/platform/agent-vault/overview) | Study how a time-limited session restricts HTTP methods, paths and MCP tools, and how the proxy attaches a credential to an approved request. The integrated product has [separate pricing](https://infisical.com/pricing). Upstream recommends it for new deployments and retains the [original standalone broker](https://github.com/Infisical/agent-vault) as an open-source reference. | Grant a run read access to one API route. Verify that a write is refused and that revoking the session cuts off the next read. |
-| [Phase Community and Agents Relay](https://phase.dev/) | Evaluate Phase as a self-hosted credential store and its relay for outbound calls. The [free self-hosted edition](https://phase.dev/pricing/) lists Agents Relay and service accounts. Custom roles and network access policies are paid features. | Test which host, method and path restrictions the free relay can enforce. With a local mock API, check disconnected startup, confirm the worker never receives the key and measure peak RAM on the 512 MB target. |
 
 ## Searching the skill and app catalogues
 
@@ -261,7 +206,7 @@ Can EVY find the right skill or app among 100,000 catalogue entries on a small d
 
 Used in [Phase 2](roadmap.md#phase-2-reusable-skills-and-apps).
 
-[Tool verification](phase_2.md#tool-verification) defines how EVY accepts preset, automatically verified, user-reviewed and community-reviewed tool releases. Evaluate catalogue signatures and revocations against those paths.
+Compare ways to verify the publisher, signature and integrity of a downloaded skill or app. Check how a second device learns that a release has been withdrawn.
 
 Can EVY publish an app definition to the app catalogue by default, honour a request to keep one private and keep credentials and personal data out of every release? Verify downloads and revocation from a second user's device.
 
@@ -277,7 +222,7 @@ Can EVY publish an app definition to the app catalogue by default, honour a requ
 | [MCP Registry](https://modelcontextprotocol.io/registry/about) | Reference | Official MCP server registry (LF AAIF, preview as of Nov 2026) with name-ownership checks, Server Cards (`SEP-2127`) and deletion tombstones (`updated_since`, `include_deleted`). | Study its record fields, deletion tombstones and name verification for our catalogues; do not depend on it. |
 | [Agent Package Manager](https://www.thoughtworks.com/radar/tools/agent-package-manager) / [Agent Plugins](https://www.thoughtworks.com/radar/platforms/agent-plugins) | Reference | Radar Vol. 35 (Trial / Assess) packaging patterns using lockfiles and SBOMs for agent skills and plugins. | Study lockfile and SBOM structure alongside TUF for Phase 2 skill distribution; needs further research. |
 
-Scanners are not enough. [Unit 42 (June 2026)](https://unit42.paloaltonetworks.com/openclaw-ai-supply-chain-risk/) found five malicious skills in OpenClaw's public registry that passed its scanners. Test how EVY contains skills that pass a scanner, not only ones that trip it.
+Test how the catalogue withdraws a bad release and notifies people who installed it. Unit 42 found five malicious skills in OpenClaw’s public registry that passed its scanners. [Unit 42 report](https://unit42.paloaltonetworks.com/openclaw-ai-supply-chain-risk/)
 
 ## Service connectors and commerce
 
@@ -334,7 +279,7 @@ To keep outbound requests tamper-evident and ready for post-quantum migration (R
 | [IETF SCITT](https://datatracker.ietf.org/wg/scitt/about/) | Later | `RFC 9942`, `9943` and `9995` (mid-2026; `SCRAPI` in RFC Editor Queue) for transparency-log COSE receipts. | Evaluate if EVY needs third-party tamper-evident audit logs for high-value bookings. |
 | [Visa TAP](https://developer.visa.com/) | Restricted | Agent authentication built on `RFC 9421` under proprietary Visa Product Terms; uses Visa's directory and omits `Signature-Agent`, so it is not yet wire-compatible with Web Bot Auth. | Do not build on proprietary terms; wait for convergence on IETF Web Bot Auth. |
 
-Candidate Phase 3 approach (needs further research): route through EVY's local permission check (or an `OpenID AuthZEN` / `agentgateway` boundary), prefer zero-LLM `OpenAPI + Arazzo 1.1` workflows, add `UCP v2026-08-25` and permissive vertical adapters (`TOMP-API`, `OSDM`, `OCTO`, `OpenActive`, `OpenDelivery`) where providers participate, fall back to stateless `MCP` / `A2A`, and sign requests with crypto-agile `RFC 9421` + `RFC 9530`.
+In Phase 3, evaluate zero-LLM `OpenAPI + Arazzo 1.1` workflows, add `UCP v2026-08-25` and permissive vertical adapters (`TOMP-API`, `OSDM`, `OCTO`, `OpenActive`, `OpenDelivery`) where providers participate, fall back to stateless `MCP` / `A2A`, and sign requests with crypto-agile `RFC 9421` + `RFC 9530`.
 
 ### Comparing contracts for a marketplace connector
 
@@ -427,13 +372,13 @@ Note on Beckn and ONDC: the Beckn and ONDC teams did significant pioneering work
 
 Used in [Phase 5](roadmap.md#phase-5-connected-devices).
 
-Can EVY control a permitted device offline and tell whether a command succeeded?
+Can EVY control a connected device offline and tell whether a command succeeded?
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
-| [Home Assistant](https://www.home-assistant.io/) | Start here | Local-first home automation with broad device support (2026.11.3 as of 28 Nov 2026). Runs on the user's existing install, not the EVY box. | Grant access to one light and toggle it with the internet unplugged. |
+| [Home Assistant](https://www.home-assistant.io/) | Start here | Local-first home automation with broad device support (2026.11.3 as of 28 Nov 2026). Runs on the user's existing install, not the EVY box. | Toggle a configured light with the internet unplugged. |
 | [Matter](https://csa-iot.org/all-solutions/matter/) | Complement | Smart-home interoperability standard. Does not cover cars or most appliances; spec terms are CSA-restricted. | Device types, controller support, commissioning, Thread requirements and multi-admin behaviour. |
-| [MQTT](https://mqtt.org/) | Complement | Lightweight pub/sub for existing devices. Use a separate schema for device commands and state. | Broker permissions, offline behaviour and stale retained messages. |
+| [MQTT](https://mqtt.org/) | Complement | Lightweight pub/sub for existing devices. Use a separate schema for device commands and state. | MQTT authentication, offline behaviour and stale retained messages. |
 | [OpenADR 3.1](https://github.com/grid-coordination/openadr3-specification) | Later | Apache-2.0 OpenAPI grid-flexibility standard with MQTT notifications for home gateways. | Evaluate for home energy scheduling and EV charging alongside local MQTT; needs further research. |
 | [S2 Standard](https://s2standard.org/) / [Shapeshifter (UFTP)](https://github.com/shapeshifter/shapeshifter-specification) | Later | Apache-2.0 energy standards (`S2` / `EN 50491-12-2` for in-home energy devices alongside Matter; LF Energy `Shapeshifter` for grid flexibility markets). | Evaluate alongside Matter energy management if Phase 5 expands into solar, batteries or EVs; needs further research. |
 

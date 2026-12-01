@@ -1,4 +1,4 @@
-[Vision](vision.md) · **Roadmap** · [Tools and protocols](tools.md) · [LLM runtimes](llm_runtimes.md)
+[Vision](vision.md) · **Roadmap** · [Tools and protocols](tools.md) · [LLM runtimes](phase_1.md#pi-and-hermes)
 
 # Roadmap
 
@@ -10,31 +10,23 @@
 | **Service provider** | A shop, driver or other business that fulfils a request. |
 | **Model provider** | A company that runs an AI model on its own servers. |
 | **Marketplace** | A group of buyers and sellers with its own rules. |
-| **Agent runtime** | The local engine that runs the model loop, invokes EVY's tools and resumes waiting tasks. |
+| **Agent runtime** | Pi or Hermes, running the assistant with its own models, tools, approval settings, channels, schedules and history. |
 
 ## Phase 1: Personal intelligence
 
-> Someone uses EVY on a phone or computer. Tasks work accross devices, be scheduled, and operate on any programs, websites or APIs it has access to. External model providers can be connected if approved for complex tasks.
+> Someone uses EVY on a phone or computer. Tasks can continue across devices, run on a schedule and use programs, websites and APIs available to the runtime. Users can connect external model providers for complex tasks.
 
 ### Completion criteria
 
 A user can
+
 - install EVY on a phone or computer in one click, and pair another device
 - link two channels of their choice (Whatsapp and Email)
 - get tasks done like summarize emails, check flight schedules, quiz the user for a test, design presentation, research
 - schedule recurring tasks
-- give permissions to EVY to access data such as calendar or notes
-- give permissions to EVY to give access to data to other tools such as external model providers
-- hot-swap the agent runtime for another runtime on EVY's allowlist without losing tasks, schedules, permissions or history
-
-In order to perform these tasks, EVY can
-- use browsers and APIs
-- ship a preset list of trusted tool releases and run every tool call through EVY’s local tool and credential broker
-- use code, decision models and LoRA-trained intent models to select tools, judge whether a proposed action fits the user's request and pick which permissions to check
-- provide workspace file access through EVY’s ACP tools while keeping the agent runtime isolated from the live workspace
-- subcribe to model providers if approved
-- connect to model providers if the user has existing accounts
-- budget and monitor external provider costs with the user
+- use a connected calendar or notes account in a task
+- switch to Hermes by asking for it, and have EVY download, configure and start it
+- see the selected provider and reported costs through the runtime or its provider integration
 
 [Research and notes](phase_1.md)
 
@@ -47,10 +39,9 @@ In order to perform these tasks, EVY can
 - A request like "check my latest instagram notifications and summarize" ends up creating a skill that can be re-played easily
 - A request like "I want to control my computer to play music from my phone" ends up creating an app on the computer and phone
 - Skills and Apps are automatically published unless the creator asks to keep private
-- Credentials, personal settings, logs and user data stay private
+- Published releases exclude credentials, personal settings, logs and user data
 - A fresh install searches the skill and app catalogues locally, fetches the release it needs, verifies its source and caches that version
-- A user can add a tool outside the preset list through automated verification, personal review or a signed community review accepted by their device. The broker checks permissions every time that tool is used.
-- Local LLM is used for simple skills and apps, Frontier model providers are called for complex code and skills
+- The selected runtime's routing configuration can use a local model for simple tasks and a connected provider for more complex code and skills
 
 [Research and notes](phase_2.md)
 
@@ -60,8 +51,8 @@ In order to perform these tasks, EVY can
 
 ### Completion criteria
 
-- Two independent service providers authorize the integration. Each connector records the operations, credentials, permissions, versions and limits the service provider supports.
-- The selected provider receives the order or booking only after the user approves it or grants permission in advance.
+- Two independent service providers authorize the integration. Each connector records the operations, authentication requirements, versions and limits the service provider supports.
+- The selected provider receives the order or booking when the user confirms their choice in the app.
 - The app completes the task, shows status updates and handles cancellation or failure. The user can choose a different provider before confirming. For a ride that requires a child seat, the app shows which companies can supply one.
 - If a service provider offers no reliable, authorized route, EVY asks the user to finish the task or choose another one. The service provider handles fulfilment.
 
@@ -73,7 +64,7 @@ In order to perform these tasks, EVY can
 
 ### Completion criteria
 
-- With permission, EVY reads each person's calendar
+- Participants connect their own calendars to share availability
 - I choose who can see my availability, for what purpose and for how long. If I stop sharing, their EVY can no longer read my availability as it changes
 - Users can choose where to shop, for example Shopify stores, Google commerce or an EVY marketplace
 - For a purchase, the app shows fees, available buyer protection and who handles refunds or disputes. EVY will charge no platform fee.
@@ -93,8 +84,7 @@ In order to perform these tasks, EVY can
 
 ### Completion criteria
 
-- When the groceries arrive after dark, EVY turns on the porch light if I’ve allowed it and lets my kids know it’s time to help unpack.
-- EVY checks the actual device, action and user grant in code before issuing a sensitive command. It can consult a decision model when the requested action is ambiguous.
+- When the groceries arrive after dark, EVY turns on the porch light and lets my kids know it’s time to help unpack.
 
 [Research and notes](phase_5.md)
 

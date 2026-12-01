@@ -1,8 +1,10 @@
-**Vision** · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](llm_runtimes.md)
+**Vision** · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](phase_1.md#pi-and-hermes)
 
 # Intelligence for living
 
 I want my kids and my grandma to be able to ask for a lift home, order groceries from the shop down the road, or find a night when we're all free for dinner. They shouldn't have to know which app to open, how they work or what local LLMs are.
+
+For the assistant MVP, EVY comes with Pi and starts it automatically. People can switch to Hermes by asking for it. Their chosen runtime handles conversations, schedules, models and connected accounts through its own features, plugins and MCP servers. [Runtime selection](phase_1.md#switching-runtimes)
 
 ## What it could look like
 
@@ -37,6 +39,6 @@ I want my kids and my grandma to be able to ask for a lift home, order groceries
 | **[2. Reusable skills and apps](roadmap.md#phase-2-reusable-skills-and-apps)** | I ask EVY to summarise my Instagram notifications and get a skill I can run again. I can also ask it to build me a surf forecast app. EVY publishes the skills and apps I create unless I ask to keep them private. Someone else can use the surf app with their own favourite spots. My settings and data stay private. |
 | **[3. Connected services](roadmap.md#phase-3-connected-services)** | I ask for a lift home. EVY shows the price from two ride companies and books the one I pick. If only one of them offers a child seat, I can still ask for it. |
 | **[4. People and markets](roadmap.md#phase-4-people-and-markets)** | My friends and I find a free evening without sharing calendar entries. I list my surfboard once. Someone finds it in their own app and arranges pickup. |
-| **[5. Connected devices](roadmap.md#phase-5-connected-devices)** | When the groceries arrive after dark, EVY turns on the porch light if I’ve allowed it and lets my kids know it’s time to help unpack. |
+| **[5. Connected devices](roadmap.md#phase-5-connected-devices)** | When the groceries arrive after dark, EVY turns on the porch light and lets my kids know it’s time to help unpack. |
 | **[6. Everyday computing](roadmap.md#phase-6-everyday-computing)** | I ask EVY for my train ticket and it opens the pass in Wallet. |
 | **[7. EVY hardware](roadmap.md#phase-7-evy-hardware)** | Grandma plugs in her new EVY Home box in the kitchen and asks it to call me. I'm driving when my EVY Phone rings, and I answer hands-free. |

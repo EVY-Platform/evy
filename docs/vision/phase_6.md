@@ -1,4 +1,4 @@
-[Vision](vision.md) · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](llm_runtimes.md)
+[Vision](vision.md) · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](phase_1.md#pi-and-hermes)
 
 # Phase 6: Everyday computing
 

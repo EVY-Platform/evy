@@ -1,4 +1,4 @@
-[Vision](vision.md) · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](llm_runtimes.md)
+[Vision](vision.md) · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](phase_1.md#pi-and-hermes)
 
 # Phase 4: People and markets
 
@@ -14,7 +14,7 @@ See [Completion criteria](roadmap.md#phase-4-people-and-markets) in the roadmap.
 - Bridge to `Nostr Open Markets`.
 - How should peers reconcile two valid edits made offline from the same revision? How will a peer recognise the owner’s replacement key after a loss?
 - Which identity, insurance, payment and dispute arrangements does each activity need?
-- How should EVY handle cross-network dispute arbitration and portable user-owned authorisation, where no mature, rail-agnostic open HTTP standard exists yet?
+- How should EVY handle cross-network dispute arbitration and portable proof that the buyer authorised a payment, where no mature, rail-agnostic open HTTP standard exists yet?
 - Which duties fall to EVY, each service provider and each participant in the market where it operates?
 - How does each catalogue decide which listings to index and when to stop displaying spam or stale listings?
 - For activities such as rides with strangers, how can participants check eligibility and insurance while keeping ID documents private?
