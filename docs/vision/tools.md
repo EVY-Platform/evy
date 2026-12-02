@@ -180,12 +180,12 @@ Used in [Phase 1](roadmap.md#phase-1-personal-intelligence) and [Phase 2](roadma
 
 Can a booking resume after a crash and charge once?
 
-Use the selected runtime's scheduler, conversation store and recovery behaviour. A booking connector reuses the provider's operation ID to reconcile an interrupted order. Test a lost response after the provider accepts a booking.
+Use EVY's [schedule tool](phase_1.md#schedule-tool) for recurring work and the selected runtime's conversation store and recovery behaviour. A booking connector reuses the provider's operation ID to reconcile an interrupted order. Test a lost response after the provider accepts a booking.
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
-| [Pi scheduler extension](https://pi.dev/packages/pi-schedule) | Start here | Profile plugin for scheduled prompts. | Restart after a deadline and inspect its missed-run policy and delivery history. |
-| [Hermes cron](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron) | Start here | Scheduled jobs in the Hermes gateway. | Stop the gateway while a quiz is due and verify delivery after restart. |
+| [Pi scheduler extension](https://pi.dev/packages/pi-schedule) | Reference | Profile plugin for scheduled prompts. It only fires while a Pi session is open. Not used: EVY's schedule tool replaces it. | Study its missed-run policy and run ledger. |
+| [Hermes cron](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron) | Reference | Scheduled jobs in the Hermes gateway. Switched off in the starter profile: EVY's schedule tool replaces it. | Study its catch-up window, delivery and the external trigger hook. |
 | [Quint](https://quint.sh/) / [TLA+](https://lamport.azurewebsites.net/tla/tla.html) | Complement | Formal specification tools (Radar Vol. 35, Assess) that coding agents can use to model-check async state machines before implementation. | Model EVY's async booking, double-charge recovery and offline listing-edit state machines; needs further research. |
 
 ## Searching the skill and app catalogues

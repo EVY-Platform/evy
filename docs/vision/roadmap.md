@@ -10,11 +10,11 @@
 | **Service provider** | A shop, driver or other business that fulfils a request. |
 | **Model provider** | A company that runs an AI model on its own servers. |
 | **Marketplace** | A group of buyers and sellers with its own rules. |
-| **Agent runtime** | Pi or Hermes, running the assistant with its own models, tools, approval settings, channels, schedules and history. |
+| **Agent runtime** | Pi or Hermes, running the assistant with its own models, tools, approval settings, channels and history. EVY keeps schedules and sends each one to the runtime as a prompt. |
 
 ## Phase 1: Personal intelligence
 
-> Someone uses EVY on a phone or computer. Tasks can continue across devices, run on a schedule and use programs, websites and APIs available to the runtime. Users can connect external model providers for complex tasks.
+> Someone uses EVY on a phone or computer. Tasks can continue across devices, run on a schedule and use programs, websites and APIs available to the runtime. A local model handles simple tasks, and users can connect external model providers for complex ones.
 
 ### Completion criteria
 
@@ -23,6 +23,7 @@ A user can
 - install EVY on a phone or computer in one click, and pair another device
 - link two channels of their choice (Whatsapp and Email)
 - get tasks done like summarize emails, check flight schedules, quiz the user for a test, design presentation, research
+- get a simple task done offline, on the device's local model
 - schedule recurring tasks
 - use a connected calendar or notes account in a task
 - switch to Hermes by asking for it, and have EVY download, configure and start it
@@ -41,7 +42,7 @@ A user can
 - Skills and Apps are automatically published unless the creator asks to keep private
 - Published releases exclude credentials, personal settings, logs and user data
 - A fresh install searches the skill and app catalogues locally, fetches the release it needs, verifies its source and caches that version
-- The selected runtime's routing configuration can use a local model for simple tasks and a connected provider for more complex code and skills
+- The selected runtime's routing configuration uses a local model for simple tasks and a connected provider for more complex code and skills
 
 [Research and notes](phase_2.md)
 
