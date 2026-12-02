@@ -6,89 +6,89 @@ See [Completion criteria](roadmap.md#phase-1-personal-intelligence) in the roadm
 
 ## User experience
 
-The flows below assume EVY runs on the user's own computer, where it can use the browser and apps they are already signed in to. A flow that differs on a new device or phone will be listed under each scenario.
+These scenarios assume I am on my own computer, where EVY can use the browser and apps I am already signed in to. Where a new device or phone differs, it is noted under the scenario.
 
 ### Install and first conversation
 
-1. The user installs EVY with one click, from an app store on a phone, mac or windows, or an installer on a computer. There is no account to create, no terminal and no runtime to choose.
-2. On first launch EVY starts the bundled Pi runtime with its starter profile. That device becomes a host. The user can start chatting.
-3. The user types a request in the EVY client and sees the reply stream in, including the tools EVY used.
+1. I install EVY with one click.
+2. There is no account to create and nothing to set up.
+3. I can start chatting straight away.
+4. I type a request and watch EVY reply, including what it did to get the answer.
 
 ### Pair another device
 
-The user installs EVY on a second device with the process above:
+I install EVY on a second device the same way:
 
 | | Same Wi-Fi | Over the internet |
 | --- | --- | --- |
-| Trigger | EVY notices another EVY instance on the network, or the user mentions "my computer is already connected". | The user mentions "my computer is already connected". |
-| Ask | EVY asks whether they want to pair so both devices keep the same conversations. | Same. |
-| If the user says no | EVY stops and remembers not to ask again. | EVY stops. |
-| If the user says yes | A "Pair with new device" notification pops up on the first device. Tapping it shows a QR code. | EVY prompts the user to open the first device and ask for pairing, after which the first device then shows a QR code. |
+| Trigger | EVY notices my other device nearby, or I mention "my computer is already connected". | I mention "my computer is already connected". |
+| Action | A "Pair with new device" notification pops up on my first device. Tapping it shows a QR code to scan. | EVY asks me to open my first device and ask it to pair. That device then shows a QR code to scan. |
+| If I say no | EVY stops and remembers not to ask again. | EVY stops. |
 
 Once paired, on Wi-Fi or over the internet:
 
-1. The second device shows the same conversations.
-2. A conversation started on the computer can be continued on the phone, and the other way round.
-3. The user can revoke a device by asking for it.
+1. My second device shows the same conversations.
+2. I can start a conversation on my computer and continue it on my phone, and the other way round.
+3. I can remove a device by asking for it.
 
 ### Link channels
 
-The user says "I want to message you on WhatsApp", or email, or asks for a task that requires access to WhatsApp or Email. EVY finds the WhatsApp and email accounts the user is already signed in to in their browser or app, and links them, without asking for an account or address if it can.
+I say "I want to message you on WhatsApp", or email, or ask for something that needs WhatsApp or email. EVY finds the WhatsApp and email accounts I am already signed in to in my browser or apps and links them, without asking me for an account or address if it can.
 
 Once linked:
 
-1. EVY sends a first message on the new channel, so the user knows where to find it.
-2. The user can message EVY on either channel, with the EVY client closed.
-3. Only the linked sender is answered. Unknown senders and group chats follow the profile's access rules and never see private history.
-4. The user unlinks a channel by asking for it. The other keeps working.
+1. EVY sends me a first message there, so I know where to find it.
+2. I can message EVY on WhatsApp or email, with the EVY app closed.
+3. EVY only answers me. Other senders and group chats never see my conversations.
+4. I unlink WhatsApp or email by asking for it. The other keeps working.
 
-On a new device or phone, or sometimes on the computer, EVY has no signed-in accounts to find. It shows a code to scan, or a button to tap when WhatsApp is on the same phone, and asks for the email address, and a password if needed.
+On a new device or phone, or sometimes on my computer, EVY has no signed-in accounts to find. It shows me a code to scan, or a button to tap when WhatsApp is on the same phone, and asks for my email address, and my password if needed.
 
 ### Get tasks done
 
-| The user asks | What happens |
+| I ask | What happens |
 | --- | --- |
-| "Summarise the emails I got today." | EVY reads the mailbox and replies with a short summary and the messages that need an answer. |
+| "Summarise the emails I got today." | EVY reads my mailbox and replies with a short summary and the messages that need an answer. |
 | "Is the 6pm flight to Melbourne on time?" | It looks up the schedule on the web and replies with times and the source. |
-| "Quiz me on chapter 4 for my biology test." | It asks one question at a time, marks each answer and keeps the score across devices and channels. |
-| "Make a five-slide presentation about our surf trip." | It produces a presentation the user can open or receive as an attachment. |
+| "Quiz me on chapter 4 for my biology test." | It asks one question at a time, marks each answer and keeps the score wherever I answer from. |
+| "Make a five-slide presentation about our surf trip." | It produces a presentation I can open or receive as an attachment. |
 | "Research the best e-bikes under $2,000." | It searches, reads several sources and replies with a comparison and links. |
 
 ### Schedule recurring tasks
 
-1. The user says "Quiz me every Sunday at 9am on my biology class."
-2. Each Sunday the quiz arrives, even when no EVY client is open, as long as a host is on.
-3. The user lists, pauses or removes schedules by asking: "what have you got scheduled?", "pause the Sunday quiz", "stop the Sunday quiz".
-4. If all hosts were off at 9am, the 1st host that comes online sends a message to the user asking if they still want the quiz.
+1. I say "Quiz me every Sunday at 9am on my biology class."
+2. Each Sunday the quiz arrives, even with the EVY app closed, as long as at least one of my devices with EVY is on.
+3. I list, pause or remove schedules by asking: "what have you got scheduled?", "pause the Sunday quiz", "stop the Sunday quiz".
+4. If all my devices were off at 9am, EVY messages me when the first one comes back on and asks if I still want the quiz.
 
 ### Use a calendar or notes account
 
-1. The user asks for something that needs the account, like "What's on Thursday?", or says "connect my calendar".
-2. EVY finds the calendar or notes account the user is already signed in to in their browser and answers.
-3. From then on tasks use the account, including scheduled tasks. "Add my quiz score to my study notes" writes to the notes account.
-4. The user disconnects an account by asking for it.
+1. I ask for something that needs my calendar or notes, like "What's on Thursday?", or say "connect my calendar".
+2. EVY finds the calendar or notes account I am already signed in to in my browser and answers.
+3. From then on EVY can use that account for anything I ask, including scheduled tasks. "Add my quiz score to my study notes" adds it to my notes.
+4. I disconnect an account by asking for it.
 
-On a new device or phone, EVY opens the service's sign-in first. The user signs in once, with nothing to copy or paste, and EVY picks the request back up.
+On a new device or phone, EVY opens the service's sign-in first. I sign in once, with nothing to copy or paste, and EVY picks my request back up.
 
 ### Switch runtime
 
-1. The user says "I heard about this cool Hermes agent I could use, can you switch?", in the EVY client or on a linked channel.
-2. Pi keeps answering while Hermes downloads and sets up. Progress shows in the conversation.
-3. EVY opens Hermes sign-in if needed, then switches. New requests go to Hermes, and Hermes starts again after a restart.
-4. Schedules, history, tool approvals and account links stay with the runtime that created them. "Switch back to Pi" brings them back.
+1. I say "I heard about this cool Hermes agent I could use, can you switch?", in EVY, on WhatsApp or by email.
+2. EVY keeps answering while Hermes downloads and sets itself up. I see the progress in the conversation.
+3. If Hermes needs me to sign in, EVY opens the sign-in. Then it switches. From then on Hermes answers, including after I restart my device.
+4. My schedules, history and connected accounts do not move to Hermes. They are waiting for me when I say "switch back".
 
 ### See provider and costs
 
-1. The user asks "which model are you using?" or "what have I spent this month?"
-2. EVY replies with the selected provider and what the runtime or provider reports as spent.
+1. I ask "which model are you using?" or "what have I spent this month?"
+2. EVY tells me which AI model and provider it is using and what I have spent.
 
 ### GUI
 
-Everything above happens in conversation. **Settings** is a small fallback with two entries: Agent runtime, and **Configure**, which opens the active runtime's own setup. It helps when the user
+Everything above happens in conversation. **Settings** is a small fallback with two entries, Agent runtime and **Configure**. It helps when I
 
-- wants to check at a glance what is set up: the active runtime, linked channels, connected accounts, the selected provider and reported spend.
-- wants to change detailed runtime settings, such as tools, approval settings and MCP connections.
-- prefers tapping to typing for a one-off change, like switching to Hermes or signing in to a calendar.
+- want to check at a glance what is set up: which agent is active, where I can message EVY, my connected accounts, the model in use and what I have spent.
+- want to change detailed settings, such as what EVY may do without asking me.
+- prefer tapping to typing for a one-off change, like switching to Hermes or signing in to my calendar.
 
 ## Technical capabilities
 
@@ -125,7 +125,7 @@ flowchart LR
 
 ## Pi and Hermes
 
-EVY ships with Pi and starts it on first launch. Hermes is the second runtime, downloaded when a user first selects it. Only one profile is active at a time.
+EVY ships with Pi and starts it on first launch. Hermes is the second runtime, downloaded when I first switch to it. Only one profile is active at a time.
 
 | | Pi | Hermes |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ The host is a small supervisor around the runtime. It starts the saved runtime o
 Needs investigation
 
 - Packaging per platform, code signing and whether GPL-3.0-only EVY can ship through each app store.
-- Which phones can host an unattended runtime, and what a phone-first user sees before they pair a host.
+- Which phones can host an unattended runtime, and what I see when I start on a phone, before I pair a host.
 - Whether a fresh install can answer before provider sign-in, using a downloaded local model.
 
 ## Pairing and remote access
@@ -184,7 +184,7 @@ A scheduler or channel needs a running consumer that can wake the agent. An MCP 
 
 - **Pi's scheduler is session-based.** It only fires while a Pi session is open, so each host keeps a supervised Pi process running. A run that came due while all hosts were off follows the plugin's missed-run policy.
 - **Hermes runs cron and channels in its gateway.** The host keeps the gateway running for the `evy` profile.
-- **Sender linking.** Each channel links one sender to the user. A reply is matched to the linked user and task before EVY acts. Email adds the mail provider's DMARC result as a check on the sender's domain.
+- **Sender linking.** Each channel links one sender to me. A reply is matched to me and to the task before EVY acts. Email adds the mail provider's DMARC result as a check on the sender's domain.
 - **Duplicates.** A resent reply must advance the quiz once. This depends on each channel plugin's handling of message IDs.
 - **Cross-channel.** A quiz asked on WhatsApp and answered by email needs both channels to resolve to the same conversation.
 
@@ -201,26 +201,26 @@ Needs investigation
 | --- | --- | --- |
 | Summarise emails | Mailbox read access during a turn | The email channel's mailbox, or an IMAP / JMAP MCP server |
 | Check flight schedules | Web search and page fetch. A browser for pages that need rendering. | Runtime web tools, [Playwright](https://playwright.dev/) locally, [Browserless](https://github.com/browserless/browserless) remotely |
-| Quiz the user | Conversation state, scheduler, channels | Native |
-| Design a presentation | File writing, a slide format the user can open, delivery to the client or as a channel attachment | Runtime file tools. Format to be chosen. |
+| Quiz me | Conversation state, scheduler, channels | Native |
+| Design a presentation | File writing, a slide format I can open, delivery to the client or as a channel attachment | Runtime file tools. Format to be chosen. |
 | Research | Search, fetch and a long turn that reports sources | Runtime web tools |
 | Calendar or notes | MCP server with account sign-in | CalDAV for calendars. Notes server to be chosen. See [Calendars](tools.md#calendars). |
 
-Users change tools, approval settings and MCP connections through **Configure**. Secrets are entered through the runtime's or provider's sign-in flow and stay in that runtime's storage. A calendar connected to both profiles is signed in twice.
+I change tools, approval settings and MCP connections through **Configure**. I enter secrets through the runtime's or provider's sign-in flow and they stay in that runtime's storage. A calendar connected to both profiles is signed in twice.
 
 Permissions use each runtime's native approvals. A shared EVY permission layer is deferred. See [Optional agent permissions](optional_permissions.md).
 
 Needs investigation
 
-- How a runtime on the user's computer uses the browser and apps they are already signed in to for WhatsApp, email, calendar and notes, and which operating system permissions that needs.
-- Which calendar and notes MCP servers to pin, and whether each signs in without the user copying keys.
+- How a runtime on my computer uses the browser and apps I am already signed in to for WhatsApp, email, calendar and notes, and which operating system permissions that needs.
+- Which calendar and notes MCP servers to pin, and whether each signs in without me copying keys.
 - How a generated file reaches a paired phone.
 - Whether a local browser fits the 1 GB target, or the starter profile uses a remote one.
 - Which approval settings give the fewest prompts while still asking before a send or a purchase.
 
 ## Models, providers and costs
 
-- **Providers.** The user signs in to a model provider through the runtime. Pi can route per request with a virtual model. Hermes sets a model, provider and fallback per profile, and a model per scheduled job.
+- **Providers.** I sign in to a model provider through the runtime. Pi can route per request with a virtual model. Hermes sets a model, provider and fallback per profile, and a model per scheduled job.
 - **Local model.** Optional in Phase 1. A simple task can run offline on a local model served by [llama.cpp](tools.md#models-and-costs) where the device has the memory. Gemma 4 E2B and Qwen3.5 2B are the first models to test.
 - **Costs.** EVY surfaces what the runtime or its provider integration reports. [LiteLLM](tools.md#models-and-costs) is an optional gateway if a runtime's own reporting falls short.
 
@@ -232,11 +232,11 @@ Needs investigation
 
 ## Switching runtimes
 
-EVY ships with Pi and starts it on first launch. Users switch to Hermes by asking for it, in an EVY client or on a linked channel, or in **Settings** → Agent runtime. EVY then downloads, installs and configures Hermes with the proper settings. The host only acts on a request made by the user. Content the runtime reads during a task cannot trigger a switch.
+EVY ships with Pi and starts it on first launch. I switch to Hermes by asking for it, in an EVY client or on a linked channel, or in **Settings** → Agent runtime. EVY then downloads, installs and configures Hermes with the proper settings. The host only acts on a request I make. Content the runtime reads during a task cannot trigger a switch.
 
 ### What EVY saves
 
-EVY remembers one choice per host. After a user selects Hermes, the entire runtime preference is
+EVY remembers one choice per host. After I select Hermes, the entire runtime preference is
 
 ```json
 {
@@ -255,7 +255,7 @@ EVY ships one setup recipe per runtime. Each recipe
 - describes how to stop the runtime's background processes
 - accounts for plugins that store files or register background workers outside the profile directory
 
-EVY applies a recipe on first setup. Returning to a configured profile reuses the user's settings.
+EVY applies a recipe on first setup. Returning to a configured profile reuses my settings.
 
 ### Native configuration
 
@@ -264,13 +264,13 @@ EVY applies a recipe on first setup. Returning to a configured profile reuses th
 | Pi | A dedicated Pi agent directory selected with `PI_CODING_AGENT_DIR` and a dedicated working directory for project-scoped extensions. | Pi's configuration and package commands in that environment. The profile supplies its scheduler, channels, model selection and MCP connections. [Pi environment](https://docs.pi.dev/latest/environment-variables) · [Pi extensions](https://docs.pi.dev/latest/extensions) |
 | Hermes | A named Hermes profile such as `evy`. Target it explicitly with `hermes -p evy` when opening setup or operating the gateway. | The profile's native setup (`hermes -p evy setup`), model settings and messaging configuration. [Hermes profiles](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
 
-Users change providers, tools, approval settings and MCP connections through **Configure**. The runtime and its plugins read those settings directly. Users enter secrets through the runtime's or provider's sign-in flow.
+I change providers, tools, approval settings and MCP connections through **Configure**. The runtime and its plugins read those settings directly. I enter secrets through the runtime's or provider's sign-in flow.
 
 ### Switch sequence
 
 ```mermaid
 flowchart TD
-    request["Switch requested by the user"] --> same{"Target already active?"}
+    request["I ask to switch"] --> same{"Target already active?"}
     same -- yes --> no_op["Do nothing"]
     same -- no --> prepare["1. Prepare the target while the current runtime keeps serving"]
     prepare -- fails --> keep["Current profile stays active"]
@@ -284,7 +284,7 @@ flowchart TD
 | Step | What the host does |
 | --- | --- |
 | 1. Prepare | On the first switch to Hermes, download and install the pinned Hermes release and required plugins, then apply the Hermes starter configuration. On later switches, reuse the installation and native profile. Show download and setup progress and open native sign-in if needed. Keep the target's triggers and listeners disabled during setup. |
-| 2. Drain | Let an active turn finish, or let the user cancel it through the current runtime. Stop accepting new inputs in that profile. Pause its scheduled triggers and channel consumers, including external timers its plugins installed. Verify they have stopped before enabling the target. |
+| 2. Drain | Let an active turn finish, or let me cancel it through the current runtime. Stop accepting new inputs in that profile. Pause its scheduled triggers and channel consumers, including external timers its plugins installed. Verify they have stopped before enabling the target. |
 | 3. Start | Start the target and check that its native interface responds. |
 | 4. Commit | Save the active selection atomically. Expose the target's session view and enable its configured triggers and channels. New requests go to this profile. |
 
@@ -301,8 +301,8 @@ The host serializes switches, so two paired devices cannot activate different pr
 
 | Item | After a switch |
 | --- | --- |
-| A Sunday quiz created in Pi | Stays in Pi. To move it, recreate it in Hermes and retire the Pi original first. Otherwise both copies end up enabled as the user switches back and forth. |
-| A Sunday missed while Hermes was active | Pi's scheduler decides what to do when the user returns. |
+| A Sunday quiz created in Pi | Stays in Pi. To move it, recreate it in Hermes and retire the Pi original first. Otherwise both copies end up enabled as I switch back and forth. |
+| A Sunday missed while Hermes was active | Pi's scheduler decides what to do when I return. |
 | Sessions, memory, tool grants and account links | Follow each runtime's own storage rules. |
 | A calendar connected to both profiles | Both runtimes see the same remote events through MCP. The shared calendar does not transfer a conversation or give the other runtime account access. |
 
@@ -318,8 +318,8 @@ The host serializes switches, so two paired devices cannot activate different pr
 | Returning | Change a native setting, switch back to Pi, then select Hermes again. | Both profiles retain their settings and history. The second activation reuses the download. |
 | Delivery during a switch | Run Pi → Hermes → Pi and Hermes → Pi → Hermes. Send one message to a linked channel during a switch and advance a test reminder past its deadline. | Check which profile handled each input and what its native missed-delivery policy reports. Count deliveries to detect duplicate consumers. |
 | Concurrent requests | Switch during a running turn, request a switch from two paired devices, and repeat a completed selection. | Only the selected profile accepts new work. |
-| Interrupted download | Interrupt the first Hermes download. | Pi still answers while the user retries. |
-| Failed cutover | Try a missing plugin, a failed target launch and a host restart during cutover. | The saved choice, active gateway and timer owners agree. A retry never replays a partially completed user action. |
+| Interrupted download | Interrupt the first Hermes download. | Pi still answers while I retry. |
+| Failed cutover | Try a missing plugin, a failed target launch and a host restart during cutover. | The saved choice, active gateway and timer owners agree. A retry never replays a partially completed action. |
 
 ## Research remaining
 
