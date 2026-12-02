@@ -111,7 +111,7 @@ How does a paired phone reach EVY from outside the home network?
 ```mermaid
 flowchart LR
   Phone -->|"Same Wi-Fi"| Local["mDNS / DNS-SD"]
-  Phone -->|"Away from home"| Direct["Direct P2P<br/>Iroh or WireGuard"]
+  Phone -->|"Away from home"| Direct["Direct P2P<br/>Iroh"]
   Direct -->|"Blocked by NAT"| Relay["Public relay fallback"]
   Local --> EVY["Home EVY"]
   Direct --> EVY
@@ -122,8 +122,8 @@ flowchart LR
 | --- | --- | --- | --- |
 | [Iroh](https://www.iroh.computer/) | Start here | Dials a device by public key, punches through home routers and falls back to a relay. MIT or Apache-2.0; stable 1.0 since June 2026 with Swift bindings. Natively embeds PKARR for DNS-free endpoint lookup. Public relays are rate-limited with no uptime guarantee. | QR pairing, key revocation, direct-connection rate on mobile networks and a self-hosted relay. |
 | [PKARR](https://github.com/Pubky/pkarr) | Complement | MIT protocol that publishes signed DNS-format records under Ed25519 keys (`pk:<pubkey>`) onto the BitTorrent Mainline DHT with zero registrars or DNS fees. Already embedded in Iroh. | Resolve home-box relays, Freenet contract addresses and TUF root pointers with no DNS; needs further research on DHT propagation and freshness. |
-| [WireGuard](https://www.wireguard.com/) | Compare | Encrypted tunnel only, with no NAT traversal or key distribution. A home box needs port forwarding or a coordinator, and iOS requires a VPN profile. | Run under Headscale against Iroh, including with a work VPN active. |
-| [Headscale](https://headscale.net/stable/) | Complement | Self-hosted coordinator for WireGuard (not a replacement for it) using the open-source Tailscale clients, avoiding Tailscale's proprietary server. The phone runs the Tailscale VPN app. | Pair a phone from outside the home network; log setup steps and whether traffic falls back to a relay. |
+| [WireGuard](https://www.wireguard.com/) | Reference | Encrypted tunnel only. It cannot reach a home box without port forwarding, and on a phone it takes the only VPN slot. Not used, see [Phase 1](phase_1.md#pairing-and-remote-access). | None planned. |
+| [Headscale](https://headscale.net/stable/) | Reference | Self-hosted coordinator for WireGuard using the open-source Tailscale clients. It needs a public address and stores every device, so EVY would run an account server. Not used, see [Phase 1](phase_1.md#pairing-and-remote-access). | None planned. |
 | [mDNS](https://www.rfc-editor.org/rfc/rfc6762.html) / [DNS-SD](https://www.rfc-editor.org/rfc/rfc6763.html) | Complement | Local discovery so a phone finds EVY on the same Wi-Fi without typing an IP. iOS prompts for local network permission; browsers cannot use mDNS. | First-run pairing, denied permission and guest Wi-Fi networks. |
 | [WebRTC data channels](https://www.rfc-editor.org/rfc/rfc8831.html) | Later | Phase 6 web client P2P channels using STUN for direct paths and TURN as a relay. Needs a signalling server and a public relay. | Reach a home EVY from a browser and measure how often the relay carries traffic. |
 

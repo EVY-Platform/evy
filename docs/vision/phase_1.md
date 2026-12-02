@@ -31,6 +31,11 @@ Once paired, on Wi-Fi or over the internet:
 2. I can start a conversation on my computer and continue it on my phone, and the other way round.
 3. I can remove a device by asking for it.
 
+### Using another device as host
+
+EVY detects the kind of device it is running on (plugged in, how powerful, server vs GUI, cellular data plan vs internet, etc)
+When I ask EVY to do something, it may suggest to run that work on another device if it thinks it might be better (faster, more powerful, home internet, plugged in, etc).
+
 ### Link channels
 
 I say "I want to message you on WhatsApp", or email, or ask for something that needs WhatsApp or email. EVY finds the WhatsApp and email accounts I am already signed in to in my browser or apps and links them, without asking me for an account or address if it can.
@@ -115,13 +120,34 @@ Everything above happens in conversation. **Settings** is a small fallback with 
 
 ```mermaid
 flowchart LR
-    phone["EVY client<br/>paired device"] -->|"pairing link"| host
+    client["EVY client<br/>paired device"]
+    messaging["WhatsApp · email"]
     subgraph device["Host device"]
-        host["EVY host<br/>supervisor · pairing · schedules · runtime selection"] --> runtime["Active runtime<br/>Pi or Hermes"]
+        subgraph host["EVY host"]
+            supervisor["Supervisor and background service<br/>pairing · session view · runtime selection"]
+            schedules["Schedule tool<br/>MCP server"]
+            ledger["Usage ledger"]
+        end
+        subgraph runtime["Active runtime: Pi or Hermes"]
+            agent["Agent<br/>conversations · tools · approvals"]
+            consumers["Channel consumers<br/>Pi extensions or Hermes gateway"]
+        end
+        local_model["Local model"]
     end
-    runtime --> channels["WhatsApp · email"]
-    runtime --> accounts["MCP servers<br/>calendar · notes"]
-    runtime --> models["Local model · model provider"]
+    accounts["Calendar · notes<br/>MCP servers"]
+    provider["Model provider"]
+
+    client <-->|"session view over the pairing link"| supervisor
+    messaging <-->|"my messages and EVY's replies"| consumers
+    supervisor -->|"starts · health-checks · restarts"| runtime
+    consumers -->|"wake"| agent
+    agent -->|"create · list · pause · remove"| schedules
+    schedules -->|"due prompt, marked as scheduled"| agent
+    agent -->|"usage of each turn"| ledger
+    ledger -->|"plan usage"| provider
+    agent --> local_model
+    agent --> provider
+    agent --> accounts
 ```
 
 ### Schedule tool
@@ -140,11 +166,8 @@ EVY's host keeps my schedules and offers them to the active runtime as an MCP se
 
 EVY ships with Pi and starts it on first launch. Hermes is the second runtime, downloaded when I first switch to it. Only one profile is active at a time.
 
-| | Pi | Hermes |
-| --- | --- | --- |
-| Role | Bundled default | Optional, downloaded on first switch |
-| Why | MIT licence, which can ship inside GPL-3.0-only EVY. TypeScript SDK and RPC mode match EVY's stack. Small core, with channels added as extensions. | MIT licence. The messaging gateway and profiles are built in, so fewer plugins need pinning. |
-| Main risk | Channels are third-party extensions. Extensions run with host privileges. Tools run without asking unless an approval extension is added. | Larger install. In-process plugins need containment. An interrupted turn can need explicit resolution after a restart. |
+- **Pi** is the bundled default. Its MIT licence can ship inside GPL-3.0-only EVY, its TypeScript SDK and RPC mode match EVY's stack, and its core is small, with channels added as extensions.
+- **Hermes** is optional. It is also MIT licensed, and its messaging gateway and profiles are built in, so fewer plugins need pinning.
 
 Both scored highest among the candidates reviewed in earlier desk research. Neither has been benchmarked on EVY's target devices.
 
@@ -187,7 +210,7 @@ Needs investigation
 
 A client must reach a host on the same Wi-Fi and from outside the home network, with no account and no router setup.
 
-- **Start with** [Iroh](tools.md#pairing-and-remote-access). The host shows a QR code containing its public key. The phone dials that key, connects directly where it can and falls back to a relay.
+- **Iroh.** The host shows a QR code containing its public key. The phone dials that key, connects directly where it can and falls back to a relay. The host uses Iroh's Node.js bindings and the phone apps use its Swift and Kotlin ones.
 - **Same Wi-Fi.** mDNS / DNS-SD finds the host without the relay. iOS asks for local network permission.
 - **Revocation.** The host keeps the list of paired device keys. Removing a key blocks that device on its next connection.
 - **Session view.** Each client talks to the active runtime through the host. Pi uses RPC mode. Hermes uses an EVY platform plugin.
@@ -217,7 +240,7 @@ Needs investigation
 - Whether the Hermes plugin carries tool activity, approvals and cancel.
 - Direct-connection rate on mobile networks, and whether EVY must run its own relay. Iroh's public relays are rate-limited with no uptime guarantee.
 - How the client renders two different native interfaces.
-- Compare WireGuard with Headscale against Iroh.
+- Whether Iroh connects from a phone with a work VPN on, directly or through the relay.
 
 ### Channels and schedules
 
@@ -238,13 +261,10 @@ Tested on Pi
 
 Needs investigation
 
-- How each WhatsApp integration connects, and whether WhatsApp's terms allow it for a personal assistant.
-- Whether Pi's two channel extensions share one conversation, or need a different plugin.
 - How a scheduled run's reply reaches WhatsApp or email in each runtime. The MCP call does not carry the channel I asked from.
 - What a scheduled run may do when I am not there to approve it.
 - How the host tells a schedule I asked for from one requested by content EVY read.
 - Which host fires a schedule when two are on, and how the list is shared between hosts.
-- Telegram and Web Push as alternatives. See [Messaging](tools.md#messaging).
 
 ### Tools and connected accounts
 
@@ -256,10 +276,6 @@ Needs investigation
 | Design a presentation | File writing, a slide format I can open, delivery to the client or as a channel attachment | Runtime file tools. Format to be chosen. |
 | Research | Search, fetch and a long turn that reports sources | Runtime web tools |
 | Calendar or notes | MCP server with account sign-in | CalDAV for calendars. Notes server to be chosen. See [Calendars](tools.md#calendars). |
-
-I change tools, approval settings and MCP connections through **Configure**. I enter secrets through the runtime's or provider's sign-in flow and they stay in that runtime's storage. A calendar connected to both profiles is signed in twice.
-
-Permissions use each runtime's native approvals. A shared EVY permission layer is deferred. See [Optional agent permissions](optional_permissions.md).
 
 Tested on Pi
 
