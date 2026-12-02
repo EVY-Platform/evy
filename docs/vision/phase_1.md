@@ -74,8 +74,8 @@ On a new device or phone, EVY opens the service's sign-in first. I sign in once,
 
 1. I say "I heard about this cool Hermes agent I could use, can you switch?", in EVY, on WhatsApp or by email.
 2. EVY keeps answering while Hermes downloads and sets itself up. I see the progress in the conversation.
-3. If Hermes needs me to sign in, EVY opens the sign-in. Then it switches. From then on Hermes answers, including after I restart my device.
-4. My schedules keep running. My history and connected accounts do not move to Hermes. They are waiting for me when I say "switch back".
+3. From then on Hermes answers, including after I restart my device.
+4. My schedules keep running. My history and connected accounts are lost from before Hermes.
 
 ### See provider and costs
 
@@ -95,25 +95,23 @@ Everything above happens in conversation. **Settings** is a small fallback with 
 
 ## Technical capabilities
 
-| # | Capability | Needed for | Provided by |
-| --- | --- | --- | --- |
-| 1 | Packaged installer with Pi bundled, per platform | One-click install | EVY |
-| 2 | Process supervisor that starts the saved runtime on launch and boot, health-checks it and restarts it | Every criterion | EVY host |
-| 3 | Background service that keeps the runtime and its consumers alive with the client closed | Channels, schedules | EVY host |
-| 4 | Device pairing, remote reachability and revocation | Pair another device | EVY |
-| 5 | Session view in each client that sends requests to the host and streams the runtime's replies, tool activity, files and approval prompts | Tasks across devices | EVY client over the runtime's native interface |
-| 6 | Channel consumers for WhatsApp and email with sender linking, access rules and duplicate handling | Link two channels | Runtime plugins |
-| 7 | [Schedule tool](#schedule-tool): an MCP server that keeps my schedules, sends each due prompt back to the active runtime and records run history | Recurring tasks | EVY host |
-| 8 | Tools for web search, page fetch, browsing, files and document output | Tasks | Runtime tools and extensions |
-| 9 | MCP connections to a calendar or notes account, with sign-in | Calendar or notes in a task | Runtime MCP support |
-| 10 | A local model for simple tasks, plus model provider sign-in, model selection and fallback | Simple tasks offline, complex tasks | Runtime |
-| 11 | Usage ledger: one row per turn with model, provider, tokens, estimated cost and sign-in type, plus plan usage before and after | See provider and costs | EVY host, from figures the runtime reports |
-| 12 | Tool permissions and approvals | All tool use | Runtime |
-| 13 | Conversations and memory that persist across restarts and devices | Tasks across devices | Runtime |
-| 14 | Setup steps opened from the conversation (channel linking, account and provider sign-in), with **Configure** in Settings as the fallback into the active runtime's native setup | Channels, accounts, providers | EVY |
-| 15 | Runtime selection: saved choice, setup recipes, Hermes download and a switch sequence with rollback | Switch runtime | EVY host |
-
-EVY builds rows 1 to 5, 7, 11, 14 and 15. The runtime and its plugins supply the rest through their own features. EVY does not wrap them in a shared interface.
+| Capability | Needed for | Provided by |
+| --- | --- | --- |
+| Packaged installer with Pi bundled, per platform | One-click install | EVY |
+| Process supervisor that starts the saved runtime on launch and boot, health-checks it and restarts it | Every criterion | EVY |
+| Background service that keeps the runtime and its consumers alive with the client closed | Channels, schedules | EVY |
+| Device pairing, remote reachability and revocation | Pair another device | EVY |
+| Session view in each client that sends requests to the host and streams the runtime's replies, tool activity, files and approval prompts | Tasks across devices | EVY |
+| Channel consumers for WhatsApp and email with sender linking, access rules and duplicate handling | Link two channels | Runtime |
+| Schedule tool: an MCP server that keeps my schedules, sends each due prompt back to the active runtime and records run history | Recurring tasks | EVY |
+| Tools for web search, page fetch, browsing, files and document output | Tasks | Runtime |
+| MCP connections to a calendar or notes account, with sign-in | Calendar or notes in a task | Runtime |
+| A local model for simple tasks, plus model provider sign-in, model selection and fallback | Simple tasks offline, complex tasks | Runtime |
+| Usage ledger: one row per turn with model, provider, tokens, estimated cost and sign-in type, plus plan usage before and after | See provider and costs | EVY |
+| Tool permissions and approvals | All tool use | Runtime |
+| Conversations and memory that persist across restarts and devices | Tasks across devices | Runtime |
+| Setup steps opened from the conversation (channel linking, account and provider sign-in), with **Configure** in Settings as the fallback into the active runtime's native setup | Channels, accounts, providers | EVY |
+| Runtime selection: saved choice, setup recipes, Hermes download and a switch sequence with rollback | Switch runtime | EVY |
 
 ```mermaid
 flowchart LR

@@ -10,7 +10,7 @@
 | **Service provider** | A shop, driver or other business that fulfils a request. |
 | **Model provider** | A company that runs an AI model on its own servers. |
 | **Marketplace** | A group of buyers and sellers with its own rules. |
-| **Agent runtime** | Pi or Hermes, running the assistant with its own models, tools, approval settings, channels and history. EVY keeps schedules and sends each one to the runtime as a prompt. |
+| **Agent runtime** | Pi or Hermes, running the assistant with its own models, tools, approval settings, channels and history. |
 
 ## Phase 1: Personal intelligence
 
