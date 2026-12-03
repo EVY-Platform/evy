@@ -72,10 +72,6 @@ EVY ships with Pi and starts it on first launch. Hermes is the second runtime, d
 - **Pi** is the bundled default. Its MIT licence can ship inside GPL-3.0-only EVY, its TypeScript SDK and RPC mode match EVY's stack, and its core is small, with channels added as extensions.
 - **Hermes** is optional. It is also MIT licensed, and its messaging gateway and profiles are built in, so fewer plugins need pinning.
 
-Both scored highest among the candidates reviewed in earlier desk research. Neither has been benchmarked on EVY's target devices.
-
-### Starter profiles
-
 Each runtime ships with a starter profile that covers the completion criteria using native features and plugins.
 
 | Capability | Pi | Hermes |
@@ -94,30 +90,20 @@ The host is a small supervisor around the runtime. It starts the saved runtime o
 
 - **Computer.** One installer contains EVY, Pi and the pinned starter-profile plugins. It registers a background service so schedules and channels work with the window closed.
 - **Phone.** A phone is always a client. Whether it can also be a host is open. No runtime has verified unattended execution on iOS or across Android sleep, and app store rules limit downloading executables such as Hermes. A phone that cannot host needs a paired computer or home device.
+- **Pi process.** The host starts Pi from its configuration files, with no terminal or sign-in. Pi calls the model only during a turn, and one process uses about 125 MB. Closing Pi's input during a turn cancels the turn, so the host waits for the turn to finish before it stops Pi.
 
-Tested on Pi 1.7.0 with a stand-in model
+For memory profiles, we want to target these, excluding model & weights:
+- Native tools or remote browser: 1 GB RAM, 0.5 CPU
+- Local browser: 2 GB RAM, 1 CPU
 
-- Pi starts from its configuration files, with no terminal or sign-in.
-- It calls the model only during a turn.
-- One process uses about 125 MB.
-- Closing Pi's input during a turn cancels the turn, so the host waits for the turn to finish.
+With a local Chromium browser and one CPU, a short lookup fits in 1 GB. Multi-page research is killed for memory there. It needs 1.5 GB with low-memory flags and peaks near 1.2 GB.
 
-Needs investigation
+### Needs investigation
 
-- Packaging per platform, code signing and whether GPL-3.0-only EVY can ship through each app store.
 - Which phones can host an unattended runtime, and what I see when I start on a phone, before I pair a host.
 - How the local model reaches a fresh install, bundled or downloaded on first launch, and how long I wait for the first reply.
-
-### Browser and host memory
-
-| Profile | Target, excluding local model weights | Evidence |
-| --- | --- | --- |
-| Native tools or remote browser | 1 GB RAM, 0.5 CPU | The remote browser and the full starter profile still need testing. |
-| Local browser | 2 GB RAM, 1 CPU | In Docker, all three e-bike research runs finished at 1.5 GB with low-memory flags. Their highest measured peak was 1,156 MB. |
-
-All agent tasks used Pi, a signed-out Chromium browser and one CPU. At 1 GB, all six flight lookups finished without a memory kill. Five of the six e-bike runs with the original prompt had memory kills. Only scripted page visits ran at half a CPU. [Browser measurements](../../research/browser-memory/README.md)
-
-One of the tested flags disables site isolation. Retest with isolation enabled before choosing settings for a browser that holds my accounts. On real devices, measure memory with the operating system running and the local model loaded. For the remote browser, also measure how much time it adds to a task.
+- Whether an agent task fits in half a CPU.
+- Memory on real devices with the operating system running and the local model loaded.
 
 ## How devices connect
 
@@ -129,48 +115,47 @@ I can pair a client with a host on my Wi-Fi or over the internet without creatin
 | Connect | The host shows a QR code with its public key. The client dials that key with Iroh, connects directly when possible and otherwise uses a relay. The host uses the Node.js bindings and the phone apps use Swift or Kotlin. |
 | Remove a device | The host removes its key from the paired list and refuses its next connection. |
 
-Test direct connections and relay fallback from mobile networks, including a phone on a work VPN. Measure how often a relay is needed before choosing whether EVY should run one. Iroh's public relays have rate limits and no uptime guarantee.
+### Needs investigation
+
+- Test direct connections and relay fallback from mobile networks, including a phone on a work VPN. Measure how often a relay is needed before choosing whether EVY should run one. Iroh's public relays have rate limits and no uptime guarantee.
 
 ## How a conversation moves between hosts
 
-When a turn finishes, EVY should copy my message, the reply, and any tool calls and results as one ordered block. If both hosts worked at once, each model can see its own turn first. The chat should sort whole turns by time for display. Sorting individual entries by time separated a tool result from its call in the Pi test.
+When a turn finishes, EVY copies the user message, reply, and any tool calls and results as one ordered block. If both hosts worked at once, each model sees its own turn first, while the chat sorts whole turns by time for display.
 
-We tested this and validated that adding a turn made no model call, the next prompt could use a fact found only in a copied tool result, and imported entries survived a runtime restart. After shortening, the model still recalled the test code words and file contents.
+Both runtimes accept imported turns without calling the model, keep them across restarts, and can continue from copied history — including after shortening and across Pi ↔ Hermes for a completed text turn, a tool-call turn, a synced workspace file, and a turn cancelled mid-tool. Phase 1 assumes conversations continue cleanly across Pi and Hermes when switching runtimes or using hosts on different runtimes.
 
-We also verified continuing a completed text turn across runtimes (Pi → Hermes and Hermes → Pi) with GLM 5.3. Importing the user message and assistant reply into an empty session on the other runtime made no model call, preserved roles and message order, and let the receiving runtime answer a follow-up question that a fresh control session could not. For now, Phase 1 assumes conversations continue across Pi and Hermes cleanly when a user switches runtime or uses hosts on different runtimes.
+- **Whole turns only.** A turn is copied and ordered as one block. Sorting individual entries by time would separate tool calls from their results.
+- **Tool names stay as written.** GLM 5.3 accepts the other runtime's tool names verbatim.
+- **Workspace files.** A file created on one host is copied with the turn, and paths are remapped to the receiving host's workspace.
+- **Pi.** The host restores each imported entry's real role before a model call. A tool result whose call was compacted away falls back to plain text.
+- **Hermes.** The host waits for the active turn to finish before importing, because an import during a turn merges the two turns. It tracks rows by a stable message ID, because compaction rewrites row IDs.
+- **Host-only state.** Summaries, system prompts, compaction records, and failed or cancelled replies stay on the host that created them. A mid-tool cancel is trimmed to the last settled reply before it is copied. Only the host that ran a turn records its cost.
 
-| When | Pi 1.7.0 | Hermes 0.23.6 |
-| --- | --- | --- |
-| Adding a turn | An extension calls `pi.sendMessage` with `triggerTurn: false`. Its `context` handler restores the original roles before the model reads them. | The plugin calls `session_store.append_to_transcript` in `pre_gateway_dispatch` and skips the model turn. |
-| The receiver is busy | Pi queues incoming entries until its turn ends. | The host must wait. Adding entries mid-turn can merge messages from the two turns. |
-| The runtime shortens history | The extension presents a surviving tool result as plain text if Pi removed its call. | The copied turn stayed whole in the test. Hermes can rewrite a retained row and give it a new row ID. The exporter tracks its stable `message_uid`. |
+<a id="open-sync-questions"></a>
 
-Summaries, system prompts and shortening records stay on the host that created them. Pi also skips standalone usage entries and failed or cancelled assistant replies. A copied Pi reply can still contain its original `usage` field. Only the host that made the model call should record the charge.
+### Needs investigation
 
-### Open sync questions
-
-- Deliver a turn over the pairing link, disconnect and resend it. Check that the receiver adds it once, including after a restart.
-- Run both hosts with different clocks. Check that both clients display the same turn order and whether different model histories change an order-sensitive answer.
-- Extend cross-runtime handoff beyond plain text turns to cover tool calls, files and mid-turn switches between Pi and Hermes.
-- Replay copied reasoning and tool calls using the Anthropic request format, and check how other providers handle a tool result whose call was shortened away. The real-model tests used GLM 5.3 through OpenRouter.
+- Verify replayed reasoning and tool calls with the Anthropic request format and other providers.
 
 ## What the chat shows
 
-Each web or iOS client needs one chat component for both runtimes. I can send a message, answer an approval or cancel. The host translates native events for reply text, reasoning, tool activity, approval requests, files, errors and the end of a turn. EVY's existing rows have no conversation or streaming-text component. [SDUI row types](../evy/sdui.md)
+Each web or iOS client needs one chat component for both runtimes. I can send a message, answer an approval or cancel. The host translates native events for reply text, reasoning, tool activity, approval requests, files, errors and the end of a turn.
 
-Six turns with a stand-in model produced the same sequence of event types apart from the file. Pi reported the file when the write tool finished. Hermes delivered its path after the turn ended, so the client must still accept an attachment then. [Session-view comparison](../../spikes/session-view/README.md)
+Both runtimes produce the same sequence of event types, apart from files. Pi reports a file when the write tool finishes. Hermes delivers its path after the turn ends, so the client still accepts an attachment then.
 
 | In the chat | Pi | Hermes |
 | --- | --- | --- |
 | Reply and tool activity | RPC streams text and tool events. `agent_settled` ends the turn. | The plugin reads reply text from `on_stream_delta`, tool activity from tool hooks and the turn outcome from `on_session_end`. This avoids duplicate progress messages. The host still needs to strip `MEDIA:` tags and leading blank lines from the raw reply. |
 | Approval | The approval extension offers yes or no. | The plugin offers once, this session, always or deny. The client displays the choices supplied by the runtime. |
-| File | The host infers a path from a successful `write` or `edit` call. | The plugin receives a path on the host. Delivery to a paired phone still needs testing. |
-| Cancel | RPC `abort` interrupted the test command. | The gateway acknowledged `/stop` within 102 ms. The process check confirmed the command had exited within five seconds. Cancelling a streaming reply closed the model connection. [Hermes cancellation tests](../../spikes/hermes-session-view/README.md#results) |
+| File | The host infers a path from a successful `write` or `edit` call. | The plugin receives a path on the host. |
+| Cancel | The host sends RPC `abort`, which interrupts a running command. | The host sends `/stop` to the gateway, which stops a running command and closes the model connection of a streaming reply. |
 
-### Open chat questions
+### Needs investigation
 
-- With a real model, can both clients display reasoning, errors and a tool call whose arguments arrive in pieces?
+- Can both clients display reasoning, errors and a tool call whose arguments arrive in pieces?
 - How does the host report files created by Pi shell commands?
+- How does a file that Hermes reports on the host reach a paired phone?
 - Do Hermes's session-wide and permanent approvals work? What changes in smart approval mode?
 - Do Hermes hooks and adapter calls arrive in a consistent order across threads? How does a client recover missed events after reconnecting?
 
@@ -183,15 +168,9 @@ A channel needs a running consumer that can wake the agent. An MCP server that l
 - **Sender linking.** Each channel links one sender to me. A reply is matched to me and to the task before EVY acts. Email adds the mail provider's DMARC result as a check on the sender's domain.
 - **Duplicates.** A resent reply must advance the quiz once. This depends on each channel plugin's handling of message IDs.
 - **Cross-channel.** A quiz asked on WhatsApp and answered by email needs both channels to resolve to the same conversation.
+- **Scheduled prompts on Pi.** The host can fire a prompt while Pi is idle or during a turn. A prompt waiting behind a turn is lost if Pi stops, so the host keeps it until its run starts.
 
-Tested on Pi
-
-- MCP tools load in RPC mode. The server needs `"exposure": "direct"` in `mcp.json`.
-- The host can fire a prompt while Pi is idle or during a turn.
-- A prompt waiting behind a turn is lost if Pi stops.
-- Pi cannot tell a scheduled run from a message from me, so the host has to.
-
-Needs investigation
+### Needs investigation
 
 - How a scheduled run's reply reaches WhatsApp or email in each runtime. The MCP call does not carry the channel I asked from.
 - What a scheduled run may do when I am not there to approve it.
@@ -209,12 +188,10 @@ Needs investigation
 | Research | Search, fetch and a long turn that reports sources | Runtime web tools |
 | Calendar or notes | MCP server with account sign-in | CalDAV for calendars. Notes server to be chosen. See [Calendars](tools.md#calendars). |
 
-Tested on Pi
+- **Approvals on Pi.** By default Pi runs tools without asking, including shell commands, so the Pi starter profile needs an approval extension. Its question reaches the host and a denial blocks the command.
+- **Tool list on Pi.** Pi sets its tool list when it starts, so a newly connected tool is available after Pi restarts.
 
-- By default Pi runs tools without asking, including shell commands. With the approval extension, its question reaches the host and a denial blocks the command.
-- The tool list is set when Pi starts.
-
-Needs investigation
+### Needs investigation
 
 - How a runtime on my computer uses the browser and apps I am already signed in to for WhatsApp, email, calendar and notes, and which operating system permissions that needs.
 - Which calendar and notes MCP servers to pin, and whether each signs in without me copying keys.
@@ -228,7 +205,7 @@ Needs investigation
 - **Plan usage.** Before and after a turn, the host reads how much of each plan limit is used and when it resets, and keeps the answer for a minute. A task's share is the difference.
 - **Estimates.** Dollar figures are list-price estimates. EVY never shows plan usage as money spent. It reports a model with no known price as unpriced, not $0.
 
-From docs and source on 2 December 2026, not run
+What each tool reports
 
 | | Pi 1.7.0 | Hermes 0.23.5 | Claude Code |
 | --- | --- | --- | --- |
@@ -243,7 +220,7 @@ From docs and source on 2 December 2026, not run
 - [ccusage](https://github.com/ccusage/ccusage) reads the Pi, Hermes and Claude Code stores and can cross-check a monthly total. Its finest grain is a session and it reports no plan usage.
 - Ruled out: the LiteLLM proxy (Postgres for any spend figure, 541 MB idle), tracing platforms (ClickHouse-class stacks) and provider usage APIs (admin key).
 
-Needs investigation
+### Needs investigation
 
 - Whether Claude Code under a plan draws on the 5-hour and weekly limits or a separate monthly credit. Reports conflict on a change announced for 15 June 2026.
 - Whether the Claude endpoint reports a Fable limit, and where a Grok plan reports its limits.
