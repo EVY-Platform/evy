@@ -151,13 +151,19 @@ Both runtimes produce the same sequence of event types, apart from files. Pi rep
 | File | The host infers a path from a successful `write` or `edit` call. | The plugin receives a path on the host. |
 | Cancel | The host sends RPC `abort`, which interrupts a running command. | The host sends `/stop` to the gateway, which stops a running command and closes the model connection of a streaming reply. |
 
+A scripted pass on 3 December 2026 (`spikes/chat-display-files`) measured the three display questions.
+
+Both clients can show native reasoning, a failed turn and a tool card from one reducer. Pi streams tool arguments as they arrive. Hermes sends the whole argument object when the tool starts. Pi leaves an inline `<think>` block in the reply. Hermes lifts that block into reasoning. A dropped stream after some reply text fails the Pi turn and completes the Hermes turn. A truncated tool-argument stream fails Pi immediately. Hermes retries, then says no visible answer was produced, and the host records that as one failed turn.
+
+Files a Pi shell command creates come from a workspace diff after `bash`, plus an `attach_file` tool when the model calls it. Diffing 1,000 files took about 5 ms. A failed command reports nothing. A symlink that leaves the workspace is rejected. The host keeps one copy of each path and hash, because the model may forget to attach a file the diff can still see.
+
+A file Hermes names on the host is staged and sent to the phone as an opaque `file` event, then as bytes on a second Iroh stream (`evy-session/1`). The chat stream stays open during an 8 MiB download. The staged copy survives deletion of the source, and a fetch can resume from an offset. The host refuses `/etc/hosts` and a symlink to it.
+
 ### Needs investigation
 
-- Can both clients display reasoning, errors and a tool call whose arguments arrive in pieces?
-- How does the host report files created by Pi shell commands?
-- How does a file that Hermes reports on the host reach a paired phone?
 - Do Hermes's session-wide and permanent approvals work? What changes in smart approval mode?
 - Do Hermes hooks and adapter calls arrive in a consistent order across threads? How does a client recover missed events after reconnecting?
+- Swift `IrohLib` on the iOS Simulator (iPhone 17, iOS 26.5) still needs to speak `evy-session/1` once the iOS chat view starts. The host side is proven with `@number0/iroh` 1.2.0 between two containers.
 
 ## Channels and schedules
 
