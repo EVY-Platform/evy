@@ -1,4 +1,4 @@
-[Vision](vision.md) · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](phase_1.md#pi-and-hermes)
+[Vision](vision.md) · [Roadmap](roadmap.md) · [Tools and protocols](tools.md)
 
 # Phase 7: EVY hardware
 

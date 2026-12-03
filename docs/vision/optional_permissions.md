@@ -1,6 +1,6 @@
 # Optional agent permissions
 
-The MVP uses the selected runtime’s native tool permissions and approval settings. Users configure these independently in Pi and Hermes. The notes below preserve research from the earlier EVY permission-broker proposal. The current plan is described in [Runtime selection](phase_1.md#switching-runtimes).
+The MVP uses the selected runtime’s native tool permissions and approval settings. Users configure these independently in Pi and Hermes. The notes below preserve research from the earlier EVY permission-broker proposal. The current plan is described in [Runtime selection](phase_1_specs.md#switching-runtimes).
 
 ## What could carry across a runtime swap?
 
@@ -44,4 +44,4 @@ The earlier proposal put a tool and credential broker on the device. If this des
 | Intent and arguments | Request a summary from a tool that can also send. Try an unrelated disclosure, a changed recipient after approval, a revoked release and an unavailable decision service. Record mistaken approvals, mistaken refusals, clarification rate and latency. |
 | Recovery and transactions | Revoke a grant while the runtime is down. Resume after its pre-tool hook and inspect the actual effect. Retry a completed test send or charge, including a lost response. Check for duplicate effects and prompts. |
 | Browser and devices | Read a cart, then attempt checkout using the same session. On a connected light, compare a scheduled action with a different device command. Record where the actual purchase or device command can be distinguished and stopped. |
-| Runtime and device cost | Compare native execution, the same runtime with mediated I/O, and a minimal loop on the same model and tools. Use a search-and-edit task and repeated cold and warm runs. Test the 512 MB base and remote-browser profiles and 1 GB local-browser profile. Measure peak RAM, completion, latency, model calls, cached input and spend. Vary the model proxy separately. |
+| Runtime and device cost | Compare native execution, the same runtime with mediated I/O, and a minimal loop on the same model and tools. Use a search-and-edit task and repeated cold and warm runs. Test the [Phase 1 host targets](phase_1_specs.md#browser-and-host-memory): 1 GB and 0.5 CPU with native tools or a remote browser, and 2 GB and 1 CPU with a local browser. Measure peak RAM, completion, latency, model calls, cached input and spend. Vary the model proxy separately. |

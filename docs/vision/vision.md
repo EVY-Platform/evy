@@ -1,10 +1,10 @@
-**Vision** · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](phase_1.md#pi-and-hermes)
+**Vision** · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](phase_1_specs.md#pi-and-hermes)
 
 # Intelligence for living
 
 I want my kids and my grandma to be able to ask for a lift home, order groceries from the shop down the road, or find a night when we're all free for dinner. They shouldn't have to know which app to open, how they work or what local LLMs are.
 
-For the assistant MVP, EVY comes with Pi and starts it automatically. People can switch to Hermes by asking for it. Their chosen runtime handles conversations, models and connected accounts through its own features, plugins and MCP servers. EVY keeps schedules itself and sends each one back to the runtime as a prompt. [Runtime selection](phase_1.md#switching-runtimes)
+For the assistant MVP, EVY comes with Pi and starts it automatically. People can switch to Hermes by asking for it. Their chosen runtime handles conversations, models and connected accounts through its own features, plugins and MCP servers. EVY keeps schedules itself and sends each one back to the runtime as a prompt. [Runtime selection](phase_1_specs.md#switching-runtimes)
 
 ## What it could look like
 

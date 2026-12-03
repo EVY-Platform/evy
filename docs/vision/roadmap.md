@@ -1,4 +1,4 @@
-[Vision](vision.md) · **Roadmap** · [Tools and protocols](tools.md) · [LLM runtimes](phase_1.md#pi-and-hermes)
+[Vision](vision.md) · **Roadmap** · [Tools and protocols](tools.md) · [LLM runtimes](phase_1_specs.md#pi-and-hermes)
 
 # Roadmap
 
@@ -29,7 +29,7 @@ A user can
 - switch to Hermes by asking for it, and have EVY download, configure and start it
 - see the selected provider and reported costs through the runtime or its provider integration
 
-[Research and notes](phase_1.md)
+[User experience](phase_1.md) · [Technical capabilities](phase_1_specs.md)
 
 ## Phase 2: Reusable skills and apps
 
