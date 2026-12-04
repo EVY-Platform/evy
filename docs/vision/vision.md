@@ -1,4 +1,4 @@
-**Vision** · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [LLM runtimes](phase_1_specs.md#pi-and-hermes)
+**Vision** · [Roadmap](roadmap.md) · [Tools and protocols](tools.md)
 
 # Intelligence for living
 

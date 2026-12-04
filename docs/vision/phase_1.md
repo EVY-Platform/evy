@@ -1,8 +1,9 @@
-[Vision](vision.md) · [Roadmap](roadmap.md) · [Tools and protocols](tools.md) · [Technical capabilities](phase_1_specs.md)
+[Vision](vision.md) · [Roadmap](roadmap.md) · [Tools and protocols](tools.md)
 
 # Phase 1: Personal intelligence
 
-See [Completion criteria](roadmap.md#phase-1-personal-intelligence) in the roadmap.
+See [Completion criteria](roadmap.md#phase-1-personal-intelligence) in the roadmap.  
+See [Technical capabilities](phase_1_specs.md) for full breakdown of deliverables.
 
 These scenarios assume I am on my own computer, where EVY can use the browser and apps I am already signed in to. Where a new device or phone differs, it is noted under the scenario.
 

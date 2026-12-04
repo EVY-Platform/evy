@@ -1,4 +1,4 @@
-[Vision](vision.md) · [Roadmap](roadmap.md) · **Tools and protocols** · [LLM runtimes](phase_1_specs.md#pi-and-hermes)
+[Vision](vision.md) · [Roadmap](roadmap.md) · **Tools and protocols**
 
 # Tools and protocols
 

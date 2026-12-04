@@ -1,6 +1,4 @@
-[Phase 1 user experience](phase_1.md) · [Roadmap](roadmap.md#phase-1-personal-intelligence) · [Tools and protocols](tools.md)
-
-# Phase 1 technical capabilities
+# [Phase 1](phase_1.md) technical capabilities
 
 | Capability | Needed for | Provided by |
 | --- | --- | --- |
