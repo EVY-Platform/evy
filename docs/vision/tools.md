@@ -35,14 +35,18 @@ EVY bundles Pi and downloads Hermes when a user first switches to it. Use the [s
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
-Test WhatsApp and email first through each runtime’s channel integrations. The following protocols are candidates for integrations that can link a sender, receive a reply and wake the runtime.
+Test WhatsApp and email first through the Hermes gateway and EVY's channel extension for Pi. See [Channels and schedules](phase_1_specs.md#channels-and-schedules). The following protocols are candidates for integrations that can link a sender, receive a reply and wake the runtime.
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
 | [Telegram Bot API](https://core.telegram.org/bots/api) | Start here | Bot messaging API. Bot chats are not end-to-end encrypted. | Direct messages, account linking and scoped access. |
 | [IMAP](https://www.rfc-editor.org/rfc/rfc9051.html) / [SMTP](https://www.rfc-editor.org/rfc/rfc5321.html) / [JMAP](https://jmap.io/) | Start here | Standard email protocols. | Account linking, threading, attachments, forwarded mail and unknown senders. Check the mail provider's DMARC result for domain authenticity, and verify that each reply matches the linked user and task before acting. |
 | [Web Push](https://www.rfc-editor.org/rfc/rfc8030.html) | Start here | Standard browser push with encrypted payloads and keys each EVY generates locally. On iPhone, the user adds the web app to the Home Screen and allows notifications. Apple, Google or Mozilla still route the message. | Subscribing, revoking, key rotation and delivery. |
-| [Hermes messaging gateway](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) | Start here | Built-in channel adapters for the Hermes profile. | Sender pairing, media, revocation and scheduled notifications. Repeat with the channel plugins in the Pi profile. |
+| [Hermes messaging gateway](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) | Start here | Built-in channel adapters for the Hermes profile. | Sender pairing, media, revocation and scheduled notifications. A reply sent while the gateway restarts, and a resent message after a restart. Repeat with EVY's channel extension in the Pi profile. |
+| [Baileys](https://github.com/WhiskeySockets/Baileys) | Start here | MIT WhatsApp Web client library that links as a device with a QR code. The Hermes gateway and `whatsapp-pi` both use it. | Linking, reconnecting, logging out and delivery with no paired client connected, from EVY's channel extension for Pi. |
+| [ImapFlow](https://imapflow.com/) / [Nodemailer](https://nodemailer.com/) | Start here | MIT IMAP client and MIT-0 SMTP sender for Node.js. | Receive and send mail from EVY's channel extension for Pi, including mail that arrived while EVY was closed. |
+| [whatsapp-pi](https://pi.dev/packages/whatsapp-pi) | Reference | MIT Pi extension built on Baileys. It answers each contact in a separate session that loads no other extension, so EVY cannot use it as packaged. | Adapt it, or reuse its linking and replay protection in EVY's extension. |
+| [Pi channel extensions](https://pi.dev/packages/@ai-outfitter/channels) | Reference | Alpha Pi package. Its email adapter speaks JMAP only and accepts every sender. | Nothing to adopt for email. |
 | [Slack API](https://docs.slack.dev/) | Compare | Work and group chat API. | Direct messages, account linking, workspace approvals and scoped access. |
 | [Matrix](https://spec.matrix.org/latest/) | Compare | Open, self-hostable messaging with federation and bridges to other networks. | Private rooms, encryption and access revocation. |
 | [signal-cli](https://github.com/AsamK/signal-cli) | Compare | Unofficial Signal client. | Maintenance risk, account setup, Signal's terms and end-to-end encryption boundaries. |

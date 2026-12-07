@@ -7,6 +7,8 @@ See [Technical capabilities](phase_1_specs.md) for full breakdown of deliverable
 
 These scenarios assume I am on my own computer, where EVY can use the browser and apps I am already signed in to. Where a new device or phone differs, it is noted under the scenario.
 
+EVY works while it is open. When I close it on a device, that device's channels and schedules pause until I open it again.
+
 ### Install and first conversation
 
 1. I install EVY with one click.
@@ -42,9 +44,11 @@ I say "I want to message you on WhatsApp", or email, or ask for something that n
 Once linked:
 
 1. EVY sends me a first message there, so I know where to find it.
-2. I can message EVY on WhatsApp or email, with the EVY app closed.
-3. EVY only answers me. Other senders and group chats never see my conversations.
-4. I unlink WhatsApp or email by asking for it. The other keeps working.
+2. I can send messages to EVY on WhatsApp or email, even when EVY is closed on all my devices.
+3. EVY answers when I open it again on the device I linked.
+4. EVY only answers me. Other senders and group chats never see my conversations.
+5. I unlink WhatsApp or email by asking for it. The other keeps working.
+6. I can link WhatsApp on any device, but each device has it's own connection.
 
 On a new device or phone, or sometimes on my computer, EVY has no signed-in accounts to find. It shows me a code to scan, or a button to tap when WhatsApp is on the same phone, and asks for my email address, and my password if needed.
 
@@ -61,9 +65,9 @@ On a new device or phone, or sometimes on my computer, EVY has no signed-in acco
 ### Schedule recurring tasks
 
 1. I say "Quiz me every Sunday at 9am on my biology class."
-2. Each Sunday the quiz arrives, even with the EVY app closed, as long as at least one of my devices with EVY is on.
+2. Each Sunday the quiz arrives, as long as EVY is open on at least one of my devices.
 3. I list, pause or remove schedules by asking: "what have you got scheduled?", "pause the Sunday quiz", "stop the Sunday quiz".
-4. If all my devices were off at 9am, EVY messages me when the first one comes back on and asks if I still want the quiz.
+4. If EVY was closed on all my devices at 9am, it asks me if I still want the quiz when I next open it.
 
 ### Use a calendar or notes account
 
@@ -78,8 +82,9 @@ On a new device or phone, EVY opens the service's sign-in first. I sign in once,
 
 1. I say "I heard about this cool Hermes agent I could use, can you switch?", in EVY, on WhatsApp or by email.
 2. EVY keeps answering while Hermes downloads and sets itself up. I see the progress in the conversation.
-3. From then on Hermes answers, including after I restart my device.
+3. From then on Hermes answers, including after I close and reopen EVY.
 4. My schedules keep running and my conversations carry on without starting over. My account connections and runtime-specific settings stay in Pi, so I can use them again when I switch back.
+5. WhatsApp and email need linking again after a switch. EVY tells me and takes me through it.
 
 For example, I tell EVY my ferry booking code while running Pi, then switch to Hermes (or pick up on another device running Hermes) and ask "What was my ferry booking code?". Hermes answers with the code straight away without me repeating it, and the same works going back from Hermes to Pi.
 
