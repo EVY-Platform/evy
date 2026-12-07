@@ -97,13 +97,6 @@ For memory profiles, we want to target these, excluding model & weights:
 
 With a local Chromium browser and one CPU, a short lookup fits in 1 GB. Multi-page research is killed for memory there. It needs 1.5 GB with low-memory flags and peaks near 1.2 GB.
 
-### Needs investigation
-
-- Which phones can host a runtime while EVY is in the foreground, and what I see when I start on a phone, before I pair a host.
-- How the local model reaches a fresh install, bundled or downloaded on first launch, and how long I wait for the first reply.
-- Whether an agent task fits in half a CPU.
-- Memory on real devices with the operating system running and the local model loaded.
-
 ## How devices connect
 
 I can pair a client with a host on my Wi-Fi or over the internet without creating an account or configuring my router.
@@ -222,7 +215,7 @@ Read from source on 5 December 2026, with nothing run: Hermes at `5736dd0e`, `wh
 ## Models, providers and costs
 
 - **Providers.** I sign in to a model provider through the runtime. Pi can route per request with a virtual model. Hermes sets a model, provider and fallback per profile.
-- **Local model.** Required on every host. A simple task runs offline on a local model served by [llama.cpp](tools.md#models-and-costs). Gemma 4 E2B and Qwen3.5 2B are the first models to test.
+- **Local model.** Required on every host. A simple task runs offline on a local model. Using the latest Apple models will be ideal but we can also serve Gemma 4 E2B and Qwen3.5 2B with [llama.cpp](tools.md#models-and-costs) but they tend to often hallucinate.
 - **Costs.** The host keeps a usage ledger with one row per turn: task, what started it (me, a schedule or a channel), runtime, model, provider, tokens, estimated cost and sign-in type (plan, pay per use or local). Neither runtime totals a calendar month, and a month can span a runtime switch.
 - **Plan usage.** Before and after a turn, the host reads how much of each plan limit is used and when it resets, and keeps the answer for a minute. A task's share is the difference.
 - **Estimates.** Dollar figures are list-price estimates. EVY never shows plan usage as money spent. It reports a model with no known price as unpriced, not $0.
