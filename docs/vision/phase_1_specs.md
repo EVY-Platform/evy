@@ -214,7 +214,7 @@ Both adapters delivered ACP updates in order. Hermes uses separate IDs for the a
 
 While EVY is open on the host, a channel consumer listens for messages and wakes the agent. An MCP mailbox tool can read mail during a turn. The consumer must also receive incoming mail when no paired client is connected. The host owns the [schedule tool](#scheduling-tasks).
 
-Each runtime keeps its WhatsApp and email credentials on the host where I linked the account. Linking the same number or mailbox on a second host moves the connection there. When the original host detects that its WhatsApp connection has been replaced, it stops listening and tells me another device took over. The host that receives a message runs the turn and [copies the completed turn](#syncing-chats) to my other devices. Another host can also link a channel of its own.
+Each runtime keeps its WhatsApp and email credentials on the host where I linked the account. Linking the same number or mailbox on a second host moves the connection there. When the original host detects that its WhatsApp connection has been replaced, it stops listening and tells me another device took over. Another host can also link a channel of its own. The receiving host resolves the conversation before it runs the turn, then [copies the completed turn](#syncing-chats) to my other devices.
 
 | When | What happens |
 | --- | --- |
@@ -223,6 +223,16 @@ Each runtime keeps its WhatsApp and email credentials on the host where I linked
 | I answer a quiz by email after it arrived on WhatsApp | Both channels must resolve to the same conversation. A resent answer must advance the quiz only once. |
 | A schedule comes due | The schedule stores its reply channel. The host linked to that channel sends the prompt to its runtime. If the channel is unlinked, the reply goes to the EVY client. |
 | I switch runtimes | At commit, the host logs out the previous runtime's channels. I link them again in the new runtime. [Switch sequence](#switch-sequence) |
+
+### When a WhatsApp reply reaches a different host
+
+When a host sends a scheduled question on WhatsApp, it records the linked account, chat and outgoing WhatsApp message ID alongside the EVY conversation and schedule run awaiting an answer. EVY syncs that record with the completed turn. If I quote the question, the receiving host uses the quoted ID to find it. If I just type “Tokyo”, it looks for an unanswered question for my linked identity in that chat. If several questions fit, it asks which one I mean.
+
+If the receiving host has the matching question and its turn locally, it continues that conversation. Otherwise, if it has ever known another EVY host, it requests the missing record and turns from its currently paired hosts over their authenticated sync connection and checks again. Once it finds the question, it imports the turn and applies my answer once, using the incoming WhatsApp message ID to recognise redelivery.
+
+If the conversation is still unresolved, the receiving host keeps my answer pending and tells me on WhatsApp that another host may have the question. I can bring that host online to retry, or explicitly start a new conversation with my message. EVY remembers whether it has ever known another host across restarts and revocation, and only contacts hosts that are still paired. On a host that has never known another EVY host, an unmatched message starts a new conversation immediately.
+
+### Runtime support
 
 | Channel behaviour | Pi | Hermes |
 | --- | --- | --- |
@@ -234,7 +244,7 @@ Here is how some packages differed during testing:
 
 | Package and revision | Findings |
 | --- | --- |
-| `whatsapp-pi` (`502a88e3`) | Starts a separate background session per contact with `noExtensions: true`. That session lacks the approval extension. The host receives no usage figures, and my quiz answer goes to a session that never saw the question. Whether the schedule tool's MCP connection loads there is untested. It stores files under `~/.pi/agent/extensions/whatsapp-pi` and ignores `PI_CODING_AGENT_DIR`. |
+| `whatsapp-pi` (`502a88e3`) | Reuses a background Pi session for each WhatsApp chat with `noExtensions: true`. A quiz started in that chat keeps its context. If EVY's main session sends the question, a reply goes to the chat's session. A quote or history lookup can recover the wording, but EVY still needs to resume the scheduled quiz. The background session lacks the approval extension and the host receives no usage figures. Whether the schedule tool's MCP connection loads there is untested. It stores files under `~/.pi/agent/extensions/whatsapp-pi` and ignores `PI_CODING_AGENT_DIR`. |
 | `@ai-outfitter/channels` (`274da693`) | The email adapter speaks only JMAP, which excludes Gmail. It turns every inbox message into a task without checking the sender or DMARC. |
 | Hermes (`5736dd0e`) | Email tracks seen messages in memory. On connection it marks everything already in the mailbox as seen, including replies that arrived while the gateway was down. It supports password sign-in only. Hermes WhatsApp also tracks handled messages in memory and can answer a redelivered message twice after a restart. |
 
