@@ -39,7 +39,7 @@ flowchart LR
 
 *Managed by EVY*
 
-While EVY is open in the foreground, the host starts the saved runtime, checks that its native interface responds and restarts it after a crash. When EVY closes, the host stops the runtime. The host also pairs devices, runs the [schedule tool](#schedule-tool) and switches runtimes. Closing its input cancels an active turn, so the host waits for the turn to finish before stopping Pi.
+While EVY is open in the foreground, the host starts the saved runtime, checks that its native interface responds and restarts it after a crash. When EVY closes, the host stops the runtime. The host also pairs devices, runs the [schedule tool](#scheduling-tasks) and switches runtimes. Closing its input cancels an active turn, so the host waits for the turn to finish before stopping Pi.
 
 ### Host memory targets
 
@@ -52,6 +52,8 @@ With local Chromium and one CPU, a short lookup fit in 1 GB. Multi-page research
 
 Measure idle and peak memory, CPU and restart time for each full profile on laptops and low-cost devices. Compare those measurements with the targets above and record how much RAM the local model adds.
 
+The host records it's capabilities and the device is lives on, in order to decide whether it should be used subsequently if a less capable device is used.
+
 ## Agent runtimes
 
 *Managed by EVY*
@@ -61,7 +63,7 @@ EVY bundles Pi and starts it on first launch. Pi has a small core, a TypeScript 
 ### Platform-specific installation checks
 
 - macOS updates: After a notarized update, the app can still use folders, the camera and the microphone with the grants I already gave it. Check access before asking again. [Notarized updates](https://github.com/stablyai/orca/pull/12007) · [Permission checks after updates](https://github.com/stablyai/orca/pull/14655)
-- macOS terminal tools: A signed tool launched from a terminal can reuse its own grant on the next run. Other runtimes starts shells through `login(1)` so macOS recognises the child tool. [Terminal permissions](https://github.com/stablyai/orca/pull/7003)
+- macOS terminal tools: A signed tool launched from a terminal can reuse its own grant on the next run. Other runtimes start shells through `login(1)` so macOS recognises the child tool. [Terminal permissions](https://github.com/stablyai/orca/pull/7003)
 - WSL and shared computers: Only the file owner can read agent configuration files that contain tokens. If Alpine WSL cannot preserve the trust file's permissions, let the agent ask me to trust the folder. [WSL file permissions](https://github.com/stablyai/orca/pull/23973) · [Shared computers](https://github.com/stablyai/orca/pull/25087) · [Alpine WSL](https://github.com/stablyai/orca/releases/tag/v1.4.219)
 - Windows: Ship the helper as a native binary. Antivirus software flagged other runtimes' old launcher. The native helper runs without an extra runtime. [Windows packaging](https://github.com/stablyai/orca/releases/tag/v1.4.219)
 
@@ -78,7 +80,7 @@ EVY applies the recipe on first setup and reuses my settings when I return.
 
 | Capability | Pi | Hermes |
 | --- | --- | --- |
-| Recurring work | Connect EVY's [schedule tool](#schedule-tool) in Pi's MCP configuration with `"exposure": "direct"`. Install no scheduler extension. Test that the ACP adapter preserves the scheduled prompt's origin and Pi's queue behaviour. [Pi MCP](https://docs.pi.dev/latest/mcp) · [Pi RPC](https://docs.pi.dev/latest/rpc) | Connect EVY's schedule tool under `mcp_servers` and switch off the built-in cron tool. Test scheduled prompts against the same Hermes profile through its ACP endpoint. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) |
+| Recurring work | Connect EVY's [schedule tool](#scheduling-tasks) in Pi's MCP configuration with `"exposure": "direct"`. Install no scheduler extension. Test that the ACP adapter preserves the scheduled prompt's origin and Pi's queue behaviour. [Pi MCP](https://docs.pi.dev/latest/mcp) · [Pi RPC](https://docs.pi.dev/latest/rpc) | Connect EVY's schedule tool under `mcp_servers` and switch off the built-in cron tool. Test scheduled prompts against the same Hermes profile through its ACP endpoint. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) |
 | Channels | Load EVY's channel extension for WhatsApp and email. No published package fits, see [Channels and schedules](#channels-and-schedules). Verify that the linked sender can continue the same quiz after restart. [Pi extensions](https://docs.pi.dev/latest/extensions) · [WhatsApp-Pi](https://pi.dev/packages/whatsapp-pi) | Configure WhatsApp and email in the messaging gateway. Check sender pairing, cross-channel replies and a reply sent while the gateway restarts. [Hermes messaging](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) |
 | Model routing | Select providers in Pi. A virtual model can choose the underlying model per request. [Pi virtual models](https://docs.pi.dev/latest/virtual-models) | Configure the profile's model, provider and fallback. [Hermes models](https://hermes-agent.nousresearch.com/docs/user-guide/configuring-models) |
 | Tools, approvals and accounts | Load extensions and connect an MCP server in Pi. Use Pi's tool settings and any approval extension chosen for the profile. [Pi extensions](https://docs.pi.dev/latest/extensions) · [Pi MCP](https://docs.pi.dev/latest/mcp) | Enable built-in toolsets, plugins and MCP servers in the Hermes profile. Configure its native approvals and sign in to each service there. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes profiles](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
@@ -118,7 +120,7 @@ Each host handles one switch request at a time, even when two paired clients ask
 
 | Scenario | Do | Verify |
 | --- | --- | --- |
-| Fresh install | Launch EVY. | Pi starts with its starter profile and can use a native tool. EVY displays no runtime chooser and makes no Hermes download request. |
+| Fresh install | Launch EVY offline and ask it to summarise a sentence. | Pi answers with the local model without account setup. Its starter profile can use a native tool. EVY displays no runtime chooser and makes no Hermes download request. |
 | First switch | On a fresh install, say "Switch to Hermes" in the EVY client. Then restart EVY. | EVY downloads Hermes, applies its configuration and sends it the next request without asking me to confirm again. Hermes starts again after the restart. |
 | Channel request | Say "Switch to Hermes" on a linked channel. | Same result as First switch. EVY says on that channel that it needs linking again, and the EVY client shows which channels to link. |
 | Channels after a switch | Link WhatsApp and email on Pi, switch to Hermes, then let a schedule that replies on WhatsApp come due. Link WhatsApp again and let it come due once more. | WhatsApp's linked devices no longer list the Pi link. The first reply arrives in the EVY client and the second on WhatsApp. |
@@ -210,9 +212,9 @@ Both adapters delivered ACP updates in order. Hermes uses separate IDs for the a
 
 *Managed by the runtime*
 
-While EVY is open on the host, a channel consumer listens for messages and wakes the agent. An MCP mailbox tool can read mail during a turn. The consumer must also receive incoming mail when no paired client is connected. The host owns the [schedule tool](#schedule-tool).
+While EVY is open on the host, a channel consumer listens for messages and wakes the agent. An MCP mailbox tool can read mail during a turn. The consumer must also receive incoming mail when no paired client is connected. The host owns the [schedule tool](#scheduling-tasks).
 
-Each runtime keeps its WhatsApp and email credentials on the host where I linked the account. Linking the same number or mailbox on a second host moves the connection there. The host that receives a message runs the turn and [copies the completed turn](#how-a-conversation-moves-between-hosts) to my other devices. Another host can also link a channel of its own.
+Each runtime keeps its WhatsApp and email credentials on the host where I linked the account. Linking the same number or mailbox on a second host moves the connection there. When the original host detects that its WhatsApp connection has been replaced, it stops listening and tells me another device took over. The host that receives a message runs the turn and [copies the completed turn](#syncing-chats) to my other devices. Another host can also link a channel of its own.
 
 | When | What happens |
 | --- | --- |
@@ -250,24 +252,18 @@ Both WhatsApp integrations pair with a QR code and store the link in a standard 
 
 A Sunday quiz I set up in Pi still runs after I switch to Hermes. The host keeps the schedule and both runtimes use its MCP server. The Pi profile omits `pi-schedule` and the Hermes profile disables its built-in cron tool.
 
+In Phase 1, the host trusts the model to decide when I’ve asked for a schedule and acts on its tool call. If I ask EVY to summarise an email that mentions a Sunday quiz, it summarises the email. If I ask it to schedule the quiz described in that email, it uses the details there to create the schedule.
+
 The server offers `schedule_create`, `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_remove` and `schedule_run`.
 
 Each schedule stores when to run, the prompt and where to send the reply. A schedule cannot store a shell command or script.
-
-1. When a prompt comes due, the host marks it as scheduled and sends it to the active runtime over the local ACP session.
-2. The runtime handles the prompt with its usual tool permissions. Pi cannot tell a scheduled prompt from one I typed, so the host blocks a scheduled run from creating or changing schedules.
-
+When a prompt comes due, the host marks it as scheduled and sends it to the active runtime over the local ACP session.
+The runtime handles the prompt with its usual tool permissions. Pi cannot tell a scheduled prompt from one I typed, so the host blocks a scheduled run from creating or changing schedules.
 The host records each due time once and logs the start time and result of each run. If EVY was closed on every host, the first host I open asks whether to run the missed prompt.
+When clocks go back, 1:30 can occur twice. In other runtimes, an hourly job due at 1:30 runs once at each occurrence. Each next due time must be later than the run just handled. [Clock-change fix](https://github.com/stablyai/orca/pull/20179)
+If multiple hosts share the same scheduled task and are online, the more capable host does the work and informs the less capable host beforehand.
 
-When clocks go back, 1:30 can occur twice. In Orca, an hourly job due at 1:30 runs once at each occurrence. Each next due time must be later than the run just handled. [Orca clock-change fix](https://github.com/stablyai/orca/pull/20179)
-
-### Open questions
-
-- How can the schedule tool identify the channel I used? Hermes omits it from the MCP call.
-- Send a scheduled reply to WhatsApp and to email on each runtime with EVY open on the host and no paired client connected.
-- What can a scheduled task do while I am away and cannot approve it?
-- How can the host distinguish my request to schedule a task from instructions in content EVY reads?
-- If EVY is open on two hosts, how do they share the schedule list? Which host sends a reminder due in the EVY client?
+EVY’s Hermes plugin passes the current turn’s reply destination to `schedule_create`.
 
 ## Using tools like Browsers
 
@@ -278,12 +274,8 @@ When clocks go back, 1:30 can occur twice. In Orca, an hourly job due at 1:30 ru
 | Summarise emails | Mailbox read access during a turn | The email channel's mailbox, or an IMAP / JMAP MCP server |
 | Check flight schedules | Web search and page fetch. A browser for pages that need rendering. | Runtime web tools, [Playwright](https://playwright.dev/) locally, [Browserless](https://github.com/browserless/browserless) remotely |
 | Quiz me | Conversation state, channels and EVY's schedule tool | Native, plus the schedule tool |
-| Design a presentation | File writing, a slide format I can open, delivery to the client or as a channel attachment | Runtime file tools. We still need to choose a slide format. |
+| Design a presentation | The runtime creates a five-slide deck in a format I can open. I can open the file from chat or receive it as a channel attachment. | Runtime file tools and the existing attachment flow. |
 | Research | Search, fetch and a long turn that reports sources | Runtime web tools |
-
-Pi reads its tool list at startup. Restart it after connecting a new tool.
-
-Run each example task from [Get tasks done](phase_1.md#get-tasks-done) on both profiles. Record which tools each one used, the approvals it asked for and where it failed.
 
 ### Browsers
 
@@ -291,7 +283,7 @@ Run each example task from [Get tasks done](phase_1.md#get-tasks-done) on both p
 | --- | --- |
 | Local browser control | Require a fresh token on each launch. Other programs on the host can reach a localhost port. [Browser control token](https://github.com/stablyai/orca/pull/37938) |
 | Importing cookies | Write through Chromium's cookie interface so the browser handles its write-ahead log. If the importer cannot restore every cookie for a site, leave that site's cookies alone so its sign-in survives. [Partial imports](https://github.com/stablyai/orca/pull/14191) · [Cookie identity](https://github.com/stablyai/orca/pull/15030) |
-| Saved passwords | Orca's desktop browser uses the OS password vault. Its web client and pages streamed to a phone have no vault. [Browser passwords](https://github.com/stablyai/orca/releases/tag/v1.4.250) |
+| Saved passwords | Other tools use the OS password vault in their desktop browsers. Their web clients and pages streamed to a phone have no vault. [Browser passwords](https://github.com/stablyai/orca/releases/tag/v1.4.250) |
 | Locked keyring | On Hyprland, sway, river and niri, show a warning in Settings for any token saved without encryption. Check the Linux keyring after the first window opens. If macOS Keychain cannot answer, report that secrets are unavailable and finish launching. [Token storage](https://github.com/stablyai/orca/releases/tag/v1.4.219) · [Linux startup](https://github.com/stablyai/orca/pull/16912) · [macOS startup](https://github.com/stablyai/orca/pull/27441) |
 
 ### Calendar or notes
@@ -327,13 +319,15 @@ I sign in to a model provider through the runtime. Pi can choose a provider per 
 
 *Managed by EVY*
 
-Neither runtime reports a calendar-month total. The host totals its own ledger, even if I switch runtimes mid-month. Each turn adds one entry with these details.
+Each host records the turns it runs, even if I switch runtimes mid-month. When I ask what I spent today, this week or this month, EVY totals usage across all my hosts by default and tells me I can ask for a breakdown by host. A turn copied to another host counts once, on the host that ran it. Each ledger entry includes these details.
 
 - Task and source (me, a schedule or a channel)
 - Runtime, model and provider
 - Token counts, estimated cost and sign-in type (plan, pay per use or local)
 
 For plan accounts, the host reads how much of each limit I have used and when it resets. It takes a reading before and after the turn and caches each for one minute. The change in usage gives the task's share. Show plan usage in its own units. Dollar estimates use list prices. When the price is unknown, show "unpriced".
+
+If several hosts use the same plan, EVY reports the provider's account-wide limit and remaining allowance once.
 
 | Usage figure | Pi 1.7.0 | Hermes 0.23.5 | Claude Code |
 | --- | --- | --- | --- |
@@ -353,7 +347,7 @@ For plan accounts, the host reads how much of each limit I have used and when it
 - Does Claude Code draw on the plan's 5-hour and weekly limits or a separate monthly credit? Accounts differ on what changed on 15 June 2026. Check the plan limits before and after a run.
 - Does the Claude endpoint report a Fable limit? Where does a Grok plan report its limits?
 - Where does each Claude Code bridge record usage? Check the runtime and Claude Code's own logs.
-- How do two hosts share the ledger?
+- How should paired hosts exchange ledger entries to produce the combined total?
 - Known undercounts: Hermes sub-agent runs ([#92004](https://github.com/NousResearch/hermes-agent/issues/92004)) and Pi's pricing of OpenAI's dearer service tiers ([#12308](https://github.com/earendil-works/pi/issues/12308)).
 
 ## Permissions
@@ -365,3 +359,10 @@ Pi runs tools, including shell commands, without asking by default. The starter 
 Hermes session grants cover matching commands in one session. Permanent grants survive restart until revoked. In smart mode, an approval runs the command, a denial still offers the user a one-time override, and escalation or error opens the full approval menu.
 
 A grant saved in an agent's terminal can survive a restart even when the client shows "Ask". Check what the runtime will allow. Refuse the turn if an older host would grant more access than the client requested. [Saved terminal grants](https://github.com/stablyai/orca/releases/tag/v1.4.258) · [Older hosts](https://github.com/stablyai/orca/pull/29442)
+
+## GUI
+
+I can manage EVY in chat or open either entry in Settings.
+
+- **Agent runtime** shows the active runtime and lets me switch between Pi and Hermes.
+- **Configure** shows my linked channels, connected accounts, current model and provider, and spending across my hosts. I can view spending by host, link or disconnect a channel or account, and change which actions need my approval.

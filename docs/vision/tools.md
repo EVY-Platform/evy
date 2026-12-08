@@ -187,7 +187,7 @@ Used in [Phase 1](roadmap.md#phase-1-personal-intelligence) and [Phase 2](roadma
 
 Can a booking resume after a crash and charge once?
 
-Use EVY's [schedule tool](phase_1_specs.md#schedule-tool) for recurring work and the selected runtime's conversation store and recovery behaviour. A booking connector reuses the provider's operation ID to reconcile an interrupted order. Test a lost response after the provider accepts a booking.
+Use EVY's [schedule tool](phase_1_specs.md#scheduling-tasks) for recurring work and the selected runtime's conversation store and recovery behaviour. A booking connector reuses the provider's operation ID to reconcile an interrupted order. Test a lost response after the provider accepts a booking.
 
 | Tool or protocol | Status | What it is | What to test |
 | --- | --- | --- | --- |
