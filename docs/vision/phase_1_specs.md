@@ -218,7 +218,7 @@ Each runtime keeps its WhatsApp and email credentials on the host where I linked
 
 | When | What happens |
 | --- | --- |
-| EVY is closed | WhatsApp holds messages and email waits in the mailbox. The Hermes gateway currently skips mail that arrived while it was closed. |
+| EVY is closed | In the live WhatsApp self-chat test, a message sent while the Hermes bridge was stopped arrived once on reconnect. The phone showed one acknowledgment. On email, stock Hermes skipped replies that arrived while it was stopped. |
 | A message arrives | Each channel links one sender to me. Match the reply to me and to the task. For email, also check the mail provider's DMARC result for the sender's domain. The Pi extension checks before handing the message to the host. |
 | I answer a quiz by email after it arrived on WhatsApp | Both channels must resolve to the same conversation. A resent answer must advance the quiz only once. |
 | A schedule comes due | The schedule stores its reply channel. The host linked to that channel sends the prompt to its runtime. If the channel is unlinked, the reply goes to the EVY client. |
@@ -237,7 +237,7 @@ If the conversation is still unresolved, the receiving host keeps my answer pend
 | Channel behaviour | Pi | Hermes |
 | --- | --- | --- |
 | Receiving messages | EVY supervises Pi while open. Its extension links WhatsApp with Baileys and reads email over IMAP. The host sends linked messages into the main session like scheduled prompts, with the same schedule tool, approvals and usage ledger as client turns. | The host runs the gateway for the `evy` profile. WhatsApp links as a WhatsApp Web device through [Baileys](tools.md#messaging). Email polls IMAP and sends through SMTP with a password. |
-| Duplicate delivery | The extension saves handled message IDs on disk. | The gateway loses handled IDs on restart. |
+| Duplicate delivery | The extension saves handled message IDs on disk. | Hermes ignored a replay of a completed WhatsApp message after restart. When it combined two texts in one turn, replaying the second advanced the quiz again. Saving each ID in arrival order prevented that duplicate advance in the test. |
 | Scheduled replies | Send through the extension's send tool. Pi accepts a scheduled prompt while idle or busy. The host holds a queued prompt until its run starts because Pi loses the queue if it stops. | Send with `hermes send --to <platform>:<chat_id>`. |
 
 Here is how some packages differed during testing:
@@ -246,14 +246,14 @@ Here is how some packages differed during testing:
 | --- | --- |
 | `whatsapp-pi` (`502a88e3`) | Reuses a background Pi session for each WhatsApp chat with `noExtensions: true`. A quiz started in that chat keeps its context. If EVY's main session sends the question, a reply goes to the chat's session. A quote or history lookup can recover the wording, but EVY still needs to resume the scheduled quiz. The background session lacks the approval extension and the host receives no usage figures. Whether the schedule tool's MCP connection loads there is untested. It stores files under `~/.pi/agent/extensions/whatsapp-pi` and ignores `PI_CODING_AGENT_DIR`. |
 | `@ai-outfitter/channels` (`274da693`) | The email adapter speaks only JMAP, which excludes Gmail. It turns every inbox message into a task without checking the sender or DMARC. |
-| Hermes (`5736dd0e`) | Email tracks seen messages in memory. On connection it marks everything already in the mailbox as seen, including replies that arrived while the gateway was down. It supports password sign-in only. Hermes WhatsApp also tracks handled messages in memory and can answer a redelivered message twice after a restart. |
+| Hermes (`5736dd0e`) | Email uses password sign-in. An upstream patch recovered unread mail but skipped a reply opened on another device. Checking new mailbox UIDs recovered both once. The WhatsApp bridge could lose a fetched message before the gateway saved it. On both channels, Hermes sent a second answer when it crashed after the transport accepted the first copy. |
 
 Both WhatsApp integrations pair with a QR code and store the link in a standard Baileys folder. Hermes pins `7.0.0-rc13`. The Pi package requests `^7.0.0-rc14`.
 
 ### Open questions
 
 - Should we adapt `whatsapp-pi` or write a new extension that reuses its linking and replay protection?
-- Can a Hermes patch, plugin or host check recover replies sent during a restart and prevent duplicate answers?
+- Does WhatsApp also deliver a reply sent by a separate sender while the bridge is offline in bot mode? How should Hermes recover a fetched message or determine whether an outgoing answer was delivered before a crash?
 - Pin one complete recipe per runtime. Connect WhatsApp, email and a calendar or notes MCP server through native setup. With EVY open on the host and no paired client connected, run the Sunday quiz, restart EVY and answer from the other channel. Repeat with the answer sent while EVY is closed. Resend the reply and verify the quiz advances once. Test an unknown sender and a group chat against the runtime's configured access rules.
 
 ## Scheduling tasks
