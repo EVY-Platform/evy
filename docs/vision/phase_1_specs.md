@@ -59,7 +59,7 @@ flowchart LR
 
 A Sunday quiz I set up in Pi still runs after I switch to Hermes. The host keeps the schedule and both runtimes use its MCP server. The Pi profile omits `pi-schedule` and the Hermes profile disables its built-in cron tool.
 
-The server offers `schedule_create`, `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_remove` and `schedule_run_now`.
+The server offers `schedule_create`, `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_remove` and `schedule_run`.
 
 Each schedule stores when to run, the prompt and where to send the reply. A schedule cannot store a shell command or script.
 
@@ -68,13 +68,9 @@ Each schedule stores when to run, the prompt and where to send the reply. A sche
 
 The host records each due time once and logs the start time and result of each run. If EVY was closed on every host, the first host I open asks whether to run the missed prompt.
 
-### Scheduler edge cases from Orca (8 December 2026)
+When clocks go back, 1:30 can occur twice. In Orca, an hourly job due at 1:30 runs once at each occurrence. Each next due time must be later than the run just handled. [Orca clock-change fix](https://github.com/stablyai/orca/pull/20179)
 
-- When clocks go back, 1:30 can occur twice. In Orca, an hourly job due at 1:30 runs once at each occurrence. Each next due time must be later than the run just handled. [Orca clock-change fix](https://github.com/stablyai/orca/pull/20179)
-- An update screen can consume the Enter key meant to submit a scheduled prompt. Orca sets `DISABLE_AUTOUPDATER` for Claude Code and explicitly re-enables plugin updates. Its Codex updater runs before prompt delivery and only if I opt in. [Claude Code plugin updates](https://github.com/stablyai/orca/pull/57373) · [Codex updates](https://github.com/stablyai/orca/pull/48876)
-- If the host or its WSL distribution is stopped, a scheduled run must leave it stopped. [Orca WSL fix](https://github.com/stablyai/orca/pull/35857)
-
-## Pi and Hermes
+## Runtimes
 
 EVY bundles Pi and starts it on first launch. Pi has a small core, a TypeScript SDK and an RPC interface. Extensions add WhatsApp and email.
 
@@ -145,25 +141,11 @@ In a test with a corporate laptop, the phone came online in 1 s and connected in
 
 ## Session protocol
 
-ACP is EVY's sole session protocol. Phase 1 uses upstream v1. A client can open a session on a host. Either paired host can also open a session on the other, even while handling an incoming request. Between devices, ACP runs over an authenticated Iroh stream. The host uses stdio to reach its local runtime. EVY handles pairing and revocation. [ACP message flow](https://agentclientprotocol.com/protocol/v1/overview) · [ACP transports](https://agentclientprotocol.com/protocol/v1/transports)
+EVY hosts use ACP to communicate between each other and with agent runtimes. Over the network or the internet, hosts use an authenticated Iroh stream which seems fairly stable even on corporate networks.
 
-Use `hermes acp` and a pinned Pi ACP adapter with EVY's starter profiles. Standard ACP handles prompts, streamed replies, tool activity, permission requests and cancellation. Show each permission option's label and return its exact ID. Hermes can give "this session" and "always" the same permission kind but different IDs. [Hermes ACP](https://hermesagent.com/docs/user-guide/features/acp) · [Hermes permission options](https://github.com/NousResearch/hermes-agent/blob/5736dd0e/acp_adapter/permissions.py#L34-L52) · [Pi ACP adapter](https://github.com/svkozak/pi-acp/tree/69377cb5f21f0564624fc7925d5f6c098ce27017)
+[Hermes ACP](https://hermesagent.com/docs/user-guide/features/acp) and [Pi ACP adapter](https://github.com/svkozak/pi-acp/tree/69377cb5f21f0564624fc7925d5f6c098ce27017) can be shipped by default, and can handle prompts, streamed replies, tool activity, permission requests and cancellation.
 
-Extend ACP only if a test exposes a gap.
-
-| Candidate | What the peer needs |
-| --- | --- |
-| Missed events | Resume after the last event received. If that history has expired, signal a reset. The host can replay its journal while its runtime connection stays open. |
-| File delivery | Announce a staged file by opaque ID. Let the peer fetch its bytes on a separate stream and resume from a byte offset. |
-
-Advertise extensions during ACP initialization and use namespaced metadata or methods. Take reusable changes upstream through ACP's Request for Dialog process, starting with the existing cursor proposal. If EVY needs to maintain an ACP fork, test it against upstream v1 clients and runtime adapters. [Extension rules](https://agentclientprotocol.com/protocol/v1/extensibility) · [Session cursor proposal](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/rfds/session-cursors.mdx) · [Contribution process](https://agentclientprotocol.com/rfds/about)
-
-The [earlier experiments](#what-the-chat-shows) tested native runtime behaviour and Iroh file transfer. The ACP test still needs to pass on both runtimes.
-
-1. Connect a client to one host. Have two paired hosts, one running Pi and the other Hermes, start work on each other.
-2. Disconnect a peer while an approval is pending. Reconnect and answer once. Verify that the right tool ran once with the selected permission scope.
-3. Use a standard v1 peer with no EVY extensions to send a prompt and cancel it. With a peer that offers replay, verify that it receives the updates it missed.
-4. Interrupt the download of a file announced after its turn ended. Resume the download and compare the result with the original bytes.
+EVY can also advertise extensions during ACP initialization or we can contribute to ACP to extend it for our needs. [Extension rules](https://agentclientprotocol.com/protocol/v1/extensibility) · [Contribution process](https://agentclientprotocol.com/rfds/about)
 
 ## How a conversation moves between hosts
 
@@ -177,12 +159,6 @@ Pi and Hermes both imported completed turns without calling the model. Both coul
 | Turns imported into Pi | Restore each entry's role before the next model call. If compaction removed a tool call, import its result as plain text. |
 | Turns imported into Hermes | Wait for the active turn to finish. Importing sooner merges the two turns. Track messages by stable message ID because compaction rewrites row IDs. |
 | Cancelled or failed turns | After a mid-tool cancellation, copy history only through the last settled reply. Failed and cancelled replies, summaries, system prompts and compaction records stay on the originating host. Only the host that ran the turn records its cost. |
-
-<a id="open-sync-questions"></a>
-
-### Needs investigation
-
-- Verify replayed reasoning and tool calls with the Anthropic request format and other providers.
 
 ## What the chat shows
 
@@ -210,13 +186,9 @@ After a successful Pi `bash` call, the host compares the workspace before and af
 
 In the Hermes file test, the host staged the file and served it by opaque ID. The chat stayed open during an 8 MiB download on a second Iroh stream. After the source file was deleted, the download could still resume from a byte offset. The host refused both `/etc/hosts` and a symlink to it.
 
-### Needs investigation
+Both adapters delivered ACP updates in order. Hermes uses separate IDs for the approval and the tool result.
 
-- Do Hermes's session-wide and permanent approvals work?
-- What changes in Hermes's smart approval mode?
-- Do Hermes hooks and adapter calls arrive in a consistent order across threads?
-- How does a client recover missed events after reconnecting?
-- Can Swift `IrohLib` exchange ACP messages with the host on an iPhone 17 simulator running iOS 26.5? The Iroh test used `@number0/iroh` 1.2.0 between two containers.
+Hermes session grants cover matching commands in one session. Permanent grants survive restart until revoked. In smart mode, an approval runs the command, a denial still offers the user a one-time override, and escalation or error opens the full approval menu.
 
 ## Channels and schedules
 
