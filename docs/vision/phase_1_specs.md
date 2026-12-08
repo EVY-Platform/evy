@@ -5,6 +5,7 @@
 | Packaged installer with Pi bundled, per platform | One-click install | EVY |
 | Process supervisor that starts the saved runtime when EVY opens, health-checks it, restarts it and stops it when EVY closes | Every criterion | EVY |
 | Device pairing, remote reachability and revocation | Pair another device | EVY |
+| Shared ACP sessions for clients, paired hosts and the local runtime | Run work locally or on either host | EVY |
 | Session view in each client that sends requests to the host and streams the runtime's replies, tool activity, files and approval prompts | Tasks across devices | EVY |
 | Channel consumers for WhatsApp and email with sender linking, access rules and duplicate handling | Link two channels | Runtime |
 | Schedule tool: an MCP server that keeps my schedules, sends each due prompt back to the active runtime and records run history | Recurring tasks | EVY |
@@ -22,6 +23,7 @@
 ```mermaid
 flowchart LR
     client["EVY client<br/>paired device"]
+    peer["Paired EVY host"]
     messaging["WhatsApp · email"]
     subgraph device["Host device"]
         subgraph host["EVY host"]
@@ -38,7 +40,9 @@ flowchart LR
     accounts["Calendar · notes<br/>MCP servers"]
     provider["Model provider"]
 
-    client <-->|"session view over the pairing link"| supervisor
+    client -->|"ACP over Iroh"| supervisor
+    peer <-->|"ACP over Iroh · either host can initiate"| supervisor
+    supervisor -->|"ACP over stdio"| agent
     messaging <-->|"my messages and EVY's replies"| consumers
     supervisor -->|"starts · health-checks · restarts"| runtime
     consumers -->|"wake"| agent
@@ -57,7 +61,7 @@ EVY's host keeps my schedules and offers them to the active runtime as an MCP se
 
 - **Tools.** `schedule_create`, `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_remove` and `schedule_run_now`.
 - **Prompts only.** A schedule stores when to run, a prompt and where to send the reply. It never stores a shell command or a script.
-- **Firing.** When a schedule is due, the host sends its prompt back to the active runtime through the runtime's native interface. The runtime runs it under its own permissions. The host executes nothing itself.
+- **Firing.** When a schedule is due, the host sends its prompt back to the active runtime over the local ACP session. The runtime runs it under its own permissions. The host executes nothing itself.
 - **Marked as scheduled.** A fired prompt arrives labelled as a scheduled task, not as a message from me. A scheduled run cannot create or change schedules. The host enforces this, because Pi cannot tell the two apart.
 - **Missed runs.** The host records each due time once. If EVY was closed on every host, the first one I open asks me whether I still want it.
 - **One list.** The starter profiles leave out `pi-schedule` and switch off Hermes's built-in cron tool. Schedules stay in the host when I switch runtime.
@@ -74,7 +78,7 @@ Each runtime ships with a starter profile that covers the completion criteria us
 
 | Capability | Pi | Hermes |
 | --- | --- | --- |
-| Recurring work | Connect EVY's [schedule tool](#schedule-tool) in Pi's MCP configuration with `"exposure": "direct"`. Install no scheduler extension. The host fires each prompt with the RPC `prompt` command and `followUp`. [Pi MCP](https://docs.pi.dev/latest/mcp) · [Pi RPC](https://docs.pi.dev/latest/rpc) | Connect EVY's schedule tool under `mcp_servers` and switch off the built-in cron tool. The host fires each prompt through the runs API. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) |
+| Recurring work | Connect EVY's [schedule tool](#schedule-tool) in Pi's MCP configuration with `"exposure": "direct"`. Install no scheduler extension. Test that the ACP adapter preserves the scheduled prompt’s origin and Pi’s queue behaviour. [Pi MCP](https://docs.pi.dev/latest/mcp) · [Pi RPC](https://docs.pi.dev/latest/rpc) | Connect EVY's schedule tool under `mcp_servers` and switch off the built-in cron tool. Test scheduled prompts against the same Hermes profile through its ACP endpoint. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) |
 | Channels | Load EVY's channel extension for WhatsApp and email. No published package fits, see [Channels and schedules](#channels-and-schedules). Verify that the linked sender can continue the same quiz after restart. [Pi extensions](https://docs.pi.dev/latest/extensions) · [WhatsApp-Pi](https://pi.dev/packages/whatsapp-pi) | Configure WhatsApp and email in the messaging gateway. Check sender pairing, cross-channel replies and a reply sent while the gateway restarts. [Hermes messaging](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) |
 | Model routing | Select providers in Pi. A virtual model can choose the underlying model per request. [Pi virtual models](https://docs.pi.dev/latest/virtual-models) | Configure the profile's model, provider and fallback. [Hermes models](https://hermes-agent.nousresearch.com/docs/user-guide/configuring-models) |
 | Tools, approvals and accounts | Load extensions and connect an MCP server in Pi. Use Pi's tool settings and any approval extension chosen for the profile. [Pi extensions](https://docs.pi.dev/latest/extensions) · [Pi MCP](https://docs.pi.dev/latest/mcp) | Enable built-in toolsets, plugins and MCP servers in the Hermes profile. Configure its native approvals and sign in to each service there. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes profiles](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
@@ -99,7 +103,7 @@ With a local Chromium browser and one CPU, a short lookup fits in 1 GB. Multi-pa
 
 ## How devices connect
 
-I can pair a client with a host on my Wi-Fi or over the internet without creating an account or configuring my router.
+I can pair two hosts, or a client with a host, on my Wi-Fi or over the internet without creating an account or configuring my router.
 
 | Step | What EVY does |
 | --- | --- |
@@ -108,6 +112,16 @@ I can pair a client with a host on my Wi-Fi or over the internet without creatin
 | Remove a device | The host removes its key from the paired list and refuses its next connection. |
 
 This approach was tested and validated on a phone connecting into a corporate laptop. Phone took 1s to come online and 0.6s to dial, a round trip took 247 ms through the relay and 43 ms direct.
+
+## Session protocol
+
+Agent Client Protocol (ACP) is EVY’s sole session protocol. Phase 1 starts with upstream ACP v1. Roles belong to each connection. A client opens a session on a host. Two paired hosts can each open a session on the other, even while handling an incoming request. Between devices, carry ACP messages on an authenticated Iroh stream. On the same host, carry them over stdio to the runtime’s ACP endpoint. EVY manages pairing and revocation. [ACP message flow](https://agentclientprotocol.com/protocol/v1/overview) · [ACP transports](https://agentclientprotocol.com/protocol/v1/transports)
+
+Start with standard ACP for prompts, streamed replies, tool activity, permission requests and cancellation. Use `hermes acp` and a pinned Pi ACP adapter with EVY’s starter profiles. Forward each permission option’s label and ID and return the exact ID selected. Hermes can give “this session” and “always” distinct IDs with the same permission kind. [Hermes ACP](https://hermesagent.com/docs/user-guide/features/acp) · [Hermes permission options](https://github.com/NousResearch/hermes-agent/blob/5736dd0e/acp_adapter/permissions.py#L34-L52) · [Pi ACP adapter](https://github.com/svkozak/pi-acp/tree/69377cb5f21f0564624fc7925d5f6c098ce27017)
+
+Extend ACP only where the interoperability test exposes a gap. Two candidates are replay from the last event a peer received, with an explicit reset if history expired, and announcing a staged file by opaque ID so the peer can fetch its bytes on a separate stream and resume from an offset. Advertise optional extensions during ACP initialization and use namespaced metadata or methods. A host can provide replay from its own journal while its connection to the runtime stays open. Propose reusable changes upstream through ACP’s Request for Dialog process, starting with the existing cursor proposal. If EVY needs a change to ACP itself, it can maintain an ACP fork and test it against upstream v1 clients and runtime adapters. [Extension rules](https://agentclientprotocol.com/protocol/v1/extensibility) · [Session cursor proposal](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/rfds/session-cursors.mdx) · [Contribution process](https://agentclientprotocol.com/rfds/about)
+
+**First test.** Connect a client to one host, then have two paired hosts start work on each other with Pi and Hermes. Drop one peer connection while an approval is pending. Reconnect, answer once and verify the correct tool ran once with the selected scope. Check that a peer using standard v1 can still prompt and cancel when it has advertised no EVY extensions. For peers offering replay, verify recovery of missed updates. Interrupt a download for a file announced after its turn ended and check that resuming produces the original bytes. The [earlier session experiments](#what-the-chat-shows) measured runtime behaviour and Iroh file transfer. ACP interoperability still needs this test.
 
 ## How a conversation moves between hosts
 
@@ -130,7 +144,7 @@ Both runtimes accept imported turns without calling the model, keep them across 
 
 ## What the chat shows
 
-Each web or iOS client needs one chat component for both runtimes. I can send a message, answer an approval or cancel. The host translates native events for reply text, reasoning, tool activity, approval requests, files, errors and the end of a turn.
+Each web or iOS client needs one chat component for both runtimes. I can send a message, answer an approval or cancel. The client uses the shared ACP session to display reply text, reasoning, tool activity, approval requests, files, errors and the end of a turn. The observations below are from the native runtime experiments.
 
 Both runtimes produce the same sequence of event types, apart from files. Pi reports a file when the write tool finishes. Hermes delivers its path after the turn ends, so the client still accepts an attachment then.
 
@@ -147,13 +161,15 @@ Both clients can show native reasoning, a failed turn and a tool card from one r
 
 Files a Pi shell command creates come from a workspace diff after `bash`, plus an `attach_file` tool when the model calls it. Diffing 1,000 files took about 5 ms. A failed command reports nothing. A symlink that leaves the workspace is rejected. The host keeps one copy of each path and hash, because the model may forget to attach a file the diff can still see.
 
-A file Hermes names on the host is staged and sent to the phone as an opaque `file` event, then as bytes on a second Iroh stream (`evy-session/1`). The chat stream stays open during an 8 MiB download. The staged copy survives deletion of the source, and a fetch can resume from an offset. The host refuses `/etc/hosts` and a symlink to it.
+In the file-transfer experiment, the host staged a file named by Hermes and served it by opaque ID. An 8 MiB download on a second Iroh stream left the chat stream open. The staged copy survived deletion of the source and the download resumed from a byte offset. The host refused `/etc/hosts` and a symlink to it.
 
 ### Needs investigation
 
-- Do Hermes's session-wide and permanent approvals work? What changes in smart approval mode?
-- Do Hermes hooks and adapter calls arrive in a consistent order across threads? How does a client recover missed events after reconnecting?
-- Swift `IrohLib` on the iOS Simulator (iPhone 17, iOS 26.5) still needs to speak `evy-session/1` once the iOS chat view starts. The host side is proven with `@number0/iroh` 1.2.0 between two containers.
+- Do Hermes's session-wide and permanent approvals work?
+- What changes in Hermes's smart approval mode?
+- Do Hermes hooks and adapter calls arrive in a consistent order across threads?
+- How does a client recover missed events after reconnecting?
+- Swift `IrohLib` on the iOS Simulator (iPhone 17, iOS 26.5) still needs to exchange ACP messages with the host over Iroh. The transport test connected two containers using `@number0/iroh` 1.2.0. ACP interoperability on that link still needs testing.
 
 ## Channels and schedules
 

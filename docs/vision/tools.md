@@ -31,6 +31,8 @@ Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
 EVY bundles Pi and downloads Hermes when a user first switches to it. Use the [starter profiles](phase_1_specs.md#starter-profiles) for scheduling, channels, tools, MCP servers, model routing and approvals. EVY opens native configuration and activates one profile at a time. See [Runtime selection](phase_1_specs.md#switching-runtimes).
 
+Use [Agent Client Protocol v1](https://agentclientprotocol.com/protocol/v1/overview) for sessions between a client and a host, between paired hosts in either direction, and between each host and its local runtime. See the [Phase 1 test and candidate extensions](phase_1_specs.md#session-protocol).
+
 ## Messaging
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
@@ -140,11 +142,11 @@ Used in [Phase 2](roadmap.md#phase-2-reusable-skills-and-apps) and [Phase 6](roa
 
 Which option produces a usable grocery basket or surf plan with a small local model?
 
-Test screen formats (EVY rows, A2UI, OpenUI, json-render) separately from event transport and service-supplied HTML views. EVY could, for example, expose its own rows as an A2UI UI Catalogue, stream updates over AG-UI or embed a service view with MCP Apps.
+Test screen formats (EVY rows, A2UI, OpenUI, json-render) separately from event transport and service-supplied HTML views. EVY could expose its rows as an A2UI UI Catalogue or embed a service view with MCP Apps. Agent session updates use ACP.
 
 ```mermaid
 flowchart LR
-  Screen["Screen format<br/>EVY rows · A2UI · OpenUI · json-render"] -->|"streamed via"| Transport["Event transport<br/>AG-UI · EVY change sync"]
+  Screen["Screen format<br/>EVY rows · A2UI · OpenUI · json-render"] -->|"streamed via"| Transport["ACP session updates · EVY record sync"]
   Service["Service-supplied HTML<br/>MCP Apps"] -->|"sandboxed frame"| Client["EVY client"]
   Transport --> Client
 ```
@@ -155,7 +157,7 @@ flowchart LR
 | [A2UI](https://a2ui.org/) | Compare | Apache-2.0 protocol (1.0 on 11 Nov 2026) with flat components, JSON Pointer bindings, client-registered UI Catalogues and accessibility attributes. React, Lit, Angular, Flutter and SwiftUI renderers are still 0.x; Compose is alpha. | Render EVY rows as an A2UI UI Catalogue in SwiftUI. |
 | [OpenUI](https://www.openui.com/) | Compare | MIT line-based UI language (OpenUI Lang 1.0) from Thesys, with a streaming parser and React, Vue, Svelte and Angular renderers. No native iOS or Android renderer. | Token count and validity with a small local model, plus the cost of writing a native renderer. |
 | [json-render](https://json-render.dev/) | Compare | Apache-2.0 Vercel Labs format with a root, flat elements, custom UI Catalogue, state bindings, visibility rules and streamed patches. Supports web, React Native and partial SwiftUI. | Same two screens and the effort to map EVY rows. |
-| [AG-UI](https://docs.ag-ui.com/introduction) | Complement | MIT 1.0 event protocol over HTTP covering run lifecycle, messages, tool calls, interrupts and state patches. Optional client UI stream from EVY/runtime adapters; carries A2UI or MCP Apps payloads (Swift SDK is community-maintained). | Streaming, resuming after an interrupt and reconnecting against EVY's change notifications. |
+| [AG-UI](https://docs.ag-ui.com/introduction) | Reference | Examples of how a UI displays overlapping text, tool calls and state updates. | Compare the rendered behaviour against EVY’s ACP session view. |
 | [UI SDK](https://ui-sdk.dev/) | Complement | Beta Apache-2.0 web library for focus, selection, popups and drag-and-drop. Not a UI format, third-party integration or native toolkit. | Accessible web controls a model can drive without screenshots. |
 | [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) | Complement | MCP extension (stable Jan 2026) where a service returns HTML rendered in a sandboxed frame. Web only; can host A2UI inside. | Compare one service screen in an iOS web view against an EVY flow and test the behaviour of the embedded frame. |
 | [OpenBot (CopilotKit)](https://github.com/CopilotKit/OpenBot) | Reference | MIT app template with AG-UI agents and Mac/Windows desktop apps (mobile in early access). Depends on proprietary CopilotKit Intelligence, which requires an account and phones home every 30 days to renew a licence. Neither account-free nor offline. Unrelated to OpenBot (getopenbot) under Agent runtimes. | Study its client UX and agent switching; do not adopt the stack. |

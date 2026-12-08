@@ -37,6 +37,8 @@ Once paired, on Wi-Fi or over the internet:
 EVY detects the kind of device it is running on (plugged in, how powerful, server vs GUI, cellular data plan vs internet, etc)
 When I ask EVY to do something, it may suggest to run that work on another device if it thinks it might be better (faster, more powerful, home internet, plugged in, etc).
 
+Either paired host can ask the other to run a task. A device that only runs the client can ask either host. Phase 1 uses the same [Agent Client Protocol (ACP)](phase_1_specs.md#session-protocol) for those sessions and for each host’s connection to its local runtime.
+
 ### Link channels
 
 I say "I want to message you on WhatsApp", or email, or ask for something that needs WhatsApp or email. EVY finds the WhatsApp and email accounts I am already signed in to in my browser or apps and links them, without asking me for an account or address if it can.
