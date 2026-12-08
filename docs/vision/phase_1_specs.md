@@ -216,6 +216,7 @@ Read from source on 5 December 2026, with nothing run: Hermes at `5736dd0e`, `wh
 
 - **Providers.** I sign in to a model provider through the runtime. Pi can route per request with a virtual model. Hermes sets a model, provider and fallback per profile.
 - **Local model.** Required on every host. A simple task runs offline on a local model. Using the latest Apple models will be ideal but we can also serve Gemma 4 E2B and Qwen3.5 2B with [llama.cpp](tools.md#models-and-costs) but they tend to often hallucinate.
+- **Classifier and Routing** [EmbeddingGemma-300m](tools.md#models-and-costs) can pick the model for each request and match a request to a skill. It runs on iOS and Android. Scored 63% on first test which is not great but the beefier models were too slow. Consider AFM models too.
 - **Costs.** The host keeps a usage ledger with one row per turn: task, what started it (me, a schedule or a channel), runtime, model, provider, tokens, estimated cost and sign-in type (plan, pay per use or local). Neither runtime totals a calendar month, and a month can span a runtime switch.
 - **Plan usage.** Before and after a turn, the host reads how much of each plan limit is used and when it resets, and keeps the answer for a minute. A task's share is the difference.
 - **Estimates.** Dollar figures are list-price estimates. EVY never shows plan usage as money spent. It reports a model with no known price as unpriced, not $0.
@@ -244,6 +245,7 @@ What each tool reports
 - Known undercounts: Hermes sub-agent runs ([#92004](https://github.com/NousResearch/hermes-agent/issues/92004)) and Pi's pricing of OpenAI's dearer service tiers ([#12308](https://github.com/earendil-works/pi/issues/12308)).
 - Fallback behaviour when the provider is disconnected.
 - Tool-call accuracy of small local models on the Phase 1 tasks.
+- How to raise routing accuracy from 63% to the 99% target, and whether Apple's on-device models route better than EmbeddingGemma-300m.
 - Which local model fits a low-cost host. The smallest one in [tools](tools.md#running-models-locally) is 1.28 GB, and the 1 GB target leaves model weights out.
 
 ## Switching runtimes
