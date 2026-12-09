@@ -81,7 +81,7 @@ EVY applies the recipe on first setup and reuses my settings when I return.
 | Capability | Pi | Hermes |
 | --- | --- | --- |
 | Recurring work | Connect EVY's [schedule tool](#scheduling-tasks) in Pi's MCP configuration with `"exposure": "direct"`. Install no scheduler extension. Test that the ACP adapter preserves the scheduled prompt's origin and Pi's queue behaviour. [Pi MCP](https://docs.pi.dev/latest/mcp) · [Pi RPC](https://docs.pi.dev/latest/rpc) | Connect EVY's schedule tool under `mcp_servers` and switch off the built-in cron tool. Test scheduled prompts against the same Hermes profile through its ACP endpoint. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) |
-| Channels | Load EVY's channel extension for WhatsApp and email. No published package fits, see [Channels and schedules](#channels-and-schedules). Verify that the linked sender can continue the same quiz after restart. [Pi extensions](https://docs.pi.dev/latest/extensions) · [WhatsApp-Pi](https://pi.dev/packages/whatsapp-pi) | Configure WhatsApp and email in the messaging gateway. Check sender pairing, cross-channel replies and a reply sent while the gateway restarts. [Hermes messaging](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) |
+| Channels | [WhatsApp and email extensions](#runtime-support) | [Messaging gateway](#runtime-support) |
 | Model routing | Select providers in Pi. A virtual model can choose the underlying model per request. [Pi virtual models](https://docs.pi.dev/latest/virtual-models) | Configure the profile's model, provider and fallback. [Hermes models](https://hermes-agent.nousresearch.com/docs/user-guide/configuring-models) |
 | Tools, approvals and accounts | Load extensions and connect an MCP server in Pi. Use Pi's tool settings and any approval extension chosen for the profile. [Pi extensions](https://docs.pi.dev/latest/extensions) · [Pi MCP](https://docs.pi.dev/latest/mcp) | Enable built-in toolsets, plugins and MCP servers in the Hermes profile. Configure its native approvals and sign in to each service there. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes profiles](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
 | Conversations and memory | Pi owns sessions. Trial a Pi memory extension if recall across conversations is needed. [Pi documentation](https://docs.pi.dev/) | The profile holds conversations, memories and gateway state. [Hermes profiles](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
@@ -219,8 +219,8 @@ Each runtime keeps its WhatsApp and email credentials on the host where I linked
 | When | What happens |
 | --- | --- |
 | EVY is closed | In the live WhatsApp self-chat test, a message sent while the Hermes bridge was stopped arrived once on reconnect. The phone showed one acknowledgment. On email, stock Hermes skipped replies that arrived while it was stopped. |
-| A message arrives | Each channel links one sender to me. Match the reply to me and to the task. For email, also check the mail provider's DMARC result for the sender's domain. The Pi extension checks before handing the message to the host. |
-| I answer a quiz by email after it arrived on WhatsApp | Both channels must resolve to the same conversation. A resent answer must advance the quiz only once. |
+| A message arrives | Match the sender to my linked account and the reply to its task. For email, check the mail provider's DMARC result for the sender's domain before passing the message to the runtime. |
+| I answer a quiz by email after it arrived on WhatsApp | My answer continues the same quiz. If I resend it, the quiz advances only once. |
 | A schedule comes due | The schedule stores its reply channel. The host linked to that channel sends the prompt to its runtime. If the channel is unlinked, the reply goes to the EVY client. |
 | I switch runtimes | At commit, the host logs out the previous runtime's channels. I link them again in the new runtime. [Switch sequence](#switch-sequence) |
 
@@ -234,27 +234,35 @@ If the conversation is still unresolved, the receiving host keeps my answer pend
 
 ### Runtime support
 
+Pin the two Pi forks and the patched Hermes release. Propose the changes upstream and drop each local patch when a release includes it.
+
 | Channel behaviour | Pi | Hermes |
 | --- | --- | --- |
-| Receiving messages | EVY supervises Pi while open. Its extension links WhatsApp with Baileys and reads email over IMAP. The host sends linked messages into the main session like scheduled prompts, with the same schedule tool, approvals and usage ledger as client turns. | The host runs the gateway for the `evy` profile. WhatsApp links as a WhatsApp Web device through [Baileys](tools.md#messaging). Email polls IMAP and sends through SMTP with a password. |
-| Duplicate delivery | The extension saves handled message IDs on disk. | Hermes ignored a replay of a completed WhatsApp message after restart. When it combined two texts in one turn, replaying the second advanced the quiz again. Saving each ID in arrival order prevented that duplicate advance in the test. |
-| Scheduled replies | Send through the extension's send tool. Pi accepts a scheduled prompt while idle or busy. The host holds a queued prompt until its run starts because Pi loses the queue if it stops. | Send with `hermes send --to <platform>:<chat_id>`. |
+| Proposed routing | Add an opt-in mode to `whatsapp-pi` and [`pi-mailbridge`](https://github.com/DumbMice/pi-mailbridge) that sends linked senders' messages into Pi's main session. Channel turns then use the same approvals, schedule tool and usage ledger as client turns. Accept mail from the linked sender after the DMARC check, even without a notification token. | Link my WhatsApp number and email address to one conversation in the `evy` profile. Reply on the channel I used. Save the mailbox position across restarts and mark mail seen after handling it. |
+| Observed restart behaviour | `whatsapp-pi` saves the message ID before the turn and skips it on restart. A mid-turn crash loses the message. The fork should retry it once. | Replaying the second of two messages combined in one turn advanced the quiz twice. Saving both IDs in arrival order fixed that in the test. A crash after fetch could lose an incoming WhatsApp message. A crash after send duplicated the answer on either channel. [Bridge issue](https://github.com/NousResearch/hermes-agent/issues/29129) |
+| Scheduled replies | The WhatsApp send tool chooses the message ID before sending so a quoted reply finds the question. The host keeps queued prompts until their runs start because Pi loses its queue on restart. | Send with `hermes send --to <platform>:<chat_id>`. |
 
-Here is how some packages differed during testing:
+With Hermes at `5736dd0e`, recovering only unread mail missed replies I had opened on another device. Tracking mailbox UIDs recovered both read and unread replies once. [Email recovery PR](https://github.com/NousResearch/hermes-agent/pull/162031) · [Mailbox tracking PR](https://github.com/NousResearch/hermes-agent/pull/163907)
 
-| Package and revision | Findings |
-| --- | --- |
-| `whatsapp-pi` (`502a88e3`) | Reuses a background Pi session for each WhatsApp chat with `noExtensions: true`. A quiz started in that chat keeps its context. If EVY's main session sends the question, a reply goes to the chat's session. A quote or history lookup can recover the wording, but EVY still needs to resume the scheduled quiz. The background session lacks the approval extension and the host receives no usage figures. Whether the schedule tool's MCP connection loads there is untested. It stores files under `~/.pi/agent/extensions/whatsapp-pi` and ignores `PI_CODING_AGENT_DIR`. |
-| `@ai-outfitter/channels` (`274da693`) | The email adapter speaks only JMAP, which excludes Gmail. It turns every inbox message into a task without checking the sender or DMARC. |
-| Hermes (`5736dd0e`) | Email uses password sign-in. An upstream patch recovered unread mail but skipped a reply opened on another device. Checking new mailbox UIDs recovered both once. The WhatsApp bridge could lose a fetched message before the gateway saved it. On both channels, Hermes sent a second answer when it crashed after the transport accepted the first copy. |
+### Draft recipes
 
-Both WhatsApp integrations pair with a QR code and store the link in a standard Baileys folder. Hermes pins `7.0.0-rc13`. The Pi package requests `^7.0.0-rc14`.
+| Setting | Pi | Hermes |
+| --- | --- | --- |
+| Runtime | 1.8.0 | v1.0.0 (`2e0157dd`) |
+| WhatsApp | Pair by QR code. Test reconnect and logout with Baileys 7.2. Limit `getMessage` to messages the runtime sent. | Pair by QR code in bot mode. Pin `web_version`. The gateway pins Baileys `7.0.0-rc13`, which predates the 7.0.2 security fixes. |
+| Email | Test the fork of `pi-mailbridge` 0.3.3 with IMAP and SMTP. | For Gmail, set `EMAIL_AUTHSERV_ID=mx.google.com`. |
+| Profile storage | Resolve WhatsApp storage with `getAgentDir()`. Keep mail config and state in the Pi profile. Stop the mail watcher when switching runtimes. | Use the `evy` gateway profile. |
+| Schedules | `evy-schedule` in `mcp.json` with `"exposure": "direct"` | `evy-schedule` under `mcp_servers` with `agent.disabled_toolsets: [cronjob]` |
+| Access rules | Set each extension's sender allow list. | Set `WHATSAPP_ALLOWED_USERS`, `EMAIL_ALLOWED_USERS`, `group_policy: allowlist` and `require_mention: true`. |
 
-### Open questions
+Both recipes use a Gmail app password with two-step verification on personal accounts. Pin `caldav-mcp@2.6.0` for iCloud and `@bitbonsai/mcpvault@0.18.9` for local notes.
 
-- Should we adapt `whatsapp-pi` or write a new extension that reuses its linking and replay protection?
-- Does WhatsApp also deliver a reply sent by a separate sender while the bridge is offline in bot mode? How should Hermes recover a fetched message or determine whether an outgoing answer was delivered before a crash?
-- Pin one complete recipe per runtime. Connect WhatsApp, email and a calendar or notes MCP server through native setup. With EVY open on the host and no paired client connected, run the Sunday quiz, restart EVY and answer from the other channel. Repeat with the answer sent while EVY is closed. Resend the reply and verify the quiz advances once. Test an unknown sender and a group chat against the runtime's configured access rules.
+### Channel acceptance checks
+
+- Run the Sunday quiz with EVY open and no paired client connected. Restart EVY, answer from the other channel and resend the answer. Verify the quiz advances once. Repeat with the answer sent while EVY is closed.
+- In Hermes bot mode, send a reply from a separate WhatsApp account while the bridge is offline. Check delivery after reconnect for a first-time sender and a backlog over 100 messages. [Baileys backlog issue](https://github.com/WhiskeySockets/Baileys/issues/2954)
+- Stop the Hermes gateway after it fetches a WhatsApp message and before it saves it. Verify that it recovers the message on restart. On WhatsApp and email, stop it after the transport accepts an answer and verify the recipient gets one copy.
+- Check that an unknown sender cannot start a turn and that group messages follow the configured allow list and mention rule.
 
 ## Scheduling tasks
 
@@ -298,12 +306,12 @@ EVY’s Hermes plugin passes the current turn’s reply destination to `schedule
 
 ### Calendar or notes
 
-I can sign in to a calendar or notes account through an MCP server and use that account during a task. CalDAV is a candidate for calendars. We still need to choose a notes server. [Calendars](tools.md#calendars)
+I can use an iCloud calendar during a task through [`caldav-mcp`](https://github.com/langmail/caldav-mcp) with an app password, or read local notes through [`mcpvault`](https://github.com/bitbonsai/mcpvault). [Calendars](tools.md#calendars)
 
 ### Open questions
 
 - Can the runtime use my existing browser and app sign-ins for WhatsApp, email, calendar and notes? Which operating system permissions does it need?
-- Which calendar and notes MCP servers let me sign in without copying keys? Which versions should EVY pin?
+- Does `caldav-mcp` handle iCloud tasks? Its documentation lists them as untested.
 
 ## Local model for simple offline tasks
 
