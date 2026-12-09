@@ -255,7 +255,7 @@ With Hermes at `5736dd0e`, recovering only unread mail missed replies I had open
 | Schedules | `evy-schedule` in `mcp.json` with `"exposure": "direct"` | `evy-schedule` under `mcp_servers` with `agent.disabled_toolsets: [cronjob]` |
 | Access rules | Set each extension's sender allow list. | Set `WHATSAPP_ALLOWED_USERS`, `EMAIL_ALLOWED_USERS`, `group_policy: allowlist` and `require_mention: true`. |
 
-Both recipes use a Gmail app password with two-step verification on personal accounts. Pin `caldav-mcp@2.6.0` for iCloud and `@bitbonsai/mcpvault@0.18.9` for local notes.
+Both recipes use a Gmail app password with two-step verification on personal accounts. Pin `caldav-mcp@2.6.0` for iCloud calendar events and `@bitbonsai/mcpvault@0.18.9` for local notes.
 
 ### Channel acceptance checks
 
@@ -307,11 +307,6 @@ EVY’s Hermes plugin passes the current turn’s reply destination to `schedule
 ### Calendar or notes
 
 I can use an iCloud calendar during a task through [`caldav-mcp`](https://github.com/langmail/caldav-mcp) with an app password, or read local notes through [`mcpvault`](https://github.com/bitbonsai/mcpvault). [Calendars](tools.md#calendars)
-
-### Open questions
-
-- Can the runtime use my existing browser and app sign-ins for WhatsApp, email, calendar and notes? Which operating system permissions does it need?
-- Does `caldav-mcp` handle iCloud tasks? Its documentation lists them as untested.
 
 ## Local model for simple offline tasks
 
