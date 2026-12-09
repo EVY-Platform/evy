@@ -29,7 +29,7 @@ We check the [Thoughtworks Technology Radar](https://www.thoughtworks.com/radar)
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
-EVY bundles Pi and downloads Hermes when a user first switches to it. Use the [starter profiles](phase_1_specs.md#starter-profiles) for scheduling, channels, tools, MCP servers, model routing and approvals. EVY opens native configuration and activates one profile at a time. See [Runtime selection](phase_1_specs.md#switching-runtimes).
+EVY bundles Pi and downloads Hermes when a user first switches to it. Use the [starter profiles](phase_1_specs.md#starter-profiles) for scheduling, channels, tools, MCP servers, model routing and approvals. EVY opens native configuration and activates one profile at a time. See [Runtime selection](phase_1_specs.md#switch-sequence).
 
 Use [Agent Client Protocol v1](https://agentclientprotocol.com/protocol/v1/overview) for sessions between a client and a host, between paired hosts in either direction, and between each host and its local runtime. See the [Phase 1 test and candidate extensions](phase_1_specs.md#session-protocol).
 
@@ -129,8 +129,8 @@ flowchart LR
 | --- | --- | --- | --- |
 | [Iroh](https://www.iroh.computer/) | Start here | Dials a device by public key, punches through home routers and falls back to a relay. MIT or Apache-2.0; stable 1.0 since June 2026 with Swift bindings. Natively embeds PKARR for DNS-free endpoint lookup. Public relays are rate-limited with no uptime guarantee. | QR pairing, key revocation, direct-connection rate on mobile networks and a self-hosted relay. |
 | [PKARR](https://github.com/Pubky/pkarr) | Complement | MIT protocol that publishes signed DNS-format records under Ed25519 keys (`pk:<pubkey>`) onto the BitTorrent Mainline DHT with zero registrars or DNS fees. Already embedded in Iroh. | Resolve home-box relays, Freenet contract addresses and TUF root pointers with no DNS; needs further research on DHT propagation and freshness. |
-| [WireGuard](https://www.wireguard.com/) | Reference | Encrypted tunnel only. It cannot reach a home box without port forwarding, and on a phone it takes the only VPN slot. Not used, see [Phase 1](phase_1_specs.md#how-devices-connect). | None planned. |
-| [Headscale](https://headscale.net/stable/) | Reference | Self-hosted coordinator for WireGuard using the open-source Tailscale clients. It needs a public address and stores every device, so EVY would run an account server. Not used, see [Phase 1](phase_1_specs.md#how-devices-connect). | None planned. |
+| [WireGuard](https://www.wireguard.com/) | Reference | Encrypted tunnel only. It cannot reach a home box without port forwarding, and on a phone it takes the only VPN slot. Not used, see [Phase 1](phase_1_specs.md#device-pairing-remote-access-and-revocation). | None planned. |
+| [Headscale](https://headscale.net/stable/) | Reference | Self-hosted coordinator for WireGuard using the open-source Tailscale clients. It needs a public address and stores every device, so EVY would run an account server. Not used, see [Phase 1](phase_1_specs.md#device-pairing-remote-access-and-revocation). | None planned. |
 | [mDNS](https://www.rfc-editor.org/rfc/rfc6762.html) / [DNS-SD](https://www.rfc-editor.org/rfc/rfc6763.html) | Complement | Local discovery so a phone finds EVY on the same Wi-Fi without typing an IP. iOS prompts for local network permission; browsers cannot use mDNS. | First-run pairing, denied permission and guest Wi-Fi networks. |
 | [WebRTC data channels](https://www.rfc-editor.org/rfc/rfc8831.html) | Later | Phase 6 web client P2P channels using STUN for direct paths and TURN as a relay. Needs a signalling server and a public relay. | Reach a home EVY from a browser and measure how often the relay carries traffic. |
 

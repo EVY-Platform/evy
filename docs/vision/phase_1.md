@@ -7,13 +7,13 @@ See [Technical capabilities](phase_1_specs.md) for full breakdown of deliverable
 
 These scenarios assume I am on my own computer, where EVY can use the browser and apps I am already signed in to. Where a new device or phone differs, it is noted under the scenario.
 
-EVY works while it is open. When I close it on a device, that device's channels and schedules pause until I open it again.
+EVY works while it is open. When I close EVY on a device, its channel connections pause. My schedules can still run on another open device.
 
 ### Install and first conversation
 
 1. I install EVY with one click.
 2. There is no account to create and nothing to set up.
-3. I can start chatting straight away.
+3. I can start chatting straight away, even offline on a new phone before I pair another device.
 4. I type a request and watch EVY reply, including what it did to get the answer.
 
 ### Pair another device
@@ -41,7 +41,7 @@ Either paired host can ask the other to run a task. A device that only runs the 
 
 ### Link channels
 
-I say "I want to message you on WhatsApp", or email, or ask for something that needs WhatsApp or email. EVY finds the WhatsApp and email accounts I am already signed in to in my browser or apps and links them, without asking me for an account or address if it can.
+I say "I want to message you on WhatsApp", or email, or ask for something that needs WhatsApp or email. EVY finds the WhatsApp and email accounts I am already signed in to in my browser or apps and links them. If several accounts match, I choose which one to use.
 
 Once linked:
 
@@ -50,7 +50,7 @@ Once linked:
 3. EVY answers when I open it again on the device I linked.
 4. EVY only answers me. Other senders and group chats never see my conversations.
 5. I unlink WhatsApp or email by asking for it. The other keeps working.
-6. I can link WhatsApp on any device, but each device has it's own connection.
+6. I can move WhatsApp to another device by linking the same number there. The new connection replaces the old one.
 
 On a new device or phone, or sometimes on my computer, EVY has no signed-in accounts to find. It shows me a code to scan, or a button to tap when WhatsApp is on the same phone, and asks for my email address, and my password if needed.
 
@@ -67,7 +67,7 @@ On a new device or phone, or sometimes on my computer, EVY has no signed-in acco
 ### Schedule recurring tasks
 
 1. I say "Quiz me every Sunday at 9am on my biology class."
-2. Each Sunday the quiz arrives, as long as EVY is open on at least one of my devices.
+2. Each Sunday the quiz runs on whichever device has EVY open and online at 9am. If several are available, EVY uses the most capable one.
 3. I list, pause or remove schedules by asking: "what have you got scheduled?", "pause the Sunday quiz", "stop the Sunday quiz".
 4. If EVY was closed on all my devices at 9am, it asks me if I still want the quiz when I next open it.
 
@@ -92,11 +92,10 @@ For example, I tell EVY my ferry booking code while running Pi, then switch to H
 
 ### See provider and costs
 
-1. I ask "which model are you using?", "what did that cost?", "what have I spent this month?" or "how much of my plan is left?"
+1. I ask "which model are you using?", "what did that cost?" or "what have I spent this month?"
 2. EVY names the AI model and provider.
 3. When I pay per use, it gives an estimate in dollars for a task, today, this week or this month.
-4. When I use a plan, it tells me how much of the plan I have used, how much a task used and when the limit resets.
-5. When a task ran on my device's own model, it says the task was free.
+4. When a task ran on my device's own model, it says the task was free.
 
 ### GUI
 
