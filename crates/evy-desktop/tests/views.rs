@@ -855,3 +855,237 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
         assert_eq!(lines.back().unwrap().message, "line 619");
     });
 }
+
+fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
+    let conversation = conversation.to_string();
+    move |s| {
+        s.runtime.state = RuntimeState::Busy;
+        s.active_turn = Some(evy_host::api::ActiveTurn {
+            conversation_id: conversation,
+            runtime: RuntimeKind::Pi,
+            user_text: String::new(),
+            started_at_ms: 0,
+            cancelling: false,
+        });
+    }
+}
+
+fn has(cx: &mut VisualTestContext, id: &str) -> bool {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, _| window.try_find(id).is_some())
+}
+
+#[gpui::test]
+fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    cx.simulate_input("plan my week");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.send(Event::TurnStarted {
+        conversation_id: "new1".into(),
+        user_text: "plan my week".into(),
+        runtime: RuntimeKind::Pi,
+    });
+    fx.send(Event::Chunk {
+        conversation_id: "new1".into(),
+        kind: ChunkKind::Message,
+        text: "Monday: ".into(),
+    });
+    fx.set_snapshot(busy_in("new1"));
+    cx.run_until_parked();
+    assert!(has(cx, "stop"));
+    assert!(!has(cx, "show-reply"));
+
+    // A new chat while the first reply streams: the reply's chat is not stored yet, so the
+    // sidebar has no row for it. The composer offers the way back instead of Stop.
+    click(cx, "new-chat");
+    assert_eq!(open_conversation(&app, cx), None);
+    assert!(!has(cx, "stop"));
+    assert!(has(cx, "show-reply"));
+    assert!(app.read_with(cx, |a, cx| a.sidebar().read(cx).conversations().is_empty()));
+
+    // It keeps streaming meanwhile; a switch now waits for it to finish.
+    fx.send(Event::Chunk {
+        conversation_id: "new1".into(),
+        kind: ChunkKind::Message,
+        text: "gym".into(),
+    });
+    fx.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Draining;
+        s.switch = Some(SwitchStatus {
+            from: RuntimeKind::Pi,
+            to: RuntimeKind::Hermes,
+            step: SwitchStep::Drain,
+            started_at_ms: 0,
+            error: None,
+        });
+    });
+    cx.run_until_parked();
+    assert!(has(cx, "show-reply"));
+
+    click(cx, "show-reply");
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("new1"));
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        vec!["me: plan my week", "streaming: Monday: gym"]
+    );
+    let title = app.read_with(cx, |a, cx| a.chat().read(cx).title());
+    assert_eq!(title.as_ref(), "plan my week");
+    assert!(!has(cx, "show-reply"));
+    click(cx, "stop");
+    assert_eq!(fx.commands(), vec![Command::CancelTurn]);
+
+    // Once the reply has stopped there is nothing to go back to.
+    fx.send(Event::TurnFailed {
+        conversation_id: "new1".into(),
+        error: "Stopped.".into(),
+        cancelled: true,
+    });
+    cx.run_until_parked();
+    click(cx, "new-chat");
+    assert!(!has(cx, "show-reply"));
+}
+
+#[gpui::test]
+fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        ME,
+        "c1",
+        "t1",
+        "hi",
+        "hello",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+
+    // Two prompts before the engine says anything (the snapshot still reads Ready).
+    cx.simulate_input("first");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("second");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        fx.commands(),
+        vec![Command::SendPrompt {
+            conversation_id: Some("c1".into()),
+            text: "first".into()
+        }]
+    );
+    assert_eq!(composer_text(&app, cx), "second");
+    click(cx, "send");
+    assert!(fx.commands().is_empty());
+
+    // The first reply streams untouched.
+    fx.send(Event::TurnStarted {
+        conversation_id: "c1".into(),
+        user_text: "first".into(),
+        runtime: RuntimeKind::Pi,
+    });
+    fx.send(Event::Chunk {
+        conversation_id: "c1".into(),
+        kind: ChunkKind::Message,
+        text: "One".into(),
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        vec!["me: hi", "evy[Pi]: hello", "me: first", "streaming: One"]
+    );
+
+    // It finishes: the kept draft sends.
+    add_turn(
+        &fx.store,
+        ME,
+        "c1",
+        "t2",
+        "first",
+        "One.",
+        RuntimeKind::Pi,
+        3_000,
+    );
+    fx.send(Event::TurnFinished {
+        conversation_id: "c1".into(),
+        turn_id: "t2".into(),
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        fx.commands(),
+        vec![Command::SendPrompt {
+            conversation_id: Some("c1".into()),
+            text: "second".into()
+        }]
+    );
+
+    // Refused before it started: I can send again.
+    fx.send(Event::TurnFailed {
+        conversation_id: "c1".into(),
+        error: "EVY is getting ready. Try again in a moment.".into(),
+        cancelled: false,
+    });
+    cx.run_until_parked();
+    cx.simulate_input("third");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(fx.commands().len(), 1);
+
+    // The engine goes away before answering: sending is not held forever.
+    let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
+    };
+    assert!(reason(&app, cx).is_some());
+    let (closed, _) = mpsc::unbounded_channel();
+    drop(std::mem::replace(&mut fx.events, closed));
+    cx.run_until_parked();
+    assert_eq!(reason(&app, cx), None);
+}
+
+#[gpui::test]
+fn a_stopped_partial_reply_no_longer_shows_it_is_replying(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    cx.simulate_input("long one");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.send(Event::TurnStarted {
+        conversation_id: "c2".into(),
+        user_text: "long one".into(),
+        runtime: RuntimeKind::Pi,
+    });
+    fx.send(Event::Chunk {
+        conversation_id: "c2".into(),
+        kind: ChunkKind::Message,
+        text: "Part".into(),
+    });
+    cx.run_until_parked();
+    let replying = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
+        rows(app, cx)
+            .iter()
+            .find_map(|r| match r {
+                Row::Streaming { replying, .. } => Some(*replying),
+                _ => None,
+            })
+            .expect("a streaming row")
+    };
+    assert!(replying(&app, cx));
+    fx.send(Event::TurnFailed {
+        conversation_id: "c2".into(),
+        error: "Stopped.".into(),
+        cancelled: true,
+    });
+    cx.run_until_parked();
+    assert!(!replying(&app, cx));
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        vec![
+            "me: long one",
+            "streaming: Part",
+            "notice: I stopped this reply."
+        ]
+    );
+}

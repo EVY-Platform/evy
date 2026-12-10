@@ -130,7 +130,8 @@ impl AppView {
     }
 
     /// The tokio → GPUI bridge: a foreground task awaits the engine's event channel and applies
-    /// each event. It ends when the channel closes or the view is dropped.
+    /// each event. It ends when the channel closes (the chat then stops waiting for an answer to a
+    /// prompt in flight) or the view is dropped.
     fn pump_events(mut events: mpsc::UnboundedReceiver<Event>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             while let Some(first) = events.recv().await {
@@ -145,9 +146,13 @@ impl AppView {
                     }
                 });
                 if applied.is_err() {
-                    break;
+                    return;
                 }
             }
+            // The engine is gone: a prompt in flight will never be answered.
+            let _ = this.update(cx, |view, cx| {
+                view.chat.update(cx, |chat, cx| chat.engine_stopped(cx))
+            });
         })
     }
 

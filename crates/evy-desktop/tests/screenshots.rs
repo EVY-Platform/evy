@@ -1,7 +1,7 @@
 //! Offscreen PNGs (`harness = false`): renders the real views with `HeadlessAppContext` +
 //! `capture_screenshot` (GPUI's offscreen Metal renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
-//! `target/screenshots/{empty,streaming,debug-open,switching,fullscreen-debug}.png`.
+//! `target/screenshots/{empty,streaming,reply-elsewhere,debug-open,switching,fullscreen-debug}.png`.
 //!
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails.
 //!
@@ -40,9 +40,10 @@ fn main() {
         eprintln!("screenshots: cannot create {}: {e}", out_dir.display());
         std::process::exit(1);
     }
-    let scenes: [(&str, SceneFn, (f32, f32)); 5] = [
+    let scenes: [(&str, SceneFn, (f32, f32)); 6] = [
         ("empty", scene_empty, (1280., 800.)),
         ("streaming", scene_streaming, (1280., 800.)),
+        ("reply-elsewhere", scene_reply_elsewhere, (1280., 800.)),
         ("debug-open", scene_debug_open, (1280., 800.)),
         ("switching", scene_switching, (1280., 800.)),
         ("fullscreen-debug", scene_fullscreen_debug, (1728., 1117.)),
@@ -510,6 +511,37 @@ fn scene_streaming(scene: &mut Scene) -> Result<()> {
             "gate together with",
         ],
     );
+    Ok(())
+}
+
+/// The first reply of a new chat streams while I read another chat: that chat is not stored yet,
+/// so the composer offers "Show reply" (the way back to it and its Stop button).
+fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
+    seed(&scene.store, 2);
+    let snapshot = rich_snapshot(&scene.store);
+    let new_chat = "0193b6f4-1d2e-7f30-8a4b-5c6d7e8f9a0b";
+    let prompt = "Suggest three day trips from Athens";
+    scene.set_snapshot(|s| {
+        *s = snapshot;
+        s.runtime.state = RuntimeState::Busy;
+        s.active_turn = Some(ActiveTurn {
+            conversation_id: new_chat.into(),
+            runtime: RuntimeKind::Pi,
+            user_text: prompt.into(),
+            started_at_ms: now_ms() - 2_400,
+            cancelling: false,
+        });
+    });
+    scene.send(Event::StoreChanged);
+    scene.cx.run_until_parked();
+    scene.stream(
+        new_chat,
+        prompt,
+        RuntimeKind::Pi,
+        &["1. **Cape Sounion**: the temple of Poseidon at sunset"],
+    );
+    scene.cx.run_until_parked();
+    scene.open_conversation(FERRY)?;
     Ok(())
 }
 

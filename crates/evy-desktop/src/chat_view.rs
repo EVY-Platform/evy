@@ -1,7 +1,9 @@
 //! Chat: header (conversation title, `Pi | Hermes` switcher, status line), messages (mine as
 //! right-aligned bubbles, EVY's as markdown with a runtime tag and the origin host name when it
 //! came from another host), the streaming reply with a Stop button, and the composer (Enter sends,
-//! Shift+Enter adds a line; sending is disabled with a reason unless the runtime is `Ready`).
+//! Shift+Enter adds a line; sending is disabled with a reason unless the runtime is `Ready`, and
+//! while a prompt I sent is still unanswered). While EVY replies in a chat that is not on screen
+//! (including a new chat that is not stored yet), the composer offers "Show reply" in place of Stop.
 //! Empty state: "Ask EVY anything."
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and `Store` reads:
@@ -59,11 +61,13 @@ pub enum Row {
         runtime: RuntimeKind,
         from: Option<SharedString>,
     },
-    /// The reply being streamed for the active turn.
+    /// The reply being streamed for the active turn. `replying` is false once it stopped or
+    /// failed (the partial text stays, without the in-progress tag).
     Streaming {
         text: SharedString,
         runtime: RuntimeKind,
         thinking: bool,
+        replying: bool,
     },
     /// Something went wrong with the active turn (not stored).
     Notice { text: SharedString, error: bool },
@@ -99,6 +103,9 @@ pub struct ChatView {
     active: Option<ActiveReply>,
     /// I sent a prompt with no conversation open; the next `TurnStarted` opens its conversation.
     awaiting_new: bool,
+    /// A prompt I sent that the engine has not answered with `TurnFinished` or `TurnFailed` yet.
+    /// Holds further sends until then (the `Busy` snapshot may arrive after a second Enter).
+    sending: bool,
     /// A prompt the engine refused before it started (not tied to a reply).
     notice: Option<String>,
     load_error: Option<String>,
@@ -147,6 +154,7 @@ impl ChatView {
             turns: Vec::new(),
             active: None,
             awaiting_new: false,
+            sending: false,
             notice: None,
             load_error: None,
             closing: false,
@@ -203,7 +211,7 @@ impl ChatView {
         }
         let runtime = s.runtime.kind;
         let reason = match &s.runtime.state {
-            RuntimeState::Ready if s.active_turn.is_some() => {
+            RuntimeState::Ready if s.active_turn.is_some() || self.sending => {
                 Some("EVY is still replying. You can send once it's done.".to_string())
             }
             RuntimeState::Ready => None,
@@ -323,6 +331,15 @@ impl ChatView {
             .filter(|a| self.open.as_deref() == Some(a.conversation_id.as_str()))
     }
 
+    /// The conversation EVY is replying in when that reply is not on screen (it may not be stored
+    /// yet, so the sidebar cannot open it).
+    pub fn hidden_reply(&self) -> Option<&str> {
+        self.active
+            .as_ref()
+            .filter(|a| a.failure.is_none() && self.open.as_deref() != Some(&a.conversation_id))
+            .map(|a| a.conversation_id.as_str())
+    }
+
     // ---- inputs ---------------------------------------------------------------------------------
 
     /// A new host ID rereads the chat (which turns are mine changed). A peer rename only relabels
@@ -429,6 +446,7 @@ impl ChatView {
             Event::TurnFinished {
                 conversation_id, ..
             } => {
+                self.sending = false;
                 if self
                     .active
                     .as_ref()
@@ -443,6 +461,7 @@ impl ChatView {
                 error,
                 cancelled,
             } => {
+                self.sending = false;
                 match self.active.as_mut() {
                     Some(active) if active.conversation_id == *conversation_id => {
                         active.failure = Some((error.clone(), *cancelled));
@@ -481,6 +500,7 @@ impl ChatView {
             cx.notify();
             return;
         }
+        self.sending = true;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.notice = None;
@@ -492,6 +512,19 @@ impl ChatView {
             self.rebuild_rows(cx);
         }
         cx.notify();
+    }
+
+    /// The engine's event stream ended: nothing will answer a prompt in flight any more.
+    pub fn engine_stopped(&mut self, cx: &mut Context<Self>) {
+        self.sending = false;
+        cx.notify();
+    }
+
+    /// Open the chat EVY is replying in (see [`Self::hidden_reply`]).
+    fn show_hidden_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.hidden_reply().map(str::to_string) {
+            self.open(Some(id), window, cx);
+        }
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -608,6 +641,7 @@ impl ChatView {
                     text: active.text.clone().into(),
                     runtime: active.runtime,
                     thinking: active.thinking,
+                    replying: active.failure.is_none(),
                 });
             }
             if let Some((error, cancelled)) = &active.failure {
@@ -712,6 +746,7 @@ impl ChatView {
                 text,
                 runtime,
                 thinking,
+                replying,
             } => v_flex()
                 .w_full()
                 .pt(px(14.))
@@ -727,7 +762,7 @@ impl ChatView {
                 .when(!text.is_empty(), |el| {
                     el.child(reply_text("reply-streaming".into(), text))
                 })
-                .child(reply_tag(runtime, None, true))
+                .child(reply_tag(runtime, None, replying))
                 .into_any_element(),
             Row::Notice { text, error } => div()
                 .w_full()
@@ -888,6 +923,12 @@ impl ChatView {
                 .small()
                 .label("Stop")
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+        } else if self.hidden_reply().is_some() {
+            // Stop lives with the reply; this takes me there.
+            Button::new("show-reply")
+                .small()
+                .label("Show reply")
+                .on_click(cx.listener(|this, _, window, cx| this.show_hidden_reply(window, cx)))
         } else {
             Button::new("send")
                 .primary()
