@@ -889,9 +889,9 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
     host.shutdown().await;
 }
 
-/// A failed stop of the old runtime fails the switch before the target starts; rollback is shown
-/// as in progress until Pi is back, then the error; the failed switch cleared its in-flight state,
-/// so the next switch runs to completion.
+/// A failed stop of the old runtime fails the switch before the target starts; Pi comes back with
+/// the error; the failed switch cleared its in-flight state, so the next switch runs to
+/// completion. (The held-rollback quit test checks what is shown while rollback runs.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
     let tmp = tempfile::tempdir().unwrap();
@@ -904,31 +904,6 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
     let old_pid = fakes.pi.agent_pid().unwrap();
     assert!(alive(old_pid));
 
-    // Rollback stops the (unstarted) target first: record what was published at that moment.
-    let during_rollback = Arc::new(Mutex::new(None));
-    {
-        let during_rollback = during_rollback.clone();
-        let snapshot = host.snapshot.clone();
-        fakes.hermes.on_stop(move || {
-            let mut seen = during_rollback.lock().unwrap();
-            if seen.is_some() {
-                return;
-            }
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            *seen = loop {
-                let switch = snapshot.borrow().switch.clone();
-                if switch
-                    .as_ref()
-                    .is_some_and(|w| w.step == SwitchStep::RollBack)
-                    || std::time::Instant::now() >= deadline
-                {
-                    break Some(switch);
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
-        });
-    }
-
     fakes.pi.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     let snap = host
@@ -938,15 +913,6 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
                 && s.runtime.state == RuntimeState::Ready
         })
         .await;
-    let rolling_back = during_rollback
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("rollback stopped Hermes")
-        .expect("a switch was published during rollback");
-    assert_eq!(rolling_back.step, SwitchStep::RollBack);
-    assert_eq!(rolling_back.error, None, "no error until rollback ends");
-
     let status = snap.switch.unwrap();
     assert_eq!(
         (status.from, status.to, status.step),
@@ -1248,8 +1214,8 @@ async fn quitting_during_a_rollback_stops_both_runtimes() {
         host.snap()
             .switch
             .as_ref()
-            .is_some_and(|w| w.error.is_none()),
-        "quit arrives before the rollback publishes its error"
+            .is_some_and(|w| w.step == SwitchStep::RollBack && w.error.is_none()),
+        "rollback shows no error while it stops Hermes, and quit arrives before it does"
     );
 
     host.shutdown().await;

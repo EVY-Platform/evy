@@ -127,7 +127,9 @@ impl PiAdapter {
             match docker.ps_names_within(&self.container, remaining).await {
                 Ok(names) if !names.contains(&self.container) => return Ok(true),
                 Ok(_) => {}
-                // Out of time while `docker ps` ran: not known to be gone.
+                // Out of time while `docker ps` ran: not known to be gone. Intended: `stop` then
+                // `rm -f`s it, which is safe for Pi's one-per-connection container and succeeds
+                // when it is already missing.
                 Err(_) if Instant::now() >= deadline => return Ok(false),
                 Err(e) => return Err(e),
             }

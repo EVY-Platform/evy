@@ -1035,15 +1035,22 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     cx.simulate_keystrokes("enter");
     assert_eq!(fx.commands().len(), 1);
 
-    // The engine goes away before answering: sending is not held forever.
+    // The engine goes away before answering: the composer stops waiting for a reply and says why
+    // it stays off.
     let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
         app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
     };
-    assert!(reason(&app, cx).is_some());
+    assert_eq!(
+        reason(&app, cx).as_deref(),
+        Some("EVY is still replying. You can send once it's done.")
+    );
     let (closed, _) = mpsc::unbounded_channel();
     drop(std::mem::replace(&mut fx.events, closed));
     cx.run_until_parked();
-    assert_eq!(reason(&app, cx), None);
+    assert_eq!(
+        reason(&app, cx).as_deref(),
+        Some("EVY closed. Open EVY again to send.")
+    );
 }
 
 #[gpui::test]
@@ -1244,21 +1251,19 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
             .iter()
             .any(|r| r.contains("EVY closed"))
     );
-    fx.set_snapshot(|s| {
-        s.runtime.state = RuntimeState::Ready;
-        s.active_turn = None;
-    });
-    cx.run_until_parked();
-    assert_eq!(reason(&app, cx), None);
+    // The last snapshot still says `Busy`: the closure wins, and sending stays off.
+    assert_eq!(
+        app.read_with(cx, |a, cx| a.chat().read(cx).status_line())
+            .as_ref(),
+        "EVY closed"
+    );
+    assert_eq!(
+        reason(&app, cx).as_deref(),
+        Some("EVY closed. Open EVY again to send.")
+    );
     cx.simulate_input("fourth");
     cx.simulate_keystrokes("enter");
-    assert_eq!(
-        fx.commands(),
-        vec![Command::SendPrompt {
-            conversation_id: Some("c-cancel".into()),
-            text: "fourth".into()
-        }]
-    );
+    assert!(fx.commands().is_empty());
 }
 
 #[gpui::test]

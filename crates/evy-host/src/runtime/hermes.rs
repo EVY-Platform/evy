@@ -4,7 +4,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `<hermes-data>/profiles/evy/config.yaml` from [`CONFIG_YAML`]; create the workspace |
-//! | `start` | `docker stop -t 10 <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name> --mount type=bind,source=<hermes-data>,target=/data --mount type=bind,source=<workspace>,target=/workspace <image>`; then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
+//! | `start` | `docker stop -t 10 <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name> --mount type=bind,source=<hermes-data>,target=/data --mount type=bind,source=<workspace>,target=/workspace <image>` (if that fails, `stop` again); then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
 //! | `import_history` | write JSON to `<hermes-data>/evy-import/<session_id>.json`; `docker exec -i -e HERMES_HOME=/data/profiles/evy -e PYTHONPATH=/opt/hermes -e IMPORT_FILE=/data/evy-import/<session_id>.json <name> /opt/hermes/.venv/bin/python -` with [`IMPORT_SCRIPT`] on stdin; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | `docker stop -t 10 <name>`, then `docker rm -f` |
@@ -111,12 +111,34 @@ impl HermesAdapter {
 
     /// `docker stop -t 10` (graceful), then `docker rm -f`. Both tolerate a missing container.
     async fn stop_container(&self) -> Result<()> {
-        let docker = Docker::locate()?;
+        self.stop_with(&Docker::locate()?).await
+    }
+
+    /// [`HermesAdapter::stop_container`] with a given `docker`.
+    async fn stop_with(&self, docker: &Docker) -> Result<()> {
         docker
             .stop(&self.container, STOP_TIMEOUT_SECS)
             .await
             .with_context(|| format!("stopping {}", self.container))?;
         docker.rm_force(&self.container).await
+    }
+
+    /// `docker run -d` the gateway. A failed (e.g. timed-out) run may still have started it, so
+    /// stop it gracefully before returning the run's error; a failed cleanup is only logged.
+    async fn run_gateway(&self, docker: &Docker, log: &LogSink) -> Result<()> {
+        let Err(error) = docker.run_detached(&self.run_spec()).await else {
+            return Ok(());
+        };
+        if let Err(e) = self.stop_with(docker).await {
+            log.warn(
+                SRC,
+                format!(
+                    "could not clean up {} after a failed start: {e:#}",
+                    self.container
+                ),
+            );
+        }
+        Err(error)
     }
 }
 
@@ -160,7 +182,7 @@ impl RuntimeAdapter for HermesAdapter {
         // died): stop it gracefully so it releases its session locks.
         self.stop_container().await?;
         let started = Instant::now();
-        docker.run_detached(&self.run_spec()).await?;
+        self.run_gateway(&docker, &log).await?;
         log.info(
             SRC,
             format!("started {} (gateway); waiting for ACP", self.container),
@@ -605,6 +627,53 @@ mod tests {
         assert!(path.exists(), "staged while the import runs");
         drop(import);
         assert!(!path.exists());
+    }
+
+    /// A failed `docker run -d` (a timed-out client may have left the gateway running) stops the
+    /// container gracefully and keeps the run's error, even when that cleanup fails too.
+    #[tokio::test]
+    async fn a_failed_gateway_run_stops_the_container_and_keeps_its_error() {
+        use crate::runtime::docker::tests::{calls, fake_docker};
+        let tmp = tempfile::tempdir().unwrap();
+        let a = adapter(tmp.path());
+
+        let (dir, docker) = fake_docker(
+            r#"case "$1" in
+  run) echo 'run went wrong' >&2; exit 125 ;;
+esac"#,
+        );
+        let err = a
+            .run_gateway(&docker, &LogSink::discard())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("run went wrong"), "{err:#}");
+        let argv = calls(&dir);
+        assert!(
+            argv[0].starts_with("run -d --name evy-1a2b3c4d-hermes"),
+            "{argv:?}"
+        );
+        assert_eq!(
+            argv[1..],
+            [
+                "stop -t 10 evy-1a2b3c4d-hermes",
+                "rm -f evy-1a2b3c4d-hermes"
+            ]
+        );
+
+        let (dir, docker) = fake_docker(
+            r#"case "$1" in
+  run) echo 'run went wrong' >&2; exit 125 ;;
+  stop) echo 'stop went wrong' >&2; exit 1 ;;
+esac"#,
+        );
+        let (log, mut lines) = LogSink::channel();
+        let err = a.run_gateway(&docker, &log).await.unwrap_err();
+        assert!(err.to_string().contains("run went wrong"), "{err:#}");
+        assert!(!format!("{err:#}").contains("stop went wrong"), "{err:#}");
+        let warning = lines.try_recv().unwrap();
+        assert!(warning.message.contains("stop went wrong"), "{warning:?}");
+        // Never a hard kill: no `rm -f` while the graceful stop has not succeeded.
+        assert_eq!(calls(&dir)[1..], ["stop -t 10 evy-1a2b3c4d-hermes"]);
     }
 
     #[test]

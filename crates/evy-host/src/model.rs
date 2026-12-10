@@ -284,6 +284,10 @@ impl Worker {
         if first {
             self.update(|s| s.state = ModelState::Checking);
         }
+        // The serve this host started may have exited since the last attempt: publish that before
+        // anything below can fail.
+        let managed = self.owns_ollama();
+        self.update(|s| s.managed = managed);
         match self.version().await {
             Ok(version) => {
                 if first {
@@ -1291,6 +1295,50 @@ mod tests {
                 .any(|l| l.contains("the ollama serve this host started exited")),
             "{lines:#?}"
         );
+    }
+
+    /// The serve this host started exits while pulls fail, Ollama stops answering, and the
+    /// replacement serve never answers: `managed` clears although every retry fails to start.
+    #[tokio::test]
+    async fn a_started_serve_that_exits_is_unmanaged_while_its_replacement_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("up");
+        let ran = tmp.path().join("ran");
+        // The first serve answers for 2 s, then exits; every later serve exits at once.
+        let bin = fake_binary(
+            tmp.path(),
+            &format!(
+                "[ -e '{ran}' ] && exit 1\ntouch '{ran}' '{up}'\nsleep 2\nrm '{up}'",
+                ran = ran.display(),
+                up = up.display()
+            ),
+        );
+        let fake = Fake {
+            up_marker: Some(up),
+            pull_lines: vec![json!({"error":"pull model manifest: file does not exist"})],
+            ..fake_with_model()
+        };
+        fake.up.store(false, Ordering::SeqCst);
+        fake.tags.lock().unwrap().clear();
+        let endpoint = serve(Arc::new(fake)).await;
+        let mut config = test_config(endpoint, tmp.path());
+        config.binary_candidates = vec![bin];
+        config.start_timeout = Duration::from_millis(500);
+        let m = OllamaManager::new(config);
+        m.start(LogSink::discard());
+
+        let s = wait_for(&m, "Failed pull", |s| {
+            matches!(s.state, ModelState::Failed(_))
+        })
+        .await;
+        assert!(s.managed);
+        wait_for(&m, "not managed", |s| !s.managed).await;
+        let s = wait_for(&m, "the replacement failed", |s| {
+            matches!(&s.state, ModelState::Failed(msg) if msg.starts_with("Ollama did not start"))
+        })
+        .await;
+        assert!(!s.managed, "{s:?}");
+        m.shutdown().await;
     }
 
     #[tokio::test]

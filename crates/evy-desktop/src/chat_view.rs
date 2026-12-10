@@ -110,6 +110,9 @@ pub struct ChatView {
     notice: Option<String>,
     load_error: Option<String>,
     closing: bool,
+    /// The engine's event stream ended ([`Self::engine_stopped`]): nothing answers any more, so
+    /// the last snapshot (which may still say `Busy`) no longer describes EVY.
+    engine_gone: bool,
     /// Whether the debug panel is open (the header toggle shows it).
     debug_open: bool,
     rows: Vec<Row>,
@@ -158,6 +161,7 @@ impl ChatView {
             notice: None,
             load_error: None,
             closing: false,
+            engine_gone: false,
             debug_open: false,
             rows: Vec::new(),
             scroller,
@@ -194,6 +198,9 @@ impl ChatView {
         let s = &self.snapshot;
         if self.closing {
             return Some("EVY is closing.".into());
+        }
+        if self.engine_gone {
+            return Some("EVY closed. Open EVY again to send.".into());
         }
         // While the target prepares, the current runtime keeps answering; after that, admission
         // is closed until the switch commits.
@@ -239,6 +246,9 @@ impl ChatView {
     pub fn status_line(&self) -> SharedString {
         if self.closing {
             return "Closing…".into();
+        }
+        if self.engine_gone {
+            return "EVY closed".into();
         }
         let s = &self.snapshot;
         if let Some(switch) = &s.switch {
@@ -298,6 +308,9 @@ impl ChatView {
         let s = &self.snapshot;
         if self.closing {
             return palette::YELLOW;
+        }
+        if self.engine_gone {
+            return palette::SUBTLE_FG;
         }
         match &s.switch {
             Some(sw) if sw.error.is_some() => return palette::RED,
@@ -515,6 +528,7 @@ impl ChatView {
     /// The engine's event stream ended: nothing will answer a prompt in flight any more.
     pub fn engine_stopped(&mut self, cx: &mut Context<Self>) {
         self.sending = false;
+        self.engine_gone = true;
         if let Some(active) = self.active.as_mut().filter(|a| a.failure.is_none()) {
             active.failure = Some(("EVY closed.".into(), false));
             self.rebuild_rows(cx);
