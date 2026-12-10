@@ -527,7 +527,6 @@ impl ChatView {
 
     /// The engine's event stream ended: nothing will answer a prompt in flight any more.
     pub fn engine_stopped(&mut self, cx: &mut Context<Self>) {
-        self.sending = false;
         self.engine_gone = true;
         if let Some(active) = self.active.as_mut().filter(|a| a.failure.is_none()) {
             active.failure = Some(("EVY closed.".into(), false));

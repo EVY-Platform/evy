@@ -1316,10 +1316,8 @@ mod tests {
         let fake = Fake {
             up_marker: Some(up),
             pull_lines: vec![json!({"error":"pull model manifest: file does not exist"})],
-            ..fake_with_model()
+            ..Fake::default()
         };
-        fake.up.store(false, Ordering::SeqCst);
-        fake.tags.lock().unwrap().clear();
         let endpoint = serve(Arc::new(fake)).await;
         let mut config = test_config(endpoint, tmp.path());
         config.binary_candidates = vec![bin];
