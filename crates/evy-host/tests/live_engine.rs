@@ -798,3 +798,343 @@ async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
     host.shutdown().await;
     guard.assert_none_left().await;
 }
+
+fn peer_sync(name: &str, bind: SocketAddr, peer_id: &str, peer_addr: SocketAddr) -> SyncConfig {
+    let mut sync = SyncConfig::local_test(name);
+    sync.bind_addr = Some(bind);
+    sync.peers = vec![peer_id.to_owned()];
+    sync.static_addrs = BTreeMap::from([(peer_id.to_owned(), vec![peer_addr])]);
+    sync
+}
+
+fn container(host: &Host) -> String {
+    host.snapshot
+        .borrow()
+        .runtime
+        .description
+        .as_ref()
+        .expect("runtime description")
+        .container
+        .clone()
+}
+
+fn kill_container(name: &str) {
+    let docker = Docker::locate().expect("docker");
+    let out = std::process::Command::new(docker.binary())
+        .args(["kill", name])
+        .output()
+        .expect("docker kill");
+    assert!(
+        out.status.success(),
+        "docker kill {name}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    eprintln!("killed {name}");
+}
+
+/// Wait until supervision has replaced a killed runtime.
+async fn wait_restarted(host: &mut Host, before: u32) {
+    host.wait_snap("runtime restarted after docker kill", READY_TIMEOUT, |s| {
+        s.runtime.restart_count > before
+            && s.runtime.state == RuntimeState::Ready
+            && s.switch.is_none()
+            && s.active_turn.is_none()
+    })
+    .await;
+}
+
+/// (g) A switch requested while Pi is streaming waits for that reply to commit, refuses a new
+/// prompt, then Hermes answers in the same chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Pi),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Pi).await;
+
+    let began = Instant::now();
+    host.send_prompt(None, LONG);
+    let (conv, runtime, start) = host.wait_started().await;
+    assert_eq!(runtime, RuntimeKind::Pi);
+    host.wait_chunk(&conv).await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("draining", Duration::from_secs(30), |s| {
+        s.runtime.state == RuntimeState::Draining
+    })
+    .await;
+    host.send_prompt(Some(&conv), "this prompt must be refused");
+    let refused = host
+        .wait_event(
+            "refused prompt",
+            Duration::from_secs(10),
+            |e| matches!(e, Event::TurnFailed { conversation_id, .. } if conversation_id == &conv),
+        )
+        .await;
+    match refused {
+        Event::TurnFailed {
+            error, cancelled, ..
+        } => {
+            assert!(!cancelled, "{error}");
+            assert!(
+                error.contains("switching to Hermes"),
+                "refusal should say why: {error}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let story = host.finish(&conv, start, began).await;
+    assert!(
+        story.turn_id.is_some(),
+        "the streaming reply was dropped: {story:?}"
+    );
+    assert!(
+        story.ok().split_whitespace().count() > 50,
+        "short reply, the turn may have been cut: {story:?}"
+    );
+    assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
+    assert_eq!(host.store.turns(&conv).unwrap()[0].runtime, RuntimeKind::Pi);
+
+    host.wait_ready(RuntimeKind::Hermes).await;
+    let pong = host.prompt(Some(&conv), PONG).await;
+    assert_eq!(pong.runtime, RuntimeKind::Hermes);
+    assert!(pong.ok().to_lowercase().contains("pong"), "{pong:?}");
+    assert_eq!(host.runtimes(&conv), [RuntimeKind::Pi, RuntimeKind::Hermes]);
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (h) Two switch requests back to back: the second is refused, the first still completes, and
+/// the chat is still there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn a_second_switch_while_one_is_running_is_refused() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Pi),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Pi).await;
+    let told = host.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+    let refused = host
+        .wait_event(
+            "refused switch",
+            Duration::from_secs(10),
+            |e| matches!(e, Event::Log(line) if line.message.contains("refused")),
+        )
+        .await;
+    match refused {
+        Event::Log(line) => assert!(
+            line.message.contains("switch to Pi refused"),
+            "{}",
+            line.message
+        ),
+        other => panic!("{other:?}"),
+    }
+    host.wait_ready(RuntimeKind::Hermes).await;
+    assert!(host.snapshot.borrow().switch.is_none());
+
+    let recalled = host.prompt(Some(&conv), ASK).await;
+    assert_eq!(recalled.runtime, RuntimeKind::Hermes);
+    assert!(contains_code(recalled.ok()), "{recalled:?}");
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (i) Pi → Hermes → Pi → Hermes, recalling the planted code after every switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn switching_back_and_forth_three_times_keeps_recall() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Pi),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Pi).await;
+    let told = host.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+
+    let mut expected = vec![RuntimeKind::Pi];
+    for to in [RuntimeKind::Hermes, RuntimeKind::Pi, RuntimeKind::Hermes] {
+        host.switch(to).await;
+        let recalled = host.prompt(Some(&conv), ASK).await;
+        assert_eq!(recalled.runtime, to);
+        assert!(contains_code(recalled.ok()), "{recalled:?}");
+        expected.push(to);
+    }
+    assert_eq!(host.runtimes(&conv), expected);
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (j) B is shut down, A records a turn, B restarts, catches up, and continues on Hermes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
+    let (a_dir, b_dir) = (Dir::new(), Dir::new());
+    let guard = ContainerGuard::new(&[&a_dir, &b_dir]);
+    let (a_addr, b_addr) = (free_loopback_addr(), free_loopback_addr());
+    let a_sync = peer_sync("A", a_addr, &b_dir.host_id, b_addr);
+    let b_sync = peer_sync("B", b_addr, &a_dir.host_id, a_addr);
+
+    let mut a = Host::start("A", &a_dir, Some(RuntimeKind::Pi), Build::Parts(a_sync));
+    let mut b = Host::start(
+        "B",
+        &b_dir,
+        Some(RuntimeKind::Hermes),
+        Build::Parts(b_sync.clone()),
+    );
+    a.wait_ready(RuntimeKind::Pi).await;
+    b.wait_ready(RuntimeKind::Hermes).await;
+    let peer = b_dir.host_id.clone();
+    a.wait_snap("B connected", SYNC_TIMEOUT, |s| {
+        s.peers
+            .iter()
+            .any(|p| p.id == peer && p.state == PeerState::Connected)
+    })
+    .await;
+    b.shutdown().await;
+    drop(b);
+
+    let told = a.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+
+    let mut b = Host::start("B", &b_dir, None, Build::Parts(b_sync));
+    b.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(b.snapshot.borrow().selected_runtime, RuntimeKind::Hermes);
+    wait_turns(&mut b, &conv, 1).await;
+    assert_eq!(b.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
+
+    let on_b = b.prompt(Some(&conv), ASK).await;
+    assert_eq!(on_b.runtime, RuntimeKind::Hermes);
+    assert!(contains_code(on_b.ok()), "{on_b:?}");
+    wait_turns(&mut a, &conv, 2).await;
+    assert_eq!(a.store.turns(&conv).unwrap(), b.store.turns(&conv).unwrap());
+
+    a.shutdown().await;
+    b.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (k) `docker kill` mid-turn on Pi: the turn fails and is not stored, Pi comes back, and the
+/// earlier code is still recalled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Pi),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Pi).await;
+    let told = host.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+
+    let began = Instant::now();
+    host.send_prompt(Some(&conv), LONG);
+    let (_, _, start) = host.wait_started().await;
+    host.wait_chunk(&conv).await;
+    let restarts = host.snapshot.borrow().runtime.restart_count;
+    kill_container(&container(&host));
+    let cut = host.finish(&conv, start, began).await;
+    assert!(
+        cut.turn_id.is_none(),
+        "the killed turn was recorded: {cut:?}"
+    );
+    assert!(cut.error.is_some(), "{cut:?}");
+    assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
+
+    wait_restarted(&mut host, restarts).await;
+    let recalled = host.prompt(Some(&conv), ASK).await;
+    assert_eq!(recalled.runtime, RuntimeKind::Pi);
+    assert!(contains_code(recalled.ok()), "{recalled:?}");
+    assert_eq!(host.store.turns(&conv).unwrap().len(), 2);
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (l) `docker kill` Hermes while idle, then again mid-turn. Each time it comes back and the
+/// planted code is still recalled. A blocked session would show up as a turn that never returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Hermes),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Hermes).await;
+    let told = host.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+
+    let restarts = host.snapshot.borrow().runtime.restart_count;
+    kill_container(&container(&host));
+    wait_restarted(&mut host, restarts).await;
+    let after_idle = host.prompt(Some(&conv), ASK).await;
+    assert_eq!(after_idle.runtime, RuntimeKind::Hermes);
+    assert!(contains_code(after_idle.ok()), "{after_idle:?}");
+    assert!(
+        after_idle.elapsed < Duration::from_secs(60),
+        "slow turn after an idle kill (blocked session?): {:?}",
+        after_idle.elapsed
+    );
+
+    let began = Instant::now();
+    host.send_prompt(Some(&conv), LONG);
+    let (_, _, start) = host.wait_started().await;
+    host.wait_chunk(&conv).await;
+    let restarts = host.snapshot.borrow().runtime.restart_count;
+    kill_container(&container(&host));
+    let cut = host.finish(&conv, start, began).await;
+    assert!(
+        cut.turn_id.is_none(),
+        "the killed turn was recorded: {cut:?}"
+    );
+    assert!(cut.error.is_some(), "{cut:?}");
+    let stored = host.store.turns(&conv).unwrap().len();
+    assert_eq!(stored, 2, "the killed turn was stored");
+
+    wait_restarted(&mut host, restarts).await;
+    let again = host.prompt(Some(&conv), ASK).await;
+    assert_eq!(again.runtime, RuntimeKind::Hermes);
+    assert!(contains_code(again.ok()), "{again:?}");
+    assert!(
+        again.elapsed < Duration::from_secs(60),
+        "slow turn after a mid-turn kill (blocked session?): {:?}",
+        again.elapsed
+    );
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}
