@@ -59,10 +59,6 @@ path = "tests/sync.rs"
 # Live tests: every test is #[ignore] and needs Docker and/or Ollama.
 # Run with: cargo test -p evy-host --test live_<name> -- --ignored --test-threads=1
 [[test]]
-name = "live_acp"
-path = "tests/live_acp.rs"
-
-[[test]]
 name = "live_pi"
 path = "tests/live_pi.rs"
 

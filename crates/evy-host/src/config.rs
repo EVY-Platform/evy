@@ -39,6 +39,9 @@ pub struct HostConfig {
     pub runtime: Option<RuntimeKind>,
     /// `--no-relay`: no relays and no n0 DNS; mDNS and static addresses only.
     pub no_relay: bool,
+    /// `--sync-port`: bind the sync endpoint to this fixed socket address (so a peer on the same
+    /// Mac can be given it up front with `--peer-addr`). `None` binds an ephemeral port.
+    pub sync_bind: Option<SocketAddr>,
 }
 
 impl HostConfig {
@@ -50,6 +53,7 @@ impl HostConfig {
             peer_addrs: BTreeMap::new(),
             runtime: None,
             no_relay: false,
+            sync_bind: None,
         }
     }
 

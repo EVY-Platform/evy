@@ -168,11 +168,15 @@ impl Engine {
 }
 
 fn start_inner(
-    config: HostConfig,
+    mut config: HostConfig,
     make_parts: impl FnOnce(&HostConfig, &str) -> EngineParts,
 ) -> Result<EngineHandle> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
+    // Docker bind mounts need absolute host paths (a relative one is read as a volume name), and
+    // the snapshot should show where the data really is.
+    config.data_dir = std::path::absolute(&config.data_dir)
+        .with_context(|| format!("resolving {}", config.data_dir.display()))?;
     let layout = config.layout();
     layout.create_dirs()?;
     let lock = layout.lock()?;

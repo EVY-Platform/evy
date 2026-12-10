@@ -4,6 +4,10 @@
 //! `target/screenshots/{empty,streaming,debug-open,switching,fullscreen-debug}.png`.
 //!
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails.
+//!
+//! With `EVY_LIVE=1` it also renders a live scene set from two **real** engines (real Pi and
+//! Hermes in Docker, the shared Ollama, real sync on loopback) into `target/screenshots/live/`;
+//! see the `live` module.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,6 +57,14 @@ fn main() {
                 eprintln!("screenshots: {name} failed: {e:#}");
             }
         }
+    }
+    if std::env::var("EVY_LIVE").is_ok_and(|v| v == "1") {
+        if let Err(e) = live::run(&out_dir.join("live")) {
+            failed += 1;
+            eprintln!("screenshots: live scenes failed: {e:#}");
+        }
+    } else {
+        println!("screenshots: live scenes skipped (set EVY_LIVE=1)");
     }
     if failed > 0 {
         eprintln!("screenshots: {failed} scene(s) failed");
@@ -182,17 +194,23 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         _dir: dir,
     };
     build(&mut scene)?;
-    scene.cx.run_until_parked();
+    save_png(&mut scene.cx, scene.window, path)
+}
+
+/// Settle the window, render it offscreen and write the PNG.
+fn save_png(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    path: &Path,
+) -> Result<(u32, u32)> {
+    cx.run_until_parked();
     // Two frames: the message list measures rows on the first and settles at the tail on the next.
     for _ in 0..2 {
-        scene
-            .cx
-            .update_window(scene.window, |_, window, cx| window.render_frame(cx))?;
-        scene.cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))?;
+        cx.run_until_parked();
     }
-    let image = scene
-        .cx
-        .capture_screenshot(scene.window)
+    let image = cx
+        .capture_screenshot(window)
         .context("offscreen renderer")?;
     image
         .save(path)
@@ -550,4 +568,425 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
     scene.open_conversation(FERRY)?;
     scene.open_debug();
     Ok(())
+}
+
+// ---- live scenes (EVY_LIVE=1) -------------------------------------------------------------------
+
+/// Two real engines started exactly as the app starts them (`Engine::start`: real Pi and Hermes
+/// adapters in Docker, the shared Ollama, real sync bound to fixed loopback ports and given each
+/// other's address), each rendered in its own offscreen window. Messages are typed into the real
+/// composer and sent with Enter; the switch goes through `Command::SwitchRuntime` (clicking the
+/// switcher is covered by the view tests).
+///
+/// Writes `target/screenshots/live/`: `01-pi-reply`, `02-switching`, `03-hermes-continues`,
+/// `04-debug-panel` (+ `04b-debug-panel-scrolled`, `04c-debug-panel-bottom`), `05-host-a`,
+/// `06-host-b`.
+mod live {
+    use std::net::{SocketAddr, UdpSocket};
+    use std::time::{Duration, Instant};
+
+    use anyhow::bail;
+    use evy_desktop::app_view::ShutdownState;
+    use evy_host::config::{DataLayout, HostConfig, host_id};
+    use evy_host::engine::Engine;
+    use evy_host::runtime::container_name;
+    use evy_host::runtime::docker::Docker;
+    use gpui_kit::component::input::InputEvent;
+
+    use super::*;
+
+    const W: f32 = 1280.;
+    const H: f32 = 800.;
+    const READY: Duration = Duration::from_secs(240);
+    const TURN: Duration = Duration::from_secs(240);
+    const SYNC: Duration = Duration::from_secs(60);
+    const PLANT: &str = "My ferry booking code is ZX-4471. Please remember it.";
+    const ASK: &str = "What is my ferry booking code? Reply with just the code.";
+
+    /// One host: its window and the engine ends the scenes need.
+    struct Live {
+        name: &'static str,
+        window: AnyWindowHandle,
+        app: Entity<AppView>,
+        commands: mpsc::UnboundedSender<Command>,
+        snapshot: watch::Receiver<HostSnapshot>,
+        store: Arc<Store>,
+    }
+
+    impl Live {
+        fn snap(&self) -> HostSnapshot {
+            self.snapshot.borrow().clone()
+        }
+
+        fn open_conversation(&self, cx: &mut HeadlessAppContext) -> Option<String> {
+            let app = self.app.clone();
+            cx.update(|cx| {
+                app.read(cx)
+                    .chat()
+                    .read(cx)
+                    .open_conversation()
+                    .map(str::to_owned)
+            })
+        }
+
+        /// Type `text` into the composer and press Enter.
+        fn type_and_send(&self, cx: &mut HeadlessAppContext, text: &str) -> Result<()> {
+            println!("screenshots: [{}] > {text}", self.name);
+            let app = self.app.clone();
+            let text = text.to_owned();
+            cx.update_window(self.window, |_, window, cx| {
+                let composer = app.read(cx).chat().read(cx).composer().clone();
+                composer.update(cx, |state, cx| {
+                    state.set_value(text, window, cx);
+                    cx.emit(InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    });
+                });
+            })?;
+            cx.run_until_parked();
+            let app = self.app.clone();
+            let left = cx.update(|cx| {
+                app.read(cx)
+                    .chat()
+                    .read(cx)
+                    .composer()
+                    .read(cx)
+                    .value()
+                    .to_string()
+            });
+            if !left.is_empty() {
+                bail!("[{}] the composer did not send {left:?}", self.name);
+            }
+            Ok(())
+        }
+
+        fn open(&self, cx: &mut HeadlessAppContext, conversation: &str) -> Result<()> {
+            let app = self.app.clone();
+            let id = conversation.to_owned();
+            cx.update_window(self.window, |_, window, cx| {
+                let chat = app.read(cx).chat().clone();
+                chat.update(cx, |chat, cx| chat.open(Some(id), window, cx));
+            })?;
+            cx.run_until_parked();
+            Ok(())
+        }
+
+        fn set_debug_open(&self, cx: &mut HeadlessAppContext, open: bool) {
+            let app = self.app.clone();
+            cx.update(|cx| app.update(cx, |a, cx| a.set_debug_open(open, cx)));
+            cx.run_until_parked();
+        }
+
+        /// Idle, ready on `kind`, no switch.
+        fn ready_on(&self, kind: RuntimeKind) -> bool {
+            let s = self.snap();
+            s.runtime.kind == kind
+                && s.runtime.state == RuntimeState::Ready
+                && s.switch.is_none()
+                && s.active_turn.is_none()
+        }
+
+        /// Rows in the chat's message list.
+        fn rows(&self, cx: &mut HeadlessAppContext) -> usize {
+            let app = self.app.clone();
+            cx.update(|cx| app.read(cx).chat().read(cx).rows().len())
+        }
+
+        /// Scroll the debug panel's sections down by `by` logical pixels (a real wheel event).
+        fn scroll_debug_sections(&self, cx: &mut HeadlessAppContext, by: f32) -> Result<()> {
+            cx.update_window(self.window, |_, window, cx| {
+                window.scroll(
+                    "debug-sections",
+                    gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-by))),
+                    cx,
+                )
+            })?;
+            cx.run_until_parked();
+            Ok(())
+        }
+
+        fn turns(&self, conversation: &str) -> usize {
+            self.store.turns(conversation).map(|t| t.len()).unwrap_or(0)
+        }
+
+        fn connected(&self) -> bool {
+            self.snap()
+                .peers
+                .iter()
+                .any(|p| p.state == PeerState::Connected)
+        }
+
+        fn capture(&self, cx: &mut HeadlessAppContext, path: &Path) -> Result<()> {
+            let (w, h) = save_png(cx, self.window, path)?;
+            println!("screenshots: wrote {} ({w}x{h})", path.display());
+            Ok(())
+        }
+    }
+
+    /// Pump the UI until `done` holds (real time; the engines run on tokio threads).
+    fn wait(
+        cx: &mut HeadlessAppContext,
+        what: &str,
+        limit: Duration,
+        mut done: impl FnMut(&mut HeadlessAppContext) -> bool,
+    ) -> Result<Duration> {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                cx.run_until_parked();
+                println!("screenshots: {what} after {:?}", started.elapsed());
+                return Ok(started.elapsed());
+            }
+            if started.elapsed() > limit {
+                bail!("timed out after {limit:?} waiting for {what}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Stops and removes both hosts' containers on drop (also when a scene fails).
+    struct Containers(Vec<String>);
+
+    impl Containers {
+        fn left(&self) -> Vec<String> {
+            let Ok(docker) = Docker::locate() else {
+                return Vec::new();
+            };
+            let out = std::process::Command::new(docker.binary())
+                .args(["ps", "-a", "--format", "{{.Names}}"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            out.lines()
+                .filter(|n| self.0.iter().any(|c| c == n))
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    impl Drop for Containers {
+        fn drop(&mut self) {
+            let Ok(docker) = Docker::locate() else {
+                return;
+            };
+            for name in self.left() {
+                if name.ends_with("-hermes") {
+                    let _ = std::process::Command::new(docker.binary())
+                        .args(["stop", "-t", "10", &name])
+                        .output();
+                }
+                let _ = std::process::Command::new(docker.binary())
+                    .args(["rm", "-f", &name])
+                    .output();
+            }
+        }
+    }
+
+    fn free_loopback_addr() -> Result<SocketAddr> {
+        Ok(UdpSocket::bind("127.0.0.1:0")?.local_addr()?)
+    }
+
+    fn open_window(
+        cx: &mut HeadlessAppContext,
+        handle: EngineHandle,
+    ) -> Result<(AnyWindowHandle, Entity<AppView>)> {
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(W), px(H)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| cx.new(|cx| AppView::new(handle, window, cx)),
+            )
+        });
+        cx.run_until_parked();
+        ready(opening).context("opening the window")?
+    }
+
+    pub fn run(out: &Path) -> Result<()> {
+        std::fs::create_dir_all(out)?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()?;
+        // Under target/ (not $TMPDIR) so Docker on macOS can bind-mount the data dirs.
+        let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
+        let dirs = [tmp.path().join("a"), tmp.path().join("b")];
+        let mut ids = Vec::new();
+        for dir in &dirs {
+            ids.push(host_id(&DataLayout::new(dir).load_or_create_secret_key()?));
+        }
+        let containers = Containers(
+            ids.iter()
+                .flat_map(|id| RuntimeKind::ALL.map(|k| container_name(id, k)))
+                .collect(),
+        );
+        let addrs = [free_loopback_addr()?, free_loopback_addr()?];
+        let config = |me: usize, name: &str, runtime: RuntimeKind| {
+            let other = 1 - me;
+            let mut c = HostConfig::new(name, &dirs[me]);
+            c.runtime = Some(runtime);
+            c.no_relay = true;
+            c.sync_bind = Some(addrs[me]);
+            c.peers = vec![ids[other].clone()];
+            c.peer_addrs.insert(ids[other].clone(), vec![addrs[other]]);
+            c
+        };
+        let handles = {
+            let _enter = rt.enter();
+            [
+                Engine::start(config(0, "A", RuntimeKind::Pi))?,
+                Engine::start(config(1, "B", RuntimeKind::Hermes))?,
+            ]
+        };
+
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_kit::platform::current_platform(true).text_system(),
+            Arc::new(gpui_kit::assets::Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(evy_desktop::init);
+        let mut hosts = Vec::new();
+        for (handle, name) in handles.into_iter().zip(["A", "B"]) {
+            let commands = handle.commands.clone();
+            let snapshot = handle.snapshot.clone();
+            let store = handle.store.clone();
+            let (window, app) = open_window(&mut cx, handle)?;
+            hosts.push(Live {
+                name,
+                window,
+                app,
+                commands,
+                snapshot,
+                store,
+            });
+        }
+        let [a, b] = <[Live; 2]>::try_from(hosts).map_err(|_| anyhow!("two hosts"))?;
+
+        let result = scenes(&mut cx, &a, &b, out);
+
+        // Quit both through the app's own path (Shutdown, wait for `done`), then check Docker.
+        for host in [&a, &b] {
+            let app = host.app.clone();
+            cx.update(|cx| app.update(cx, |a, cx| a.begin_shutdown(cx)));
+        }
+        let finished = |cx: &mut HeadlessAppContext| {
+            [&a, &b].iter().all(|h| {
+                let app = h.app.clone();
+                cx.update(|cx| app.read(cx).shutdown_state()) == ShutdownState::Finished
+            })
+        };
+        wait(
+            &mut cx,
+            "both hosts shut down",
+            Duration::from_secs(60),
+            finished,
+        )?;
+        drop(a.commands);
+        drop(b.commands);
+        let left = containers.left();
+        if !left.is_empty() {
+            bail!("containers left after shutdown: {left:?}");
+        }
+        println!("screenshots: no evy container left");
+        result
+    }
+
+    fn scenes(cx: &mut HeadlessAppContext, a: &Live, b: &Live, out: &Path) -> Result<()> {
+        wait(cx, "A ready on Pi", READY, |_| a.ready_on(RuntimeKind::Pi))?;
+        wait(cx, "B ready on Hermes", READY, |_| {
+            b.ready_on(RuntimeKind::Hermes)
+        })?;
+        wait(cx, "A and B connected", SYNC, |_| {
+            a.connected() && b.connected()
+        })?;
+
+        // 01: a real reply on Pi, in a new chat.
+        a.type_and_send(cx, PLANT)?;
+        wait(cx, "A's new chat opened", Duration::from_secs(10), |cx| {
+            a.open_conversation(cx).is_some()
+        })?;
+        let conv = a.open_conversation(cx).expect("checked");
+        wait(cx, "Pi's reply", TURN, |cx| {
+            a.turns(&conv) == 1 && a.ready_on(RuntimeKind::Pi) && a.rows(cx) == 2
+        })?;
+        a.capture(cx, &out.join("01-pi-reply.png"))?;
+
+        // 02: switching to Hermes (caught mid-switch when possible).
+        a.commands
+            .send(Command::SwitchRuntime(RuntimeKind::Hermes))?;
+        // Prefer the Start step (Pi stopping, Hermes starting); Prepare is over in ~0.1 s.
+        wait(cx, "the switch to show", Duration::from_secs(30), |_| {
+            a.snap()
+                .switch
+                .is_some_and(|s| matches!(s.step, SwitchStep::Start | SwitchStep::Commit))
+                || a.ready_on(RuntimeKind::Hermes)
+        })?;
+        let caught = a.snap().switch.map(|s| s.step);
+        println!("screenshots: switch step at capture: {caught:?}");
+        a.capture(cx, &out.join("02-switching.png"))?;
+
+        // 03: the same chat continues on Hermes and recalls the code.
+        wait(cx, "A ready on Hermes", READY, |_| {
+            a.ready_on(RuntimeKind::Hermes)
+        })?;
+        a.type_and_send(cx, ASK)?;
+        wait(cx, "Hermes's reply", TURN, |cx| {
+            a.turns(&conv) == 2 && a.ready_on(RuntimeKind::Hermes) && a.rows(cx) == 4
+        })?;
+        let turns = a.store.turns(&conv)?;
+        println!(
+            "screenshots: Hermes replied {:?} (runtimes {:?})",
+            turns[1].assistant_text,
+            turns.iter().map(|t| t.runtime).collect::<Vec<_>>()
+        );
+        if !turns[1].assistant_text.contains("ZX-4471") {
+            bail!(
+                "Hermes did not recall the code: {:?}",
+                turns[1].assistant_text
+            );
+        }
+        a.capture(cx, &out.join("03-hermes-continues.png"))?;
+
+        // 04: the debug panel with real runtime, model, peer, store and log data.
+        wait(
+            cx,
+            "store counts and model status",
+            Duration::from_secs(15),
+            |_| {
+                let s = a.snap();
+                s.counts.turns == 2 && s.model.runner.is_some()
+            },
+        )?;
+        a.set_debug_open(cx, true);
+        a.capture(cx, &out.join("04-debug-panel.png"))?;
+        // The sections scroll: model and peers, then store and switch, in two more shots.
+        a.scroll_debug_sections(cx, 560.)?;
+        a.capture(cx, &out.join("04b-debug-panel-scrolled.png"))?;
+        a.scroll_debug_sections(cx, 2000.)?;
+        a.capture(cx, &out.join("04c-debug-panel-bottom.png"))?;
+        a.set_debug_open(cx, false);
+
+        // 05 + 06: B (Hermes) continues the synced chat; A shows B's reply tagged with its origin.
+        wait(cx, "B has the chat", SYNC, |_| b.turns(&conv) == 2)?;
+        b.open(cx, &conv)?;
+        b.type_and_send(cx, "Thanks! Reply with exactly: noted")?;
+        wait(cx, "B's reply", TURN, |cx| {
+            b.turns(&conv) == 3 && b.ready_on(RuntimeKind::Hermes) && b.rows(cx) == 6
+        })?;
+        wait(cx, "A has B's reply", SYNC, |_| a.turns(&conv) == 3)?;
+        // The store has it; the view reloads on the engine's (coalesced) `StoreChanged`.
+        wait(cx, "A's chat shows B's reply", SYNC, |cx| a.rows(cx) == 6)?;
+        a.capture(cx, &out.join("05-host-a.png"))?;
+        b.capture(cx, &out.join("06-host-b.png"))?;
+        Ok(())
+    }
 }

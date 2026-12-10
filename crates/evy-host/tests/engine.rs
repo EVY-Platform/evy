@@ -1311,6 +1311,36 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     host.shutdown().await;
 }
 
+/// `evy --data-dir target/dev-hosts/a` passes a relative path; Docker bind mounts need absolute
+/// ones, so the engine resolves it before the adapters (and the snapshot) see it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relative_data_dir_is_made_absolute() {
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let absolute = tmp.path().join("host");
+    // The same directory, relative to the test's working directory.
+    let cwd = std::env::current_dir().unwrap();
+    let common = cwd
+        .ancestors()
+        .find(|a| absolute.starts_with(a))
+        .expect("a common ancestor");
+    let ups = cwd.strip_prefix(common).unwrap().components().count();
+    let relative = (0..ups)
+        .fold(PathBuf::new(), |p, _| p.join(".."))
+        .join(absolute.strip_prefix(common).unwrap());
+    assert!(relative.is_relative());
+
+    let mut host = Host::ready(&relative, &fakes, Opts::default()).await;
+    let snap = host.snap();
+    assert!(snap.data_dir.is_absolute(), "{}", snap.data_dir.display());
+    assert_eq!(
+        snap.data_dir.canonicalize().unwrap(),
+        absolute.canonicalize().unwrap()
+    );
+    host.prompt(None, "hello").await.ok();
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hermes_with_a_short_served_context_logs_a_warning() {
     struct ShortContext(watch::Sender<ModelStatus>);

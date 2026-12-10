@@ -15,3 +15,7 @@ Later milestones build on that assistant. You could share a surf forecast app th
 - [Phase 1 user experience](docs/phase_1.md) walks through installation, device pairing and everyday requests.
 - [Phase 1 technical design](docs/phase_1_specs.md) describes how devices run tasks and keep conversations in sync.
 - [Tools and protocols](docs/tools.md) records the options under consideration and the questions still open.
+
+## Run the desktop host
+
+[Desktop host](docs/desktop_host.md) explains how to run the first EVY host on a Mac, alone or as two synced hosts, and how to test it.

@@ -1,16 +1,25 @@
-//! `evy`: CLI → `HostConfig` → `Engine::start` → window → event pump (owner: Task 11).
+//! `evy`: CLI → `HostConfig` → `Engine::start` → window → event pump.
 //!
-//! Current state: the CLI is final and `--print-id` works; the window opens with the real views,
-//! fed by a TEMPORARY engine stand-in (`stand_in` below) until Task 11 calls `Engine::start`.
-//! Still to do in Task 11: SIGINT/SIGTERM → `AppView::begin_shutdown`.
+//! - The engine runs on a tokio runtime that lives for the whole process; GPUI owns the main
+//!   thread. The window talks to the engine only through the `EngineHandle`.
+//! - Quitting: Cmd-Q, closing the last window, SIGINT and SIGTERM all go through
+//!   `AppView::begin_shutdown`: `Command::Shutdown`, "Closing…", wait for the engine's `done`
+//!   (capped), then quit. The `commands` sender stays alive until then (dropping every sender
+//!   counts as host death).
+//! - If the engine cannot start (for example the data dir is locked by another instance), print
+//!   why and exit non-zero instead of opening a window.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
 use evy_host::config::{HostConfig, host_id, parse_peer_addr};
+use evy_host::engine::Engine;
 use evy_host::runtime::RuntimeKind;
-use gpui_kit::TaskExt as _;
+use tokio::sync::mpsc;
 
 #[derive(Debug, Parser)]
 #[command(name = "evy", version, about = "EVY desktop host")]
@@ -24,9 +33,12 @@ struct Cli {
     /// Allowlist a peer host ID (repeatable).
     #[arg(long = "peer", value_name = "HOST_ID")]
     peers: Vec<String>,
-    /// Static peer address, `<host id>=<ip:port>` (repeatable).
+    /// Static peer address, `<host id>=<ip:port>` (repeatable). Also allowlists that peer.
     #[arg(long = "peer-addr", value_name = "ID=ADDR", value_parser = parse_peer_addr)]
     peer_addrs: Vec<(String, std::net::SocketAddr)>,
+    /// Bind sync to this fixed UDP port on all interfaces (default: an ephemeral port).
+    #[arg(long, value_name = "PORT")]
+    sync_port: Option<u16>,
     /// Runtime to start with (saved as the selection).
     #[arg(long, value_parser = parse_runtime)]
     runtime: Option<RuntimeKind>,
@@ -56,30 +68,95 @@ impl Cli {
         config.peers = self.peers.clone();
         for (id, addr) in &self.peer_addrs {
             config.peer_addrs.entry(id.clone()).or_default().push(*addr);
+            // A static address only helps an allowlisted peer.
+            if !config.peers.contains(id) {
+                config.peers.push(id.clone());
+            }
         }
         config.runtime = self.runtime;
         config.no_relay = self.no_relay;
+        config.sync_bind = self
+            .sync_port
+            .map(|port| SocketAddr::from(([0, 0, 0, 0], port)));
         config
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
     let config = cli.host_config();
     if cli.print_id {
-        let key = config.layout().load_or_create_secret_key()?;
-        println!("{}", host_id(&key));
-        return Ok(());
+        return match config.layout().load_or_create_secret_key() {
+            Ok(key) => {
+                println!("{}", host_id(&key));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("evy: cannot read the host key: {e:#}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
-    // tokio runs on its own worker threads; GPUI owns the main thread.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+    // tokio runs on its own worker threads for the whole process; GPUI owns the main thread.
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
         .thread_name("evy-tokio")
         .enable_all()
-        .build()?;
-    // TEMPORARY (Task 11): replace with `Engine::start(config)` inside the runtime.
-    let handle = runtime.block_on(async { stand_in::start(&config) })?;
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("evy: cannot start the async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let handle = {
+        let _enter = runtime.enter();
+        match Engine::start(config.clone()) {
+            Ok(handle) => handle,
+            Err(e) => {
+                eprintln!(
+                    "evy: could not start host {:?} in {}: {e:#}",
+                    config.name,
+                    config.data_dir.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+    eprintln!(
+        "evy: host {} ({}) started; log at {}",
+        config.name,
+        handle.snapshot.borrow().host_id,
+        config.layout().host_log().display()
+    );
+    // Held until the process ends, so the engine never sees "every sender dropped" (host death)
+    // before it has finished a graceful shutdown.
+    let keep_alive = handle.commands.clone();
+
+    // SIGINT / SIGTERM → the window's graceful shutdown path.
+    let (signal_tx, mut signal_rx) = mpsc::unbounded_channel::<&'static str>();
+    runtime.spawn(async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut int), Ok(mut term)) = (
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+        ) else {
+            eprintln!("evy: cannot install signal handlers");
+            return;
+        };
+        loop {
+            let name = tokio::select! {
+                _ = int.recv() => "SIGINT",
+                _ = term.recv() => "SIGTERM",
+            };
+            if signal_tx.send(name).is_err() {
+                break;
+            }
+        }
+    });
 
     let name = config.name.clone();
     let fullscreen = cli.fullscreen;
@@ -88,69 +165,67 @@ fn main() -> Result<()> {
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx| {
             evy_desktop::init(cx);
-            evy_desktop::open_main_window(handle, &name, fullscreen, cx).detach_and_log_err(cx);
+            let opening = evy_desktop::open_main_window(handle, &name, fullscreen, cx);
+            cx.spawn(async move |cx| {
+                let view = match opening.await {
+                    Ok((_, view)) => view,
+                    Err(e) => {
+                        // The handle was dropped with the failed window: the engine stops.
+                        eprintln!("evy: could not open the window: {e:#}");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+                while let Some(signal) = signal_rx.recv().await {
+                    eprintln!("evy: {signal}: shutting down");
+                    view.update(cx, |view, cx| view.begin_shutdown(cx));
+                }
+            })
+            .detach();
             cx.activate(true);
         });
 
-    drop(runtime); // shut tokio down after the GPUI loop exits
-    Ok(())
+    // Only reached if GPUI returns from its loop instead of exiting the process.
+    drop(keep_alive);
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    ExitCode::SUCCESS
 }
 
-/// TEMPORARY stand-in for the engine until Task 11 wires `Engine::start` (still a `todo!()`).
-/// It opens the real store and publishes a snapshot whose runtime is `Stopped`, so the window can
-/// open, list stored chats, accept typing (sending stays disabled) and quit through the real
-/// shutdown path. Delete this module when the engine is wired.
-mod stand_in {
-    use std::sync::Arc;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    use anyhow::Result;
-    use evy_host::api::{Command, Event, HostSnapshot, LogLevel, LogLine};
-    use evy_host::config::{HostConfig, host_id};
-    use evy_host::engine::EngineHandle;
-    use evy_host::store::Store;
-    use tokio::sync::{mpsc, oneshot, watch};
-
-    pub fn start(config: &HostConfig) -> Result<EngineHandle> {
-        let layout = config.layout();
-        let id = host_id(&layout.load_or_create_secret_key()?);
-        let store = Arc::new(Store::open(&layout.db())?);
-        let mut snapshot = HostSnapshot::new(
-            id,
-            config.name.clone(),
-            config.data_dir.clone(),
-            config.runtime.unwrap_or_default(),
+    #[test]
+    fn cli_maps_to_host_config() {
+        let id = "a".repeat(64);
+        let cli = Cli::parse_from([
+            "evy",
+            "--name",
+            "B",
+            "--data-dir",
+            "target/dev-hosts/b",
+            "--runtime",
+            "hermes",
+            "--sync-port",
+            "47102",
+            "--peer-addr",
+            &format!("{id}=127.0.0.1:47101"),
+            "--no-relay",
+        ]);
+        let config = cli.host_config();
+        assert_eq!(config.name, "B");
+        assert_eq!(config.data_dir, PathBuf::from("target/dev-hosts/b"));
+        assert_eq!(config.runtime, Some(RuntimeKind::Hermes));
+        assert_eq!(config.sync_bind, Some("0.0.0.0:47102".parse().unwrap()));
+        assert_eq!(config.peers, vec![id.clone()]);
+        assert_eq!(
+            config.peer_addrs[&id],
+            vec!["127.0.0.1:47101".parse::<SocketAddr>().unwrap()]
         );
-        snapshot.counts = store.counts()?;
-        snapshot.cursors = store.cursors()?;
-        let (commands_tx, mut commands_rx) = mpsc::unbounded_channel();
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let (snapshot_tx, snapshot_rx) = watch::channel(snapshot);
-        let (done_tx, done_rx) = oneshot::channel();
-        tokio::spawn(async move {
-            let log = |message: String| {
-                let _ = events_tx.send(Event::Log(LogLine::new(
-                    LogLevel::Warn,
-                    "stand-in",
-                    message,
-                )));
-            };
-            log("the engine is not wired yet (Task 11); the runtime stays stopped".into());
-            while let Some(command) = commands_rx.recv().await {
-                if command == Command::Shutdown {
-                    log("shutdown".into());
-                    break;
-                }
-                log(format!("ignored {command:?}"));
-            }
-            drop(snapshot_tx);
-            let _ = done_tx.send(());
-        });
-        Ok(EngineHandle {
-            commands: commands_tx,
-            events: events_rx,
-            snapshot: snapshot_rx,
-            store,
-            done: done_rx,
-        })
+        assert!(config.no_relay);
+
+        let plain = Cli::parse_from(["evy"]).host_config();
+        assert_eq!(plain.sync_bind, None);
+        assert!(plain.peers.is_empty());
     }
 }

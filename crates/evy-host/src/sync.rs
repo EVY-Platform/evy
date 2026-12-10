@@ -107,7 +107,7 @@ impl SyncConfig {
             static_addrs: config.peer_addrs.clone(),
             relay: !config.no_relay,
             mdns: true,
-            bind_addr: None,
+            bind_addr: config.sync_bind,
         }
     }
 

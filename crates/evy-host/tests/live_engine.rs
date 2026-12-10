@@ -1,2 +1,800 @@
-//! Live engine tests (owner: Task 11). Every test is `#[ignore]` (needs Docker + Ollama):
-//! `cargo test -p evy-host --test live_engine -- --ignored --test-threads=1`.
+//! Live engine tests: the real engine with the real Pi and Hermes adapters, the real Ollama
+//! manager and (for two hosts) real Iroh sync on loopback. Every test is `#[ignore]` (needs Docker,
+//! the runtime images and Ollama serving `qwen3.5:2b-mlx`) and they must run one at a time:
+//!
+//! `cargo test -p evy-host --test live_engine -- --ignored --test-threads=1 --nocapture`
+//!
+//! Each test uses its own data dirs under `target/tmp` (Docker on macOS can bind-mount those, not
+//! `$TMPDIR`), so container names never collide. A guard stops and removes the test's containers
+//! even when the test panics, and every test ends by asserting none of them is left.
+//!
+//! Prompts are literal and assertions only look for the planted code or "pong": the model is a
+//! 2B model with thinking off.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::{SocketAddr, UdpSocket};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use evy_host::api::{ChunkKind, Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeState};
+use evy_host::config::{DataLayout, HostConfig, host_id};
+use evy_host::engine::{Engine, EngineHandle, EngineParts};
+use evy_host::model::{MODEL_NAME, OLLAMA_ENDPOINT, OllamaConfig, OllamaManager};
+use evy_host::runtime::docker::Docker;
+use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind, container_name};
+use evy_host::store::Store;
+use evy_host::sync::SyncConfig;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::timeout;
+
+/// Startup (prepare + start, model load) and switches.
+const READY_TIMEOUT: Duration = Duration::from_secs(240);
+/// One turn on the local model (generous: the first turn after a switch may load the model).
+const TURN_TIMEOUT: Duration = Duration::from_secs(240);
+/// Graceful shutdown (cancel ≤ 5 s, ACP close, `docker stop -t 10`).
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Sync between two engines on loopback.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+
+const CODE: &str = "ZX-4471";
+const PLANT: &str = "My ferry booking code is ZX-4471. Please remember it.";
+const ASK: &str = "What is my ferry booking code? Reply with just the code.";
+const PONG: &str = "Reply with exactly: pong";
+/// Long enough to still be streaming when the test acts on the first chunk (≈ 10 s at the
+/// model's ≈ 90 tokens/s).
+const LONG: &str = "Write a story of about 800 words about a ferry crossing the sea at night.";
+
+// ---------------------------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------------------------
+
+/// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
+/// host ID and container names before the engine starts).
+struct Dir {
+    _tmp: Option<tempfile::TempDir>,
+    path: PathBuf,
+    host_id: String,
+}
+
+impl Dir {
+    fn new() -> Dir {
+        let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let path = tmp.path().join("host");
+        let host_id = host_id(&DataLayout::new(&path).load_or_create_secret_key().unwrap());
+        Dir {
+            _tmp: Some(tmp),
+            path,
+            host_id,
+        }
+    }
+
+    fn containers(&self) -> Vec<String> {
+        RuntimeKind::ALL
+            .iter()
+            .map(|k| container_name(&self.host_id, *k))
+            .collect()
+    }
+}
+
+/// Removes every container of the given hosts on drop (also on panic): Hermes gets a graceful
+/// `docker stop` first so its gateway releases session locks.
+struct ContainerGuard {
+    names: Vec<String>,
+}
+
+impl ContainerGuard {
+    fn new(dirs: &[&Dir]) -> ContainerGuard {
+        ContainerGuard {
+            names: dirs.iter().flat_map(|d| d.containers()).collect(),
+        }
+    }
+
+    /// (g) None of this test's containers is left.
+    async fn assert_none_left(&self) {
+        let docker = Docker::locate().expect("docker");
+        // `docker run --rm` (Pi) may still be removing a container for a moment.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut left = Vec::new();
+            for name in &self.names {
+                left.extend(
+                    docker
+                        .ps_names(name)
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .filter(|n| n == name),
+                );
+            }
+            if left.is_empty() {
+                eprintln!("no container left of {:?}", self.names);
+                return;
+            }
+            assert!(Instant::now() < deadline, "containers left: {left:?}");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+}
+
+impl Drop for ContainerGuard {
+    fn drop(&mut self) {
+        let Ok(docker) = Docker::locate() else {
+            return;
+        };
+        for name in &self.names {
+            if name.ends_with("-hermes") {
+                let _ = std::process::Command::new(docker.binary())
+                    .args(["stop", "-t", "10", name])
+                    .output();
+            }
+            let _ = std::process::Command::new(docker.binary())
+                .args(["rm", "-f", name])
+                .output();
+        }
+    }
+}
+
+/// How the engine is built.
+enum Build {
+    /// `Engine::start` exactly as the app does (relays off so the test stays local).
+    App,
+    /// `Engine::start_with` the real adapters and Ollama manager, and this sync config.
+    Parts(SyncConfig),
+}
+
+/// A turn as the UI saw it.
+#[derive(Debug)]
+struct Reply {
+    conversation_id: String,
+    runtime: RuntimeKind,
+    turn_id: Option<String>,
+    error: Option<String>,
+    text: String,
+    elapsed: Duration,
+}
+
+impl Reply {
+    #[track_caller]
+    fn ok(&self) -> &str {
+        assert!(self.turn_id.is_some(), "turn failed: {self:?}");
+        &self.text
+    }
+}
+
+struct Host {
+    name: &'static str,
+    commands: Option<mpsc::UnboundedSender<Command>>,
+    events: mpsc::UnboundedReceiver<Event>,
+    seen: Vec<Event>,
+    pos: usize,
+    snapshot: watch::Receiver<HostSnapshot>,
+    store: Arc<Store>,
+    done: Option<oneshot::Receiver<()>>,
+    /// Lines from the engine log at warn level or above, printed as they arrive.
+    warnings: Vec<String>,
+}
+
+impl Host {
+    fn start(name: &'static str, dir: &Dir, runtime: Option<RuntimeKind>, build: Build) -> Host {
+        let mut config = HostConfig::new(name, &dir.path);
+        config.runtime = runtime;
+        config.no_relay = true;
+        let handle: EngineHandle = match build {
+            Build::App => Engine::start(config).expect("engine start"),
+            Build::Parts(sync) => {
+                let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
+                    (
+                        RuntimeKind::Pi,
+                        Arc::new(PiAdapter::new(&config, &dir.host_id)) as Arc<dyn RuntimeAdapter>,
+                    ),
+                    (
+                        RuntimeKind::Hermes,
+                        Arc::new(HermesAdapter::new(&config, &dir.host_id))
+                            as Arc<dyn RuntimeAdapter>,
+                    ),
+                ]);
+                let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(&config.layout())));
+                Engine::start_with(config, EngineParts::new(adapters, model, sync))
+                    .expect("engine start")
+            }
+        };
+        assert_eq!(handle.snapshot.borrow().host_id, dir.host_id);
+        Host {
+            name,
+            commands: Some(handle.commands),
+            events: handle.events,
+            seen: Vec::new(),
+            pos: 0,
+            snapshot: handle.snapshot,
+            store: handle.store,
+            done: Some(handle.done),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn send(&self, cmd: Command) {
+        self.commands
+            .as_ref()
+            .expect("engine stopped")
+            .send(cmd)
+            .expect("engine gone");
+    }
+
+    fn record(&mut self, event: Event) {
+        if let Event::Log(line) = &event
+            && line.level >= LogLevel::Warn
+        {
+            eprintln!("[{}] {line}", self.name);
+            self.warnings.push(line.to_string());
+        }
+        self.seen.push(event);
+    }
+
+    /// Next event matching `pred` (from `pos` on), within `limit`.
+    async fn wait_event(
+        &mut self,
+        what: &str,
+        limit: Duration,
+        pred: impl Fn(&Event) -> bool,
+    ) -> Event {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            while self.pos < self.seen.len() {
+                let e = &self.seen[self.pos];
+                self.pos += 1;
+                if pred(e) {
+                    return e.clone();
+                }
+            }
+            match tokio::time::timeout_at(deadline, self.events.recv()).await {
+                Ok(Some(e)) => self.record(e),
+                Ok(None) => panic!("[{}] event channel closed waiting for {what}", self.name),
+                Err(_) => panic!(
+                    "[{}] timed out after {limit:?} waiting for {what}; snapshot: {:#?}; last \
+                     events: {:#?}",
+                    self.name,
+                    self.snapshot.borrow(),
+                    self.tail()
+                ),
+            }
+        }
+    }
+
+    /// Drain queued events without waiting (keeps logs flowing while a test polls something else).
+    fn drain(&mut self) {
+        while let Ok(e) = self.events.try_recv() {
+            self.record(e);
+        }
+    }
+
+    fn tail(&self) -> Vec<String> {
+        self.seen
+            .iter()
+            .rev()
+            .filter(|e| !matches!(e, Event::Chunk { .. }))
+            .take(25)
+            .map(|e| match e {
+                Event::Log(l) => l.to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    async fn wait_snap(
+        &mut self,
+        what: &str,
+        limit: Duration,
+        pred: impl Fn(&HostSnapshot) -> bool,
+    ) -> HostSnapshot {
+        let deadline = Instant::now() + limit;
+        loop {
+            self.drain();
+            {
+                let snap = self.snapshot.borrow();
+                if pred(&snap) {
+                    return snap.clone();
+                }
+                if let RuntimeState::Failed { error } = &snap.runtime.state {
+                    panic!("[{}] runtime failed waiting for {what}: {error}", self.name);
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "[{}] timed out after {limit:?} waiting for {what}; snapshot: {:#?}; last events: \
+                 {:#?}",
+                self.name,
+                self.snapshot.borrow(),
+                self.tail()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn wait_ready(&mut self, kind: RuntimeKind) -> Duration {
+        let started = Instant::now();
+        self.wait_snap(&format!("{kind} ready"), READY_TIMEOUT, |s| {
+            s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready && s.switch.is_none()
+        })
+        .await;
+        let took = started.elapsed();
+        eprintln!("[{}] {kind} ready in {took:?}", self.name);
+        took
+    }
+
+    fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
+        self.send(Command::SendPrompt {
+            conversation_id: conversation_id.map(str::to_owned),
+            text: text.to_owned(),
+        });
+    }
+
+    /// Waits for the `TurnStarted` of a prompt already sent; returns (conversation, runtime, index).
+    async fn wait_started(&mut self) -> (String, RuntimeKind, usize) {
+        match self
+            .wait_event("TurnStarted", Duration::from_secs(10), |e| {
+                matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. })
+            })
+            .await
+        {
+            Event::TurnStarted {
+                conversation_id,
+                runtime,
+                ..
+            } => (conversation_id, runtime, self.pos - 1),
+            other => panic!("[{}] prompt refused: {other:?}", self.name),
+        }
+    }
+
+    /// Waits for the first message chunk of `conversation_id`.
+    async fn wait_chunk(&mut self, conversation_id: &str) {
+        let conv = conversation_id.to_owned();
+        self.wait_event("first chunk", TURN_TIMEOUT, |e| {
+            matches!(e, Event::Chunk { conversation_id, kind: ChunkKind::Message, .. } if *conversation_id == conv)
+        })
+        .await;
+    }
+
+    /// Waits for the end of the turn that started at event index `start`.
+    async fn finish(&mut self, conversation_id: &str, start: usize, began: Instant) -> Reply {
+        let runtime = match &self.seen[start] {
+            Event::TurnStarted { runtime, .. } => *runtime,
+            other => panic!("not a TurnStarted: {other:?}"),
+        };
+        let conv = conversation_id.to_owned();
+        let end = self
+            .wait_event("turn end", TURN_TIMEOUT, |e| match e {
+                Event::TurnFinished {
+                    conversation_id, ..
+                }
+                | Event::TurnFailed {
+                    conversation_id, ..
+                } => *conversation_id == conv,
+                _ => false,
+            })
+            .await;
+        let text: String = self.seen[start..self.pos]
+            .iter()
+            .filter_map(|e| match e {
+                Event::Chunk {
+                    conversation_id,
+                    kind: ChunkKind::Message,
+                    text,
+                } if *conversation_id == conv => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut reply = Reply {
+            conversation_id: conv,
+            runtime,
+            turn_id: None,
+            error: None,
+            text,
+            elapsed: began.elapsed(),
+        };
+        match end {
+            Event::TurnFinished { turn_id, .. } => reply.turn_id = Some(turn_id),
+            Event::TurnFailed { error, .. } => reply.error = Some(error),
+            _ => unreachable!(),
+        }
+        eprintln!(
+            "[{}] {} turn in {:?}: {:?}{}",
+            self.name,
+            reply.runtime,
+            reply.elapsed,
+            reply.text,
+            reply
+                .error
+                .as_deref()
+                .map(|e| format!(" (failed: {e})"))
+                .unwrap_or_default()
+        );
+        reply
+    }
+
+    async fn prompt(&mut self, conversation_id: Option<&str>, text: &str) -> Reply {
+        let began = Instant::now();
+        eprintln!("[{}] > {text}", self.name);
+        self.send_prompt(conversation_id, text);
+        let (conv, _, start) = self.wait_started().await;
+        self.finish(&conv, start, began).await
+    }
+
+    async fn switch(&mut self, to: RuntimeKind) -> Duration {
+        let started = Instant::now();
+        self.send(Command::SwitchRuntime(to));
+        self.wait_snap(&format!("switched to {to}"), READY_TIMEOUT, |s| {
+            s.selected_runtime == to
+                && s.runtime.kind == to
+                && s.runtime.state == RuntimeState::Ready
+                && s.switch.is_none()
+        })
+        .await;
+        let took = started.elapsed();
+        eprintln!("[{}] switched to {to} in {took:?}", self.name);
+        took
+    }
+
+    /// Graceful shutdown; returns how long it took.
+    async fn shutdown(&mut self) -> Duration {
+        let started = Instant::now();
+        self.send(Command::Shutdown);
+        let done = self.done.take().expect("already stopped");
+        timeout(SHUTDOWN_TIMEOUT, done)
+            .await
+            .unwrap_or_else(|_| panic!("[{}] shutdown took over {SHUTDOWN_TIMEOUT:?}", self.name))
+            .ok();
+        self.drain();
+        self.commands = None;
+        let took = started.elapsed();
+        eprintln!("[{}] shut down in {took:?}", self.name);
+        took
+    }
+
+    fn runtimes(&self, conversation_id: &str) -> Vec<RuntimeKind> {
+        self.store
+            .turns(conversation_id)
+            .unwrap()
+            .iter()
+            .map(|t| t.runtime)
+            .collect()
+    }
+}
+
+/// `/api/ps` entry for the model, if loaded.
+async fn ollama_ps() -> Option<serde_json::Value> {
+    let body: serde_json::Value = reqwest::get(format!("{OLLAMA_ENDPOINT}/api/ps"))
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    body["models"]
+        .as_array()?
+        .iter()
+        .find(|m| m["name"] == MODEL_NAME || m["model"] == MODEL_NAME)
+        .cloned()
+}
+
+/// A loopback address with a port that was free a moment ago.
+fn free_loopback_addr() -> SocketAddr {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.local_addr().unwrap()
+}
+
+/// Two engines (A on Pi, B on Hermes) as mutual peers over loopback static addresses.
+async fn synced_pair(a_dir: &Dir, b_dir: &Dir) -> (Host, Host) {
+    let (a_addr, b_addr) = (free_loopback_addr(), free_loopback_addr());
+    let sync = |name: &str, bind: SocketAddr, peer: &Dir, peer_addr: SocketAddr| {
+        let mut s = SyncConfig::local_test(name);
+        s.bind_addr = Some(bind);
+        s.peers = vec![peer.host_id.clone()];
+        s.static_addrs = BTreeMap::from([(peer.host_id.clone(), vec![peer_addr])]);
+        s
+    };
+    let mut a = Host::start(
+        "A",
+        a_dir,
+        Some(RuntimeKind::Pi),
+        Build::Parts(sync("A", a_addr, b_dir, b_addr)),
+    );
+    let mut b = Host::start(
+        "B",
+        b_dir,
+        Some(RuntimeKind::Hermes),
+        Build::Parts(sync("B", b_addr, a_dir, a_addr)),
+    );
+    a.wait_ready(RuntimeKind::Pi).await;
+    b.wait_ready(RuntimeKind::Hermes).await;
+    for (host, peer) in [(&mut a, &b_dir.host_id), (&mut b, &a_dir.host_id)] {
+        let peer = peer.clone();
+        let snap = host
+            .wait_snap("peer connected", SYNC_TIMEOUT, |s| {
+                s.peers
+                    .iter()
+                    .any(|p| p.id == peer && p.state == PeerState::Connected)
+            })
+            .await;
+        eprintln!("[{}] peers: {:?}", host.name, snap.peers);
+    }
+    (a, b)
+}
+
+async fn wait_turns(host: &mut Host, conversation_id: &str, n: usize) {
+    let started = Instant::now();
+    let conv = conversation_id.to_owned();
+    let store = host.store.clone();
+    host.wait_snap(&format!("{n} turns in {conv}"), SYNC_TIMEOUT, |_| {
+        store.turns(&conv).map(|t| t.len()).unwrap_or(0) >= n
+    })
+    .await;
+    eprintln!(
+        "[{}] has {n} turns of {conv} after {:?}",
+        host.name,
+        started.elapsed()
+    );
+}
+
+fn contains_code(text: &str) -> bool {
+    text.contains(CODE)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------------------------
+
+/// (a) The app's own `Engine::start`: Pi answers "pong"; a conversation and a turn are stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn chat_on_pi() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start("A", &dir, None, Build::App);
+    host.wait_ready(RuntimeKind::Pi).await;
+    let snap = host.snapshot.borrow().clone();
+    eprintln!(
+        "agent: {:?}; model: {:?}",
+        snap.runtime.agent, snap.model.state
+    );
+    assert_eq!(snap.runtime.agent.as_ref().unwrap().name, "pi-acp");
+
+    let reply = host.prompt(None, PONG).await;
+    assert!(reply.ok().to_lowercase().contains("pong"), "{reply:?}");
+    assert_eq!(reply.runtime, RuntimeKind::Pi);
+    let turns = host.store.turns(&reply.conversation_id).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].assistant_text, reply.text);
+    assert_eq!(turns[0].model, MODEL_NAME);
+    assert_eq!(host.store.conversations().unwrap().len(), 1);
+    let snap = host
+        .wait_snap("counts refreshed", Duration::from_secs(5), |s| {
+            s.counts.turns == 1
+        })
+        .await;
+    assert!(snap.runtime.last_turn_ms.is_some());
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+    assert!(host.warnings.is_empty(), "warnings: {:#?}", host.warnings);
+}
+
+/// (b) Hot-swap continuity: a code told to Pi is recalled by Hermes, then by Pi again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn hot_swap_keeps_the_conversation() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Pi),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Pi).await;
+
+    let told = host.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+
+    host.switch(RuntimeKind::Hermes).await;
+    let on_hermes = host.prompt(Some(&conv), ASK).await;
+    assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
+    assert!(contains_code(on_hermes.ok()), "{on_hermes:?}");
+
+    host.switch(RuntimeKind::Pi).await;
+    let on_pi = host.prompt(Some(&conv), ASK).await;
+    assert_eq!(on_pi.runtime, RuntimeKind::Pi);
+    assert!(contains_code(on_pi.ok()), "{on_pi:?}");
+
+    assert_eq!(
+        host.runtimes(&conv),
+        [RuntimeKind::Pi, RuntimeKind::Hermes, RuntimeKind::Pi]
+    );
+    let turns = host.store.turns(&conv).unwrap();
+    assert_eq!(turns[0].user_text, PLANT);
+    assert_eq!(turns[2].assistant_text, on_pi.text);
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (c) Two hosts: A (Pi) and B (Hermes) sync over loopback; B recalls a code told to A, and A sees
+/// B's turn and continues after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn two_hosts_share_the_conversation() {
+    let (a_dir, b_dir) = (Dir::new(), Dir::new());
+    let guard = ContainerGuard::new(&[&a_dir, &b_dir]);
+    let (mut a, mut b) = synced_pair(&a_dir, &b_dir).await;
+
+    let told = a.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+    wait_turns(&mut b, &conv, 1).await;
+    assert_eq!(b.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
+
+    let on_b = b.prompt(Some(&conv), ASK).await;
+    assert_eq!(on_b.runtime, RuntimeKind::Hermes);
+    assert!(contains_code(on_b.ok()), "{on_b:?}");
+
+    wait_turns(&mut a, &conv, 2).await;
+    let on_a = a.store.turns(&conv).unwrap();
+    assert_eq!(on_a[1].id, on_b.turn_id.clone().unwrap());
+    assert_eq!(on_a[1].runtime, RuntimeKind::Hermes);
+    let origins: Vec<String> = a
+        .store
+        .records_after(&b_dir.host_id, 0, 10)
+        .unwrap()
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert!(origins.contains(&on_a[1].id), "B's turn has B as origin");
+
+    // A continues after B's turn (its Pi session missed it, so it re-imports).
+    let again = a.prompt(Some(&conv), ASK).await;
+    assert!(contains_code(again.ok()), "{again:?}");
+    wait_turns(&mut b, &conv, 3).await;
+    assert_eq!(a.store.turns(&conv).unwrap(), b.store.turns(&conv).unwrap());
+    assert_eq!(
+        a.runtimes(&conv),
+        [RuntimeKind::Pi, RuntimeKind::Hermes, RuntimeKind::Pi]
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (d) A shuts down while B is mid-turn: B finishes and answers again (Ollama stays up).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn a_host_quitting_mid_turn_on_the_other_does_not_stop_it() {
+    let (a_dir, b_dir) = (Dir::new(), Dir::new());
+    let guard = ContainerGuard::new(&[&a_dir, &b_dir]);
+    let (mut a, mut b) = synced_pair(&a_dir, &b_dir).await;
+
+    let began = Instant::now();
+    b.send_prompt(None, LONG);
+    let (conv, _, start) = b.wait_started().await;
+    b.wait_chunk(&conv).await;
+    eprintln!("[B] streaming; shutting A down");
+    a.shutdown().await;
+    let long = b.finish(&conv, start, began).await;
+    assert!(long.ok().split_whitespace().count() > 50, "{long:?}");
+    assert!(ollama_ps().await.is_some(), "the model is still served");
+
+    let pong = b.prompt(Some(&conv), PONG).await;
+    assert!(pong.ok().to_lowercase().contains("pong"), "{pong:?}");
+    let snap = b.snapshot.borrow().clone();
+    assert!(
+        snap.peers.iter().all(|p| p.state != PeerState::Connected),
+        "A is gone: {:?}",
+        snap.peers
+    );
+
+    b.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (e) Graceful shutdown during an active Hermes turn, then a new engine on the same data dir
+/// continues the same conversation (no blocked session).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Hermes),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Hermes).await;
+    let told = host.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+
+    let began = Instant::now();
+    host.send_prompt(Some(&conv), LONG);
+    let (_, _, start) = host.wait_started().await;
+    host.wait_chunk(&conv).await;
+    let took = host.shutdown().await;
+    assert!(took < Duration::from_secs(30), "shutdown took {took:?}");
+    let cut = host.finish(&conv, start, began).await;
+    assert!(
+        cut.turn_id.is_none(),
+        "the cut turn is not recorded: {cut:?}"
+    );
+    assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
+    guard.assert_none_left().await;
+    drop(host);
+
+    // Reopen: the saved selection is Hermes; the conversation continues.
+    let mut host = Host::start("A", &dir, None, Build::Parts(SyncConfig::disabled()));
+    host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(host.store.conversations().unwrap().len(), 1);
+    let recalled = host.prompt(Some(&conv), ASK).await;
+    assert!(contains_code(recalled.ok()), "{recalled:?}");
+    assert!(
+        recalled.elapsed < Duration::from_secs(60),
+        "slow turn after reopening (blocked session?): {:?}",
+        recalled.elapsed
+    );
+    assert_eq!(
+        host.runtimes(&conv),
+        [RuntimeKind::Hermes, RuntimeKind::Hermes]
+    );
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (f) While each runtime answers, `/api/ps` reports the model on the `mlx` runner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Pi),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Pi).await;
+
+    let mut conv: Option<String> = None;
+    for kind in [RuntimeKind::Pi, RuntimeKind::Hermes] {
+        if kind != RuntimeKind::Pi {
+            host.switch(kind).await;
+        }
+        let began = Instant::now();
+        host.send_prompt(conv.as_deref(), LONG);
+        let (c, runtime, start) = host.wait_started().await;
+        assert_eq!(runtime, kind);
+        host.wait_chunk(&c).await;
+        let ps = ollama_ps().await.expect("model loaded while answering");
+        eprintln!(
+            "while {kind} answers: /api/ps model {} runner {} context_length {}",
+            ps["name"], ps["runner"], ps["context_length"]
+        );
+        assert_eq!(ps["runner"], "mlx", "{ps}");
+        let context = ps["context_length"].as_u64().expect("context_length");
+        assert!(context > 0);
+        host.finish(&c, start, began).await.ok();
+        conv = Some(c);
+        let snap = host
+            .wait_snap("model status from /api/ps", Duration::from_secs(15), |s| {
+                s.model.loaded && s.model.runner.as_deref() == Some("mlx")
+            })
+            .await;
+        eprintln!(
+            "snapshot model while on {kind}: runner {:?}, context {:?}, managed {}",
+            snap.model.runner, snap.model.context_length, snap.model.managed
+        );
+        assert_eq!(snap.model.context_length, Some(context));
+    }
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}

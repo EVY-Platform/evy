@@ -293,8 +293,12 @@ impl ChatView {
         if self.closing {
             return palette::YELLOW;
         }
-        if s.switch.as_ref().is_some_and(|sw| sw.error.is_some()) {
-            return palette::RED;
+        match &s.switch {
+            Some(sw) if sw.error.is_some() => return palette::RED,
+            // The status line says "Preparing/Switching to …": not ready, whatever the old
+            // runtime's state.
+            Some(_) => return palette::YELLOW,
+            None => {}
         }
         match &s.runtime.state {
             RuntimeState::Ready => match s.model.state {
