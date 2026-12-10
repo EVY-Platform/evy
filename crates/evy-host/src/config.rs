@@ -401,6 +401,34 @@ mod tests {
         assert_eq!(names, [".secret.key.interrupted.tmp", "secret.key"]);
     }
 
+    /// A leftover `.secret.key.*.tmp` from a crashed launch is not the key, and does not
+    /// stop a new one from being created.
+    #[test]
+    fn a_stale_secret_key_tmp_is_not_published() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("secret.key");
+        let stale = tmp.path().join(".secret.key.deadbeef.tmp");
+        let stale_bytes = "ab".repeat(32);
+        std::fs::write(&stale, &stale_bytes).unwrap();
+
+        let created = load_or_create_secret_key(&path).unwrap();
+        let loaded = load_or_create_secret_key(&path).unwrap();
+        assert_eq!(created.to_bytes(), loaded.to_bytes());
+        assert_ne!(hex::encode(created.to_bytes()), stale_bytes);
+        assert_eq!(std::fs::read_to_string(&stale).unwrap(), stale_bytes);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            hex::encode(created.to_bytes())
+        );
+
+        let mut names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, [".secret.key.deadbeef.tmp", "secret.key"]);
+    }
+
     #[test]
     fn bad_secret_key_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();

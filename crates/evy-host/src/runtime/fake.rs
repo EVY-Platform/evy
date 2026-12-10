@@ -21,8 +21,8 @@
 //!
 //! Methods on [`FakeAdapter`] only (nothing in the trait or the engine): fail the next
 //! `prepare` / N `start`s / `import_history` / `stop`, write a corrupt import (so the following
-//! `session/load` fails), hold `prepare` until released, run a callback inside `stop`, and read
-//! counters and the history of every import attempt.
+//! `session/load` fails), hold `prepare` or `stop` until released, run a callback inside `stop`,
+//! and read counters and the history of every import attempt.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -58,6 +58,7 @@ struct Knobs {
     fail_stop: usize,
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
+    stop_gate: Option<Arc<Notify>>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
     discarded: Vec<String>,
@@ -143,6 +144,13 @@ impl FakeAdapter {
     pub fn hold_next_prepare(&self) -> Arc<Notify> {
         let gate = Arc::new(Notify::new());
         self.knobs().prepare_gate = Some(gate.clone());
+        gate
+    }
+
+    /// The next `stop` waits until the returned gate is notified (`notify_one`).
+    pub fn hold_next_stop(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        self.knobs().stop_gate = Some(gate.clone());
         gate
     }
 
@@ -292,10 +300,17 @@ impl RuntimeAdapter for FakeAdapter {
 
     async fn stop(&self) -> Result<()> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        let (hook, fail) = {
+        let (hook, fail, gate) = {
             let mut k = self.knobs();
-            (k.on_stop.clone(), take(&mut k.fail_stop))
+            (
+                k.on_stop.clone(),
+                take(&mut k.fail_stop),
+                k.stop_gate.take(),
+            )
         };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         if let Some(hook) = hook {
             hook();
         }

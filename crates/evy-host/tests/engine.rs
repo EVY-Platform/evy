@@ -1218,6 +1218,76 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
     );
 }
 
+/// Quit while rollback is stuck stopping the target: both runtimes are still stopped, and the
+/// engine does not wait for that stop to finish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_during_a_rollback_stops_both_runtimes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let old_pid = fakes.pi.agent_pid().unwrap();
+
+    let _held = fakes.hermes.hold_next_stop();
+    fakes.pi.fail_next_stop();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("rolling back", |s| {
+        s.switch
+            .as_ref()
+            .is_some_and(|w| w.step == SwitchStep::RollBack && w.error.is_none())
+    })
+    .await;
+    timeout(Duration::from_secs(5), async {
+        while fakes.hermes.stops() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("rollback did not reach Hermes stop");
+    assert!(
+        host.snap()
+            .switch
+            .as_ref()
+            .is_some_and(|w| w.error.is_none()),
+        "quit arrives before the rollback publishes its error"
+    );
+
+    host.shutdown().await;
+    assert_eq!(host.snap().runtime.state, RuntimeState::Stopped);
+    assert_eq!(
+        fakes.pi.starts(),
+        1,
+        "rollback was aborted before Pi restarted"
+    );
+    assert_eq!(fakes.hermes.starts(), 0);
+    assert_eq!(fakes.pi.stops(), 2, "the failed switch plus quit");
+    assert_eq!(fakes.hermes.stops(), 2, "the held rollback stop plus quit");
+    assert!(!alive(old_pid));
+    drop(DataLayout::new(&dir).lock().expect("lock released"));
+}
+
+/// The second runtime's stop fails during quit: the host still stops and releases its lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let pid = fakes.pi.agent_pid().unwrap();
+
+    fakes.hermes.fail_next_stop();
+    host.shutdown().await;
+    assert_eq!(host.snap().runtime.state, RuntimeState::Stopped);
+    assert!(host.seen.iter().any(|e| matches!(
+        e,
+        Event::Log(l) if l.message.contains("stopping Hermes") && l.message.contains("scripted stop failure")
+    )));
+    assert_eq!(fakes.pi.stops(), 1);
+    assert_eq!(fakes.hermes.stops(), 1);
+    assert!(!alive(pid));
+    drop(DataLayout::new(&dir).lock().expect("lock released"));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Supervision
 // ---------------------------------------------------------------------------------------------
@@ -1640,6 +1710,63 @@ async fn peers_are_saved_and_applied_live() {
     let mut host = Host::ready(&dir, &fakes, opts()).await;
     let snap = host.wait_snap("saved peer", |s| s.peers.len() == 1).await;
     assert_eq!(snap.peers[0].id, peer2);
+    host.shutdown().await;
+}
+
+/// A peer id that is not a host id (or is this host) is refused before the saved list is rewritten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let me = key_id(&dir);
+    let peer = key_id(&tmp.path().join("p1"));
+    let mut host = Host::ready(
+        &dir,
+        &fakes,
+        Opts {
+            sync: SyncConfig::local_test("A"),
+            ..Opts::default()
+        },
+    )
+    .await;
+
+    let peers_setting = |host: &Host| host.store.get_setting(settings_keys::PEERS).unwrap();
+    assert_eq!(peers_setting(&host), None);
+    host.send(Command::AddPeer("not-a-host-id".into()));
+    host.send(Command::AddPeer("   ".into()));
+    host.send(Command::AddPeer(me));
+    host.wait_logged("own ID").await;
+    assert_eq!(
+        peers_setting(&host),
+        None,
+        "nothing was written for the refused ids"
+    );
+
+    host.send(Command::AddPeer(peer.clone()));
+    host.wait_snap("peer listed", |s| s.peers.len() == 1).await;
+    let before = peers_setting(&host).unwrap();
+    assert!(before.contains(&peer), "{before}");
+    host.send(Command::AddPeer("also-not-an-id".into()));
+    host.send(Command::AddPeer(String::new()));
+    loop {
+        let empty_refusals = host
+            .seen
+            .iter()
+            .filter(|e| matches!(e, Event::Log(l) if l.message.contains("\"\" is not a host ID")))
+            .count();
+        let garbage = host
+            .seen
+            .iter()
+            .filter(|e| matches!(e, Event::Log(l) if l.message.contains("also-not-an-id")))
+            .count();
+        if empty_refusals >= 2 && garbage >= 1 {
+            break;
+        }
+        host.pull().await;
+    }
+    assert_eq!(peers_setting(&host).as_deref(), Some(before.as_str()));
+    assert_eq!(host.snap().peers.len(), 1);
     host.shutdown().await;
 }
 

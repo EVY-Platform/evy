@@ -201,13 +201,11 @@ impl ChatView {
             && switch.error.is_none()
             && !s.can_send()
         {
-            return Some(
-                format!(
-                    "EVY is switching to {}. You can send once it's done.",
-                    switch.to
-                )
-                .into(),
-            );
+            let (verb, who) = match switch.step {
+                SwitchStep::RollBack => ("going back to", switch.from),
+                _ => ("switching to", switch.to),
+            };
+            return Some(format!("EVY is {verb} {who}. You can send once it's done.").into());
         }
         let runtime = s.runtime.kind;
         let reason = match &s.runtime.state {
@@ -258,7 +256,7 @@ impl ChatView {
                 }
                 (None, SwitchStep::Start | SwitchStep::Commit) => format!("Switching to {to}…"),
                 (None, SwitchStep::RollBack) => {
-                    format!("Couldn't start {to}. Going back to {}…", switch.from)
+                    format!("Couldn't switch to {to}. Going back to {}…", switch.from)
                 }
             };
             return text.into();
@@ -517,6 +515,10 @@ impl ChatView {
     /// The engine's event stream ended: nothing will answer a prompt in flight any more.
     pub fn engine_stopped(&mut self, cx: &mut Context<Self>) {
         self.sending = false;
+        if let Some(active) = self.active.as_mut().filter(|a| a.failure.is_none()) {
+            active.failure = Some(("EVY closed.".into(), false));
+            self.rebuild_rows(cx);
+        }
         cx.notify();
     }
 
@@ -786,14 +788,20 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Which runtime the switcher paints as current. During a rollback that has not
+    /// published its error yet, that is the one EVY is going back to.
+    fn switcher_shown(&self) -> RuntimeKind {
+        match self.snapshot.switch.as_ref() {
+            Some(switch) if switch.error.is_none() && switch.step == SwitchStep::RollBack => {
+                switch.from
+            }
+            Some(switch) if switch.error.is_none() => switch.to,
+            _ => self.snapshot.selected_runtime,
+        }
+    }
+
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self
-            .snapshot
-            .switch
-            .as_ref()
-            .filter(|s| s.error.is_none())
-            .map(|s| s.to)
-            .unwrap_or(self.snapshot.selected_runtime);
+        let shown = self.switcher_shown();
         let locked = self.switcher_locked();
         h_flex()
             .id("runtime-switcher")
@@ -823,6 +831,7 @@ impl ChatView {
                                 .hover(|s| s.text_color(c(palette::SECONDARY_FG)))
                         })
                     })
+                    .aria_selected(selected)
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_runtime(kind, cx)))
                     .child(kind.display_name())
                     .test_support()

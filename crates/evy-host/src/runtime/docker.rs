@@ -35,6 +35,10 @@ const BUILD_TAIL_LINES: usize = 40;
 /// Client-side bound for `docker ps` and `docker rm -f`: a daemon that accepted the request and
 /// stopped answering turns into an error instead of a hang.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+/// Client-side bound for `docker run -d`. The image is already local (`prepare` built it); this
+/// only waits for the daemon to create and start the container, so a healthy but slow start
+/// finishes well inside it.
+const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Added to `docker stop -t <secs>`'s own grace period for the client-side bound.
 const STOP_MARGIN: Duration = Duration::from_secs(15);
 
@@ -254,13 +258,18 @@ impl Docker {
     }
 
     /// `docker run -d --name <name> [-u ..] [-w ..] [-e ..] [--mount ..] [--entrypoint ..]
-    /// <image> [args]` (no `--rm`); returns the container id.
+    /// <image> [args]` (no `--rm`); returns the container id. Gives up after `RUN_TIMEOUT`.
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
+        self.run_detached_within(spec, RUN_TIMEOUT).await
+    }
+
+    /// [`Docker::run_detached`], giving up with an error after `limit`.
+    async fn run_detached_within(&self, spec: &RunSpec, limit: Duration) -> Result<String> {
         if spec.name.is_empty() {
             bail!("docker run needs a container name");
         }
         let args = run_args(spec, RunMode::Detached);
-        let out = self.capture(&args, None, None).await?;
+        let out = self.capture(&args, None, Some(limit)).await?;
         let out = out.check(&format!("docker run -d --name {}", spec.name))?;
         // The id is the last line (a pull may print progress before it).
         let id = out.stdout.lines().last().unwrap_or("").trim();
@@ -1057,6 +1066,33 @@ esac"#,
         assert!(started.elapsed() < Duration::from_secs(5));
         // `docker stop -t 10` gets its grace period plus a margin.
         assert_eq!(stop_limit(10), Duration::from_secs(10) + STOP_MARGIN);
+    }
+
+    /// `docker run -d` of an already-built image: a stalled daemon is an error, and the
+    /// production bound is long enough that a slow create does not trip it.
+    #[tokio::test]
+    async fn stalled_run_detached_gives_up() {
+        let (_dir, docker) = fake_docker("sleep 10");
+        let limit = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        let err = docker
+            .run_detached_within(
+                &RunSpec {
+                    name: "evy-a".into(),
+                    image: "img:1".into(),
+                    ..RunSpec::default()
+                },
+                limit,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("docker run -d --name evy-a img:1") && err.contains("timed out after"),
+            "{err}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(RUN_TIMEOUT >= Duration::from_secs(60));
     }
 
     #[tokio::test]

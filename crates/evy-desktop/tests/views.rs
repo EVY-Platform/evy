@@ -1089,3 +1089,263 @@ fn a_stopped_partial_reply_no_longer_shows_it_is_replying(cx: &mut TestAppContex
         ]
     );
 }
+
+fn highlighted(cx: &mut VisualTestContext, id: &str) -> Option<bool> {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, _| window.find(id).selected())
+}
+
+#[gpui::test]
+fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    let status = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, cx| a.chat().read(cx).status_line())
+    };
+    let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
+    };
+
+    assert_eq!(highlighted(cx, "runtime-pi"), Some(true));
+    assert_eq!(highlighted(cx, "runtime-hermes"), Some(false));
+
+    fx.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Starting;
+        s.switch = Some(SwitchStatus {
+            from: RuntimeKind::Pi,
+            to: RuntimeKind::Hermes,
+            step: SwitchStep::Start,
+            started_at_ms: 0,
+            error: None,
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(status(&app, cx).as_ref(), "Switching to Hermes…");
+    assert_eq!(
+        reason(&app, cx).as_deref(),
+        Some("EVY is switching to Hermes. You can send once it's done.")
+    );
+    assert_eq!(highlighted(cx, "runtime-pi"), Some(false));
+    assert_eq!(highlighted(cx, "runtime-hermes"), Some(true));
+
+    fx.set_snapshot(|s| {
+        s.switch = Some(SwitchStatus {
+            from: RuntimeKind::Pi,
+            to: RuntimeKind::Hermes,
+            step: SwitchStep::RollBack,
+            started_at_ms: 0,
+            error: None,
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        status(&app, cx).as_ref(),
+        "Couldn't switch to Hermes. Going back to Pi…"
+    );
+    assert_eq!(
+        reason(&app, cx).as_deref(),
+        Some("EVY is going back to Pi. You can send once it's done.")
+    );
+    assert_eq!(highlighted(cx, "runtime-pi"), Some(true));
+    assert_eq!(highlighted(cx, "runtime-hermes"), Some(false));
+}
+
+#[gpui::test]
+fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
+    let mut preparing = ready_snapshot();
+    preparing.runtime.state = RuntimeState::Preparing {
+        step: "building image…".into(),
+    };
+    let (app, cx, mut fx) = open_app(cx, preparing);
+    let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
+    };
+
+    // Not ready: the draft stays, and becoming ready does not think a send is in flight.
+    cx.simulate_input("draft");
+    cx.simulate_keystrokes("enter");
+    assert!(fx.commands().is_empty());
+    assert_eq!(composer_text(&app, cx), "draft");
+    fx.set_snapshot(|s| s.runtime.state = RuntimeState::Ready);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        fx.commands(),
+        vec![Command::SendPrompt {
+            conversation_id: None,
+            text: "draft".into()
+        }]
+    );
+
+    // Refused before the reply starts.
+    fx.send(Event::TurnFailed {
+        conversation_id: "c-refused".into(),
+        error: "EVY is getting ready. Try again in a moment.".into(),
+        cancelled: false,
+    });
+    cx.run_until_parked();
+    assert_eq!(reason(&app, cx), None);
+    cx.simulate_input("second");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(fx.commands().len(), 1);
+
+    // Cancel after the reply has started.
+    fx.send(Event::TurnStarted {
+        conversation_id: "c-cancel".into(),
+        user_text: "second".into(),
+        runtime: RuntimeKind::Pi,
+    });
+    fx.send(Event::Chunk {
+        conversation_id: "c-cancel".into(),
+        kind: ChunkKind::Message,
+        text: "Part".into(),
+    });
+    fx.set_snapshot(busy_in("c-cancel"));
+    cx.run_until_parked();
+    click(cx, "stop");
+    assert_eq!(fx.commands(), vec![Command::CancelTurn]);
+    fx.send(Event::TurnFailed {
+        conversation_id: "c-cancel".into(),
+        error: "Stopped.".into(),
+        cancelled: true,
+    });
+    fx.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Ready;
+        s.active_turn = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(reason(&app, cx), None);
+    cx.simulate_input("third");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(fx.commands().len(), 1);
+
+    // The engine goes away mid-reply, on the chat that is open.
+    fx.send(Event::TurnStarted {
+        conversation_id: "c-cancel".into(),
+        user_text: "third".into(),
+        runtime: RuntimeKind::Pi,
+    });
+    fx.send(Event::Chunk {
+        conversation_id: "c-cancel".into(),
+        kind: ChunkKind::Message,
+        text: "Half".into(),
+    });
+    fx.set_snapshot(busy_in("c-cancel"));
+    cx.run_until_parked();
+    let (closed, _) = mpsc::unbounded_channel();
+    drop(std::mem::replace(&mut fx.events, closed));
+    cx.run_until_parked();
+    let replying = rows(&app, cx).iter().any(|r| match r {
+        Row::Streaming { replying, .. } => *replying,
+        _ => false,
+    });
+    assert!(!replying, "a closed engine is not still replying");
+    assert!(
+        summary(&rows(&app, cx))
+            .iter()
+            .any(|r| r.contains("EVY closed"))
+    );
+    fx.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Ready;
+        s.active_turn = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(reason(&app, cx), None);
+    cx.simulate_input("fourth");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        fx.commands(),
+        vec![Command::SendPrompt {
+            conversation_id: Some("c-cancel".into()),
+            text: "fourth".into()
+        }]
+    );
+}
+
+#[gpui::test]
+fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    cx.simulate_input("plan my week");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.send(Event::TurnStarted {
+        conversation_id: "new1".into(),
+        user_text: "plan my week".into(),
+        runtime: RuntimeKind::Pi,
+    });
+    fx.send(Event::Chunk {
+        conversation_id: "new1".into(),
+        kind: ChunkKind::Message,
+        text: "Monday: ".into(),
+    });
+    fx.set_snapshot(busy_in("new1"));
+    cx.run_until_parked();
+    click(cx, "new-chat");
+    assert!(has(cx, "show-reply"));
+
+    add_conversation(&fx.store, ME, "new1", "plan my week", 1_000);
+    add_turn(
+        &fx.store,
+        ME,
+        "new1",
+        "t1",
+        "plan my week",
+        "Monday: gym",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::TurnFinished {
+        conversation_id: "new1".into(),
+        turn_id: "t1".into(),
+    });
+    fx.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Ready;
+        s.active_turn = None;
+    });
+    cx.run_until_parked();
+    assert!(!has(cx, "show-reply"));
+    click(cx, "conversation-new1");
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        vec!["me: plan my week", "evy[Pi]: Monday: gym"]
+    );
+
+    // A later reply fails while this chat is not on screen.
+    click(cx, "new-chat");
+    cx.simulate_input("and Thursday");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.send(Event::TurnStarted {
+        conversation_id: "new2".into(),
+        user_text: "and Thursday".into(),
+        runtime: RuntimeKind::Pi,
+    });
+    fx.send(Event::Chunk {
+        conversation_id: "new2".into(),
+        kind: ChunkKind::Message,
+        text: "Thursday: ".into(),
+    });
+    fx.set_snapshot(busy_in("new2"));
+    cx.run_until_parked();
+    click(cx, "new-chat");
+    assert!(has(cx, "show-reply"));
+    fx.send(Event::TurnFailed {
+        conversation_id: "new2".into(),
+        error: "the model stopped.".into(),
+        cancelled: false,
+    });
+    fx.set_snapshot(|s| {
+        s.runtime.state = RuntimeState::Ready;
+        s.active_turn = None;
+    });
+    cx.run_until_parked();
+    assert!(
+        !has(cx, "show-reply"),
+        "a finished or failed reply has no Stop button to return to"
+    );
+    assert!(
+        !summary(&rows(&app, cx))
+            .iter()
+            .any(|r| r.contains("Thursday") || r.contains("model stopped")),
+        "the failure stays off the chat that is open"
+    );
+}
