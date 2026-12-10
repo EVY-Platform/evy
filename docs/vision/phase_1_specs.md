@@ -55,6 +55,16 @@ flowchart LR
     agent --> accounts
 ```
 
+## Platforms
+
+| Device | Technology | Targets |
+| --- | --- | --- |
+| Desktop | Rust + [GPUI](https://www.gpui.rs/) | One codebase compiled for macOS, Windows and Linux, including embedded devices. |
+| iOS | Native Swift | iPhone |
+| Android | Native Kotlin | Android phones |
+
+Build and launch the desktop app on each desktop OS and on the lowest-cost embedded device. GPUI draws with the GPU, so record which graphics support each target needs and check a headless host. [Platform-specific installation checks](#platform-specific-installation-checks)
+
 ## EVY Host
 
 *Managed by EVY*
