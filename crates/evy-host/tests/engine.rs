@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use evy_host::api::{
-    ChunkKind, Command, Event, HostSnapshot, LogSink, ModelState, ModelStatus, PeerState,
-    RuntimeState, SwitchStep,
+    Command, Event, HostSnapshot, LogSink, ModelState, ModelStatus, PeerState, RuntimeState,
+    SwitchStep,
 };
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::engine::{Engine, EngineHooks, EngineParts};
@@ -27,6 +27,10 @@ use evy_host::store::{Store, settings_keys};
 use evy_host::sync::SyncConfig;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
+
+#[allow(dead_code)] // each test binary uses a different part
+mod support;
+use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 /// Upper bound for any single wait.
@@ -87,27 +91,6 @@ impl Default for Opts {
             hooks: EngineHooks::default(),
             model: Arc::new(NoopModelManager::new()),
         }
-    }
-}
-
-/// A finished (or failed) turn as the UI saw it.
-#[derive(Debug)]
-struct Reply {
-    conversation_id: String,
-    runtime: RuntimeKind,
-    turn_id: Option<String>,
-    error: Option<String>,
-    cancelled: bool,
-    /// Message chunks, concatenated.
-    text: String,
-    thoughts: usize,
-}
-
-impl Reply {
-    #[track_caller]
-    fn ok(&self) -> &str {
-        assert!(self.turn_id.is_some(), "turn failed: {self:?}");
-        &self.text
     }
 }
 
@@ -248,9 +231,7 @@ impl Host {
 
     /// Waits for the `TurnStarted` of a prompt already sent; returns its conversation id.
     async fn wait_started(&mut self) -> (String, RuntimeKind) {
-        let e = self
-            .wait_event(|e| matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. }))
-            .await;
+        let e = self.wait_event(is_admission).await;
         match e {
             Event::TurnStarted {
                 conversation_id,
@@ -270,62 +251,13 @@ impl Host {
     }
 
     /// Waits for the end of the turn in `conversation_id` started last.
-    async fn finish(&mut self, conversation_id: &str) -> Reply {
+    async fn finish(&mut self, conversation_id: &str) -> TurnReply {
         let start = self.started_at;
-        let runtime = match &self.seen[start] {
-            Event::TurnStarted { runtime, .. } => *runtime,
-            other => panic!("not a TurnStarted: {other:?}"),
-        };
-        let conv = conversation_id.to_owned();
-        let end = self
-            .wait_event(|e| match e {
-                Event::TurnFinished {
-                    conversation_id, ..
-                }
-                | Event::TurnFailed {
-                    conversation_id, ..
-                } => *conversation_id == conv,
-                _ => false,
-            })
-            .await;
-        let (mut text, mut thoughts) = (String::new(), 0);
-        for e in &self.seen[start..self.pos] {
-            if let Event::Chunk {
-                conversation_id,
-                kind,
-                text: t,
-            } = e
-                && *conversation_id == conv
-            {
-                match kind {
-                    ChunkKind::Message => text.push_str(t),
-                    ChunkKind::Thought => thoughts += 1,
-                }
-            }
-        }
-        let mut reply = Reply {
-            conversation_id: conv,
-            runtime,
-            turn_id: None,
-            error: None,
-            cancelled: false,
-            text,
-            thoughts,
-        };
-        match end {
-            Event::TurnFinished { turn_id, .. } => reply.turn_id = Some(turn_id),
-            Event::TurnFailed {
-                error, cancelled, ..
-            } => {
-                reply.error = Some(error);
-                reply.cancelled = cancelled;
-            }
-            _ => unreachable!(),
-        }
-        reply
+        self.wait_event(|e| is_turn_end(e, conversation_id)).await;
+        TurnReply::from_events(conversation_id, &self.seen[start..self.pos])
     }
 
-    async fn prompt(&mut self, conversation_id: Option<&str>, text: &str) -> Reply {
+    async fn prompt(&mut self, conversation_id: Option<&str>, text: &str) -> TurnReply {
         let conv = self.begin(conversation_id, text).await;
         self.finish(&conv).await
     }
@@ -333,10 +265,7 @@ impl Host {
     /// Sends a prompt that must be refused; returns the error.
     async fn refused(&mut self, conversation_id: Option<&str>, text: &str) -> String {
         self.send_prompt(conversation_id, text);
-        match self
-            .wait_event(|e| matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. }))
-            .await
-        {
+        match self.wait_event(is_admission).await {
             Event::TurnFailed { error, .. } => error,
             other => panic!("prompt was admitted: {other:?}"),
         }
@@ -344,11 +273,8 @@ impl Host {
 
     /// Waits for the next message chunk of `conversation_id`.
     async fn wait_chunk(&mut self, conversation_id: &str) {
-        let conv = conversation_id.to_owned();
-        self.wait_event(|e| {
-            matches!(e, Event::Chunk { conversation_id, kind: ChunkKind::Message, .. } if *conversation_id == conv)
-        })
-        .await;
+        self.wait_event(|e| is_message_chunk(e, conversation_id))
+            .await;
     }
 
     async fn switch(&mut self, to: RuntimeKind) {

@@ -24,7 +24,7 @@
 //! `session/load` fails), hold `prepare` until released, run a callback inside `stop`, and read
 //! counters and the history of every import attempt.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -103,10 +103,6 @@ impl FakeAdapter {
     /// `agentInfo.name` of the agents this adapter starts.
     pub fn agent_name(&self) -> String {
         format!("fake-{}", self.kind.as_str())
-    }
-
-    pub fn state_dir(&self) -> &Path {
-        &self.state_dir
     }
 
     /// `<state-dir>/<session_id>.json`.

@@ -10,12 +10,10 @@
 //! cap [`SHUTDOWN_CAP`]), then calls `cx.quit()`. The window refuses to close until then. GPUI's
 //! `on_app_quit` only allows 200 ms, so it is not used.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use evy_host::api::{Command, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
-use evy_host::store::Store;
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
@@ -45,7 +43,6 @@ pub enum ShutdownState {
 
 pub struct AppView {
     commands: mpsc::UnboundedSender<Command>,
-    store: Arc<Store>,
     sidebar: Entity<Sidebar>,
     chat: Entity<ChatView>,
     debug: Entity<DebugPanel>,
@@ -69,8 +66,7 @@ impl AppView {
         let initial = snapshot.borrow().clone();
 
         let sidebar = cx.new(|_| Sidebar::new(store.clone(), initial.name.clone()));
-        let chat = cx
-            .new(|cx| ChatView::new(commands.clone(), store.clone(), initial.clone(), window, cx));
+        let chat = cx.new(|cx| ChatView::new(commands.clone(), store, initial.clone(), window, cx));
         let debug = cx.new(|cx| DebugPanel::new(commands.clone(), initial, window, cx));
 
         let subscriptions = vec![
@@ -121,7 +117,6 @@ impl AppView {
 
         AppView {
             commands,
-            store,
             sidebar,
             chat,
             debug,
@@ -193,10 +188,6 @@ impl AppView {
 
     pub fn shutdown_state(&self) -> ShutdownState {
         self.shutdown
-    }
-
-    pub fn store(&self) -> &Arc<Store> {
-        &self.store
     }
 
     // ---- inputs ---------------------------------------------------------------------------------

@@ -82,13 +82,6 @@ pub enum RecordBody {
 }
 
 impl RecordBody {
-    pub fn kind(&self) -> RecordKind {
-        match self {
-            RecordBody::Conversation(_) => RecordKind::Conversation,
-            RecordBody::Turn(_) => RecordKind::Turn,
-        }
-    }
-
     pub fn id(&self) -> &str {
         match self {
             RecordBody::Conversation(c) => &c.id,
@@ -142,13 +135,6 @@ impl Record {
                 bail!("record {} is a conversation, not a turn", self.id)
             }
         }
-    }
-
-    /// Serialized body size in bytes (what [`MAX_BODY_BYTES`] limits).
-    pub fn body_len(&self) -> usize {
-        serde_json::to_vec(&self.body)
-            .map(|v| v.len())
-            .unwrap_or(usize::MAX)
     }
 }
 

@@ -90,6 +90,15 @@ fn drain(logs: &mut mpsc::UnboundedReceiver<LogLine>) -> Vec<LogLine> {
     out
 }
 
+/// The count in "dropped <n> replayed updates during session/load".
+fn replay_count(line: &LogLine) -> usize {
+    line.message
+        .strip_prefix("dropped ")
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("not a replay summary: {line:?}"))
+}
+
 fn write_session(state_dir: &Path, id: &str, messages: &[(&str, &str)]) {
     let messages: Vec<_> = messages
         .iter()
@@ -253,11 +262,27 @@ async fn replay_isolation_with_paused_consumer() {
     }
     write_session(dir.path(), "evy-history", &history);
 
-    let a = spawn(dir.path(), &[]).await;
+    let mut a = spawn(dir.path(), &[]).await;
     a.conn
         .load_session("evy-history", "/workspace")
         .await
         .unwrap();
+    // The dispatcher logs one summary before the load returns, not a line per replayed update.
+    let lines = drain(&mut a.logs);
+    let summaries: Vec<_> = lines
+        .iter()
+        .filter(|l| l.message.contains("replayed"))
+        .collect();
+    assert_eq!(summaries.len(), 1, "{lines:?}");
+    assert_eq!(summaries[0].level, LogLevel::Debug);
+    // At least one update per replayed message, however the fake splits them into chunks.
+    assert!(replay_count(summaries[0]) >= 80, "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.message.contains("outside any operation")),
+        "{lines:?}"
+    );
     let rx = a.conn.prompt("evy-history", "fresh question");
     // Consumer deliberately paused: let everything arrive before reading.
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -503,28 +528,4 @@ async fn spawn_fails_cleanly() {
     let exits = tokio::process::Command::new("/usr/bin/true");
     let err = AcpConnection::spawn(exits, log).await.unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10), "{err:#}");
-}
-
-#[tokio::test]
-async fn updates_during_load_are_dropped_as_replay() {
-    let dir = tempfile::tempdir().unwrap();
-    write_session(dir.path(), "evy-r", &[("user", "u"), ("assistant", "a b")]);
-    let mut a = spawn(dir.path(), &[]).await;
-    a.conn.load_session("evy-r", "/workspace").await.unwrap();
-    // Everything that preceded the load response was handled before load_session returned.
-    let lines = drain(&mut a.logs);
-    let replay: Vec<_> = lines
-        .iter()
-        .filter(|l| l.message.contains("replayed"))
-        .collect();
-    // One user chunk plus the two assistant word chunks.
-    assert_eq!(replay.len(), 3, "{lines:?}");
-    assert!(replay.iter().all(|l| l.level == LogLevel::Debug));
-    assert!(
-        !lines
-            .iter()
-            .any(|l| l.message.contains("outside any operation")),
-        "{lines:?}"
-    );
-    a.conn.shutdown(T).await;
 }

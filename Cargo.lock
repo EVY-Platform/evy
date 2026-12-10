@@ -2338,7 +2338,6 @@ dependencies = [
  "evy-host",
  "gpui-kit",
  "gpui-pre",
- "image",
  "tempfile",
  "tokio",
 ]
@@ -2357,7 +2356,6 @@ dependencies = [
  "iroh",
  "iroh-mdns-address-lookup",
  "libc",
- "n0-future",
  "reqwest",
  "rusqlite",
  "serde",

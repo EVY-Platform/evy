@@ -412,7 +412,10 @@ impl ChatView {
                         ChunkKind::Message => active.text.push_str(text),
                         ChunkKind::Thought => active.thinking = true,
                     }
-                    self.rebuild_rows(cx);
+                    // A hidden chat only needs its buffer; the stored turns above did not change.
+                    if self.open.as_deref() == Some(conversation_id.as_str()) {
+                        self.rebuild_active_rows(cx);
+                    }
                 }
             }
             Event::TurnFinished {
@@ -565,6 +568,7 @@ impl ChatView {
         Some(name.into())
     }
 
+    /// Two rows per stored turn, then [`Self::active_rows`].
     fn compute_rows(&self) -> Vec<Row> {
         let mut rows = Vec::with_capacity(self.turns.len() * 2 + 3);
         for t in &self.turns {
@@ -579,6 +583,13 @@ impl ChatView {
                 from: self.host_label(&t.origin),
             });
         }
+        rows.extend(self.active_rows());
+        rows
+    }
+
+    /// The rows after the stored turns: the active reply of the open conversation, if any.
+    fn active_rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
         if let Some(active) = self.visible_active() {
             rows.push(Row::Mine {
                 key: "mine-active".into(),
@@ -605,19 +616,37 @@ impl ChatView {
         rows
     }
 
-    /// Recompute the rows and splice only what changed into the scroller, so streaming text
-    /// remeasures one row and the list keeps following the tail.
+    /// Recompute every row (open, store changes, turn start and end).
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let new = self.compute_rows();
-        let common = self
-            .rows
-            .iter()
-            .zip(&new)
-            .take_while(|(a, b)| a == b)
-            .count();
+        let rows = self.compute_rows();
+        self.replace_rows_from(0, rows, cx);
+    }
+
+    /// Recompute only the active reply's rows (a streamed chunk): the stored turns' rows, two per
+    /// turn, are unchanged since the last full rebuild.
+    fn rebuild_active_rows(&mut self, cx: &mut Context<Self>) {
+        let start = 2 * self.turns.len();
+        if self.rows.len() < start {
+            // Out of step (should not happen): rebuild everything.
+            return self.rebuild_rows(cx);
+        }
+        let tail = self.active_rows();
+        self.replace_rows_from(start, tail, cx);
+    }
+
+    /// Replace the rows from `start` on with `tail` and splice only what changed into the
+    /// scroller, so streaming text remeasures one row and the list keeps following the tail.
+    fn replace_rows_from(&mut self, start: usize, tail: Vec<Row>, cx: &mut Context<Self>) {
+        let common = start
+            + self.rows[start..]
+                .iter()
+                .zip(&tail)
+                .take_while(|(a, b)| a == b)
+                .count();
         let old_len = self.rows.len();
-        let new_len = new.len();
-        self.rows = new;
+        self.rows.truncate(start);
+        self.rows.extend(tail);
+        let new_len = self.rows.len();
         if common == old_len && common == new_len {
             return;
         }

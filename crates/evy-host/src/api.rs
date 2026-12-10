@@ -345,12 +345,6 @@ pub enum RuntimeState {
     },
 }
 
-impl RuntimeState {
-    pub fn is_ready(&self) -> bool {
-        matches!(self, RuntimeState::Ready)
-    }
-}
-
 /// The shared local Ollama service.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModelStatus {

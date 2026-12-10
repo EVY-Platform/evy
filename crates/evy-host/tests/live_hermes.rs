@@ -195,25 +195,6 @@ async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
 
 // ---------------------------------------------------------------------------------------------
 
-/// (a) prepare + start + a new session answers "pong"; `AgentInfo` is populated.
-#[tokio::test]
-#[ignore = "needs Docker and Ollama"]
-async fn chat_pong() {
-    let h = Harness::new().await;
-    let StartedRuntime { conn, info } = h.start().await;
-    eprintln!("agent info: {info:?}");
-    assert_eq!(info.name, "hermes-agent");
-    assert_eq!(info.version, "1.0.0");
-    assert_eq!(info.protocol_version, 1);
-    assert_eq!(info.capabilities["loadSession"], true);
-    assert!(info.capabilities["sessionCapabilities"]["list"].is_object());
-    assert_eq!(h.adapter.kind(), RuntimeKind::Hermes);
-
-    let session = conn.new_session(CWD).await.unwrap();
-    assert_pong(&conn, &session).await;
-    h.stop(conn).await;
-}
-
 /// (b) import a history, load it, recall the planted code; nothing from the replay leaks.
 #[tokio::test]
 #[ignore = "needs Docker and Ollama"]
@@ -380,13 +361,22 @@ async fn stop_and_restart_keeps_sessions_unblocked() {
     h.adapter.cleanup().await.unwrap();
 }
 
-/// (h) `start` returns only once ACP works: a prompt right after it succeeds. Also: `start`
-/// replaces a leftover container of the same name, and `cleanup` removes a running one.
+/// (h) `start` returns only once ACP works: `AgentInfo` is populated and a prompt right after it
+/// succeeds. Also: `start` replaces a leftover container of the same name, and `cleanup` removes
+/// a running one.
 #[tokio::test]
 #[ignore = "needs Docker and Ollama"]
 async fn ready_when_start_returns() {
     let h = Harness::new().await;
-    let StartedRuntime { conn, .. } = h.start().await;
+    let StartedRuntime { conn, info } = h.start().await;
+    eprintln!("agent info: {info:?}");
+    assert_eq!(info.name, "hermes-agent");
+    assert_eq!(info.version, "1.0.0");
+    assert_eq!(info.protocol_version, 1);
+    assert_eq!(info.capabilities["loadSession"], true);
+    assert!(info.capabilities["sessionCapabilities"]["list"].is_object());
+    assert_eq!(h.adapter.kind(), RuntimeKind::Hermes);
+
     let session = conn.new_session(CWD).await.unwrap();
     let (reply, outcome, first) = run_prompt(&conn, &session, "Reply with exactly: pong").await;
     assert_eq!(outcome, TurnOutcome::EndTurn);

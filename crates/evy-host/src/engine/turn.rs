@@ -88,13 +88,15 @@ pub(super) enum SessionPlan {
     Import { old: Option<String> },
 }
 
+/// `base_hash` is [`Store::history_hash`] of `base`.
 pub(super) fn plan_session(
     row: Option<&RuntimeSession>,
     base: &[String],
+    base_hash: &str,
     loaded: &HashSet<String>,
 ) -> SessionPlan {
     match row {
-        Some(r) if !r.dirty && r.seen_hash == Store::history_hash(base) => {
+        Some(r) if !r.dirty && r.seen_hash == base_hash => {
             if loaded.contains(&r.session_id) {
                 SessionPlan::Reuse(r.session_id.clone())
             } else {
@@ -275,8 +277,9 @@ impl Core {
             }
         };
         let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
+        let base_hash = Store::history_hash(&base);
         let running = self.running().expect("admission checked Running");
-        let plan = plan_session(row.as_ref(), &base, &running.loaded);
+        let plan = plan_session(row.as_ref(), &base, &base_hash, &running.loaded);
         let conn = running.conn.clone();
         let conn_id = conn.id();
         self.log.info(
@@ -296,8 +299,8 @@ impl Core {
             conversation_id: conversation_id.clone(),
             runtime: kind,
             plan,
-            history: history.iter().map(HistoryTurn::from).collect(),
-            base_hash: Store::history_hash(&base),
+            history: history.into_iter().map(HistoryTurn::from).collect(),
+            base_hash,
         };
         let op = self.next_op();
         let work = async move {
@@ -494,19 +497,6 @@ impl Core {
             Ok(_) => {
                 self.snap.runtime.last_turn_ms =
                     Some((body.completed_at_ms - body.started_at_ms) as u64);
-                if let Ok(Some(row)) = self
-                    .store
-                    .runtime_session(&body.conversation_id, body.runtime)
-                    && row.dirty
-                {
-                    self.log.info(
-                        SRC,
-                        format!(
-                            "{} changed during the turn; {} re-imports it next time",
-                            body.conversation_id, body.runtime
-                        ),
-                    );
-                }
                 self.finish_turn(TurnEnd::Committed { turn_id: body.id });
             }
             Err(e) => {
@@ -593,6 +583,9 @@ mod tests {
         let base: Vec<String> = vec!["t1".into(), "t2".into()];
         let loaded: HashSet<String> = ["s1".to_string()].into();
         let none = HashSet::new();
+        let plan_session = |row: Option<&RuntimeSession>, base: &[String], loaded| {
+            plan_session(row, base, &Store::history_hash(base), loaded)
+        };
 
         assert_eq!(
             plan_session(None, &[], &none),

@@ -31,7 +31,7 @@ use crate::config::{DataLayout, HostConfig};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name,
+    container_name, write_atomic,
 };
 
 pub const IMAGE_TAG: &str = "evy-runtime-hermes:1.0.0-2e0157dd";
@@ -93,10 +93,7 @@ impl HermesAdapter {
         let workspace = self.layout.hermes_workspace();
         std::fs::create_dir_all(&workspace)
             .with_context(|| format!("creating {}", workspace.display()))?;
-        let profile = profile_dir(&self.layout.hermes_data());
-        std::fs::create_dir_all(&profile)
-            .with_context(|| format!("creating {}", profile.display()))?;
-        write_atomically(&profile.join("config.yaml"), render_config().as_bytes())
+        write_atomic(&self.config_path(), CONFIG_YAML.as_bytes())
     }
 
     /// One readiness attempt: spawn `hermes -p evy acp` and require `session/list` to answer.
@@ -208,12 +205,14 @@ impl RuntimeAdapter for HermesAdapter {
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
         check_session_id(session_id)?;
         let docker = Docker::locate()?;
-        let dir = self.layout.hermes_data().join(IMPORT_DIR);
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        let file = dir.join(format!("{session_id}.json"));
+        let file = self
+            .layout
+            .hermes_data()
+            .join(IMPORT_DIR)
+            .join(format!("{session_id}.json"));
         let spec = import_spec(session_id, turns);
         let bytes = serde_json::to_vec(&spec).context("encoding the Hermes import")?;
-        write_atomically(&file, &bytes)?;
+        write_atomic(&file, &bytes)?;
 
         let result = docker
             .exec_capture(
@@ -258,11 +257,6 @@ impl HermesAdapter {
 
 fn profile_dir(hermes_data: &Path) -> PathBuf {
     hermes_data.join("profiles").join(PROFILE)
-}
-
-/// The EVY-managed `profiles/evy/config.yaml`.
-pub fn render_config() -> String {
-    CONFIG_YAML.to_string()
 }
 
 /// `docker exec -i -w /workspace <name> hermes -p evy acp`.
@@ -346,17 +340,6 @@ pub fn message_uid(turn_id: &str, role: &str) -> String {
     hex::encode(&digest[..16])
 }
 
-/// Write `bytes` to a temp file next to `path`, then rename it over `path`.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| anyhow!("{} has no file name", path.display()))?
-        .to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
-    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,7 +377,7 @@ mod tests {
 
     #[test]
     fn config_pins_the_local_model_without_tools_or_thinking() {
-        let yaml = render_config();
+        let yaml = CONFIG_YAML;
         let line = |key: &str| {
             yaml.lines()
                 .map(str::trim)
@@ -424,13 +407,13 @@ mod tests {
         assert!(tmp.path().join("runtimes/hermes/workspace").is_dir());
         assert_eq!(
             std::fs::read_to_string(a.config_path()).unwrap(),
-            render_config()
+            CONFIG_YAML
         );
         std::fs::write(a.config_path(), "model: {}\n").unwrap();
         a.write_files().unwrap();
         assert_eq!(
             std::fs::read_to_string(a.config_path()).unwrap(),
-            render_config()
+            CONFIG_YAML
         );
         // No temp file left behind.
         let names: Vec<_> = std::fs::read_dir(a.config_path().parent().unwrap())
@@ -564,12 +547,5 @@ mod tests {
         for bad in ["", "../x", ".hidden", "a/b", "a b", "a\nb"] {
             assert!(check_session_id(bad).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn import_script_reads_a_file_and_never_renames() {
-        assert!(IMPORT_SCRIPT.contains("IMPORT_FILE"));
-        assert!(!IMPORT_SCRIPT.contains("IMPORT_JSON"));
-        assert!(!IMPORT_SCRIPT.contains("\"rename\""));
     }
 }

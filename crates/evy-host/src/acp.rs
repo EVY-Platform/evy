@@ -28,7 +28,7 @@
 //! - At most one operation (`load` or `prompt`) is in flight per connection; the engine never
 //!   overlaps them.
 //! - Every `session/update` that arrives while a `session/load` is in flight is **replay** and is
-//!   dropped (logged at debug level).
+//!   dropped; one debug line per load reports how many were dropped.
 //! - Updates that arrive while a prompt is in flight go to that prompt's stream; its `Done` is
 //!   pushed after the last update that preceded the response on the wire.
 //! - Updates outside any operation, unknown update variants, and `session/request_permission`
@@ -145,6 +145,8 @@ struct Shared {
 struct State {
     next_request_id: u64,
     pending: HashMap<u64, Pending>,
+    /// Replayed updates dropped since the last `session/load` summary.
+    replay_dropped: u64,
     /// Set once by the dispatcher when the connection is finished.
     closed: Option<String>,
 }
@@ -767,6 +769,25 @@ impl Dispatcher {
                 let _ = tx.send(result);
             }
             Pending::Load { tx } => {
+                // Summarise the replay once the last pending load is done, before its caller runs.
+                let dropped = {
+                    let mut state = self.shared.lock();
+                    let loading = state
+                        .pending
+                        .values()
+                        .any(|p| matches!(p, Pending::Load { .. }));
+                    if loading {
+                        0
+                    } else {
+                        std::mem::take(&mut state.replay_dropped)
+                    }
+                };
+                if dropped > 0 {
+                    self.log.debug(
+                        SRC,
+                        format!("dropped {dropped} replayed updates during session/load"),
+                    );
+                }
                 let _ = tx.send(result);
             }
             Pending::Prompt { session_id, tx } => {
@@ -839,16 +860,13 @@ impl Dispatcher {
 
         // Decide where it goes while holding the lock, so the decision and the push happen in
         // wire order relative to responses (which also go through this task).
-        let state = self.shared.lock();
+        let mut state = self.shared.lock();
         if state
             .pending
             .values()
             .any(|p| matches!(p, Pending::Load { .. }))
         {
-            self.log.debug(
-                SRC,
-                format!("dropped replayed {kind} for {session_id} during session/load"),
-            );
+            state.replay_dropped += 1;
             return;
         }
         let stream = state.pending.values().find_map(|p| match p {

@@ -12,9 +12,11 @@ pub mod pi_session;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -98,15 +100,43 @@ pub struct HistoryTurn {
     pub completed_at_ms: i64,
 }
 
-impl From<&TurnBody> for HistoryTurn {
-    fn from(t: &TurnBody) -> Self {
+impl From<TurnBody> for HistoryTurn {
+    fn from(t: TurnBody) -> Self {
         HistoryTurn {
-            turn_id: t.id.clone(),
-            user_text: t.user_text.clone(),
-            assistant_text: t.assistant_text.clone(),
+            turn_id: t.id,
+            user_text: t.user_text,
+            assistant_text: t.assistant_text,
             completed_at_ms: t.completed_at_ms,
         }
     }
+}
+
+/// Write `bytes` to `path` atomically: write `<path>.tmp` (for Pi not `*.jsonl`, so pi-acp never
+/// scans it), fsync, rename. Creates the parent directory. Used for the adapters' config and
+/// import files.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .with_context(|| format!("{} has no parent directory", path.display()))?;
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let mut tmp_name = path.as_os_str().to_owned();
+    tmp_name.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp_name);
+    let written = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing {}", path.display()));
+    }
+    // Make the rename durable too (best effort).
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Static facts about an adapter, shown in the debug panel.
@@ -232,6 +262,21 @@ mod tests {
             container_name("1a2b3c4d5e6f", RuntimeKind::Hermes),
             "evy-1a2b3c4d-hermes"
         );
+    }
+
+    #[test]
+    fn write_atomic_creates_parent_and_leaves_no_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent/sessions/evy/evy-1.jsonl");
+        write_atomic(&path, b"a\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\n");
+        write_atomic(&path, b"b\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("evy-1.jsonl")]);
     }
 
     #[test]

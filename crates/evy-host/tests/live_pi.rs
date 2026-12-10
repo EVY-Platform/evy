@@ -5,8 +5,6 @@
 //! Each test uses its own data dir and a unique fake host id, so container names never collide,
 //! and removes its container even when it fails. Prompts are literal: the model is a 2B one.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
@@ -14,25 +12,24 @@ use evy_host::api::{LogLevel, LogSink};
 use evy_host::config::HostConfig;
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{HistoryTurn, PiAdapter, ProgressSink, RuntimeAdapter};
+use tokio::sync::mpsc;
 
 const CWD: &str = "/workspace";
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 const GRACE: Duration = Duration::from_secs(5);
+/// How long `import_and_load` waits for the connection's replay summary after the load returned.
+const SUMMARY_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Harness {
     adapter: PiAdapter,
     docker: Docker,
     container: String,
     dir: tempfile::TempDir,
-    /// Replayed updates dropped by the current connection (see [`test_log`]).
-    replayed: std::sync::Mutex<Arc<AtomicUsize>>,
+    /// Replay summaries (dropped update counts) of the current connection (see [`test_log`]).
+    replays: tokio::sync::Mutex<mpsc::UnboundedReceiver<usize>>,
 }
 
 impl Harness {
-    fn replayed(&self) -> usize {
-        self.replayed.lock().unwrap().load(Ordering::SeqCst)
-    }
-
     async fn new() -> Harness {
         // Under target/ (inside the home directory), which the Docker VM shares.
         let dir = tempfile::Builder::new()
@@ -52,7 +49,7 @@ impl Harness {
             docker,
             container,
             dir,
-            replayed: Default::default(),
+            replays: tokio::sync::Mutex::new(mpsc::unbounded_channel().1),
         }
     }
 
@@ -71,8 +68,8 @@ impl Harness {
         );
         eprintln!("prepare: {:.2?}", t.elapsed());
         let t = Instant::now();
-        let (log, replayed) = test_log();
-        *self.replayed.lock().unwrap() = replayed;
+        let (log, replays) = test_log();
+        *self.replays.lock().await = replays;
         let started = self.adapter.start(log).await.unwrap();
         eprintln!("start (docker run + initialize): {:.2?}", t.elapsed());
         (started.conn, started.info)
@@ -104,23 +101,27 @@ impl Drop for Harness {
     }
 }
 
-/// Logs info and above to stderr (`--nocapture` to see them) and counts replayed updates the
-/// connection dropped during `session/load`.
-fn test_log() -> (LogSink, Arc<AtomicUsize>) {
+/// Logs info and above to stderr (`--nocapture` to see them) and forwards the count of every
+/// "dropped <n> replayed updates during session/load" summary.
+fn test_log() -> (LogSink, mpsc::UnboundedReceiver<usize>) {
     let (sink, mut rx) = LogSink::channel();
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let counter = dropped.clone();
+    let (replays, replays_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(line) = rx.recv().await {
-            if line.message.contains("dropped replayed") {
-                counter.fetch_add(1, Ordering::SeqCst);
+            let count = line
+                .message
+                .strip_prefix("dropped ")
+                .filter(|rest| rest.contains(" replayed updates during session/load"))
+                .and_then(|rest| rest.split(' ').next()?.parse::<usize>().ok());
+            if let Some(count) = count {
+                let _ = replays.send(count);
             }
             if line.level >= LogLevel::Info {
                 eprintln!("{line}");
             }
         }
     });
-    (sink, dropped)
+    (sink, replays_rx)
 }
 
 const TRIP_USER: &str = "Hi, I'm planning a trip to the islands next week.";
@@ -178,12 +179,16 @@ async fn import_and_load(h: &Harness, conn: &AcpConnection, session_id: &str) {
         .import_history(session_id, &h.turns())
         .await
         .unwrap();
-    let before = h.replayed();
+    let mut replays = h.replays.lock().await;
+    while replays.try_recv().is_ok() {} // earlier loads
     conn.load_session(session_id, CWD).await.unwrap();
     eprintln!("import + load {session_id}: {:.2?}", t.elapsed());
     // The load replayed the history (4 messages) and the connection dropped it.
-    tokio::time::sleep(Duration::from_millis(50)).await; // let the log task catch up
-    assert!(h.replayed() >= before + 4, "{} → {}", before, h.replayed());
+    let dropped = tokio::time::timeout(SUMMARY_TIMEOUT, replays.recv())
+        .await
+        .expect("no replay summary after session/load")
+        .expect("log task ended");
+    assert!(dropped >= 4, "only {dropped} replayed updates dropped");
 }
 
 fn assert_recalls_code(reply: &str) {
@@ -226,31 +231,18 @@ async fn a_start_and_pong() {
 
 #[tokio::test]
 #[ignore = "needs Docker, the Pi image and Ollama"]
-async fn b_import_then_recall() {
-    let h = Harness::new().await;
-    let (conn, _) = h.prepare_and_start().await;
-    let sid = new_session_id();
-    import_and_load(&h, &conn, &sid).await;
-    assert!(conn.list_sessions().await.unwrap().contains(&sid));
-    let (reply, outcome) = ask(&conn, &sid, ASK_CODE).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_recalls_code(&reply);
-    // Pi appended the new turn to the imported file.
-    let text = std::fs::read_to_string(h.adapter.import_path(&sid)).unwrap();
-    assert!(text.lines().count() > 6, "{text}");
-    h.finish(conn).await;
-}
-
-#[tokio::test]
-#[ignore = "needs Docker, the Pi image and Ollama"]
 async fn c_reimport_while_open_then_discard() {
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
     let first = new_session_id();
     import_and_load(&h, &conn, &first).await;
+    assert!(conn.list_sessions().await.unwrap().contains(&first));
     let (reply, outcome) = ask(&conn, &first, ASK_CODE).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert_recalls_code(&reply);
+    // Pi appended the new turn to the imported file.
+    let text = std::fs::read_to_string(h.adapter.import_path(&first)).unwrap();
+    assert!(text.lines().count() > 6, "{text}");
 
     // `first` is still open: import the same conversation again under a new id.
     let second = new_session_id();

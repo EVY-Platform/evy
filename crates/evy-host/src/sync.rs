@@ -98,13 +98,15 @@ pub struct SyncConfig {
 }
 
 impl SyncConfig {
-    /// Production settings from the CLI config: relays unless `--no-relay`, mDNS on.
+    /// Production settings from the CLI config: relays unless `--no-relay`, mDNS on. Peers and
+    /// static addresses start empty: engine startup merges `--peer`, `--peer-addr` and
+    /// `settings.peers` into them (once).
     pub fn from_host_config(config: &HostConfig) -> Self {
         SyncConfig {
             enabled: true,
             name: config.name.clone(),
-            peers: config.peers.clone(),
-            static_addrs: config.peer_addrs.clone(),
+            peers: Vec::new(),
+            static_addrs: BTreeMap::new(),
             relay: !config.no_relay,
             mdns: true,
             bind_addr: config.sync_bind,
@@ -530,12 +532,19 @@ impl Shared {
                 )),
             };
             if let Some(error) = failure {
-                self.log
-                    .debug(LOG, format!("{}: {error}", peer.fmt_short()));
+                // An offline peer fails the same way on every retry: log only a new error.
+                let mut new_error = None;
                 self.update(peer, epoch, |s| {
                     s.state = PeerState::Disconnected;
+                    if s.last_error.as_ref() != Some(&error) {
+                        new_error = Some(error.clone());
+                    }
                     s.last_error = Some(error);
                 });
+                if let Some(error) = new_error {
+                    self.log
+                        .debug(LOG, format!("{}: {error}", peer.fmt_short()));
+                }
             }
             tokio::select! {
                 _ = cancel.cancelled() => return,

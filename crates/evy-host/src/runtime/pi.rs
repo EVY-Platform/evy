@@ -5,7 +5,7 @@
 //! | --- | --- |
 //! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `models.json`, `settings.json`, `SYSTEM.md` into `<pi-home>/agent/` (EVY-managed, overwritten each start); create the workspace |
 //! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> -v <pi-home>:/home/node/.pi -v <workspace>:/workspace <image>` as the ACP child |
-//! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `pi_session`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
+//! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | wait (≤ 5 s) for `--rm` to remove the container after the client exited, then `docker rm -f` |
 //!
@@ -34,7 +34,7 @@ use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, pi_session,
+    container_name, pi_session, write_atomic,
 };
 
 pub const IMAGE_TAG: &str = "evy-runtime-pi:1.8.0-69377cb5";
@@ -113,10 +113,9 @@ impl PiAdapter {
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        pi_session::write_atomic(&agent.join("models.json"), &models_json(MODEL_NAME)?)?;
-        pi_session::write_atomic(&agent.join("settings.json"), &settings_json(MODEL_NAME)?)?;
-        pi_session::write_atomic(&agent.join("SYSTEM.md"), SYSTEM_MD)?;
-        Ok(())
+        write_atomic(&agent.join("models.json"), MODELS_JSON.as_bytes())?;
+        write_atomic(&agent.join("settings.json"), SETTINGS_JSON.as_bytes())?;
+        write_atomic(&agent.join("SYSTEM.md"), SYSTEM_MD.as_bytes())
     }
 
     async fn container_exists(&self, docker: &Docker) -> Result<bool> {
@@ -137,27 +136,6 @@ impl PiAdapter {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-}
-
-/// `runtimes/pi/models.json` with the single model set to `model`.
-pub fn models_json(model: &str) -> Result<String> {
-    let mut v: Value = serde_json::from_str(MODELS_JSON).context("parsing models.json")?;
-    let models = v["providers"][pi_session::PROVIDER]["models"]
-        .as_array_mut()
-        .context("models.json has no providers.ollama.models")?;
-    let [entry] = models.as_mut_slice() else {
-        bail!("models.json must declare exactly one model");
-    };
-    entry["id"] = Value::from(model);
-    Ok(serde_json::to_string_pretty(&v)? + "\n")
-}
-
-/// `runtimes/pi/settings.json` with `defaultModel` set to `model`.
-pub fn settings_json(model: &str) -> Result<String> {
-    let mut v: Value = serde_json::from_str(SETTINGS_JSON).context("parsing settings.json")?;
-    v["defaultProvider"] = Value::from(pi_session::PROVIDER);
-    v["defaultModel"] = Value::from(model);
-    Ok(serde_json::to_string_pretty(&v)? + "\n")
 }
 
 /// Session ids become file names: refuse anything that could escape the sessions directory.
@@ -268,7 +246,7 @@ impl RuntimeAdapter for PiAdapter {
                     path.display()
                 );
             }
-            pi_session::write_atomic(&path, &contents)
+            write_atomic(&path, contents.as_bytes())
         })
         .await
         .context("import task panicked")?
@@ -383,10 +361,13 @@ mod tests {
     }
 
     #[test]
-    fn config_renders_with_the_model_name() {
-        let models: Value = serde_json::from_str(&models_json("some-model:1b").unwrap()).unwrap();
-        let provider = &models["providers"]["ollama"];
-        assert_eq!(provider["models"][0]["id"], "some-model:1b");
+    fn shipped_config_names_the_served_model() {
+        let models: Value = serde_json::from_str(MODELS_JSON).unwrap();
+        let provider = &models["providers"][pi_session::PROVIDER];
+        let [model] = provider["models"].as_array().unwrap().as_slice() else {
+            panic!("models.json must declare exactly one model");
+        };
+        assert_eq!(model["id"], MODEL_NAME);
         assert_eq!(provider["baseUrl"], "http://host.docker.internal:11434/v1");
         assert!(
             provider["apiKey"].as_str().is_some_and(|k| !k.is_empty()),
@@ -397,19 +378,11 @@ mod tests {
             "none"
         );
 
-        let settings: Value =
-            serde_json::from_str(&settings_json("some-model:1b").unwrap()).unwrap();
-        assert_eq!(settings["defaultModel"], "some-model:1b");
-        assert_eq!(settings["defaultProvider"], "ollama");
+        let settings: Value = serde_json::from_str(SETTINGS_JSON).unwrap();
+        assert_eq!(settings["defaultModel"], MODEL_NAME);
+        assert_eq!(settings["defaultProvider"], pi_session::PROVIDER);
         assert_eq!(settings["defaultTools"], serde_json::json!([]));
         assert_eq!(settings["defaultThinkingLevel"], "off");
-
-        // The shipped templates already name the model EVY serves.
-        let shipped: Value = serde_json::from_str(MODELS_JSON).unwrap();
-        assert_eq!(
-            shipped["providers"]["ollama"]["models"][0]["id"],
-            MODEL_NAME
-        );
         assert!(SYSTEM_MD.contains("EVY"));
     }
 
@@ -428,14 +401,14 @@ mod tests {
         // EVY-managed: overwritten on every start.
         std::fs::write(agent.join("settings.json"), "{}").unwrap();
         a.write_config().unwrap();
-        let s: Value =
-            serde_json::from_str(&std::fs::read_to_string(agent.join("settings.json")).unwrap())
-                .unwrap();
-        assert_eq!(s["defaultModel"], MODEL_NAME);
-        let m: Value =
-            serde_json::from_str(&std::fs::read_to_string(agent.join("models.json")).unwrap())
-                .unwrap();
-        assert_eq!(m["providers"]["ollama"]["models"][0]["id"], MODEL_NAME);
+        assert_eq!(
+            std::fs::read_to_string(agent.join("settings.json")).unwrap(),
+            SETTINGS_JSON
+        );
+        assert_eq!(
+            std::fs::read_to_string(agent.join("models.json")).unwrap(),
+            MODELS_JSON
+        );
     }
 
     #[tokio::test]

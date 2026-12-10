@@ -97,10 +97,6 @@ impl DataLayout {
         DataLayout { root: root.into() }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     pub fn lock_file(&self) -> PathBuf {
         self.root.join("host.lock")
     }

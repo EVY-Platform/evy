@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use evy_host::api::{ChunkKind, Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeState};
+use evy_host::api::{Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeState};
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::engine::{Engine, EngineHandle, EngineParts};
 use evy_host::model::{MODEL_NAME, OLLAMA_ENDPOINT, OllamaConfig, OllamaManager};
@@ -27,6 +27,10 @@ use evy_host::store::Store;
 use evy_host::sync::SyncConfig;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
+
+#[allow(dead_code)] // each test binary uses a different part
+mod support;
+use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 
 /// Startup (prepare + start, model load) and switches.
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
@@ -143,22 +147,17 @@ enum Build {
     Parts(SyncConfig),
 }
 
-/// A turn as the UI saw it.
+/// A turn as the UI saw it, and how long it took from sending the prompt.
 #[derive(Debug)]
 struct Reply {
-    conversation_id: String,
-    runtime: RuntimeKind,
-    turn_id: Option<String>,
-    error: Option<String>,
-    text: String,
+    turn: TurnReply,
     elapsed: Duration,
 }
 
-impl Reply {
-    #[track_caller]
-    fn ok(&self) -> &str {
-        assert!(self.turn_id.is_some(), "turn failed: {self:?}");
-        &self.text
+impl std::ops::Deref for Reply {
+    type Target = TurnReply;
+    fn deref(&self) -> &TurnReply {
+        &self.turn
     }
 }
 
@@ -332,9 +331,7 @@ impl Host {
     /// Waits for the `TurnStarted` of a prompt already sent; returns (conversation, runtime, index).
     async fn wait_started(&mut self) -> (String, RuntimeKind, usize) {
         match self
-            .wait_event("TurnStarted", Duration::from_secs(10), |e| {
-                matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. })
-            })
+            .wait_event("TurnStarted", Duration::from_secs(10), is_admission)
             .await
         {
             Event::TurnStarted {
@@ -348,55 +345,22 @@ impl Host {
 
     /// Waits for the first message chunk of `conversation_id`.
     async fn wait_chunk(&mut self, conversation_id: &str) {
-        let conv = conversation_id.to_owned();
         self.wait_event("first chunk", TURN_TIMEOUT, |e| {
-            matches!(e, Event::Chunk { conversation_id, kind: ChunkKind::Message, .. } if *conversation_id == conv)
+            is_message_chunk(e, conversation_id)
         })
         .await;
     }
 
     /// Waits for the end of the turn that started at event index `start`.
     async fn finish(&mut self, conversation_id: &str, start: usize, began: Instant) -> Reply {
-        let runtime = match &self.seen[start] {
-            Event::TurnStarted { runtime, .. } => *runtime,
-            other => panic!("not a TurnStarted: {other:?}"),
-        };
-        let conv = conversation_id.to_owned();
-        let end = self
-            .wait_event("turn end", TURN_TIMEOUT, |e| match e {
-                Event::TurnFinished {
-                    conversation_id, ..
-                }
-                | Event::TurnFailed {
-                    conversation_id, ..
-                } => *conversation_id == conv,
-                _ => false,
-            })
-            .await;
-        let text: String = self.seen[start..self.pos]
-            .iter()
-            .filter_map(|e| match e {
-                Event::Chunk {
-                    conversation_id,
-                    kind: ChunkKind::Message,
-                    text,
-                } if *conversation_id == conv => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let mut reply = Reply {
-            conversation_id: conv,
-            runtime,
-            turn_id: None,
-            error: None,
-            text,
+        self.wait_event("turn end", TURN_TIMEOUT, |e| {
+            is_turn_end(e, conversation_id)
+        })
+        .await;
+        let reply = Reply {
+            turn: TurnReply::from_events(conversation_id, &self.seen[start..self.pos]),
             elapsed: began.elapsed(),
         };
-        match end {
-            Event::TurnFinished { turn_id, .. } => reply.turn_id = Some(turn_id),
-            Event::TurnFailed { error, .. } => reply.error = Some(error),
-            _ => unreachable!(),
-        }
         eprintln!(
             "[{}] {} turn in {:?}: {:?}{}",
             self.name,

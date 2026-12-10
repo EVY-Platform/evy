@@ -16,10 +16,7 @@
 //! entry's position, and every timestamp comes from the inputs.
 
 use std::collections::HashSet;
-use std::io::Write as _;
-use std::path::Path;
 
-use anyhow::{Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -230,33 +227,6 @@ fn push(out: &mut String, entry: &impl Serialize) {
     out.push('\n');
 }
 
-/// Write `contents` to `path` atomically: write `<path>.tmp` (not `*.jsonl`, so pi-acp never scans
-/// it), fsync, rename. Creates the parent directory.
-pub fn write_atomic(path: &Path, contents: &str) -> Result<()> {
-    let parent = path
-        .parent()
-        .with_context(|| format!("{} has no parent directory", path.display()))?;
-    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    let mut tmp_name = path.as_os_str().to_owned();
-    tmp_name.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp_name);
-    let written = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(contents.as_bytes())?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("writing {}", path.display()));
-    }
-    // Make the rename durable too (best effort).
-    if let Ok(dir) = std::fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,20 +348,5 @@ mod tests {
         let out = render("evy-e", "/workspace", "m", &[], 0);
         assert_eq!(out.lines().count(), 2);
         assert!(out.ends_with('\n'));
-    }
-
-    #[test]
-    fn write_atomic_creates_parent_and_leaves_no_tmp() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agent/sessions/evy/evy-1.jsonl");
-        write_atomic(&path, "a\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\n");
-        write_atomic(&path, "b\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
-        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("evy-1.jsonl")]);
     }
 }

@@ -142,10 +142,6 @@ impl Store {
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     fn lock(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave a half-applied transaction (it rolls back
         // on drop), so a poisoned lock is still safe to use.
@@ -383,28 +379,23 @@ impl Store {
                     started_at_ms, completed_at_ms, origin
              FROM turns WHERE conversation_id = ?1 ORDER BY completed_at_ms, id",
         )?;
-        let rows = stmt.query_map([conversation_id], |r| {
-            Ok((
-                TurnBody {
+        let mut rows = stmt.query([conversation_id])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(TurnRow {
+                turn: TurnBody {
                     id: r.get(0)?,
                     conversation_id: r.get(1)?,
                     parent_turn_id: r.get(2)?,
-                    runtime: RuntimeKind::Pi, // replaced below
+                    runtime: r.get::<_, String>(3)?.parse()?,
                     model: r.get(4)?,
                     user_text: r.get(5)?,
                     assistant_text: r.get(6)?,
                     started_at_ms: r.get(7)?,
                     completed_at_ms: r.get(8)?,
                 },
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(9)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (mut turn, runtime, origin) = row?;
-            turn.runtime = runtime.parse()?;
-            out.push(TurnRow { turn, origin });
+                origin: r.get(9)?,
+            });
         }
         Ok(out)
     }

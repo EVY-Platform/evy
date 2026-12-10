@@ -457,6 +457,7 @@ impl Core {
         );
 
         if let Some((key, mut sync_config)) = self.sync_setup.take() {
+            // The one merge point: injected config ∪ `settings.peers` ∪ `--peer` / `--peer-addr`.
             for peer in self
                 .saved_peers()
                 .into_iter()

@@ -212,7 +212,8 @@ impl DebugPanel {
             Some(a) => {
                 rows.push(kv("agent", format!("{} {}", a.name, a.version)));
                 rows.push(kv("protocol", format!("v{}", a.protocol_version)));
-                rows.push(kv_mono("capabilities", a.capabilities.to_string()));
+                // Pretty-printed (`{:#}`), so it wraps at line ends instead of mid-token.
+                rows.push(kv_mono("capabilities", format!("{:#}", a.capabilities)));
             }
             None => rows.push(kv("agent", "—")),
         }
