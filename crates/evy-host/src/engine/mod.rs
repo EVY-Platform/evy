@@ -1,48 +1,90 @@
-//! The engine (owner: Task 10): one `select!` loop that owns all host state.
+//! The engine: one `select!` loop that owns all host state.
 //!
 //! - **Startup:** take the lock → open the store → load or create the secret key → start sync →
 //!   `cleanup()` both adapters → start the model manager → `prepare` + `start` the saved runtime
 //!   (`settings.selected_runtime`, overridden by `HostConfig::runtime`, default Pi). Sending is
 //!   refused until the runtime is `Ready`.
 //! - **One turn at a time per host.** A prompt sent while `Busy` is rejected with `TurnFailed`.
-//! - **One loop owns all state**: commands, the active turn's stream, the current connection's
-//!   `closed()`, store commits (→ `Event::StoreChanged`), progress, sync/model status and timers.
-//!   Long work (prepare, start, import) runs in spawned tasks that report back as messages, so
-//!   `CancelTurn` is always handled promptly.
-//! - **Supervision:** if the *current* connection exits unasked (compare `AcpConnection::id`),
-//!   fail any active turn, restart with backoff 1, 2, 4, 8, 16 s (5 attempts), then `Failed`.
+//! - **One loop owns all state** ([`Core`]): commands, the active turn's stream, the current
+//!   connection's `closed()`, store commits (→ `Event::StoreChanged`), sync/model status, log lines
+//!   and timers. Long work (prepare, start, stop, import, load) runs in spawned tasks that report
+//!   back as [`TaskMsg`]s tagged with an operation id, so `CancelTurn` is always handled promptly
+//!   and a late answer for an abandoned operation is recognised and dropped.
+//! - **Supervision:** if the *current* connection exits unasked (`closed()` is only watched for the
+//!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
+//!   active turn, restart with backoff 1, 2, 4, 8, 16 s (5 attempts), then `Failed`.
 //!   `RestartRuntime` resets the counter.
 //! - **Switch** (`switch.rs`): Prepare → Drain → Start → Commit, with rollback.
 //! - **Turn** (`turn.rs`): ensure-session (new / none / load / import per the `seen_hash` table),
 //!   mark dirty, prompt, `Store::commit_turn`, then `TurnFinished`.
 //! - **Logs:** every `LogLine` goes to `logs/host.log` and `Event::Log`.
+//! - **Snapshot:** recomputed after every input and published only when it changed. Store counts,
+//!   cursors, peers and `Event::StoreChanged` are refreshed at most every [`REFRESH_INTERVAL`], so a
+//!   sync backlog of thousands of records does not rebuild the snapshot per record.
 //! - **Sync:** writes `SyncService::bound_addrs` to `<data-dir>/sync.addr`; `AddPeer`/`RemovePeer`
 //!   update `settings.peers` and call the service.
 //! - **Model:** mirrors `ModelManager::status` into the snapshot; logs a warning when the served
 //!   context is below `model::CONTEXT_LENGTH` while Hermes is selected.
 //! - **Shutdown:** cancel the active turn and wait up to 5 s → shut down the ACP connection →
 //!   `stop()` the adapter → close sync → release the lock → resolve `done`. Ollama keeps running.
-
-#![allow(unused_variables, dead_code)] // stub: remove when implemented
+//! - **Host death:** dropping every `commands` sender without `Shutdown` stops the engine
+//!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
+//!   more is committed, the lock is released and `done` resolves.
 
 mod switch;
 mod turn;
 
-use std::collections::HashMap;
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions};
+use std::future::Future;
+use std::io::Write as _;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use anyhow::Result;
-use tokio::sync::{mpsc, oneshot, watch};
+use anyhow::{Context, Result, anyhow, bail};
+use futures::FutureExt as _;
+use iroh::SecretKey;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
 
-use crate::api::{Command, Event, HostSnapshot};
-use crate::config::HostConfig;
-use crate::model::ModelManager;
-use crate::runtime::{RuntimeAdapter, RuntimeKind};
-use crate::store::Store;
-use crate::sync::SyncConfig;
+use crate::acp::{AcpConnection, TurnEvent};
+use crate::api::{ActiveTurn, Command, Event, HostSnapshot, LogLine, LogSink, RuntimeState};
+use crate::config::{HostConfig, HostLock, host_id as host_id_of, short_id};
+use crate::model::{CONTEXT_LENGTH, ModelManager, OllamaConfig, OllamaManager};
+use crate::record::{Record, now_ms};
+use crate::runtime::{
+    HermesAdapter, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
+};
+use crate::store::{Store, settings_keys};
+use crate::sync::{SyncConfig, SyncService};
+
+use switch::Switch;
+use turn::{SessionReady, Turn};
+
+/// Supervised restart delays: 5 attempts, then `Failed`.
+pub const RESTART_BACKOFF: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+/// How long a graceful connection shutdown waits for the agent to exit after stdin closes.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long `Shutdown` waits for a cancelled turn to finish.
+const SHUTDOWN_TURN_WAIT: Duration = Duration::from_secs(5);
+/// Store counts, cursors, peers and `Event::StoreChanged` are refreshed at most this often.
+pub const REFRESH_INTERVAL: Duration = Duration::from_millis(50);
+
+const SRC: &str = "engine";
 
 /// What the app holds while the engine runs.
 pub struct EngineHandle {
+    /// Dropping every sender without `Command::Shutdown` stops the engine abruptly (host death).
     pub commands: mpsc::UnboundedSender<Command>,
     pub events: mpsc::UnboundedReceiver<Event>,
     /// Published on every change.
@@ -55,11 +97,38 @@ pub struct EngineHandle {
 
 /// Injectable parts, for tests.
 pub struct EngineParts {
-    /// One adapter per runtime kind the host may select (both kinds in practice).
+    /// One adapter per runtime kind (both kinds are required).
     pub adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
     /// Real Ollama (`OllamaManager`) or `NoopModelManager`.
     pub model: Arc<dyn ModelManager>,
     pub sync: SyncConfig,
+    /// Test-only knobs; production leaves them at their defaults.
+    pub hooks: EngineHooks,
+}
+
+impl EngineParts {
+    pub fn new(
+        adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
+        model: Arc<dyn ModelManager>,
+        sync: SyncConfig,
+    ) -> Self {
+        EngineParts {
+            adapters,
+            model,
+            sync,
+            hooks: EngineHooks::default(),
+        }
+    }
+}
+
+/// Test-only knobs. The defaults change nothing.
+#[derive(Clone, Debug, Default)]
+pub struct EngineHooks {
+    /// While true, a turn whose reply finished (`end_turn`) is **not** committed: the engine stops
+    /// abruptly instead, exactly as on host death between the runtime finishing and the commit.
+    pub die_before_commit: Arc<AtomicBool>,
+    /// Supervised restart delays instead of [`RESTART_BACKOFF`] (the attempt count is the length).
+    pub restart_backoff: Option<Vec<Duration>>,
 }
 
 pub struct Engine;
@@ -73,11 +142,1091 @@ impl Engine {
     /// everything after that is reported through events and the snapshot. Must be called inside a
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        todo!("Task 10")
+        start_inner(config, |config, host_id| {
+            let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
+                (
+                    RuntimeKind::Pi,
+                    Arc::new(PiAdapter::new(config, host_id)) as Arc<dyn RuntimeAdapter>,
+                ),
+                (
+                    RuntimeKind::Hermes,
+                    Arc::new(HermesAdapter::new(config, host_id)) as Arc<dyn RuntimeAdapter>,
+                ),
+            ]);
+            EngineParts::new(
+                adapters,
+                Arc::new(OllamaManager::new(OllamaConfig::for_host(&config.layout()))),
+                SyncConfig::from_host_config(config),
+            )
+        })
     }
 
     /// Like [`Engine::start`] with injected parts.
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        todo!("Task 10")
+        start_inner(config, |_, _| parts)
     }
+}
+
+fn start_inner(
+    config: HostConfig,
+    make_parts: impl FnOnce(&HostConfig, &str) -> EngineParts,
+) -> Result<EngineHandle> {
+    let rt = tokio::runtime::Handle::try_current()
+        .context("the engine must be started inside a tokio runtime")?;
+    let layout = config.layout();
+    layout.create_dirs()?;
+    let lock = layout.lock()?;
+    let store = Arc::new(Store::open(&layout.db())?);
+    let secret_key = layout.load_or_create_secret_key()?;
+    let host_id = host_id_of(&secret_key);
+    let parts = make_parts(&config, &host_id);
+    for kind in RuntimeKind::ALL {
+        if !parts.adapters.contains_key(&kind) {
+            bail!("no adapter for {kind}");
+        }
+    }
+
+    let saved = store
+        .get_setting(settings_keys::SELECTED_RUNTIME)?
+        .and_then(|s| s.parse::<RuntimeKind>().ok());
+    let selected = config.runtime.or(saved).unwrap_or_default();
+
+    let (log, log_rx) = LogSink::channel();
+    if let Some(kind) = config.runtime
+        && saved != Some(kind)
+        && let Err(e) = store.set_setting(settings_keys::SELECTED_RUNTIME, kind.as_str())
+    {
+        log.warn(SRC, format!("could not save the selected runtime: {e:#}"));
+    }
+
+    let mut snap = HostSnapshot::new(&host_id, &config.name, &config.data_dir, selected);
+    snap.runtime.description = Some(parts.adapters[&selected].describe());
+    snap.counts = store.counts().unwrap_or_default();
+    snap.cursors = store.cursors().unwrap_or_default();
+    let (snapshot_tx, snapshot_rx) = watch::channel(snap.clone());
+    let (commands_tx, commands) = mpsc::unbounded_channel();
+    let (events, events_rx) = mpsc::unbounded_channel();
+    let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
+    let (done_tx, done_rx) = oneshot::channel();
+    let host_log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(layout.host_log())
+        .ok();
+
+    let core = Core {
+        host_id,
+        config,
+        store_feed: store.subscribe(),
+        store: store.clone(),
+        adapters: parts.adapters,
+        model: parts.model,
+        sync_setup: Some((secret_key, parts.sync)),
+        hooks: parts.hooks,
+        lock: Some(lock),
+        log,
+        commands,
+        tasks_tx,
+        tasks_rx,
+        log_rx,
+        peers_rx: None,
+        model_rx: None,
+        events,
+        snapshot_tx,
+        snap,
+        host_log,
+        sync: None,
+        tasks: JoinSet::new(),
+        last_op: 0,
+        selected,
+        kind: selected,
+        runtime: Runtime::Stopped,
+        turn: None,
+        switch: None,
+        restart_failures: 0,
+        closing: None,
+        refresh_at: None,
+        store_changed: false,
+        context_warned: None,
+    };
+    rt.spawn(core.run(done_tx));
+
+    Ok(EngineHandle {
+        commands: commands_tx,
+        events: events_rx,
+        snapshot: snapshot_rx,
+        store,
+        done: done_rx,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------------------------
+
+/// The connection the engine serves from, and the native sessions loaded in it.
+struct Running {
+    conn: Arc<AcpConnection>,
+    /// Native sessions created or loaded in this connection (a fresh connection has none).
+    loaded: HashSet<String>,
+}
+
+/// The current runtime ([`Core::kind`]). Exactly one of these at a time.
+enum Runtime {
+    Stopped,
+    /// A launch task is running (optionally stopping a previous connection, then preparing
+    /// and/or starting). `step` is `Some` while preparing.
+    Starting {
+        op: u64,
+        why: StartReason,
+        step: Option<String>,
+    },
+    Running(Running),
+    /// Waiting to restart after an unplanned exit.
+    Backoff {
+        until: Instant,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartReason {
+    /// Engine startup.
+    Initial,
+    /// `RestartRuntime`.
+    Manual,
+    /// After an unplanned exit.
+    Supervised,
+    /// The Start step of a switch.
+    Switch,
+    /// Restarting the previous runtime after a failed switch.
+    RollBack,
+}
+
+/// What a launch task does, in order.
+struct Launch {
+    /// Shut this connection down gracefully (if any), then `stop()` that runtime's adapter.
+    stop: Option<(Option<Arc<AcpConnection>>, RuntimeKind)>,
+    /// Call `prepare()` before `start()`.
+    prepare: bool,
+}
+
+/// Results of spawned work, tagged with the operation id the loop expects.
+#[allow(clippy::large_enum_variant)] // a handful per turn or switch; boxing buys nothing
+enum TaskMsg {
+    Progress {
+        op: u64,
+        step: String,
+    },
+    Prepared {
+        op: u64,
+    },
+    Started {
+        op: u64,
+        result: Result<StartedRuntime>,
+    },
+    SwitchPrepared {
+        op: u64,
+        result: Result<()>,
+    },
+    Session {
+        op: u64,
+        conn_id: u64,
+        result: Result<SessionReady>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)] // built and consumed once per loop iteration
+enum Input {
+    /// `None`: every command sender is gone.
+    Command(Option<Command>),
+    Task(TaskMsg),
+    /// From the active turn's stream (`None` if it closed without `Done`).
+    Turn(Option<TurnEvent>),
+    ConnClosed {
+        conn_id: u64,
+        reason: String,
+    },
+    StoreChanged,
+    Log(LogLine),
+    /// `false`: the watch's sender is gone.
+    Peers(bool),
+    Model(bool),
+    Timer,
+}
+
+enum Exit {
+    Shutdown,
+    Abort(&'static str),
+}
+
+pub(crate) struct Core {
+    // Fixed for the engine's life.
+    host_id: String,
+    config: HostConfig,
+    store: Arc<Store>,
+    adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
+    model: Arc<dyn ModelManager>,
+    /// Taken by startup.
+    sync_setup: Option<(SecretKey, SyncConfig)>,
+    hooks: EngineHooks,
+    lock: Option<HostLock>,
+    log: LogSink,
+
+    // Inputs.
+    commands: mpsc::UnboundedReceiver<Command>,
+    tasks_tx: mpsc::UnboundedSender<TaskMsg>,
+    tasks_rx: mpsc::UnboundedReceiver<TaskMsg>,
+    store_feed: broadcast::Receiver<Record>,
+    log_rx: mpsc::UnboundedReceiver<LogLine>,
+    peers_rx: Option<watch::Receiver<Vec<crate::api::PeerStatus>>>,
+    model_rx: Option<watch::Receiver<crate::api::ModelStatus>>,
+
+    // Outputs.
+    events: mpsc::UnboundedSender<Event>,
+    snapshot_tx: watch::Sender<HostSnapshot>,
+    /// Working copy; derived fields are recomputed by [`Core::publish`].
+    snap: HostSnapshot,
+    host_log: Option<File>,
+
+    // State.
+    sync: Option<SyncService>,
+    /// Spawned work; dropping the set aborts it.
+    tasks: JoinSet<()>,
+    last_op: u64,
+    /// Saved selection (changes only in a switch's Commit step).
+    selected: RuntimeKind,
+    /// The runtime `runtime` refers to: the selected one, or the switch target while a switch
+    /// starts it.
+    kind: RuntimeKind,
+    runtime: Runtime,
+    turn: Option<Turn>,
+    switch: Option<Switch>,
+    /// Consecutive failed supervised restarts.
+    restart_failures: usize,
+    /// `Shutdown` received; deadline for the active turn to finish.
+    closing: Option<Instant>,
+    refresh_at: Option<Instant>,
+    store_changed: bool,
+    /// Context length the Hermes warning was last logged for.
+    context_warned: Option<u64>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loop
+// ---------------------------------------------------------------------------------------------
+
+impl Core {
+    async fn run(mut self, done: oneshot::Sender<()>) {
+        self.startup().await;
+        let exit = loop {
+            self.reap_tasks();
+            self.publish();
+            let input = self.next_input().await;
+            if let Some(exit) = self.handle(input) {
+                break exit;
+            }
+            self.continue_switch();
+            if self.closing.is_some() && self.turn.is_none() {
+                break Exit::Shutdown;
+            }
+        };
+        match exit {
+            Exit::Shutdown => self.shutdown().await,
+            Exit::Abort(why) => self.abort(why),
+        }
+        let _ = done.send(());
+    }
+
+    async fn startup(&mut self) {
+        let dir = self.config.data_dir.display().to_string();
+        self.log.info(
+            SRC,
+            format!(
+                "starting host {} ({}) in {dir}; runtime {}",
+                self.config.name,
+                short_id(&self.host_id),
+                self.selected
+            ),
+        );
+
+        if let Some((key, mut sync_config)) = self.sync_setup.take() {
+            for peer in self
+                .saved_peers()
+                .into_iter()
+                .chain(self.config.peers.clone())
+            {
+                if !sync_config.peers.contains(&peer) {
+                    sync_config.peers.push(peer);
+                }
+            }
+            for (id, addrs) in &self.config.peer_addrs {
+                sync_config
+                    .static_addrs
+                    .entry(id.clone())
+                    .or_default()
+                    .extend(addrs.iter().copied());
+            }
+            match SyncService::start(key, self.store.clone(), sync_config, self.log.clone()).await {
+                Ok(sync) => {
+                    let addrs = sync.bound_addrs();
+                    if !addrs.is_empty() {
+                        let text: String = addrs.iter().map(|a| format!("{a}\n")).collect();
+                        let path = self.config.layout().sync_addr();
+                        if let Err(e) = std::fs::write(&path, text) {
+                            self.log
+                                .warn(SRC, format!("writing {}: {e}", path.display()));
+                        }
+                    }
+                    let mut peers = sync.peers();
+                    self.snap.peers = peers.borrow_and_update().clone();
+                    self.peers_rx = Some(peers);
+                    self.sync = Some(sync);
+                }
+                Err(e) => self.log.error(SRC, format!("sync could not start: {e:#}")),
+            }
+        }
+
+        for kind in RuntimeKind::ALL {
+            let adapter = self.adapter(kind);
+            match AssertUnwindSafe(adapter.cleanup()).catch_unwind().await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => self
+                    .log
+                    .warn(SRC, format!("cleaning up {kind} leftovers: {e:#}")),
+                Err(panic) => self.log.error(
+                    SRC,
+                    format!(
+                        "cleaning up {kind} panicked: {}",
+                        panic_message(panic.as_ref())
+                    ),
+                ),
+            }
+        }
+
+        self.model.start(self.log.clone());
+        let mut model = self.model.status();
+        self.snap.model = model.borrow_and_update().clone();
+        self.model_rx = Some(model);
+        self.check_model_context();
+
+        self.launch(
+            self.selected,
+            StartReason::Initial,
+            Launch {
+                stop: None,
+                prepare: true,
+            },
+        );
+    }
+
+    async fn next_input(&mut self) -> Input {
+        let conn = self.running().map(|r| r.conn.clone());
+        let deadline = self.next_deadline();
+        let stream = self.turn.as_mut().and_then(Turn::stream_mut);
+        tokio::select! {
+            biased;
+            cmd = self.commands.recv() => Input::Command(cmd),
+            Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
+            event = recv_turn(stream) => Input::Turn(event),
+            (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
+            _ = self.store_feed.recv() => Input::StoreChanged,
+            Some(line) = self.log_rx.recv() => Input::Log(line),
+            ok = watch_changed(self.peers_rx.as_mut()) => Input::Peers(ok),
+            ok = watch_changed(self.model_rx.as_mut()) => Input::Model(ok),
+            _ = sleep_until(deadline) => Input::Timer,
+        }
+    }
+
+    fn handle(&mut self, input: Input) -> Option<Exit> {
+        match input {
+            Input::Command(None) => return Some(Exit::Abort("every command sender was dropped")),
+            Input::Command(Some(cmd)) => self.on_command(cmd),
+            Input::Task(msg) => self.on_task(msg),
+            Input::Turn(event) => return self.on_turn_event(event),
+            Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, reason),
+            Input::StoreChanged => {
+                self.store_changed = true;
+                self.schedule_refresh();
+            }
+            Input::Log(line) => self.on_log(line),
+            Input::Peers(ok) => {
+                if !ok {
+                    self.peers_rx = None;
+                }
+                self.schedule_refresh();
+            }
+            Input::Model(ok) => match &mut self.model_rx {
+                Some(rx) if ok => {
+                    self.snap.model = rx.borrow_and_update().clone();
+                    self.check_model_context();
+                }
+                _ => self.model_rx = None,
+            },
+            Input::Timer => return self.on_timer(),
+        }
+        None
+    }
+
+    fn on_command(&mut self, cmd: Command) {
+        match cmd {
+            Command::SendPrompt {
+                conversation_id,
+                text,
+            } => self.send_prompt(conversation_id, text),
+            Command::CancelTurn => self.cancel_turn(),
+            Command::SwitchRuntime(to) => self.request_switch(to),
+            Command::RestartRuntime => self.restart_runtime(),
+            Command::AddPeer(id) => self.add_peer(&id),
+            Command::RemovePeer(id) => self.remove_peer(&id),
+            Command::Shutdown => {
+                if self.closing.is_none() {
+                    self.log.info(SRC, "shutdown requested");
+                    self.closing = Some(Instant::now() + SHUTDOWN_TURN_WAIT);
+                    self.cancel_turn();
+                }
+            }
+        }
+    }
+
+    fn on_task(&mut self, msg: TaskMsg) {
+        match msg {
+            TaskMsg::Progress { op, step } => {
+                self.log.info(SRC, step.clone());
+                if let Runtime::Starting {
+                    op: current,
+                    step: Some(s),
+                    ..
+                } = &mut self.runtime
+                    && *current == op
+                {
+                    *s = step;
+                }
+            }
+            TaskMsg::Prepared { op } => {
+                if let Runtime::Starting {
+                    op: current, step, ..
+                } = &mut self.runtime
+                    && *current == op
+                {
+                    *step = None;
+                }
+            }
+            TaskMsg::Started { op, result } => self.on_started(op, result),
+            TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
+            TaskMsg::Session {
+                op,
+                conn_id,
+                result,
+            } => self.on_session(op, conn_id, result),
+        }
+    }
+
+    fn on_timer(&mut self) -> Option<Exit> {
+        let now = Instant::now();
+        if self.refresh_at.is_some_and(|at| at <= now) {
+            self.refresh_at = None;
+            self.refresh();
+        }
+        if let Runtime::Backoff { until } = self.runtime
+            && until <= now
+        {
+            self.snap.runtime.restart_count += 1;
+            self.log
+                .info(SRC, format!("restarting {} after it stopped", self.kind));
+            self.launch(
+                self.kind,
+                StartReason::Supervised,
+                Launch {
+                    stop: None,
+                    prepare: false,
+                },
+            );
+        }
+        if let Some(deadline) = self.closing
+            && deadline <= now
+            && self.turn.is_some()
+        {
+            self.log.warn(
+                SRC,
+                "the active turn did not stop in time; shutting down anyway",
+            );
+            return Some(Exit::Shutdown);
+        }
+        None
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let backoff = match self.runtime {
+            Runtime::Backoff { until } => Some(until),
+            _ => None,
+        };
+        let closing = self.closing.filter(|_| self.turn.is_some());
+        [self.refresh_at, backoff, closing]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn reap_tasks(&mut self) {
+        while let Some(joined) = self.tasks.try_join_next() {
+            if let Err(e) = joined
+                && e.is_panic()
+            {
+                self.log
+                    .error(SRC, format!("a background task panicked: {e}"));
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Runtime lifecycle
+    // -----------------------------------------------------------------------------------------
+
+    fn adapter(&self, kind: RuntimeKind) -> Arc<dyn RuntimeAdapter> {
+        self.adapters[&kind].clone()
+    }
+
+    fn running(&self) -> Option<&Running> {
+        match &self.runtime {
+            Runtime::Running(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn next_op(&mut self) -> u64 {
+        self.last_op += 1;
+        self.last_op
+    }
+
+    /// Take the current connection out of `Running` (a planned stop: its exit is never
+    /// supervised). The runtime becomes `Stopped` until the caller sets something else.
+    fn take_conn(&mut self) -> Option<Arc<AcpConnection>> {
+        match std::mem::replace(&mut self.runtime, Runtime::Stopped) {
+            Runtime::Running(r) => Some(r.conn),
+            _ => None,
+        }
+    }
+
+    /// Spawn a launch task for `kind` and make it the current runtime (`Starting`).
+    fn launch(&mut self, kind: RuntimeKind, why: StartReason, launch: Launch) {
+        let op = self.next_op();
+        if kind != self.kind {
+            self.kind = kind;
+            self.snap.runtime.description = Some(self.adapter(kind).describe());
+        }
+        let status = &mut self.snap.runtime;
+        status.agent = None;
+        status.session_id = None;
+        status.context_used = None;
+        status.context_size = None;
+        status.started_at_ms = None;
+        self.runtime = Runtime::Starting {
+            op,
+            why,
+            step: launch.prepare.then(|| format!("preparing {kind}…")),
+        };
+
+        let target = self.adapter(kind);
+        let stop = launch.stop.map(|(conn, k)| (conn, self.adapter(k)));
+        let prepare = launch.prepare;
+        let tx = self.tasks_tx.clone();
+        let log = self.log.clone();
+        let work = async move {
+            if let Some((conn, adapter)) = stop {
+                if let Some(conn) = conn {
+                    shutdown_conn(conn, &log).await;
+                }
+                if let Err(e) = adapter.stop().await {
+                    log.warn(SRC, format!("stopping {}: {e:#}", adapter.kind()));
+                }
+            }
+            if prepare {
+                let progress_tx = tx.clone();
+                let progress = ProgressSink::new(move |step| {
+                    let _ = progress_tx.send(TaskMsg::Progress { op, step });
+                });
+                if let Err(e) = target.prepare(&progress).await {
+                    let result = Err(e.context(format!("preparing {kind}")));
+                    return TaskMsg::Started { op, result };
+                }
+                let _ = tx.send(TaskMsg::Prepared { op });
+            }
+            let result = target
+                .start(log)
+                .await
+                .with_context(|| format!("starting {kind}"));
+            TaskMsg::Started { op, result }
+        };
+        self.spawn_task(work, move |panic| TaskMsg::Started {
+            op,
+            result: Err(anyhow!("starting {kind} panicked: {panic}")),
+        });
+    }
+
+    /// Spawn `work` and send its message to the loop; if it panics, send `on_panic(message)`
+    /// instead, so the loop never waits forever for an answer.
+    fn spawn_task(
+        &mut self,
+        work: impl Future<Output = TaskMsg> + Send + 'static,
+        on_panic: impl FnOnce(String) -> TaskMsg + Send + 'static,
+    ) {
+        let tx = self.tasks_tx.clone();
+        self.tasks.spawn(async move {
+            let msg = match AssertUnwindSafe(work).catch_unwind().await {
+                Ok(msg) => msg,
+                Err(panic) => on_panic(panic_message(panic.as_ref())),
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
+    fn on_started(&mut self, op: u64, result: Result<StartedRuntime>) {
+        let why = match &self.runtime {
+            Runtime::Starting {
+                op: current, why, ..
+            } if *current == op => *why,
+            _ => {
+                if result.is_ok() {
+                    // Dropping it kills the child.
+                    self.log.warn(
+                        SRC,
+                        "discarding a runtime that started after it was abandoned",
+                    );
+                }
+                return;
+            }
+        };
+        match why {
+            StartReason::Initial | StartReason::Manual | StartReason::Supervised => match result {
+                Ok(started) => {
+                    self.restart_failures = 0;
+                    self.set_running(started);
+                }
+                Err(e) if why == StartReason::Supervised => {
+                    self.restart_failures += 1;
+                    self.log.warn(SRC, format!("{e:#}"));
+                    self.schedule_restart(format!("{e:#}"));
+                }
+                Err(e) => {
+                    self.log.error(SRC, format!("{e:#}"));
+                    self.runtime = Runtime::Failed {
+                        error: format!("{e:#}"),
+                    };
+                }
+            },
+            StartReason::Switch => self.on_switch_started(result),
+            StartReason::RollBack => self.on_rollback_started(result),
+        }
+    }
+
+    fn set_running(&mut self, started: StartedRuntime) {
+        let StartedRuntime { conn, info } = started;
+        self.log.info(
+            SRC,
+            format!(
+                "{} is ready ({} {}, connection {})",
+                self.kind,
+                info.name,
+                info.version,
+                conn.id()
+            ),
+        );
+        self.snap.runtime.agent = Some(info);
+        self.snap.runtime.started_at_ms = Some(now_ms());
+        self.runtime = Runtime::Running(Running {
+            conn: Arc::new(conn),
+            loaded: HashSet::new(),
+        });
+    }
+
+    /// The current connection exited. Only the connection in `Running` is watched, so this is
+    /// never a planned stop.
+    fn on_conn_closed(&mut self, conn_id: u64, reason: String) {
+        if self.running().is_none_or(|r| r.conn.id() != conn_id) {
+            return;
+        }
+        let kind = self.kind;
+        self.log
+            .warn(SRC, format!("{kind} stopped unexpectedly: {reason}"));
+        self.snap.runtime.agent = None;
+        self.snap.runtime.started_at_ms = None;
+        if self.closing.is_some() {
+            self.runtime = Runtime::Stopped;
+        } else {
+            self.schedule_restart(reason.clone());
+        }
+        if self.turn.is_some() {
+            self.finish_turn(turn::TurnEnd::Failed {
+                error: format!("EVY stopped unexpectedly while answering ({reason})."),
+                cancelled: false,
+            });
+        }
+    }
+
+    fn backoff(&self) -> Vec<Duration> {
+        self.hooks
+            .restart_backoff
+            .clone()
+            .unwrap_or_else(|| RESTART_BACKOFF.to_vec())
+    }
+
+    /// Next supervised restart after `restart_failures` consecutive failures, or `Failed`.
+    fn schedule_restart(&mut self, error: String) {
+        let delays = self.backoff();
+        let kind = self.kind;
+        match delays.get(self.restart_failures) {
+            Some(delay) => {
+                self.log.info(
+                    SRC,
+                    format!(
+                        "restarting {kind} in {} ms (attempt {} of {})",
+                        delay.as_millis(),
+                        self.restart_failures + 1,
+                        delays.len()
+                    ),
+                );
+                self.runtime = Runtime::Backoff {
+                    until: Instant::now() + *delay,
+                };
+            }
+            None => {
+                self.log.error(
+                    SRC,
+                    format!(
+                        "{kind} could not be restarted after {} attempts",
+                        delays.len()
+                    ),
+                );
+                self.runtime = Runtime::Failed {
+                    error: format!("{kind} keeps stopping: {error}"),
+                };
+            }
+        }
+    }
+
+    fn restart_runtime(&mut self) {
+        if self.closing.is_some() {
+            return;
+        }
+        if self.switch.is_some() {
+            self.log
+                .warn(SRC, "restart refused: a runtime switch is running");
+            return;
+        }
+        if matches!(self.runtime, Runtime::Starting { .. }) {
+            self.log
+                .info(SRC, format!("{} is already starting", self.kind));
+            return;
+        }
+        let kind = self.kind;
+        self.log.info(SRC, format!("restarting {kind} on request"));
+        if self.turn.is_some() {
+            self.cancel_turn();
+            self.finish_turn(turn::TurnEnd::Failed {
+                error: "EVY restarted before finishing this reply.".to_owned(),
+                cancelled: true,
+            });
+        }
+        self.restart_failures = 0;
+        self.snap.runtime.restart_count = 0;
+        let conn = self.take_conn();
+        self.launch(
+            kind,
+            StartReason::Manual,
+            Launch {
+                stop: Some((conn, kind)),
+                prepare: true,
+            },
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Snapshot, store feed, logs, model, peers
+    // -----------------------------------------------------------------------------------------
+
+    fn runtime_state(&self) -> RuntimeState {
+        match &self.runtime {
+            Runtime::Stopped => RuntimeState::Stopped,
+            Runtime::Starting { step: Some(s), .. } => RuntimeState::Preparing { step: s.clone() },
+            Runtime::Starting { step: None, .. } | Runtime::Backoff { .. } => {
+                RuntimeState::Starting
+            }
+            Runtime::Failed { error } => RuntimeState::Failed {
+                error: error.clone(),
+            },
+            Runtime::Running(_) => {
+                if self.switch.as_ref().is_some_and(Switch::draining) {
+                    RuntimeState::Draining
+                } else if self.turn.is_some() {
+                    RuntimeState::Busy
+                } else {
+                    RuntimeState::Ready
+                }
+            }
+        }
+    }
+
+    /// Recompute the derived fields and publish if anything changed.
+    fn publish(&mut self) {
+        self.snap.selected_runtime = self.selected;
+        self.snap.runtime.kind = self.kind;
+        self.snap.runtime.state = self.runtime_state();
+        self.snap.active_turn = self.turn.as_ref().map(|t| ActiveTurn {
+            conversation_id: t.conversation_id.clone(),
+            runtime: t.runtime,
+            user_text: t.user_text.clone(),
+            started_at_ms: t.started_at_ms,
+            cancelling: t.cancelling,
+        });
+        if let Some(s) = &self.switch {
+            self.snap.switch = Some(s.status());
+        }
+        let snap = &self.snap;
+        self.snapshot_tx.send_if_modified(|current| {
+            if current == snap {
+                false
+            } else {
+                *current = snap.clone();
+                true
+            }
+        });
+    }
+
+    fn schedule_refresh(&mut self) {
+        if self.refresh_at.is_none() {
+            self.refresh_at = Some(Instant::now() + REFRESH_INTERVAL);
+        }
+    }
+
+    /// Coalesced: store counts, cursors, peers, and one `StoreChanged` for any number of records.
+    fn refresh(&mut self) {
+        if std::mem::take(&mut self.store_changed) {
+            self.emit(Event::StoreChanged);
+        }
+        if let Ok(counts) = self.store.counts() {
+            self.snap.counts = counts;
+        }
+        if let Ok(cursors) = self.store.cursors() {
+            self.snap.cursors = cursors;
+        }
+        if let Some(rx) = &mut self.peers_rx {
+            self.snap.peers = rx.borrow_and_update().clone();
+        }
+    }
+
+    fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    fn on_log(&mut self, line: LogLine) {
+        if let Some(file) = &mut self.host_log {
+            let _ = writeln!(file, "{line}");
+        }
+        self.emit(Event::Log(line));
+    }
+
+    fn drain_logs(&mut self) {
+        while let Ok(line) = self.log_rx.try_recv() {
+            self.on_log(line);
+        }
+    }
+
+    fn check_model_context(&mut self) {
+        if self.selected != RuntimeKind::Hermes {
+            return;
+        }
+        if let Some(len) = self.snap.model.context_length
+            && len < CONTEXT_LENGTH
+            && self.context_warned != Some(len)
+        {
+            self.context_warned = Some(len);
+            self.log.warn(
+                SRC,
+                format!(
+                    "the model serves a {len}-token context but Hermes expects {CONTEXT_LENGTH}; \
+                     long chats may be cut short"
+                ),
+            );
+        }
+    }
+
+    fn saved_peers(&self) -> Vec<String> {
+        match self.store.get_setting(settings_keys::PEERS) {
+            Ok(Some(text)) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                self.log
+                    .warn(SRC, format!("ignoring unreadable saved peers: {e}"));
+                Vec::new()
+            }),
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                self.log.warn(SRC, format!("reading saved peers: {e:#}"));
+                Vec::new()
+            }
+        }
+    }
+
+    fn save_peers(&self, peers: &[String]) {
+        let text = serde_json::to_string(peers).expect("strings serialize");
+        if let Err(e) = self.store.set_setting(settings_keys::PEERS, &text) {
+            self.log.error(SRC, format!("saving peers: {e:#}"));
+        }
+    }
+
+    fn add_peer(&mut self, id: &str) {
+        let id = id.trim();
+        let valid = match &self.sync {
+            Some(sync) => sync.add_peer(id),
+            None => match id.parse::<iroh::EndpointId>() {
+                Ok(_) if id == self.host_id => Err(anyhow!("{id} is this host's own ID")),
+                Ok(_) => Ok(()),
+                Err(e) => Err(anyhow!("{id:?} is not a host ID: {e}")),
+            },
+        };
+        if let Err(e) = valid {
+            self.log.warn(SRC, format!("peer not added: {e:#}"));
+            return;
+        }
+        let mut peers = self.saved_peers();
+        if !peers.iter().any(|p| p == id) {
+            peers.push(id.to_owned());
+            self.save_peers(&peers);
+        }
+        self.log.info(SRC, format!("peer {} added", short_id(id)));
+        self.schedule_refresh();
+    }
+
+    fn remove_peer(&mut self, id: &str) {
+        let id = id.trim();
+        if let Some(sync) = &self.sync {
+            sync.remove_peer(id);
+        }
+        let mut peers = self.saved_peers();
+        let before = peers.len();
+        peers.retain(|p| p != id);
+        if peers.len() != before {
+            self.save_peers(&peers);
+        }
+        self.log.info(SRC, format!("peer {} removed", short_id(id)));
+        self.schedule_refresh();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Shutdown
+    // -----------------------------------------------------------------------------------------
+
+    /// Graceful: the active turn has finished or was given up on.
+    async fn shutdown(&mut self) {
+        if let Some(turn) = &self.turn {
+            let conversation_id = turn.conversation_id.clone();
+            self.turn = None;
+            self.emit(Event::TurnFailed {
+                conversation_id,
+                error: "EVY closed before finishing this reply.".to_owned(),
+                cancelled: true,
+            });
+        }
+        // Abort in-flight work (a launch task drops its connection, which kills the child).
+        self.tasks.shutdown().await;
+        let mut kinds = vec![self.kind];
+        if let Some(s) = self.switch.take() {
+            kinds.extend([s.from, s.to]);
+        }
+        kinds.sort();
+        kinds.dedup();
+        if let Some(conn) = self.take_conn() {
+            shutdown_conn(conn, &self.log).await;
+        }
+        for kind in kinds {
+            if let Err(e) = self.adapter(kind).stop().await {
+                self.log.warn(SRC, format!("stopping {kind}: {e:#}"));
+            }
+        }
+        self.model.shutdown().await;
+        if let Some(sync) = self.sync.take() {
+            sync.shutdown().await;
+        }
+        self.runtime = Runtime::Stopped;
+        self.lock.take();
+        self.log.info(SRC, "stopped");
+        self.drain_logs();
+        self.publish();
+    }
+
+    /// Host death: drop everything at once (children are killed, nothing more is committed).
+    fn abort(&mut self, why: &str) {
+        self.log.warn(SRC, format!("stopping abruptly: {why}"));
+        self.tasks.abort_all();
+        self.turn = None;
+        self.runtime = Runtime::Stopped;
+        self.switch = None;
+        self.sync.take();
+        self.lock.take();
+        self.drain_logs();
+        self.publish();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Graceful stop of a connection the engine no longer serves from.
+async fn shutdown_conn(conn: Arc<AcpConnection>, log: &LogSink) {
+    match Arc::try_unwrap(conn) {
+        Ok(conn) => conn.shutdown(STOP_GRACE).await,
+        Err(conn) => {
+            // Still referenced by a task that is about to fail; the last reference kills it.
+            log.warn(
+                SRC,
+                format!(
+                    "connection {} is still in use; it stops when released",
+                    conn.id()
+                ),
+            );
+        }
+    }
+}
+
+async fn recv_turn(stream: Option<&mut mpsc::UnboundedReceiver<TurnEvent>>) -> Option<TurnEvent> {
+    match stream {
+        Some(stream) => stream.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn conn_closed(conn: Option<Arc<AcpConnection>>) -> (u64, String) {
+    match conn {
+        Some(conn) => (conn.id(), conn.closed().await),
+        None => std::future::pending().await,
+    }
+}
+
+async fn watch_changed<T>(rx: Option<&mut watch::Receiver<T>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned())
+}
+
+/// Returns whether `flag` is set (helper for [`EngineHooks::die_before_commit`]).
+fn hook_set(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::SeqCst)
 }

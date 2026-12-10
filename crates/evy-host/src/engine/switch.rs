@@ -1,11 +1,260 @@
-//! Runtime hot-swap (owner: Task 10). One switch at a time; a second request during a switch is
-//! refused with a log line; a request for the already selected runtime is a no-op.
+//! Runtime hot-swap. One switch at a time; a second request during a switch is refused with a log
+//! line; a request for the already selected runtime is a no-op.
 //!
 //! | Step | What happens |
 //! | --- | --- |
-//! | Prepare | Target `prepare()` while the current runtime keeps answering. Failure → nothing changes. |
-//! | Drain | Close prompt admission (new prompts are refused with a clear message). Wait until the active turn is **durably finalized** (commit done or failure recorded). The user can still cancel it. |
-//! | Start | Shut the current connection down gracefully and `stop()` it, then `start()` the target. Failure → stop the target, restart the previous runtime, keep the previous selection. |
+//! | Prepare | Target `prepare()` in a task while the current runtime keeps answering. Failure → nothing changes. |
+//! | Drain | Close prompt admission (new prompts are refused with a clear message). Wait until the active turn is **durably finalized** (commit done or failure recorded: [`Core::finish_turn`] has run). The user can still cancel it. |
+//! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it, then `start()` the target — all in one launch task. Failure → stop the target, restart the previous runtime, keep the previous selection. |
 //! | Commit | Save `settings.selected_runtime`. If that write fails, roll back as in Start. Otherwise the runtime is `Ready` and admission reopens. |
 //!
-//! Progress is published as `HostSnapshot::switch` (`SwitchStatus` / `SwitchStep`).
+//! Progress is published as `HostSnapshot::switch` (`SwitchStatus` / `SwitchStep`); a failed
+//! switch stays there with its error until the next switch starts.
+
+use anyhow::Result;
+
+use super::{Core, Launch, Runtime, SRC, StartReason, TaskMsg};
+use crate::api::{SwitchStatus, SwitchStep};
+use crate::record::now_ms;
+use crate::runtime::{ProgressSink, RuntimeKind, StartedRuntime};
+use crate::store::settings_keys;
+
+/// The switch in progress.
+pub(super) struct Switch {
+    pub from: RuntimeKind,
+    pub to: RuntimeKind,
+    pub step: SwitchStep,
+    pub started_at_ms: i64,
+    /// Operation id of the Prepare task.
+    pub prepare_op: u64,
+    /// Why the switch is rolling back.
+    pub error: Option<String>,
+}
+
+impl Switch {
+    pub fn status(&self) -> SwitchStatus {
+        SwitchStatus {
+            from: self.from,
+            to: self.to,
+            step: self.step,
+            started_at_ms: self.started_at_ms,
+            error: self.error.clone(),
+        }
+    }
+
+    /// Prompts are refused from Drain on.
+    pub fn admission_closed(&self) -> bool {
+        self.step != SwitchStep::Prepare
+    }
+
+    pub fn draining(&self) -> bool {
+        self.step == SwitchStep::Drain
+    }
+}
+
+impl Core {
+    pub(super) fn request_switch(&mut self, to: RuntimeKind) {
+        if self.closing.is_some() {
+            self.log
+                .info(SRC, format!("switch to {to} refused: closing"));
+            return;
+        }
+        if let Some(s) = &self.switch {
+            self.log.warn(
+                SRC,
+                format!(
+                    "switch to {to} refused: a switch to {} is already running",
+                    s.to
+                ),
+            );
+            return;
+        }
+        if to == self.selected {
+            self.log
+                .info(SRC, format!("{to} is already selected; nothing to switch"));
+            return;
+        }
+        if matches!(self.runtime, Runtime::Starting { .. }) {
+            self.log.warn(
+                SRC,
+                format!(
+                    "switch to {to} refused: {} is still starting; try again when it is ready",
+                    self.kind
+                ),
+            );
+            return;
+        }
+        let op = self.next_op();
+        let from = self.selected;
+        self.log.info(
+            SRC,
+            format!("switching from {from} to {to}: preparing {to}"),
+        );
+        self.switch = Some(Switch {
+            from,
+            to,
+            step: SwitchStep::Prepare,
+            started_at_ms: now_ms(),
+            prepare_op: op,
+            error: None,
+        });
+        let adapter = self.adapter(to);
+        let tx = self.tasks_tx.clone();
+        let work = async move {
+            let progress = ProgressSink::new(move |step| {
+                let _ = tx.send(TaskMsg::Progress { op, step });
+            });
+            let result = adapter.prepare(&progress).await;
+            TaskMsg::SwitchPrepared { op, result }
+        };
+        self.spawn_task(work, move |panic| TaskMsg::SwitchPrepared {
+            op,
+            result: Err(anyhow::anyhow!("panicked: {panic}")),
+        });
+    }
+
+    pub(super) fn on_switch_prepared(&mut self, op: u64, result: Result<()>) {
+        let Some(s) = self.switch.as_mut() else {
+            return;
+        };
+        if s.prepare_op != op || s.step != SwitchStep::Prepare {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                s.step = SwitchStep::Drain;
+                let to = s.to;
+                if self.turn.is_some() {
+                    self.log.info(
+                        SRC,
+                        format!("{to} is prepared; waiting for the active turn to finish"),
+                    );
+                }
+                // `continue_switch` (after every input) moves on once nothing is in flight.
+            }
+            Err(e) => {
+                let to = s.to;
+                self.fail_switch(format!("preparing {to}: {e:#}"));
+            }
+        }
+    }
+
+    /// Leaves Drain once the active turn is durably finalized and no launch is in flight.
+    /// Called after every input, so it is the one place Drain ends.
+    pub(super) fn continue_switch(&mut self) {
+        let Some(s) = &self.switch else {
+            return;
+        };
+        if !s.draining()
+            || self.closing.is_some()
+            || self.turn.is_some()
+            || matches!(self.runtime, Runtime::Starting { .. })
+        {
+            return;
+        }
+        let (from, to) = (s.from, s.to);
+        if let Some(s) = self.switch.as_mut() {
+            s.step = SwitchStep::Start;
+        }
+        self.log
+            .info(SRC, format!("stopping {from} and starting {to}"));
+        let conn = self.take_conn();
+        self.launch(
+            to,
+            StartReason::Switch,
+            Launch {
+                stop: Some((conn, from)),
+                prepare: false,
+            },
+        );
+    }
+
+    pub(super) fn on_switch_started(&mut self, result: Result<StartedRuntime>) {
+        let Some(s) = self.switch.as_mut() else {
+            return;
+        };
+        let to = s.to;
+        let started = match result {
+            Ok(started) => started,
+            Err(e) => {
+                self.roll_back(None, format!("{e:#}"));
+                return;
+            }
+        };
+        s.step = SwitchStep::Commit;
+        if let Err(e) = self
+            .store
+            .set_setting(settings_keys::SELECTED_RUNTIME, to.as_str())
+        {
+            self.log
+                .error(SRC, format!("saving the runtime selection failed: {e:#}"));
+            let conn = std::sync::Arc::new(started.conn);
+            self.roll_back(Some(conn), format!("saving the selection: {e:#}"));
+            return;
+        }
+        let from = s.from;
+        self.selected = to;
+        self.switch = None;
+        self.snap.switch = None;
+        self.restart_failures = 0;
+        self.snap.runtime.restart_count = 0;
+        self.set_running(started);
+        self.log.info(SRC, format!("switched from {from} to {to}"));
+        self.context_warned = None;
+        self.check_model_context();
+    }
+
+    /// Stop the target (and its connection, if it started), then restart the previous runtime.
+    fn roll_back(
+        &mut self,
+        target_conn: Option<std::sync::Arc<crate::acp::AcpConnection>>,
+        error: String,
+    ) {
+        let Some(s) = self.switch.as_mut() else {
+            return;
+        };
+        let (from, to) = (s.from, s.to);
+        self.log.error(
+            SRC,
+            format!("switch to {to} failed ({error}); going back to {from}"),
+        );
+        s.step = SwitchStep::RollBack;
+        s.error = Some(error);
+        self.launch(
+            from,
+            StartReason::RollBack,
+            Launch {
+                stop: Some((target_conn, to)),
+                prepare: false,
+            },
+        );
+    }
+
+    pub(super) fn on_rollback_started(&mut self, result: Result<StartedRuntime>) {
+        if let Some(s) = self.switch.take() {
+            self.snap.switch = Some(s.status());
+        }
+        match result {
+            Ok(started) => self.set_running(started),
+            Err(e) => {
+                self.log.error(SRC, format!("going back failed too: {e:#}"));
+                self.runtime = Runtime::Failed {
+                    error: format!("{e:#}"),
+                };
+            }
+        }
+    }
+
+    /// The switch ended before Start: nothing changed.
+    fn fail_switch(&mut self, error: String) {
+        let Some(mut s) = self.switch.take() else {
+            return;
+        };
+        self.log.error(
+            SRC,
+            format!("switch to {} failed: {error}; staying on {}", s.to, s.from),
+        );
+        s.error = Some(error);
+        self.snap.switch = Some(s.status());
+    }
+}

@@ -1,5 +1,1506 @@
-//! Engine with two fake adapters via `Engine::start_with` (owner: Task 10).
+//! The engine with two fake adapters via `Engine::start_with`.
 //!
-//! Fake adapters: `FakeAdapter::new(kind, state_dir, env!("CARGO_BIN_EXE_evy-fake-agent"))`.
-//! Fault injection into the store (e.g. a failing `selected_runtime` write): install a trigger
+//! Every test gets its own temp data dir and its own fake-agent state dirs (one per runtime kind),
+//! so tests run in parallel. Waits poll events and the snapshot with timeouts; the only sleeps are
+//! the few that give an unwanted action time to happen before asserting it did not.
+//!
+//! Fault injection into the store (a failing `selected_runtime` write) uses a trigger installed
 //! through a second `rusqlite::Connection` on `<data-dir>/evy.db` (see `tests/store.rs`).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use evy_host::api::{
+    ChunkKind, Command, Event, HostSnapshot, LogSink, ModelState, ModelStatus, PeerState,
+    RuntimeState, SwitchStep,
+};
+use evy_host::config::{DataLayout, HostConfig, host_id};
+use evy_host::engine::{Engine, EngineHooks, EngineParts};
+use evy_host::model::{ModelManager, NoopModelManager};
+use evy_host::record::{Record, RecordKind, TurnBody, new_id, now_ms};
+use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
+use evy_host::store::{Store, settings_keys};
+use evy_host::sync::SyncConfig;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::timeout;
+
+const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
+/// Upper bound for any single wait.
+const T: Duration = Duration::from_secs(20);
+
+// ---------------------------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------------------------
+
+/// The two fake runtimes of one host (state dirs live next to the data dir).
+#[derive(Clone)]
+struct Fakes {
+    pi: Arc<FakeAdapter>,
+    hermes: Arc<FakeAdapter>,
+}
+
+impl Fakes {
+    fn new(root: &Path) -> Fakes {
+        Fakes {
+            pi: Arc::new(FakeAdapter::new(
+                RuntimeKind::Pi,
+                root.join("fake-pi"),
+                AGENT,
+            )),
+            hermes: Arc::new(FakeAdapter::new(
+                RuntimeKind::Hermes,
+                root.join("fake-hermes"),
+                AGENT,
+            )),
+        }
+    }
+
+    fn adapters(&self) -> HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> {
+        HashMap::from([
+            (RuntimeKind::Pi, self.pi.clone() as Arc<dyn RuntimeAdapter>),
+            (
+                RuntimeKind::Hermes,
+                self.hermes.clone() as Arc<dyn RuntimeAdapter>,
+            ),
+        ])
+    }
+}
+
+struct Opts {
+    name: &'static str,
+    runtime: Option<RuntimeKind>,
+    sync: SyncConfig,
+    hooks: EngineHooks,
+    model: Arc<dyn ModelManager>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            name: "A",
+            runtime: None,
+            sync: SyncConfig::disabled(),
+            hooks: EngineHooks::default(),
+            model: Arc::new(NoopModelManager::new()),
+        }
+    }
+}
+
+/// A finished (or failed) turn as the UI saw it.
+#[derive(Debug)]
+struct Reply {
+    conversation_id: String,
+    runtime: RuntimeKind,
+    turn_id: Option<String>,
+    error: Option<String>,
+    cancelled: bool,
+    /// Message chunks, concatenated.
+    text: String,
+    thoughts: usize,
+}
+
+impl Reply {
+    #[track_caller]
+    fn ok(&self) -> &str {
+        assert!(self.turn_id.is_some(), "turn failed: {self:?}");
+        &self.text
+    }
+}
+
+struct Host {
+    commands: Option<mpsc::UnboundedSender<Command>>,
+    events: mpsc::UnboundedReceiver<Event>,
+    /// Every event received so far.
+    seen: Vec<Event>,
+    /// Index of the next event `wait_event` looks at.
+    pos: usize,
+    /// Index of the latest `TurnStarted`.
+    started_at: usize,
+    snapshot: watch::Receiver<HostSnapshot>,
+    store: Arc<Store>,
+    done: Option<oneshot::Receiver<()>>,
+}
+
+impl Host {
+    fn start(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
+        let mut config = HostConfig::new(opts.name, dir);
+        config.runtime = opts.runtime;
+        let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
+        parts.hooks = opts.hooks;
+        let handle = Engine::start_with(config, parts).expect("engine start");
+        Host {
+            commands: Some(handle.commands),
+            events: handle.events,
+            seen: Vec::new(),
+            pos: 0,
+            started_at: 0,
+            snapshot: handle.snapshot,
+            store: handle.store,
+            done: Some(handle.done),
+        }
+    }
+
+    /// Start and wait until `kind` is ready.
+    async fn ready(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
+        let kind = opts.runtime.unwrap_or_default();
+        let mut host = Host::start(dir, fakes, opts);
+        host.wait_ready(kind).await;
+        host
+    }
+
+    fn send(&self, cmd: Command) {
+        self.commands
+            .as_ref()
+            .expect("engine stopped")
+            .send(cmd)
+            .expect("engine gone");
+    }
+
+    async fn pull(&mut self) {
+        let event = timeout(T, self.events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("no event within {T:?}; seen: {:#?}", self.tail()))
+            .expect("event channel closed");
+        self.seen.push(event);
+    }
+
+    fn tail(&self) -> Vec<&Event> {
+        self.seen
+            .iter()
+            .rev()
+            .filter(|e| !matches!(e, Event::Chunk { .. }))
+            .take(30)
+            .collect()
+    }
+
+    /// The next event (from `pos` on) matching `pred`; `pos` moves past it.
+    async fn wait_event(&mut self, pred: impl Fn(&Event) -> bool) -> Event {
+        loop {
+            while self.pos < self.seen.len() {
+                let e = &self.seen[self.pos];
+                self.pos += 1;
+                if pred(e) {
+                    return e.clone();
+                }
+            }
+            self.pull().await;
+        }
+    }
+
+    /// Waits for a log line containing `needle` anywhere in the event history (`pos` unchanged).
+    async fn wait_logged(&mut self, needle: &str) {
+        let mut i = 0;
+        loop {
+            while i < self.seen.len() {
+                if let Event::Log(l) = &self.seen[i]
+                    && l.message.contains(needle)
+                {
+                    return;
+                }
+                i += 1;
+            }
+            self.pull().await;
+        }
+    }
+
+    async fn wait_snap(
+        &mut self,
+        what: &str,
+        pred: impl Fn(&HostSnapshot) -> bool,
+    ) -> HostSnapshot {
+        let mut rx = self.snapshot.clone();
+        let waited = timeout(T, async {
+            rx.wait_for(|s| pred(s)).await.map(|s| s.clone())
+        })
+        .await;
+        match waited {
+            Ok(Ok(s)) => s,
+            Ok(Err(_)) => panic!("snapshot closed while waiting for {what}"),
+            Err(_) => panic!(
+                "timed out waiting for {what}; snapshot: {:#?}; events: {:#?}",
+                self.snapshot.borrow(),
+                self.tail()
+            ),
+        }
+    }
+
+    async fn wait_ready(&mut self, kind: RuntimeKind) -> HostSnapshot {
+        self.wait_snap(&format!("{kind} ready"), |s| {
+            s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready && s.switch.is_none()
+        })
+        .await
+    }
+
+    fn snap(&self) -> HostSnapshot {
+        self.snapshot.borrow().clone()
+    }
+
+    fn send_prompt(&self, conversation_id: Option<&str>, text: &str) {
+        self.send(Command::SendPrompt {
+            conversation_id: conversation_id.map(str::to_owned),
+            text: text.to_owned(),
+        });
+    }
+
+    /// Waits for the `TurnStarted` of a prompt already sent; returns its conversation id.
+    async fn wait_started(&mut self) -> (String, RuntimeKind) {
+        let e = self
+            .wait_event(|e| matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. }))
+            .await;
+        match e {
+            Event::TurnStarted {
+                conversation_id,
+                runtime,
+                ..
+            } => {
+                self.started_at = self.pos - 1;
+                (conversation_id, runtime)
+            }
+            other => panic!("prompt refused: {other:?}"),
+        }
+    }
+
+    async fn begin(&mut self, conversation_id: Option<&str>, text: &str) -> String {
+        self.send_prompt(conversation_id, text);
+        self.wait_started().await.0
+    }
+
+    /// Waits for the end of the turn in `conversation_id` started last.
+    async fn finish(&mut self, conversation_id: &str) -> Reply {
+        let start = self.started_at;
+        let runtime = match &self.seen[start] {
+            Event::TurnStarted { runtime, .. } => *runtime,
+            other => panic!("not a TurnStarted: {other:?}"),
+        };
+        let conv = conversation_id.to_owned();
+        let end = self
+            .wait_event(|e| match e {
+                Event::TurnFinished {
+                    conversation_id, ..
+                }
+                | Event::TurnFailed {
+                    conversation_id, ..
+                } => *conversation_id == conv,
+                _ => false,
+            })
+            .await;
+        let (mut text, mut thoughts) = (String::new(), 0);
+        for e in &self.seen[start..self.pos] {
+            if let Event::Chunk {
+                conversation_id,
+                kind,
+                text: t,
+            } = e
+                && *conversation_id == conv
+            {
+                match kind {
+                    ChunkKind::Message => text.push_str(t),
+                    ChunkKind::Thought => thoughts += 1,
+                }
+            }
+        }
+        let mut reply = Reply {
+            conversation_id: conv,
+            runtime,
+            turn_id: None,
+            error: None,
+            cancelled: false,
+            text,
+            thoughts,
+        };
+        match end {
+            Event::TurnFinished { turn_id, .. } => reply.turn_id = Some(turn_id),
+            Event::TurnFailed {
+                error, cancelled, ..
+            } => {
+                reply.error = Some(error);
+                reply.cancelled = cancelled;
+            }
+            _ => unreachable!(),
+        }
+        reply
+    }
+
+    async fn prompt(&mut self, conversation_id: Option<&str>, text: &str) -> Reply {
+        let conv = self.begin(conversation_id, text).await;
+        self.finish(&conv).await
+    }
+
+    /// Sends a prompt that must be refused; returns the error.
+    async fn refused(&mut self, conversation_id: Option<&str>, text: &str) -> String {
+        self.send_prompt(conversation_id, text);
+        match self
+            .wait_event(|e| matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. }))
+            .await
+        {
+            Event::TurnFailed { error, .. } => error,
+            other => panic!("prompt was admitted: {other:?}"),
+        }
+    }
+
+    /// Waits for the next message chunk of `conversation_id`.
+    async fn wait_chunk(&mut self, conversation_id: &str) {
+        let conv = conversation_id.to_owned();
+        self.wait_event(|e| {
+            matches!(e, Event::Chunk { conversation_id, kind: ChunkKind::Message, .. } if *conversation_id == conv)
+        })
+        .await;
+    }
+
+    async fn switch(&mut self, to: RuntimeKind) {
+        self.send(Command::SwitchRuntime(to));
+        self.wait_snap(&format!("switched to {to}"), |s| {
+            s.selected_runtime == to
+                && s.runtime.kind == to
+                && s.runtime.state == RuntimeState::Ready
+                && s.switch.is_none()
+        })
+        .await;
+    }
+
+    async fn wait_done(&mut self) {
+        let done = self.done.take().expect("already stopped");
+        timeout(T, done)
+            .await
+            .expect("engine did not stop in time")
+            .ok();
+        // Collect what the engine sent before it stopped.
+        while let Ok(e) = self.events.try_recv() {
+            self.seen.push(e);
+        }
+    }
+
+    async fn shutdown(&mut self) {
+        self.send(Command::Shutdown);
+        self.wait_done().await;
+    }
+
+    /// Host death: drop the command sender without `Shutdown`.
+    async fn kill(&mut self) {
+        self.commands = None;
+        self.wait_done().await;
+    }
+
+    fn turn_ids(&self, conversation_id: &str) -> Vec<String> {
+        self.store.turn_ids(conversation_id).unwrap()
+    }
+
+    fn row(&self, conversation_id: &str, kind: RuntimeKind) -> evy_host::store::RuntimeSession {
+        self.store
+            .runtime_session(conversation_id, kind)
+            .unwrap()
+            .expect("no runtime session row")
+    }
+}
+
+fn key_id(dir: &Path) -> String {
+    host_id(&DataLayout::new(dir).load_or_create_secret_key().unwrap())
+}
+
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+async fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + T;
+    while !f() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn remote_turn(
+    conversation_id: &str,
+    user: &str,
+    assistant: &str,
+    completed_at_ms: i64,
+) -> TurnBody {
+    TurnBody {
+        id: new_id(),
+        conversation_id: conversation_id.to_owned(),
+        parent_turn_id: None,
+        runtime: RuntimeKind::Hermes,
+        model: "qwen3.5:2b-mlx".into(),
+        user_text: user.into(),
+        assistant_text: assistant.into(),
+        started_at_ms: completed_at_ms - 5,
+        completed_at_ms,
+    }
+}
+
+fn ids(turns: &[evy_host::runtime::HistoryTurn]) -> Vec<String> {
+    turns.iter().map(|t| t.turn_id.clone()).collect()
+}
+
+const LONG: &str = "tell me one two three four five six seven eight nine ten eleven twelve";
+
+// ---------------------------------------------------------------------------------------------
+// Turns
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prompt_streams_then_commits_conversation_and_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    fakes.pi.set_chunk_delay_ms(20);
+    let dir = tmp.path().join("host");
+    let mut host = Host::start(&dir, &fakes, Opts::default());
+
+    // Record every runtime state the snapshot passes through.
+    let states = Arc::new(Mutex::new(Vec::<RuntimeState>::new()));
+    let mut rx = host.snapshot.clone();
+    let recorder = {
+        let states = states.clone();
+        tokio::spawn(async move {
+            loop {
+                let state = rx.borrow_and_update().runtime.state.clone();
+                {
+                    let mut s = states.lock().unwrap();
+                    if s.last() != Some(&state) {
+                        s.push(state);
+                    }
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    };
+
+    let snap = host.wait_ready(RuntimeKind::Pi).await;
+    assert!(snap.can_send());
+    assert_eq!(snap.runtime.agent.as_ref().unwrap().name, "fake-pi");
+    assert_eq!(fakes.pi.cleanups(), 1);
+    assert_eq!(fakes.hermes.cleanups(), 1);
+    assert_eq!(fakes.pi.prepares(), 1);
+
+    let reply = host.prompt(None, "Hello EVY, how are you?").await;
+    assert_eq!(reply.runtime, RuntimeKind::Pi);
+    assert_eq!(reply.ok(), "echo: Hello EVY, how are you?");
+    assert!(reply.thoughts >= 1);
+    let conv = reply.conversation_id.clone();
+
+    // The records exist by the time TurnFinished arrives.
+    let convs = host.store.conversations().unwrap();
+    assert_eq!(convs.len(), 1);
+    assert_eq!(convs[0].id, conv);
+    assert_eq!(convs[0].title, "Hello EVY, how are you?");
+    let turns = host.store.turns(&conv).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(Some(&turns[0].id), reply.turn_id.as_ref());
+    assert_eq!(turns[0].assistant_text, reply.text);
+    assert_eq!(turns[0].user_text, "Hello EVY, how are you?");
+    assert_eq!(turns[0].runtime, RuntimeKind::Pi);
+    assert_eq!(host.store.counts().unwrap().records, 2);
+    let row = host.row(&conv, RuntimeKind::Pi);
+    assert!(!row.dirty);
+    assert_eq!(row.seen_hash, Store::history_hash(&[turns[0].id.clone()]));
+
+    host.wait_event(|e| matches!(e, Event::StoreChanged)).await;
+    let snap = host
+        .wait_snap("counts", |s| {
+            s.counts.turns == 1 && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+    assert_eq!(snap.counts.conversations, 1);
+    assert_eq!(snap.cursors.get(&snap.host_id), Some(&2));
+    assert_eq!(
+        snap.runtime.session_id.as_deref(),
+        Some(row.session_id.as_str())
+    );
+    assert!(snap.runtime.last_turn_ms.is_some());
+    assert!(snap.runtime.context_used.is_some());
+    assert!(snap.active_turn.is_none());
+
+    // Ready → Busy → Ready.
+    let seen = states.lock().unwrap().clone();
+    let pos_ready = seen.iter().position(|s| *s == RuntimeState::Ready).unwrap();
+    let pos_busy = seen[pos_ready..]
+        .iter()
+        .position(|s| *s == RuntimeState::Busy)
+        .map(|p| p + pos_ready)
+        .unwrap_or_else(|| panic!("never Busy: {seen:?}"));
+    assert!(seen[pos_busy..].contains(&RuntimeState::Ready), "{seen:?}");
+    recorder.abort();
+
+    // Logs reach the UI and logs/host.log.
+    host.wait_logged("committed").await;
+    let log = std::fs::read_to_string(DataLayout::new(&dir).host_log()).unwrap();
+    assert!(log.contains("engine: turn"), "{log}");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn second_prompt_reuses_the_native_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+
+    let first = host.prompt(None, "my code is ZX-4471").await;
+    first.ok();
+    let conv = first.conversation_id;
+    let row = host.row(&conv, RuntimeKind::Pi);
+    assert!(row.session_id.starts_with("fake-"), "session/new: {row:?}");
+
+    let second = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(second.ok(), "Your code is ZX-4471.");
+    assert!(fakes.pi.imports().is_empty());
+    let after = host.row(&conv, RuntimeKind::Pi);
+    assert_eq!(after.session_id, row.session_id);
+    assert!(!after.dirty);
+    assert_eq!(after.seen_hash, Store::history_hash(&host.turn_ids(&conv)));
+    assert_eq!(host.turn_ids(&conv).len(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_while_busy_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+
+    let conv = host.begin(None, "slow").await;
+    host.wait_chunk(&conv).await;
+    host.wait_snap("busy", |s| {
+        s.runtime.state == RuntimeState::Busy && !s.can_send()
+    })
+    .await;
+    let error = host.refused(Some(&conv), "hello?").await;
+    assert!(error.contains("still answering"), "{error}");
+    let error = host.refused(None, "another chat").await;
+    assert!(error.contains("still answering"), "{error}");
+
+    host.send(Command::CancelTurn);
+    let reply = host.finish(&conv).await;
+    assert!(reply.cancelled, "{reply:?}");
+    assert_eq!(host.store.counts().unwrap().records, 0);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+
+    let first = host.prompt(None, "my code is ZX-4471").await;
+    first.ok();
+    let conv = first.conversation_id;
+    let before = host.row(&conv, RuntimeKind::Pi);
+
+    host.begin(Some(&conv), "slow").await;
+    host.wait_chunk(&conv).await;
+    host.send(Command::CancelTurn);
+    let cancelled = host.finish(&conv).await;
+    assert!(
+        cancelled.cancelled && cancelled.turn_id.is_none(),
+        "{cancelled:?}"
+    );
+    assert!(cancelled.text.starts_with("tick 1"));
+    assert_eq!(
+        host.turn_ids(&conv).len(),
+        1,
+        "a cancelled turn is not recorded"
+    );
+    let dirty = host.row(&conv, RuntimeKind::Pi);
+    assert!(dirty.dirty);
+    assert_eq!(dirty.session_id, before.session_id);
+
+    let next = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(next.ok(), "Your code is ZX-4471.");
+    let imports = fakes.pi.imports();
+    assert_eq!(imports.len(), 1);
+    assert!(imports[0].session_id.starts_with("evy-"));
+    assert_ne!(imports[0].session_id, before.session_id);
+    assert_eq!(ids(&imports[0].turns), vec![first.turn_id.clone().unwrap()]);
+    let row = host.row(&conv, RuntimeKind::Pi);
+    assert_eq!(row.session_id, imports[0].session_id);
+    assert!(!row.dirty);
+    assert_eq!(fakes.pi.discarded(), vec![before.session_id.clone()]);
+    assert!(!fakes.pi.session_file(&before.session_id).exists());
+
+    // A cancelled first turn of a new chat leaves nothing behind either.
+    let conv2 = host.begin(None, "slow").await;
+    host.wait_chunk(&conv2).await;
+    host.send(Command::CancelTurn);
+    assert!(host.finish(&conv2).await.cancelled);
+    assert!(host.store.conversation(&conv2).unwrap().is_none());
+    let reply = host.prompt(Some(&conv2), "hello again").await;
+    reply.ok();
+    assert_eq!(
+        host.store.conversation(&conv2).unwrap().unwrap().title,
+        "hello again"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_import_is_retried_under_a_new_session_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let conv = host
+        .prompt(None, "my code is ZX-4471")
+        .await
+        .conversation_id;
+    host.switch(RuntimeKind::Hermes).await;
+
+    fakes.hermes.fail_next_import();
+    let failed = host.prompt(Some(&conv), "recall code").await;
+    assert!(failed.turn_id.is_none() && !failed.cancelled, "{failed:?}");
+    assert!(
+        host.store
+            .runtime_session(&conv, RuntimeKind::Hermes)
+            .unwrap()
+            .is_none(),
+        "no mapping after a failed import"
+    );
+
+    let ok = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(ok.ok(), "Your code is ZX-4471.");
+    let imports = fakes.hermes.imports();
+    assert_eq!(imports.len(), 2);
+    assert!(!imports[0].ok && imports[1].ok);
+    assert_ne!(imports[0].session_id, imports[1].session_id);
+    assert_eq!(
+        host.row(&conv, RuntimeKind::Hermes).session_id,
+        imports[1].session_id
+    );
+    assert_eq!(host.turn_ids(&conv).len(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let conv = host
+        .prompt(None, "my code is ZX-4471")
+        .await
+        .conversation_id;
+    host.switch(RuntimeKind::Hermes).await;
+
+    fakes.hermes.corrupt_next_import();
+    let failed = host.prompt(Some(&conv), "recall code").await;
+    assert!(failed.turn_id.is_none(), "{failed:?}");
+    assert!(
+        failed.error.as_deref().unwrap().contains("loading"),
+        "{failed:?}"
+    );
+    assert!(
+        host.store
+            .runtime_session(&conv, RuntimeKind::Hermes)
+            .unwrap()
+            .is_none(),
+        "no mapping after a failed load"
+    );
+
+    let ok = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(ok.ok(), "Your code is ZX-4471.");
+    let imports = fakes.hermes.imports();
+    assert_eq!(imports.len(), 2);
+    assert_ne!(imports[0].session_id, imports[1].session_id);
+    assert_eq!(
+        host.row(&conv, RuntimeKind::Hermes).session_id,
+        imports[1].session_id
+    );
+    host.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hot-swap
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hot_swap_keeps_the_conversation_in_both_directions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+
+    let told = host.prompt(None, "my code is ZX-4471").await;
+    told.ok();
+    let conv = told.conversation_id;
+
+    host.switch(RuntimeKind::Hermes).await;
+    assert_eq!(host.snap().runtime.agent.unwrap().name, "fake-hermes");
+    assert_eq!(fakes.pi.stops(), 1, "the old runtime was stopped");
+    let on_hermes = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
+    assert_eq!(on_hermes.ok(), "Your code is ZX-4471.");
+    assert_eq!(fakes.hermes.imports().len(), 1);
+    assert_eq!(
+        host.store
+            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .unwrap()
+            .as_deref(),
+        Some("hermes")
+    );
+
+    host.switch(RuntimeKind::Pi).await;
+    let back = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(back.runtime, RuntimeKind::Pi);
+    assert_eq!(back.ok(), "Your code is ZX-4471.");
+    // Pi's session missed the Hermes turn, so it re-imported both turns.
+    let pi_imports = fakes.pi.imports();
+    assert_eq!(pi_imports.len(), 1);
+    assert_eq!(pi_imports[0].turns.len(), 2);
+    let turns = host.store.turns(&conv).unwrap();
+    let runtimes: Vec<_> = turns.iter().map(|t| t.runtime).collect();
+    assert_eq!(
+        runtimes,
+        vec![RuntimeKind::Pi, RuntimeKind::Hermes, RuntimeKind::Pi]
+    );
+    assert_eq!(fakes.pi.starts(), 2);
+    assert_eq!(fakes.hermes.stops(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    fakes.pi.set_chunk_delay_ms(40);
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let store = host.store.clone();
+    let turns_at_stop = Arc::new(Mutex::new(None));
+    {
+        let turns_at_stop = turns_at_stop.clone();
+        fakes.pi.on_stop(move || {
+            *turns_at_stop.lock().unwrap() = Some(store.counts().unwrap().turns);
+        });
+    }
+
+    let conv = host.begin(None, LONG).await;
+    host.wait_chunk(&conv).await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("draining", |s| s.runtime.state == RuntimeState::Draining)
+        .await;
+    assert_eq!(snap.switch.as_ref().unwrap().step, SwitchStep::Drain);
+    assert!(snap.active_turn.is_some());
+    assert!(!snap.can_send());
+
+    let error = host.refused(None, "are you there?").await;
+    assert!(error.contains("switching to Hermes"), "{error}");
+
+    let reply = host.finish(&conv).await;
+    assert_eq!(reply.ok(), format!("echo: {LONG}"));
+    host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(
+        *turns_at_stop.lock().unwrap(),
+        Some(1),
+        "committed before Pi stopped"
+    );
+    let turns = host.store.turns(&conv).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].runtime, RuntimeKind::Pi);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_finishing_as_drain_begins_is_committed_before_the_old_runtime_stops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    fakes.pi.set_chunk_delay_ms(5);
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let store = host.store.clone();
+    let turns_at_stop = Arc::new(Mutex::new(None));
+    {
+        let turns_at_stop = turns_at_stop.clone();
+        fakes.pi.on_stop(move || {
+            *turns_at_stop.lock().unwrap() = Some(store.counts().unwrap().turns);
+        });
+    }
+
+    let gate = fakes.hermes.hold_next_prepare();
+    host.send_prompt(None, "hello there");
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let (conv, _) = host.wait_started().await;
+    host.wait_chunk(&conv).await;
+    // Drain begins while the reply is finishing.
+    gate.notify_one();
+    let reply = host.finish(&conv).await;
+    assert_eq!(reply.ok(), "echo: hello there");
+    host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(*turns_at_stop.lock().unwrap(), Some(1));
+    assert_eq!(host.turn_ids(&conv).len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_drain_lets_the_switch_proceed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+
+    let conv = host.begin(None, "slow").await;
+    host.wait_chunk(&conv).await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("draining", |s| s.runtime.state == RuntimeState::Draining)
+        .await;
+    host.send(Command::CancelTurn);
+    let reply = host.finish(&conv).await;
+    assert!(reply.cancelled, "{reply:?}");
+    host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(host.snap().selected_runtime, RuntimeKind::Hermes);
+    assert_eq!(host.store.counts().unwrap().turns, 0);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_to_the_selected_runtime_is_a_no_op() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let pid = fakes.pi.agent_pid().unwrap();
+
+    host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+    host.wait_logged("already selected").await;
+    let snap = host.snap();
+    assert!(snap.switch.is_none());
+    assert_eq!(snap.runtime.state, RuntimeState::Ready);
+    assert_eq!(
+        (fakes.pi.prepares(), fakes.pi.starts(), fakes.pi.stops()),
+        (1, 1, 0)
+    );
+    assert_eq!(fakes.hermes.prepares(), 0);
+    assert_eq!(fakes.pi.agent_pid(), Some(pid));
+    host.prompt(None, "still here?").await.ok();
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_switch_request_is_refused_while_one_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+
+    let gate = fakes.hermes.hold_next_prepare();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("preparing", |s| {
+        s.switch
+            .as_ref()
+            .is_some_and(|w| w.step == SwitchStep::Prepare)
+    })
+    .await;
+    // The current runtime keeps answering while the target prepares.
+    host.prompt(None, "still on Pi?").await.ok();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.send(Command::SwitchRuntime(RuntimeKind::Pi));
+    host.wait_logged("switch to Pi refused").await;
+    host.wait_logged("switch to Hermes refused").await;
+    gate.notify_one();
+    host.wait_ready(RuntimeKind::Hermes).await;
+    assert_eq!(fakes.hermes.prepares(), 1);
+    assert_eq!(fakes.hermes.starts(), 1);
+    assert_eq!(host.snap().selected_runtime, RuntimeKind::Hermes);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let conv = host
+        .prompt(None, "my code is ZX-4471")
+        .await
+        .conversation_id;
+
+    fakes.hermes.fail_next_starts(1);
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("rolled back", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+                && s.runtime.kind == RuntimeKind::Pi
+                && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+    let status = snap.switch.unwrap();
+    assert_eq!(
+        (status.from, status.to),
+        (RuntimeKind::Pi, RuntimeKind::Hermes)
+    );
+    assert!(status.error.unwrap().contains("scripted start failure"));
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_ne!(
+        host.store
+            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .unwrap()
+            .as_deref(),
+        Some("hermes")
+    );
+    assert_eq!(fakes.hermes.stops(), 1, "the failed target was stopped");
+    assert_eq!(fakes.pi.starts(), 2, "Pi was started again");
+
+    let reply = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(reply.runtime, RuntimeKind::Pi);
+    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_target_prepare_changes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let pid = fakes.pi.agent_pid().unwrap();
+
+    fakes.hermes.fail_next_prepare();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("switch failed", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+        })
+        .await;
+    assert_eq!(snap.switch.unwrap().step, SwitchStep::Prepare);
+    assert_eq!(snap.runtime.state, RuntimeState::Ready);
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_eq!((fakes.pi.starts(), fakes.pi.stops()), (1, 0));
+    assert_eq!(fakes.hermes.starts(), 0);
+    assert_eq!(fakes.pi.agent_pid(), Some(pid));
+    assert!(alive(pid));
+    assert_eq!(host.prompt(None, "hi").await.runtime, RuntimeKind::Pi);
+
+    // A later switch works.
+    host.switch(RuntimeKind::Hermes).await;
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_selection_write_rolls_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+
+    let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_sel_ins BEFORE INSERT ON settings WHEN NEW.key = 'selected_runtime'
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
+         CREATE TRIGGER fail_sel_upd BEFORE UPDATE ON settings WHEN NEW.key = 'selected_runtime'
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    )
+    .unwrap();
+
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("rolled back", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+                && s.runtime.kind == RuntimeKind::Pi
+                && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+    let status = snap.switch.unwrap();
+    assert_eq!(status.step, SwitchStep::RollBack);
+    assert!(status.error.unwrap().contains("saving the selection"));
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_eq!(fakes.hermes.starts(), 1, "the target had started");
+    assert_eq!(fakes.hermes.stops(), 1, "and was stopped again");
+    assert_eq!(fakes.pi.starts(), 2);
+    assert_eq!(host.prompt(None, "hello").await.runtime, RuntimeKind::Pi);
+
+    db.execute_batch("DROP TRIGGER fail_sel_ins; DROP TRIGGER fail_sel_upd;")
+        .unwrap();
+    host.switch(RuntimeKind::Hermes).await;
+    host.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Supervision
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let conv = host
+        .prompt(None, "my code is ZX-4471")
+        .await
+        .conversation_id;
+    let old_pid = fakes.pi.agent_pid().unwrap();
+
+    let crashed = host.prompt(Some(&conv), "crash").await;
+    assert!(
+        crashed.turn_id.is_none() && !crashed.cancelled,
+        "{crashed:?}"
+    );
+    assert_eq!(host.turn_ids(&conv).len(), 1);
+
+    // Default backoff: the first restart comes after 1 s.
+    let snap = host
+        .wait_snap("restarted", |s| {
+            s.runtime.state == RuntimeState::Ready && s.runtime.restart_count == 1
+        })
+        .await;
+    assert_eq!(fakes.pi.starts(), 2);
+    assert_ne!(fakes.pi.agent_pid(), Some(old_pid));
+    assert!(snap.runtime.agent.is_some());
+
+    let reply = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+    assert_eq!(
+        fakes.pi.imports().len(),
+        1,
+        "the crashed turn left the row dirty"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let hooks = EngineHooks {
+        restart_backoff: Some(vec![Duration::from_millis(10); 5]),
+        ..EngineHooks::default()
+    };
+    let opts = Opts {
+        hooks,
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, opts).await;
+
+    fakes.pi.fail_next_starts(5);
+    let crashed = host.prompt(None, "crash").await;
+    assert!(crashed.turn_id.is_none());
+    let snap = host
+        .wait_snap("failed", |s| {
+            matches!(s.runtime.state, RuntimeState::Failed { .. })
+        })
+        .await;
+    assert_eq!(snap.runtime.restart_count, 5);
+    assert_eq!(fakes.pi.starts(), 6);
+    let error = host.refused(None, "hello?").await;
+    assert!(error.contains("can't answer"), "{error}");
+
+    host.send(Command::RestartRuntime);
+    let snap = host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(snap.runtime.restart_count, 0);
+    assert_eq!(fakes.pi.starts(), 7);
+    host.prompt(None, "hello").await.ok();
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_runtime_replaces_the_connection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let conv = host
+        .prompt(None, "my code is ZX-4471")
+        .await
+        .conversation_id;
+    let old_pid = fakes.pi.agent_pid().unwrap();
+
+    host.send(Command::RestartRuntime);
+    host.wait_snap("restarted", |s| {
+        s.runtime.state == RuntimeState::Ready && s.runtime.agent.is_some()
+    })
+    .await;
+    wait_until("new agent", || fakes.pi.starts() == 2).await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    assert_eq!(fakes.pi.stops(), 1);
+    assert_eq!(fakes.pi.prepares(), 2);
+    assert_ne!(fakes.pi.agent_pid(), Some(old_pid));
+    // A planned restart is not a supervised one.
+    assert_eq!(host.snap().runtime.restart_count, 0);
+    // The row is clean but the new connection has not loaded it: load, no import.
+    assert_eq!(
+        host.prompt(Some(&conv), "recall code").await.ok(),
+        "Your code is ZX-4471."
+    );
+    assert!(fakes.pi.imports().is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_planned_stop_during_a_switch_is_not_supervised() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let hooks = EngineHooks {
+        restart_backoff: Some(vec![Duration::from_millis(20); 5]),
+        ..EngineHooks::default()
+    };
+    let opts = Opts {
+        hooks,
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, opts).await;
+    let pi_pid = fakes.pi.agent_pid().unwrap();
+
+    host.switch(RuntimeKind::Hermes).await;
+    wait_until("old Pi agent exits", || !alive(pi_pid)).await;
+    // Ten times the restart delay: a supervised restart would have happened by now.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(fakes.pi.starts(), 1);
+    let snap = host.snap();
+    assert_eq!(snap.runtime.restart_count, 0);
+    assert_eq!(
+        (snap.runtime.kind, snap.runtime.state),
+        (RuntimeKind::Hermes, RuntimeState::Ready)
+    );
+    host.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sync, host death, restart
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimports_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    fakes.pi.set_chunk_delay_ms(30);
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let first = host.prompt(None, "my code is ZX-4471").await;
+    let conv = first.conversation_id.clone();
+
+    host.begin(Some(&conv), LONG).await;
+    host.wait_chunk(&conv).await;
+    // A turn for the same conversation arrives from another host while Pi is answering.
+    let other = key_id(&tmp.path().join("other"));
+    let remote = remote_turn(&conv, "my pet is Rex", "Nice.", now_ms());
+    let outcome = host
+        .store
+        .insert_remote(&Record {
+            id: remote.id.clone(),
+            origin: other,
+            seq: 1,
+            kind: RecordKind::Turn,
+            body: serde_json::to_value(&remote).unwrap(),
+        })
+        .unwrap();
+    assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
+    let mine = host.finish(&conv).await;
+    mine.ok();
+
+    let row = host.row(&conv, RuntimeKind::Pi);
+    assert!(row.dirty, "the native session missed the synced turn");
+    let canonical = host.turn_ids(&conv);
+    assert_eq!(
+        canonical,
+        vec![
+            first.turn_id.clone().unwrap(),
+            remote.id.clone(),
+            mine.turn_id.clone().unwrap()
+        ]
+    );
+
+    let next = host.prompt(Some(&conv), "recall pet").await;
+    assert_eq!(next.ok(), "Your pet is Rex.");
+    let imports = fakes.pi.imports();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(ids(&imports[0].turns), canonical);
+    assert_ne!(imports[0].session_id, row.session_id);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_death_before_the_commit_discards_the_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let hooks = EngineHooks::default();
+    let opts = Opts {
+        hooks: hooks.clone(),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&dir, &fakes, opts).await;
+    let first = host.prompt(None, "my code is ZX-4471").await;
+    let conv = first.conversation_id.clone();
+
+    hooks.die_before_commit.store(true, Ordering::SeqCst);
+    host.begin(Some(&conv), "my pin is 9876").await;
+    host.wait_done().await;
+    let finished = host
+        .seen
+        .iter()
+        .filter(|e| matches!(e, Event::TurnFinished { .. }))
+        .count();
+    assert_eq!(finished, 1, "the second turn never finished");
+    // The runtime finished and saved the reply in its own session; the store did not.
+    let row = host.row(&conv, RuntimeKind::Pi);
+    assert!(row.dirty);
+    let native = std::fs::read_to_string(fakes.pi.session_file(&row.session_id)).unwrap();
+    assert!(native.contains("my pin is 9876"), "{native}");
+    assert_eq!(host.turn_ids(&conv).len(), 1);
+    drop(host);
+
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    assert_eq!(host.store.conversations().unwrap().len(), 1);
+    assert_eq!(host.turn_ids(&conv), vec![first.turn_id.clone().unwrap()]);
+    let reply = host.prompt(Some(&conv), "recall pin").await;
+    assert_eq!(reply.ok(), "I don't know your pin.");
+    let imports = fakes.pi.imports();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(ids(&imports[0].turns), vec![first.turn_id.unwrap()]);
+    assert_eq!(
+        host.prompt(Some(&conv), "recall code").await.ok(),
+        "Your code is ZX-4471."
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let first = host.prompt(None, "my code is ZX-4471").await;
+    let conv = first.conversation_id.clone();
+    host.kill().await;
+    drop(host);
+
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let convs = host.store.conversations().unwrap();
+    assert_eq!(convs.len(), 1);
+    assert_eq!(
+        (convs[0].id.as_str(), convs[0].turn_count),
+        (conv.as_str(), 1)
+    );
+    assert_eq!(host.turn_ids(&conv), vec![first.turn_id.unwrap()]);
+    assert_eq!(host.snap().counts.turns, 1);
+    // The row is clean; the new connection loads the native session instead of importing.
+    let reply = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+    assert!(fakes.pi.imports().is_empty());
+    assert_eq!(host.turn_ids(&conv).len(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let pid = fakes.pi.agent_pid().unwrap();
+    // The lock is held while the engine runs.
+    assert!(DataLayout::new(&dir).lock().is_err());
+
+    let conv = host.begin(None, "slow").await;
+    host.wait_chunk(&conv).await;
+    host.shutdown().await;
+    assert!(host.seen.iter().any(|e| matches!(
+        e,
+        Event::TurnFailed { conversation_id, cancelled: true, .. } if *conversation_id == conv
+    )));
+    assert_eq!(host.store.counts().unwrap().records, 0);
+    assert_eq!(fakes.pi.stops(), 1);
+    assert!(!alive(pid), "the agent was stopped");
+    assert_eq!(host.snap().runtime.state, RuntimeState::Stopped);
+    drop(DataLayout::new(&dir).lock().expect("lock released"));
+    drop(host);
+
+    // The same data dir starts again.
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    host.prompt(None, "back again").await.ok();
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hermes_with_a_short_served_context_logs_a_warning() {
+    struct ShortContext(watch::Sender<ModelStatus>);
+    #[async_trait]
+    impl ModelManager for ShortContext {
+        fn start(&self, _log: LogSink) {}
+        fn status(&self) -> watch::Receiver<ModelStatus> {
+            self.0.subscribe()
+        }
+        async fn shutdown(&self) {}
+    }
+    let model = ShortContext(watch::Sender::new(ModelStatus {
+        state: ModelState::Ready,
+        context_length: Some(32_768),
+        ..ModelStatus::default()
+    }));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let opts = Opts {
+        runtime: Some(RuntimeKind::Hermes),
+        model: Arc::new(model),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, opts).await;
+    host.wait_logged("32768-token context").await;
+    assert_eq!(host.snap().model.context_length, Some(32_768));
+    assert_eq!(
+        host.store
+            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .unwrap()
+            .as_deref(),
+        Some("hermes"),
+        "the --runtime override is saved"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peers_are_saved_and_applied_live() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let me = key_id(&dir);
+    let peer1 = key_id(&tmp.path().join("p1"));
+    let peer2 = key_id(&tmp.path().join("p2"));
+    let opts = || Opts {
+        sync: SyncConfig::local_test("A"),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&dir, &fakes, opts()).await;
+
+    host.send(Command::AddPeer(peer1.clone()));
+    host.send(Command::AddPeer(peer2.clone()));
+    host.wait_snap("peers listed", |s| s.peers.len() == 2).await;
+    host.send(Command::AddPeer("not-a-host-id".into()));
+    host.wait_logged("peer not added").await;
+    host.send(Command::AddPeer(me.clone()));
+    host.wait_logged("own ID").await;
+
+    host.send(Command::RemovePeer(peer1.clone()));
+    let snap = host.wait_snap("peer removed", |s| s.peers.len() == 1).await;
+    assert_eq!(snap.peers[0].id, peer2);
+    let saved: Vec<String> = serde_json::from_str(
+        &host
+            .store
+            .get_setting(settings_keys::PEERS)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved, vec![peer2.clone()]);
+    host.shutdown().await;
+    drop(host);
+
+    // Saved peers are allowlisted again on the next start.
+    let mut host = Host::ready(&dir, &fakes, opts()).await;
+    let snap = host.wait_snap("saved peer", |s| s.peers.len() == 1).await;
+    assert_eq!(snap.peers[0].id, peer2);
+    host.shutdown().await;
+}
+
+/// Two engines on loopback. B has the lower ID, so B dials A at A's `sync.addr`.
+async fn synced_pair(tmp: &Path) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf) {
+    let (mut dir_a, mut dir_b) = (tmp.join("host-1"), tmp.join("host-2"));
+    if key_id(&dir_b) > key_id(&dir_a) {
+        std::mem::swap(&mut dir_a, &mut dir_b);
+    }
+    let (id_a, id_b) = (key_id(&dir_a), key_id(&dir_b));
+    assert!(id_b < id_a);
+    let (fakes_a, fakes_b) = (Fakes::new(&tmp.join("a")), Fakes::new(&tmp.join("b")));
+
+    let mut sync_a = SyncConfig::local_test("A");
+    sync_a.peers = vec![id_b.clone()];
+    let a = Host::ready(
+        &dir_a,
+        &fakes_a,
+        Opts {
+            name: "A",
+            sync: sync_a,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let addrs: Vec<std::net::SocketAddr> =
+        std::fs::read_to_string(DataLayout::new(&dir_a).sync_addr())
+            .expect("sync.addr written")
+            .lines()
+            .map(|l| l.parse().unwrap())
+            .collect();
+    assert!(!addrs.is_empty());
+
+    let mut sync_b = SyncConfig::local_test("B");
+    sync_b.peers = vec![id_a.clone()];
+    sync_b.static_addrs.insert(id_a.clone(), addrs);
+    let mut b = Host::ready(
+        &dir_b,
+        &fakes_b,
+        Opts {
+            name: "B",
+            runtime: Some(RuntimeKind::Hermes),
+            sync: sync_b,
+            ..Opts::default()
+        },
+    )
+    .await;
+    b.wait_snap("B connected to A", |s| {
+        s.peers
+            .iter()
+            .any(|p| p.id == id_a && p.state == PeerState::Connected)
+    })
+    .await;
+    (a, b, fakes_a, fakes_b, dir_a, dir_b)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, mut b, fakes_a, fakes_b, dir_a, dir_b) = synced_pair(tmp.path()).await;
+
+    // A turn on A appears on B.
+    let told = a.prompt(None, "my code is ZX-4471").await;
+    assert_eq!(told.runtime, RuntimeKind::Pi);
+    let conv = told.conversation_id.clone();
+    b.wait_event(|e| matches!(e, Event::StoreChanged)).await;
+    wait_until("B has A's turn", || {
+        b.store.turns(&conv).unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(b.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
+    assert_eq!(
+        b.store.conversations().unwrap()[0].title,
+        "my code is ZX-4471"
+    );
+
+    // B continues the conversation with the other runtime kind.
+    let recalled = b.prompt(Some(&conv), "recall code").await;
+    assert_eq!(recalled.runtime, RuntimeKind::Hermes);
+    assert_eq!(recalled.ok(), "Your code is ZX-4471.");
+    assert_eq!(fakes_b.hermes.imports().len(), 1);
+    wait_until("A has B's turn", || {
+        a.store.turns(&conv).unwrap().len() == 2
+    })
+    .await;
+
+    // Both prompt the same conversation at once.
+    a.send_prompt(Some(&conv), "my pet is Rex");
+    b.send_prompt(Some(&conv), "my car is red");
+    let (ca, _) = a.wait_started().await;
+    let (cb, _) = b.wait_started().await;
+    a.finish(&ca).await.ok();
+    b.finish(&cb).await.ok();
+    wait_until("both converge", || {
+        let (ta, tb) = (a.turn_ids(&conv), b.turn_ids(&conv));
+        ta.len() == 4 && ta == tb
+    })
+    .await;
+    assert_eq!(a.store.turns(&conv).unwrap(), b.store.turns(&conv).unwrap());
+
+    // A's next prompt sees B's turns (its session missed them, so it re-imports in order).
+    let reply = a.prompt(Some(&conv), "recall car").await;
+    assert_eq!(reply.ok(), "Your car is red.");
+    let last = fakes_a.pi.imports().pop().unwrap();
+    assert_eq!(ids(&last.turns), b.turn_ids(&conv)[..4].to_vec());
+
+    // Shutdown stops adapters, releases the lock and resolves done.
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(fakes_a.pi.stops(), 1);
+    assert_eq!(fakes_b.hermes.stops(), 1);
+    drop(DataLayout::new(&dir_a).lock().expect("A's lock released"));
+    drop(DataLayout::new(&dir_b).lock().expect("B's lock released"));
+}
