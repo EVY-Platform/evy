@@ -407,7 +407,7 @@ impl Host {
         timeout(SHUTDOWN_TIMEOUT, done)
             .await
             .unwrap_or_else(|_| panic!("[{}] shutdown took over {SHUTDOWN_TIMEOUT:?}", self.name))
-            .ok();
+            .expect("engine exited without signalling done");
         self.drain();
         self.commands = None;
         let took = started.elapsed();
@@ -540,46 +540,6 @@ async fn chat_on_pi() {
     host.shutdown().await;
     guard.assert_none_left().await;
     assert!(host.warnings.is_empty(), "warnings: {:#?}", host.warnings);
-}
-
-/// (b) Hot-swap continuity: a code told to Pi is recalled by Hermes, then by Pi again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
-async fn hot_swap_keeps_the_conversation() {
-    let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
-    let mut host = Host::start(
-        "A",
-        &dir,
-        Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
-    );
-    host.wait_ready(RuntimeKind::Pi).await;
-
-    let told = host.prompt(None, PLANT).await;
-    told.ok();
-    let conv = told.conversation_id.clone();
-
-    host.switch(RuntimeKind::Hermes).await;
-    let on_hermes = host.prompt(Some(&conv), ASK).await;
-    assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
-    assert!(contains_code(on_hermes.ok()), "{on_hermes:?}");
-
-    host.switch(RuntimeKind::Pi).await;
-    let on_pi = host.prompt(Some(&conv), ASK).await;
-    assert_eq!(on_pi.runtime, RuntimeKind::Pi);
-    assert!(contains_code(on_pi.ok()), "{on_pi:?}");
-
-    assert_eq!(
-        host.runtimes(&conv),
-        [RuntimeKind::Pi, RuntimeKind::Hermes, RuntimeKind::Pi]
-    );
-    let turns = host.store.turns(&conv).unwrap();
-    assert_eq!(turns[0].user_text, PLANT);
-    assert_eq!(turns[2].assistant_text, on_pi.text);
-
-    host.shutdown().await;
-    guard.assert_none_left().await;
 }
 
 /// (c) Two hosts: A (Pi) and B (Hermes) sync over loopback; B recalls a code told to A, and A sees
@@ -796,6 +756,47 @@ fn kill_container(name: &str) {
     eprintln!("killed {name}");
 }
 
+/// `pid: cmdline` of every process in the container (the slim Hermes image has no `ps`).
+fn container_processes(name: &str) -> String {
+    let docker = Docker::locate().expect("docker");
+    let out = std::process::Command::new(docker.binary())
+        .args([
+            "exec",
+            name,
+            "sh",
+            "-c",
+            r#"for p in /proc/[0-9]*; do echo "${p#/proc/}: $(tr '\0' ' ' < "$p/cmdline")"; done"#,
+        ])
+        .output()
+        .expect("docker exec");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps
+/// running the turn). The pattern is split so the shell's own command line does not match it.
+fn kill_hermes_acp(name: &str) {
+    let docker = Docker::locate().expect("docker");
+    let script = r#"a=acp; n=0
+for p in /proc/[0-9]*; do
+  pid=${p#/proc/}; [ "$pid" = "$$" ] && continue
+  case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
+    *" -p evy $a "*) kill -9 "$pid" && n=$((n+1));;
+  esac
+done
+echo "$n""#;
+    let out = std::process::Command::new(docker.binary())
+        .args(["exec", name, "sh", "-c", script])
+        .output()
+        .expect("docker exec");
+    let killed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert!(
+        out.status.success() && killed != "0",
+        "killing the ACP process in {name}: killed {killed:?}, {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    eprintln!("killed {killed} ACP process(es) in {name}");
+}
+
 /// Wait until supervision has replaced a killed runtime.
 async fn wait_restarted(host: &mut Host, before: u32) {
     host.wait_snap("runtime restarted after docker kill", READY_TIMEOUT, |s| {
@@ -921,7 +922,8 @@ async fn a_second_switch_while_one_is_running_is_refused() {
     guard.assert_none_left().await;
 }
 
-/// (i) Pi → Hermes → Pi → Hermes, recalling the planted code after every switch.
+/// (i) Hot-swap continuity: Pi → Hermes → Pi → Hermes, recalling the planted code after every
+/// switch; the stored chat keeps the first prompt and Pi's reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Docker and Ollama"]
 async fn switching_back_and_forth_three_times_keeps_recall() {
@@ -939,14 +941,19 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
     let conv = told.conversation_id.clone();
 
     let mut expected = vec![RuntimeKind::Pi];
+    let mut replies = Vec::new();
     for to in [RuntimeKind::Hermes, RuntimeKind::Pi, RuntimeKind::Hermes] {
         host.switch(to).await;
         let recalled = host.prompt(Some(&conv), ASK).await;
         assert_eq!(recalled.runtime, to);
         assert!(contains_code(recalled.ok()), "{recalled:?}");
         expected.push(to);
+        replies.push(recalled.text.clone());
     }
     assert_eq!(host.runtimes(&conv), expected);
+    let turns = host.store.turns(&conv).unwrap();
+    assert_eq!(turns[0].user_text, PLANT);
+    assert_eq!(turns[2].assistant_text, replies[1], "the stored Pi reply");
 
     host.shutdown().await;
     guard.assert_none_left().await;
@@ -1097,6 +1104,68 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
         again.elapsed < Duration::from_secs(60),
         "slow turn after a mid-turn kill (blocked session?): {:?}",
         again.elapsed
+    );
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+}
+
+/// (m) Only the ACP process dies mid-turn; the gateway keeps running the turn. The turn fails,
+/// supervision replaces the container (gracefully: a hard kill would leave the session behind a
+/// stale lock), and the next prompt in the same chat answers quickly with the planted code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Docker and Ollama"]
+async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
+    let dir = Dir::new();
+    let guard = ContainerGuard::new(&[&dir]);
+    let mut host = Host::start(
+        "A",
+        &dir,
+        Some(RuntimeKind::Hermes),
+        Build::Parts(SyncConfig::disabled()),
+    );
+    host.wait_ready(RuntimeKind::Hermes).await;
+    let told = host.prompt(None, PLANT).await;
+    told.ok();
+    let conv = told.conversation_id.clone();
+
+    let began = Instant::now();
+    host.send_prompt(Some(&conv), LONG);
+    let (_, _, start) = host.wait_started().await;
+    host.wait_chunk(&conv).await;
+    let name = container(&host);
+    let (restarts, started_at) = {
+        let snap = host.snapshot.borrow();
+        (snap.runtime.restart_count, snap.runtime.started_at_ms)
+    };
+    eprintln!("processes before:\n{}", container_processes(&name));
+    kill_hermes_acp(&name);
+    let after = container_processes(&name);
+    eprintln!("processes after:\n{after}");
+    assert!(
+        after.contains("gateway run"),
+        "the gateway should still be running: {after}"
+    );
+    let cut = host.finish(&conv, start, began).await;
+    assert!(cut.turn_id.is_none(), "the cut turn was recorded: {cut:?}");
+    assert!(cut.error.is_some(), "{cut:?}");
+    assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
+
+    wait_restarted(&mut host, restarts).await;
+    let restarted_at = host.snapshot.borrow().runtime.started_at_ms;
+    assert_ne!(restarted_at, started_at, "no new connection");
+    eprintln!("restarted {:?} after the kill", began.elapsed());
+    let recalled = host.prompt(Some(&conv), ASK).await;
+    assert_eq!(recalled.runtime, RuntimeKind::Hermes);
+    assert!(contains_code(recalled.ok()), "{recalled:?}");
+    assert!(
+        recalled.elapsed < Duration::from_secs(60),
+        "slow turn after the ACP process died (blocked session?): {:?}",
+        recalled.elapsed
+    );
+    assert_eq!(
+        host.runtimes(&conv),
+        [RuntimeKind::Hermes, RuntimeKind::Hermes]
     );
 
     host.shutdown().await;

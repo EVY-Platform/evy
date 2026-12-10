@@ -87,7 +87,6 @@ pub trait ModelManager: Send + Sync {
 pub struct OllamaConfig {
     /// Base URL without trailing slash, e.g. [`OLLAMA_ENDPOINT`].
     pub endpoint: String,
-    pub model: String,
     /// Sent as `OLLAMA_CONTEXT_LENGTH` when this host spawns `ollama serve`.
     pub context_length: u64,
     /// Tried in order when Ollama is not running; the first existing file wins.
@@ -104,7 +103,6 @@ impl OllamaConfig {
     pub fn for_host(layout: &DataLayout) -> Self {
         OllamaConfig {
             endpoint: OLLAMA_ENDPOINT.to_string(),
-            model: MODEL_NAME.to_string(),
             context_length: CONTEXT_LENGTH,
             binary_candidates: default_binary_candidates(),
             log_path: layout.ollama_log(),
@@ -144,7 +142,6 @@ impl OllamaManager {
     pub fn new(config: OllamaConfig) -> Self {
         let status = ModelStatus {
             endpoint: config.endpoint.clone(),
-            model: config.model.clone(),
             ..ModelStatus::default()
         };
         OllamaManager {
@@ -169,6 +166,8 @@ impl ModelManager for OllamaManager {
             log,
             http: http_client(),
             tag_runner: None,
+            last_error: None,
+            pull_failed: false,
         };
         *task = Some(tokio::spawn(worker.run()));
     }
@@ -203,6 +202,12 @@ struct Worker {
     http: reqwest::Client,
     /// Runner from `/api/tags` (`details.runner`), shown before the model is loaded.
     tag_runner: Option<String>,
+    /// The previous attempt's failure (`None` once Ollama is up): a failure is logged only when it
+    /// differs from the previous one, so a retry every poll interval does not repeat it.
+    last_error: Option<String>,
+    /// The previous attempt's pull failed: the retry downloads without logging the download notice
+    /// and progress again (the status still shows the progress).
+    pull_failed: bool,
 }
 
 impl Worker {
@@ -210,12 +215,16 @@ impl Worker {
         let mut first = true;
         loop {
             match self.bring_up(first).await {
-                Ok(child) => self.poll(child).await,
+                Ok(child) => {
+                    self.last_error = None;
+                    self.pull_failed = false;
+                    self.poll(child).await;
+                }
                 Err(message) => {
-                    let changed = self.tx.borrow().state != ModelState::Failed(message.clone());
-                    if changed {
+                    if self.last_error.as_ref() != Some(&message) {
                         self.log.error(LOG_SOURCE, &message);
                     }
+                    self.last_error = Some(message.clone());
                     self.update(|s| {
                         s.state = ModelState::Failed(message);
                         s.loaded = false;
@@ -365,39 +374,40 @@ impl Worker {
             .get_json("/api/tags")
             .await
             .map_err(|e| format!("Could not list Ollama models: {e:#}"))?;
-        if let Some(found) = tags.find(&self.config.model) {
+        if let Some(found) = tags.find(MODEL_NAME) {
             self.tag_runner = found.details.as_ref().and_then(|d| d.runner.clone());
             return Ok(());
         }
-        self.log.info(
-            LOG_SOURCE,
-            format!("{} is missing; downloading it", self.config.model),
-        );
-        self.pull()
-            .await
-            .map_err(|e| format!("Could not download {}: {e:#}", self.config.model))?;
+        let quiet = self.pull_failed;
+        if !quiet {
+            self.log.info(
+                LOG_SOURCE,
+                format!("{MODEL_NAME} is missing; downloading it"),
+            );
+        }
+        let pulled = self.pull(quiet).await;
+        self.pull_failed = pulled.is_err();
+        pulled.map_err(|e| format!("Could not download {MODEL_NAME}: {e:#}"))?;
         let tags: TagsResponse = self
             .get_json("/api/tags")
             .await
             .map_err(|e| format!("Could not list Ollama models: {e:#}"))?;
-        let found = tags.find(&self.config.model).ok_or_else(|| {
-            format!(
-                "Could not download {}: missing after the pull",
-                self.config.model
-            )
-        })?;
+        let found = tags
+            .find(MODEL_NAME)
+            .ok_or_else(|| format!("Could not download {MODEL_NAME}: missing after the pull"))?;
         self.tag_runner = found.details.as_ref().and_then(|d| d.runner.clone());
         self.log
-            .info(LOG_SOURCE, format!("{} downloaded", self.config.model));
+            .info(LOG_SOURCE, format!("{MODEL_NAME} downloaded"));
         Ok(())
     }
 
-    /// `POST /api/pull`, publishing every progress line as `ModelState::Pulling`.
-    async fn pull(&self) -> Result<()> {
+    /// `POST /api/pull`, publishing every progress line as `ModelState::Pulling`. `quiet` (a retry
+    /// during the same outage) leaves status changes out of the log.
+    async fn pull(&self, quiet: bool) -> Result<()> {
         let resp = self
             .http
             .post(self.url("/api/pull"))
-            .json(&serde_json::json!({ "model": self.config.model, "stream": true }))
+            .json(&serde_json::json!({ "model": MODEL_NAME, "stream": true }))
             .send()
             .await
             .context("POST /api/pull")?
@@ -415,19 +425,19 @@ impl Worker {
             buf.extend_from_slice(&chunk);
             while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = buf.drain(..=pos).collect();
-                if self.pull_line(&line, &mut last_status)? {
+                if self.pull_line(&line, &mut last_status, quiet)? {
                     return Ok(());
                 }
             }
         }
-        if !buf.is_empty() && self.pull_line(&buf, &mut last_status)? {
+        if !buf.is_empty() && self.pull_line(&buf, &mut last_status, quiet)? {
             return Ok(());
         }
         bail!("the pull ended without success (last status: {last_status:?})")
     }
 
     /// Handle one NDJSON progress line. `Ok(true)` on `success`.
-    fn pull_line(&self, line: &[u8], last_status: &mut String) -> Result<bool> {
+    fn pull_line(&self, line: &[u8], last_status: &mut String, quiet: bool) -> Result<bool> {
         let line = line.trim_ascii();
         if line.is_empty() {
             return Ok(false);
@@ -441,7 +451,9 @@ impl Worker {
             return Ok(true);
         }
         if status != *last_status {
-            self.log.info(LOG_SOURCE, format!("pull: {status}"));
+            if !quiet {
+                self.log.info(LOG_SOURCE, format!("pull: {status}"));
+            }
             last_status.clone_from(&status);
         }
         self.update(|s| {
@@ -483,22 +495,20 @@ impl Worker {
                     return;
                 }
             };
-            let seen = ps.status_of(&self.config.model);
+            let seen = ps.status_of(MODEL_NAME);
             let before = self.tx.borrow().clone();
             if seen.loaded && (!before.loaded || before.context_length != seen.context_length) {
                 self.log.info(
                     LOG_SOURCE,
                     format!(
-                        "{} loaded on {} with context {}",
-                        self.config.model,
+                        "{MODEL_NAME} loaded on {} with context {}",
                         seen.runner.as_deref().unwrap_or("an unknown runner"),
                         seen.context_length
                             .map_or_else(|| "unknown".to_string(), |c| c.to_string())
                     ),
                 );
             } else if !seen.loaded && before.loaded {
-                self.log
-                    .info(LOG_SOURCE, format!("{} unloaded", self.config.model));
+                self.log.info(LOG_SOURCE, format!("{MODEL_NAME} unloaded"));
             }
             let tag_runner = self.tag_runner.clone();
             self.update(|s| {
@@ -895,7 +905,6 @@ mod tests {
     fn test_config(endpoint: String, dir: &Path) -> OllamaConfig {
         OllamaConfig {
             endpoint,
-            model: MODEL_NAME.to_string(),
             context_length: CONTEXT_LENGTH,
             binary_candidates: Vec::new(),
             log_path: dir.join("logs/ollama.log"),
@@ -1039,16 +1048,48 @@ mod tests {
             ..fake_with_model()
         };
         fake.tags.lock().unwrap().clear();
-        let endpoint = serve(Arc::new(fake)).await;
+        let fake = Arc::new(fake);
+        let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
         let m = OllamaManager::new(test_config(endpoint, tmp.path()));
-        m.start(LogSink::discard());
+        let states = record_states(&m);
+        let (log, mut log_rx) = LogSink::channel();
+        m.start(log);
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
         let ModelState::Failed(msg) = s.state else {
             unreachable!()
         };
         assert!(msg.contains("file does not exist"), "{msg}");
+
+        // It keeps retrying (and showing progress), but logs the outage once.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.pull_bodies.lock().unwrap().len() < 3 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("three pull attempts");
         m.shutdown().await;
+        let pulling = ModelState::Pulling {
+            status: "pulling manifest".into(),
+            completed: None,
+            total: None,
+        };
+        let shown = states
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| **s == pulling)
+            .count();
+        assert!(shown >= 2, "progress shown on every attempt: {shown}");
+        let mut lines = Vec::new();
+        while let Ok(l) = log_rx.try_recv() {
+            lines.push(l.message);
+        }
+        let count = |needle: &str| lines.iter().filter(|l| l.contains(needle)).count();
+        assert_eq!(count("file does not exist"), 1, "{lines:#?}");
+        assert_eq!(count("downloading it"), 1, "{lines:#?}");
+        assert_eq!(count("pull: pulling manifest"), 1, "{lines:#?}");
     }
 
     #[tokio::test]

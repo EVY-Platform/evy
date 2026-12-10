@@ -277,6 +277,54 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
 }
 
 #[gpui::test]
+fn a_peer_rename_relabels_the_open_chat_without_rereading_it(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        PEER,
+        "c1",
+        "t1",
+        "from b",
+        "answered on B",
+        RuntimeKind::Hermes,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+    let before = vec!["me: from b", "evy[Hermes from B]: answered on B"];
+    assert_eq!(summary(&rows(&app, cx)), before);
+
+    // A turn lands in the store without a StoreChanged: only a reread would show it.
+    add_turn(
+        &fx.store,
+        PEER,
+        "c1",
+        "t2",
+        "unseen",
+        "not reread",
+        RuntimeKind::Hermes,
+        3_000,
+    );
+    // Peer counters move (an outbound sync, a dial retry): the rows stay as they are.
+    fx.set_snapshot(|s| {
+        s.peers[0].records_sent += 1;
+        s.peers[0].last_error = Some("timed out".into());
+    });
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), before);
+
+    // The peer's name changes: the tag follows, from the turns already loaded.
+    fx.set_snapshot(|s| s.peers[0].name = Some("Laptop".into()));
+    cx.run_until_parked();
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        ["me: from b", "evy[Hermes from Laptop]: answered on B"]
+    );
+}
+
+#[gpui::test]
 fn quitting_sends_shutdown_and_the_window_stays_until_done_resolves(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     cx.simulate_keystrokes("cmd-q");

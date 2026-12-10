@@ -191,27 +191,7 @@ async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
     .await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert!(reply.contains("ZX-4471"), "{reply:?}");
-}
-
-// ---------------------------------------------------------------------------------------------
-
-/// (b) import a history, load it, recall the planted code; nothing from the replay leaks.
-#[tokio::test]
-#[ignore = "needs Docker and Ollama"]
-async fn import_then_recall() {
-    let h = Harness::new().await;
-    let StartedRuntime { conn, .. } = h.start().await;
-    let session = h.import_and_load(&conn, &ferry_history()).await;
-    assert!(conn.list_sessions().await.unwrap().contains(&session));
-
-    let (reply, outcome, _) = run_prompt(
-        &conn,
-        &session,
-        "What is my ferry booking code? Reply with the code only.",
-    )
-    .await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(reply.contains("ZX-4471"), "{reply:?}");
+    // Nothing from the history replayed by `session/load` leaks into the reply.
     for replayed in [
         "Noted. Your ferry booking code",
         "You are welcome",
@@ -219,13 +199,12 @@ async fn import_then_recall() {
     ] {
         assert!(!reply.contains(replayed), "replay leaked: {reply:?}");
     }
-    // The import file is gone once the import finished.
-    let import_dir = h.data_dir().join("runtimes/hermes/data/evy-import");
-    assert_eq!(std::fs::read_dir(import_dir).unwrap().count(), 0);
-    h.stop(conn).await;
 }
 
-/// (c) the same conversation imported twice in a row under fresh ids: both load and answer.
+// ---------------------------------------------------------------------------------------------
+
+/// (c) the same conversation imported twice in a row under fresh ids: both are listed, the import
+/// files are removed, and both load and recall the planted code (nothing from the replay leaks).
 #[tokio::test]
 #[ignore = "needs Docker and Ollama"]
 async fn two_imports_of_the_same_conversation() {
@@ -235,6 +214,11 @@ async fn two_imports_of_the_same_conversation() {
     let first = h.import_and_load(&conn, &history).await;
     let second = h.import_and_load(&conn, &history).await;
     assert_ne!(first, second);
+    let listed = conn.list_sessions().await.unwrap();
+    assert!(listed.contains(&first) && listed.contains(&second));
+    // The import files are gone once each import finished.
+    let import_dir = h.data_dir().join("runtimes/hermes/data/evy-import");
+    assert_eq!(std::fs::read_dir(import_dir).unwrap().count(), 0);
     assert_recalls_code(&conn, &second).await;
     // The first is still loadable and promptable.
     conn.load_session(&first, CWD).await.unwrap();

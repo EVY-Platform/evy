@@ -496,13 +496,7 @@ fn subscribe_fires_for_local_and_remote_commits() {
 
     let (conv_rec, turn_rec) = {
         let records = s
-            .commit_turn(
-                A,
-                Some(&conv("c2", 2)),
-                &turn("t2", "c2", 20),
-                &[],
-                &session("c2", RuntimeKind::Pi, "evy-x"),
-            )
+            .commit_turn(A, Some(&conv("c2", 2)), &turn("t2", "c2", 20), &[], "evy-x")
             .unwrap();
         (records[0].clone(), records[1].clone())
     };
@@ -553,10 +547,7 @@ fn oversized_body_is_rejected() {
         )
         .unwrap_err();
     assert!(err.to_string().contains("too large"), "{err:#}");
-    assert!(
-        s.commit_turn(A, None, &big, &[], &session("c1", RuntimeKind::Pi, "s"))
-            .is_err()
-    );
+    assert!(s.commit_turn(A, None, &big, &[], "s").is_err());
     assert!(s.insert_remote(&turn_record(B, 1, &big)).is_err());
 
     assert!(s.turn_ids("c1").unwrap().is_empty());
@@ -578,15 +569,7 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     let s = open(tmp.path());
     let c = conv("c1", 100);
     let t1 = turn("t1", "c1", 110);
-    let records = s
-        .commit_turn(
-            A,
-            Some(&c),
-            &t1,
-            &[],
-            &session("c1", RuntimeKind::Pi, "evy-1"),
-        )
-        .unwrap();
+    let records = s.commit_turn(A, Some(&c), &t1, &[], "evy-1").unwrap();
     assert_eq!(records.len(), 2);
     assert_eq!(records[0], conv_record(A, 1, &c));
     assert_eq!(records[1], turn_record(A, 2, &t1));
@@ -607,7 +590,9 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     // Second turn in the same conversation, no conversation record.
     let mut t2 = turn("t2", "c1", 120);
     t2.parent_turn_id = Some("t1".into());
-    let records = s.commit_turn(A, None, &t2, &ids(&["t1"]), &row).unwrap();
+    let records = s
+        .commit_turn(A, None, &t2, &ids(&["t1"]), &row.session_id)
+        .unwrap();
     assert_eq!(records, vec![turn_record(A, 3, &t2)]);
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
     assert!(!row.dirty);
@@ -630,7 +615,7 @@ fn commit_turn_stays_dirty_when_a_remote_turn_was_appended_after_base() {
     // While A generates, B's turn arrives and completes first.
     s.insert_remote(&turn_record(B, 1, &turn("tb", "c1", 15)))
         .unwrap();
-    s.commit_turn(A, None, &turn("ta", "c1", 20), &base, &sess)
+    s.commit_turn(A, None, &turn("ta", "c1", 20), &base, &sess.session_id)
         .unwrap();
 
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "tb", "ta"]));
@@ -646,7 +631,6 @@ fn commit_turn_stays_dirty_when_a_remote_turn_sorts_before_it() {
     append_conv(&s, A, &conv("c1", 1));
     append_turn(&s, A, &turn("t1", "c1", 10));
     let base = s.turn_ids("c1").unwrap();
-    let sess = session("c1", RuntimeKind::Hermes, "evy-h");
 
     // A remote turn that completed later than A's arrives before A commits...
     s.insert_remote(&turn_record(B, 1, &turn("tb", "c1", 30)))
@@ -654,43 +638,29 @@ fn commit_turn_stays_dirty_when_a_remote_turn_sorts_before_it() {
     // ...and one that sorts before A's (same timestamp, smaller id).
     s.insert_remote(&turn_record(B, 2, &turn("t0", "c1", 20)))
         .unwrap();
-    s.commit_turn(A, None, &turn("tz", "c1", 20), &base, &sess)
-        .unwrap();
+    let mut tz = turn("tz", "c1", 20);
+    tz.runtime = RuntimeKind::Hermes;
+    s.commit_turn(A, None, &tz, &base, "evy-h").unwrap();
 
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "t0", "tz", "tb"]));
-    assert!(
-        s.runtime_session("c1", RuntimeKind::Hermes)
-            .unwrap()
-            .unwrap()
-            .dirty
-    );
+    let row = s
+        .runtime_session("c1", RuntimeKind::Hermes)
+        .unwrap()
+        .unwrap();
+    assert!(row.dirty);
+    assert_eq!(row.session_id, "evy-h");
+    // The mapping follows the turn's runtime.
+    assert_eq!(s.runtime_session("c1", RuntimeKind::Pi).unwrap(), None);
 }
 
 #[test]
 fn commit_turn_rejects_inconsistent_arguments() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    // Session for another conversation.
-    assert!(
-        s.commit_turn(
-            A,
-            Some(&conv("c1", 1)),
-            &turn("t1", "c1", 10),
-            &[],
-            &session("c2", RuntimeKind::Pi, "s")
-        )
-        .is_err()
-    );
     // New conversation that is not the turn's.
     assert!(
-        s.commit_turn(
-            A,
-            Some(&conv("c2", 1)),
-            &turn("t1", "c1", 10),
-            &[],
-            &session("c1", RuntimeKind::Pi, "s")
-        )
-        .is_err()
+        s.commit_turn(A, Some(&conv("c2", 1)), &turn("t1", "c1", 10), &[], "s")
+            .is_err()
     );
     assert_eq!(s.counts().unwrap(), StoreCounts::default());
 }
@@ -709,13 +679,7 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     .unwrap();
 
     let err = s
-        .commit_turn(
-            A,
-            Some(&conv("c1", 1)),
-            &turn("t1", "c1", 10),
-            &[],
-            &session("c1", RuntimeKind::Pi, "evy-1"),
-        )
+        .commit_turn(A, Some(&conv("c1", 1)), &turn("t1", "c1", 10), &[], "evy-1")
         .unwrap_err();
     assert!(format!("{err:#}").contains("injected failure"), "{err:#}");
 
@@ -728,13 +692,7 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     // Once the fault is gone, the same commit succeeds with seq 1.
     db.execute_batch("DROP TRIGGER fail_turns;").unwrap();
     let records = s
-        .commit_turn(
-            A,
-            Some(&conv("c1", 1)),
-            &turn("t1", "c1", 10),
-            &[],
-            &session("c1", RuntimeKind::Pi, "evy-1"),
-        )
+        .commit_turn(A, Some(&conv("c1", 1)), &turn("t1", "c1", 10), &[], "evy-1")
         .unwrap();
     assert_eq!(records[0].seq, 1);
 }

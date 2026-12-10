@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use evy_host::api::{
-    ChunkKind, Command, Event, HostSnapshot, ModelState, RuntimeState, SwitchStep,
+    ChunkKind, Command, Event, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep,
 };
 use evy_host::record::title_from_prompt;
 use evy_host::runtime::RuntimeKind;
@@ -325,12 +325,20 @@ impl ChatView {
 
     // ---- inputs ---------------------------------------------------------------------------------
 
+    /// A new host ID rereads the chat (which turns are mine changed). A peer rename only relabels
+    /// the cached turns; peer counters and states change nothing here.
     pub fn set_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
-        let names_changed =
-            snapshot.host_id != self.snapshot.host_id || snapshot.peers != self.snapshot.peers;
+        let host_changed = snapshot.host_id != self.snapshot.host_id;
+        let names_changed = !snapshot.peers.iter().map(peer_name).eq(self
+            .snapshot
+            .peers
+            .iter()
+            .map(peer_name));
         self.snapshot = snapshot;
-        if names_changed {
+        if host_changed {
             self.reload(cx);
+        } else if names_changed {
+            self.rebuild_rows(cx);
         }
         cx.notify();
     }
@@ -958,6 +966,11 @@ impl ChatView {
                     .child("Replies come from a model running on this Mac."),
             )
     }
+}
+
+/// What a peer's "from …" tag depends on.
+fn peer_name(p: &PeerStatus) -> (&str, Option<&str>) {
+    (&p.id, p.name.as_deref())
 }
 
 fn reply_text(key: SharedString, text: SharedString) -> impl IntoElement {

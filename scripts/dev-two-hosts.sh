@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Launch two EVY hosts on this Mac, wired as mutual peers:
-#   A: data dir target/dev-hosts/a, Pi,     sync on 127.0.0.1:$EVY_A_SYNC_PORT (default 47101)
+#   A: data dir target/dev-hosts/a, saved runtime (Pi on first launch), sync on 127.0.0.1:$EVY_A_SYNC_PORT (default 47101)
 #   B: data dir target/dev-hosts/b, Hermes, sync on 127.0.0.1:$EVY_B_SYNC_PORT (default 47102)
 # Each host is given the other's host ID (--peer) and static loopback address (--peer-addr), so
 # they connect without mDNS or relays. Ctrl-C (or SIGTERM) asks both to shut down gracefully and

@@ -4,7 +4,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `<hermes-data>/profiles/evy/config.yaml` from [`CONFIG_YAML`]; create the workspace |
-//! | `start` | `docker rm -f <name>`; `docker run -d --name <name> -v <hermes-data>:/data -v <workspace>:/workspace <image>`; then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
+//! | `start` | `docker stop -t 10 <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name> -v <hermes-data>:/data -v <workspace>:/workspace <image>`; then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
 //! | `import_history` | write JSON to `<hermes-data>/evy-import/<session_id>.json`; `docker exec -i -e HERMES_HOME=/data/profiles/evy -e PYTHONPATH=/opt/hermes -e IMPORT_FILE=/data/evy-import/<session_id>.json <name> /opt/hermes/.venv/bin/python -` with [`IMPORT_SCRIPT`] on stdin; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | `docker stop -t 10 <name>`, then `docker rm -f` |
@@ -156,7 +156,9 @@ impl RuntimeAdapter for HermesAdapter {
         let docker = Docker::locate()?;
         // `prepare` normally wrote these already; make sure the mounts exist either way.
         self.write_files()?;
-        docker.rm_force(&self.container).await?;
+        // A supervised restart can find the gateway still running a turn (only the ACP process
+        // died): stop it gracefully so it releases its session locks.
+        self.stop_container().await?;
         let started = Instant::now();
         docker.run_detached(&self.run_spec()).await?;
         log.info(

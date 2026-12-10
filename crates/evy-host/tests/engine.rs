@@ -302,7 +302,7 @@ impl Host {
         timeout(T, done)
             .await
             .expect("engine did not stop in time")
-            .ok();
+            .expect("engine exited without signalling done");
         // Collect what the engine sent before it stopped.
         while let Ok(e) = self.events.try_recv() {
             self.seen.push(e);

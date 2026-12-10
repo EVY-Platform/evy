@@ -38,7 +38,7 @@ Without `--data-dir`, the data lives in `~/Library/Application Support/EVY/defau
 | `--fullscreen` | Open in native full screen. |
 | `--print-id` | Print this host's ID (creating its key if needed) and exit. |
 
-To quit, I press ⌘Q, close the window, or send `SIGINT`/`SIGTERM` (for example Ctrl-C in the terminal). Each of these stops the runtime gracefully, shows "Closing…", and exits once the host has fully stopped, after 20 seconds at most. A host that cannot start, for example because another host already uses the data directory, prints why and exits with status 1.
+To quit, I press ⌘Q, close the window, or send `SIGINT`/`SIGTERM` (for example Ctrl-C in the terminal). Each of these shows "Closing…" and stops the runtime gracefully. The window quits once the host has fully stopped, or after 20 seconds, whichever comes first. In the rare case it hits the 20 seconds, cleanup may still be running when it quits; the next start removes any container left behind. A host that cannot start, for example because another host already uses the data directory, prints why and exits with status 1.
 
 ## Run two hosts
 
@@ -48,8 +48,8 @@ scripts/dev-two-hosts.sh
 
 The script builds once, reads both host IDs with `--print-id`, and starts:
 
-- **A**: data dir `target/dev-hosts/a`, Pi, sync on port 47101;
-- **B**: data dir `target/dev-hosts/b`, Hermes, sync on port 47102.
+- **A**: data dir `target/dev-hosts/a`, its saved runtime (Pi on first launch), sync on port 47101;
+- **B**: data dir `target/dev-hosts/b`, Hermes (the script passes `--runtime hermes`), sync on port 47102.
 
 Each host gets the other's ID (`--peer`) and loopback address (`--peer-addr`), so they connect within a second or two without relays. Output is prefixed `[A]` and `[B]`. Ctrl-C stops both gracefully and waits until both have exited. `EVY_A_SYNC_PORT` and `EVY_B_SYNC_PORT` change the ports. Extra arguments go to both hosts, for example `scripts/dev-two-hosts.sh --fullscreen`.
 
@@ -90,7 +90,7 @@ cargo test -p evy-host --test live_pi --test live_hermes --test live_engine -- -
 ```
 
 - `live_pi` and `live_hermes` test each adapter on its own: chat, history import and recall, cancel, stop and restart.
-- `live_engine` runs the real engine. It covers a Pi chat, a Pi → Hermes → Pi switch that keeps a planted code, two synced hosts (A on Pi, B on Hermes), one host quitting while the other is replying, quitting during a Hermes reply and then continuing the chat after a restart, and `/api/ps` reporting the model on the `mlx` runner. Add `--nocapture` to see replies and timings. Each test checks that none of its `evy-` containers is left.
+- `live_engine` runs the real engine. It covers a Pi chat, switching Pi → Hermes → Pi → Hermes while keeping a planted code, switching while a reply streams, two synced hosts (A on Pi, B on Hermes), an offline host catching up, one host quitting while the other is replying, quitting during a Hermes reply and then continuing the chat after a restart, killing a runtime (or only Hermes's ACP process) mid-reply, and `/api/ps` reporting the model on the `mlx` runner. Add `--nocapture` to see replies and timings. Each test checks that none of its `evy-` containers is left.
 
 ## Screenshots
 

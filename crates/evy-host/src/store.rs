@@ -184,26 +184,19 @@ impl Store {
     /// Atomic turn commit: optional conversation record + turn record + projections +
     /// runtime-session update.
     ///
-    /// `base` is the ordered turn IDs captured at admission. The session row (keyed by
-    /// `session.conversation_id` / `session.runtime`, with `session.session_id`) becomes clean with
+    /// `base` is the ordered turn IDs captured at admission. The session row of the turn's
+    /// conversation and runtime is set to `session_id` and becomes clean with
     /// `seen_hash = history_hash(base + [turn.id])` only if the conversation's ordered turn IDs are
-    /// exactly that after the insert; otherwise it is written dirty. `session.seen_hash` and
-    /// `session.dirty` are ignored. Returns the new records (conversation first).
+    /// exactly that after the insert; otherwise it is written dirty. Returns the new records
+    /// (conversation first).
     pub fn commit_turn(
         &self,
         origin: &str,
         new_conversation: Option<&ConversationBody>,
         turn: &TurnBody,
         base: &[String],
-        session: &RuntimeSession,
+        session_id: &str,
     ) -> Result<Vec<Record>> {
-        if session.conversation_id != turn.conversation_id {
-            bail!(
-                "session is for conversation {}, turn is for {}",
-                session.conversation_id,
-                turn.conversation_id
-            );
-        }
         if let Some(c) = new_conversation
             && c.id != turn.conversation_id
         {
@@ -238,9 +231,9 @@ impl Store {
             put_session_in(
                 tx,
                 &RuntimeSession {
-                    conversation_id: session.conversation_id.clone(),
-                    runtime: session.runtime,
-                    session_id: session.session_id.clone(),
+                    conversation_id: turn.conversation_id.clone(),
+                    runtime: turn.runtime,
+                    session_id: session_id.to_owned(),
                     seen_hash: Store::history_hash(&expected),
                     dirty: actual != expected,
                 },

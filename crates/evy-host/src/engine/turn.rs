@@ -469,13 +469,6 @@ impl Core {
             started_at_ms: turn.started_at_ms,
             completed_at_ms,
         };
-        let session = RuntimeSession {
-            conversation_id: turn.conversation_id.clone(),
-            runtime: turn.runtime,
-            session_id: session_id.clone(),
-            seen_hash: String::new(),
-            dirty: true,
-        };
         let result = self
             .store
             .conversation(&body.conversation_id)
@@ -490,7 +483,7 @@ impl Core {
                     new_conversation.as_ref(),
                     &body,
                     &turn.base,
-                    &session,
+                    session_id,
                 )
             });
         match result {
