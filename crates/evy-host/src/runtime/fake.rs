@@ -20,7 +20,7 @@
 //! # Test knobs
 //!
 //! Methods on [`FakeAdapter`] only (nothing in the trait or the engine): fail the next
-//! `prepare` / N `start`s / `import_history`, write a corrupt import (so the following
+//! `prepare` / N `start`s / `import_history` / `stop`, write a corrupt import (so the following
 //! `session/load` fails), hold `prepare` until released, run a callback inside `stop`, and read
 //! counters and the history of every import attempt.
 
@@ -55,6 +55,7 @@ struct Knobs {
     fail_prepare: usize,
     fail_start: usize,
     fail_import: usize,
+    fail_stop: usize,
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
     on_stop: Option<StopHook>,
@@ -126,6 +127,11 @@ impl FakeAdapter {
 
     pub fn fail_next_import(&self) {
         self.knobs().fail_import += 1;
+    }
+
+    /// The next `stop` fails (after counting it and running the `on_stop` hook).
+    pub fn fail_next_stop(&self) {
+        self.knobs().fail_stop += 1;
     }
 
     /// The next import writes an unreadable session file, so the `session/load` after it fails.
@@ -286,9 +292,15 @@ impl RuntimeAdapter for FakeAdapter {
 
     async fn stop(&self) -> Result<()> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        let hook = self.knobs().on_stop.clone();
+        let (hook, fail) = {
+            let mut k = self.knobs();
+            (k.on_stop.clone(), take(&mut k.fail_stop))
+        };
         if let Some(hook) = hook {
             hook();
+        }
+        if fail {
+            bail!("scripted stop failure");
         }
         Ok(())
     }

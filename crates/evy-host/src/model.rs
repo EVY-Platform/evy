@@ -61,7 +61,7 @@ pub const NOT_INSTALLED: &str = "Ollama is not installed";
 const LOG_SOURCE: &str = "model";
 /// Short calls (`/api/version`, `/api/tags`, `/api/ps`).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// A pull that sends nothing for this long is treated as stalled.
+/// Default [`OllamaConfig::pull_idle_timeout`].
 const PULL_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Gap between version checks while waiting for a spawned `ollama serve`.
 const START_POLL: Duration = Duration::from_millis(200);
@@ -96,6 +96,10 @@ pub struct OllamaConfig {
     pub poll_interval: Duration,
     /// How long to wait for `/api/version` after spawning `ollama serve`.
     pub start_timeout: Duration,
+    /// A pull that receives nothing (response headers included) for this long is treated as
+    /// stalled. It is the HTTP client's read timeout, so it bounds every request; the short calls
+    /// also have their own, tighter total timeout.
+    pub pull_idle_timeout: Duration,
 }
 
 impl OllamaConfig {
@@ -108,6 +112,7 @@ impl OllamaConfig {
             log_path: layout.ollama_log(),
             poll_interval: Duration::from_secs(5),
             start_timeout: Duration::from_secs(15),
+            pull_idle_timeout: PULL_IDLE_TIMEOUT,
         }
     }
 }
@@ -164,7 +169,7 @@ impl ModelManager for OllamaManager {
             config: self.config.clone(),
             tx: self.tx.clone(),
             log,
-            http: http_client(),
+            http: http_client(self.config.pull_idle_timeout),
             tag_runner: None,
             last_error: None,
             pull_failed: false,
@@ -186,10 +191,13 @@ impl ModelManager for OllamaManager {
     }
 }
 
-fn http_client() -> reqwest::Client {
+/// `read_timeout` applies from the start of a request until its headers arrive, then between body
+/// chunks (it restarts whenever data arrives).
+fn http_client(read_timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))
+        .read_timeout(read_timeout)
         .build()
         .expect("reqwest client")
 }
@@ -410,18 +418,14 @@ impl Worker {
             .json(&serde_json::json!({ "model": MODEL_NAME, "stream": true }))
             .send()
             .await
-            .context("POST /api/pull")?
+            .map_err(|e| self.pull_error(e, "POST /api/pull"))?
             .error_for_status()
             .context("POST /api/pull")?;
         let mut body = resp.bytes_stream();
         let mut buf: Vec<u8> = Vec::new();
         let mut last_status = String::new();
-        loop {
-            let chunk = match tokio::time::timeout(PULL_IDLE_TIMEOUT, body.next()).await {
-                Err(_) => bail!("no progress for {} s", PULL_IDLE_TIMEOUT.as_secs()),
-                Ok(None) => break,
-                Ok(Some(chunk)) => chunk.context("reading pull progress")?,
-            };
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|e| self.pull_error(e, "reading pull progress"))?;
             buf.extend_from_slice(&chunk);
             while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = buf.drain(..=pos).collect();
@@ -434,6 +438,17 @@ impl Worker {
             return Ok(());
         }
         bail!("the pull ended without success (last status: {last_status:?})")
+    }
+
+    /// The client's read timeout firing during a pull means Ollama sent nothing for
+    /// `pull_idle_timeout` (a connect timeout is reported as is).
+    fn pull_error(&self, e: reqwest::Error, what: &str) -> anyhow::Error {
+        if e.is_timeout() && !e.is_connect() {
+            let idle = self.config.pull_idle_timeout.as_secs();
+            anyhow!("no progress for {idle} s")
+        } else {
+            anyhow::Error::new(e).context(what.to_owned())
+        }
     }
 
     /// Handle one NDJSON progress line. `Ok(true)` on `success`.
@@ -725,7 +740,7 @@ mod tests {
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
-        http_client();
+        http_client(PULL_IDLE_TIMEOUT);
     }
 
     #[tokio::test]
@@ -811,6 +826,8 @@ mod tests {
         ps: Mutex<Value>,
         /// NDJSON lines `/api/pull` streams, one every 30 ms.
         pull_lines: Vec<Value>,
+        /// `/api/pull` goes silent after this many lines (0: before sending the headers).
+        pull_stall_after: Option<usize>,
         pull_bodies: Mutex<Vec<Value>>,
         ps_calls: AtomicUsize,
     }
@@ -871,11 +888,18 @@ mod tests {
                 .unwrap()
                 .push(body["model"].as_str().unwrap().to_string());
         }
+        if f.pull_stall_after == Some(0) {
+            std::future::pending::<()>().await;
+        }
         let lines = f.pull_lines.clone();
         let stream = futures::stream::iter(lines).then(|line| async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
             Ok::<_, Infallible>(format!("{line}\n"))
         });
+        let stream = match f.pull_stall_after {
+            Some(n) => stream.take(n).chain(futures::stream::pending()).boxed(),
+            None => stream.boxed(),
+        };
         Response::builder()
             .header("content-type", "application/x-ndjson")
             .body(Body::from_stream(stream))
@@ -910,6 +934,7 @@ mod tests {
             log_path: dir.join("logs/ollama.log"),
             poll_interval: Duration::from_millis(100),
             start_timeout: Duration::from_secs(3),
+            pull_idle_timeout: Duration::from_secs(1),
         }
     }
 
@@ -1092,6 +1117,48 @@ mod tests {
         assert_eq!(count("pull: pulling manifest"), 1, "{lines:#?}");
     }
 
+    /// Ollama accepts the pull, then sends nothing: before the headers, or after one line.
+    #[tokio::test]
+    async fn a_stalled_pull_fails_after_the_idle_timeout_and_is_retried() {
+        for stall_after in [0, 1] {
+            let fake = Fake {
+                pull_lines: vec![
+                    json!({"status":"pulling manifest"}),
+                    json!({"status":"verifying sha256 digest"}),
+                ],
+                pull_stall_after: Some(stall_after),
+                ..fake_with_model()
+            };
+            fake.tags.lock().unwrap().clear();
+            let fake = Arc::new(fake);
+            let endpoint = serve(fake.clone()).await;
+            let tmp = tempfile::tempdir().unwrap();
+            let config = test_config(endpoint, tmp.path());
+            assert_eq!(config.pull_idle_timeout, Duration::from_secs(1));
+            let m = OllamaManager::new(config);
+            let started = Instant::now();
+            m.start(LogSink::discard());
+            let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
+            let ModelState::Failed(msg) = s.state else {
+                unreachable!()
+            };
+            assert_eq!(
+                msg,
+                format!("Could not download {MODEL_NAME}: no progress for 1 s"),
+                "stall after {stall_after} lines"
+            );
+            assert!(started.elapsed() < Duration::from_secs(5));
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while fake.pull_bodies.lock().unwrap().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the pull is retried");
+            m.shutdown().await;
+        }
+    }
+
     #[tokio::test]
     async fn unreachable_and_no_binary_is_not_installed() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1271,7 +1338,7 @@ mod tests {
             println!("stopping ollama serve pid {pid}");
             let _ = std::process::Command::new("kill").arg(pid).status();
         }
-        let http = http_client();
+        let http = http_client(PULL_IDLE_TIMEOUT);
         let gone = async {
             while http
                 .get(format!("{OLLAMA_ENDPOINT}/api/version"))

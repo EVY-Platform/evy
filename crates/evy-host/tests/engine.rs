@@ -892,6 +892,207 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_stop_of_the_old_runtime_fails_the_switch_before_the_target_starts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let conv = host
+        .prompt(None, "my code is ZX-4471")
+        .await
+        .conversation_id;
+
+    fakes.pi.fail_next_stop();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("rolled back", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+                && s.runtime.kind == RuntimeKind::Pi
+                && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+    let status = snap.switch.unwrap();
+    assert_eq!(
+        (status.from, status.to, status.step),
+        (RuntimeKind::Pi, RuntimeKind::Hermes, SwitchStep::RollBack)
+    );
+    let error = status.error.unwrap();
+    assert!(error.contains("stopping Pi"), "{error}");
+    assert!(error.contains("scripted stop failure"), "{error}");
+    host.wait_logged("switch to Hermes failed").await;
+
+    assert_eq!(fakes.hermes.starts(), 0, "the target was never started");
+    assert_eq!(fakes.pi.stops(), 1);
+    assert_eq!(fakes.pi.starts(), 2, "Pi was started again");
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_ne!(
+        host.store
+            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .unwrap()
+            .as_deref(),
+        Some("hermes")
+    );
+
+    let reply = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(reply.runtime, RuntimeKind::Pi);
+    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+    host.shutdown().await;
+}
+
+/// The failed switch cleared its in-flight state: the next switch runs to completion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_after_a_failed_stop_succeeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let conv = host
+        .prompt(None, "my code is ZX-4471")
+        .await
+        .conversation_id;
+    let old_pid = fakes.pi.agent_pid().unwrap();
+    assert!(alive(old_pid));
+
+    fakes.pi.fail_next_stop();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("rolled back", |s| {
+        s.switch.as_ref().is_some_and(|w| w.error.is_some())
+            && s.runtime.kind == RuntimeKind::Pi
+            && s.runtime.state == RuntimeState::Ready
+    })
+    .await;
+    assert_eq!(
+        fakes.hermes.starts(),
+        0,
+        "the failed switch never started Hermes"
+    );
+    assert!(!alive(old_pid), "the old Pi agent was shut down");
+    let restarted = fakes.pi.agent_pid().unwrap();
+    assert_ne!(restarted, old_pid);
+    assert!(alive(restarted));
+
+    let reply = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(reply.runtime, RuntimeKind::Pi);
+    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+
+    host.switch(RuntimeKind::Hermes).await;
+    assert!(host.snap().switch.is_none());
+    assert_eq!(fakes.hermes.starts(), 1);
+    assert_eq!(
+        fakes.pi.stops(),
+        2,
+        "the restarted Pi was stopped for the second switch"
+    );
+    assert_eq!(
+        host.store
+            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .unwrap()
+            .as_deref(),
+        Some("hermes")
+    );
+    let on_hermes = host.prompt(Some(&conv), "recall code").await;
+    assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
+    assert_eq!(on_hermes.ok(), "Your code is ZX-4471.");
+    host.shutdown().await;
+}
+
+/// Rollback still restarts Pi when stopping the never-started target fails (warn-and-continue).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+
+    fakes.pi.fail_next_stop();
+    fakes.hermes.fail_next_stop();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("rolled back", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+                && s.runtime.kind == RuntimeKind::Pi
+                && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+    let error = snap.switch.unwrap().error.unwrap();
+    assert!(error.contains("stopping Pi"), "{error}");
+    assert!(!error.contains("stopping Hermes"), "{error}");
+    host.wait_logged("stopping Hermes").await;
+
+    assert_eq!(fakes.hermes.starts(), 0);
+    assert_eq!(
+        fakes.hermes.stops(),
+        1,
+        "rollback stopped the target and continued"
+    );
+    assert_eq!(fakes.pi.stops(), 1);
+    assert_eq!(fakes.pi.starts(), 2);
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_eq!(host.prompt(None, "hello").await.runtime, RuntimeKind::Pi);
+    host.shutdown().await;
+}
+
+/// Stop of the old runtime fails, then the rollback start fails: nothing is left running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let conv = host
+        .prompt(None, "my code is ZX-4471")
+        .await
+        .conversation_id;
+    let old_pid = fakes.pi.agent_pid().unwrap();
+
+    fakes.pi.fail_next_stop();
+    fakes.pi.fail_next_starts(1);
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    let snap = host
+        .wait_snap("rollback failed", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+                && s.runtime.kind == RuntimeKind::Pi
+                && matches!(s.runtime.state, RuntimeState::Failed { .. })
+        })
+        .await;
+    let status = snap.switch.unwrap();
+    assert_eq!(
+        (status.from, status.to, status.step),
+        (RuntimeKind::Pi, RuntimeKind::Hermes, SwitchStep::RollBack)
+    );
+    let switch_error = status.error.unwrap();
+    assert!(switch_error.contains("stopping Pi"), "{switch_error}");
+    assert!(
+        switch_error.contains("scripted stop failure"),
+        "{switch_error}"
+    );
+    let RuntimeState::Failed { error } = snap.runtime.state else {
+        unreachable!()
+    };
+    assert!(error.contains("starting Pi"), "{error}");
+    assert!(error.contains("scripted start failure"), "{error}");
+    assert!(snap.runtime.agent.is_none());
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_ne!(
+        host.store
+            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .unwrap()
+            .as_deref(),
+        Some("hermes")
+    );
+    assert_eq!(fakes.hermes.starts(), 0, "the target was never started");
+    assert_eq!(fakes.pi.stops(), 1);
+    assert_eq!(fakes.pi.starts(), 2, "the rollback start was attempted");
+    assert!(!alive(old_pid), "the old agent was shut down");
+    host.wait_logged("going back failed too").await;
+
+    let refused = host.refused(Some(&conv), "recall code").await;
+    assert!(refused.contains("can't answer"), "{refused}");
+    assert!(refused.contains("scripted start failure"), "{refused}");
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(fakes.pi.starts(), 2, "a failed rollback is not retried");
+    assert_eq!(fakes.hermes.starts(), 0);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_target_prepare_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());

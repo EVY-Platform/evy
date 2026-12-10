@@ -736,6 +736,9 @@ impl Core {
 
         let target = self.adapter(kind);
         let stop = launch.stop.map(|(conn, k)| (conn, self.adapter(k)));
+        // A switch must not start the target while the old runtime may still be running: the
+        // selection would move to the target and quitting would stop only the target.
+        let stop_must_succeed = why == StartReason::Switch;
         let prepare = launch.prepare;
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
@@ -745,7 +748,12 @@ impl Core {
                     shutdown_conn(conn, &log).await;
                 }
                 if let Err(e) = adapter.stop().await {
-                    log.warn(SRC, format!("stopping {}: {e:#}", adapter.kind()));
+                    let stopped = adapter.kind();
+                    if stop_must_succeed {
+                        let result = Err(e.context(format!("stopping {stopped}")));
+                        return TaskMsg::Started { op, result };
+                    }
+                    log.warn(SRC, format!("stopping {stopped}: {e:#}"));
                 }
             }
             if prepare {

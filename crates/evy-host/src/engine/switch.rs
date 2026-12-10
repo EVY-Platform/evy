@@ -5,7 +5,7 @@
 //! | --- | --- |
 //! | Prepare | Target `prepare()` in a task while the current runtime keeps answering. Failure → nothing changes. |
 //! | Drain | Close prompt admission (new prompts are refused with a clear message). Wait until the active turn is **durably finalized** (commit done or failure recorded: [`Core::finish_turn`] has run). The user can still cancel it. |
-//! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it, then `start()` the target — all in one launch task. Failure → stop the target, restart the previous runtime, keep the previous selection. |
+//! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it, then `start()` the target — all in one launch task. If `stop()` fails, the target is not started. Failure → stop the target, restart the previous runtime, keep the previous selection. |
 //! | Commit | Save `settings.selected_runtime`. If that write fails, roll back as in Start. Otherwise the runtime is `Ready` and admission reopens. |
 //!
 //! Progress is published as `HostSnapshot::switch` (`SwitchStatus` / `SwitchStep`); a failed
