@@ -173,6 +173,7 @@ impl ModelManager for OllamaManager {
             tag_runner: None,
             last_error: None,
             pull_failed: false,
+            child: None,
         };
         *task = Some(tokio::spawn(worker.run()));
     }
@@ -216,6 +217,10 @@ struct Worker {
     /// The previous attempt's pull failed: the retry downloads without logging the download notice
     /// and progress again (the status still shows the progress).
     pull_failed: bool,
+    /// The `ollama serve` this host started, while it runs. Kept across retries (a failed pull, a
+    /// missed `/api/ps`), so the status keeps saying this host manages it. Dropping it never stops
+    /// Ollama (`kill_on_drop(false)`).
+    child: Option<Child>,
 }
 
 impl Worker {
@@ -223,10 +228,10 @@ impl Worker {
         let mut first = true;
         loop {
             match self.bring_up(first).await {
-                Ok(child) => {
+                Ok(()) => {
                     self.last_error = None;
                     self.pull_failed = false;
-                    self.poll(child).await;
+                    self.poll().await;
                 }
                 Err(message) => {
                     if self.last_error.as_ref() != Some(&message) {
@@ -257,13 +262,29 @@ impl Worker {
         format!("{}{path}", self.config.endpoint)
     }
 
-    /// Make sure Ollama answers and has the model. Returns the `ollama serve` child if this host
-    /// spawned the instance that is serving. Errors are the `ModelState::Failed` text.
-    async fn bring_up(&mut self, first: bool) -> Result<Option<Child>, String> {
+    /// Whether the `ollama serve` this host started is still running; forgets it once it exited.
+    fn owns_ollama(&mut self) -> bool {
+        let Some(child) = &mut self.child else {
+            return false;
+        };
+        let Ok(Some(status)) = child.try_wait() else {
+            return true;
+        };
+        self.log.info(
+            LOG_SOURCE,
+            format!("the ollama serve this host started exited ({status})"),
+        );
+        self.child = None;
+        false
+    }
+
+    /// Make sure Ollama answers and has the model. Keeps [`Worker::child`] up to date.
+    /// Errors are the `ModelState::Failed` text.
+    async fn bring_up(&mut self, first: bool) -> Result<(), String> {
         if first {
             self.update(|s| s.state = ModelState::Checking);
         }
-        let child = match self.version().await {
+        match self.version().await {
             Ok(version) => {
                 if first {
                     self.log.info(
@@ -271,11 +292,11 @@ impl Worker {
                         format!("Ollama {version} is running at {}", self.config.endpoint),
                     );
                 }
+                let managed = self.owns_ollama();
                 self.update(|s| {
                     s.version = Some(version);
-                    s.managed = false;
+                    s.managed = managed;
                 });
-                None
             }
             Err(err) => {
                 let Some(binary) = locate_binary(&self.config.binary_candidates) else {
@@ -304,19 +325,20 @@ impl Worker {
                             self.config.log_path.display()
                         ),
                     );
+                    self.child = Some(child);
                 } else {
                     self.log.info(
                         LOG_SOURCE,
                         format!("using Ollama {version} started by someone else"),
                     );
                 }
+                let managed = self.owns_ollama();
                 self.update(|s| {
                     s.version = Some(version);
-                    s.managed = ours;
+                    s.managed = managed;
                 });
-                ours.then_some(child)
             }
-        };
+        }
         self.ensure_model().await?;
         let runner = self.tag_runner.clone();
         self.update(|s| {
@@ -325,7 +347,7 @@ impl Worker {
                 s.runner = runner;
             }
         });
-        Ok(child)
+        Ok(())
     }
 
     async fn version(&self) -> Result<String> {
@@ -482,20 +504,13 @@ impl Worker {
     }
 
     /// Poll `/api/ps` until Ollama stops answering.
-    async fn poll(&self, mut child: Option<Child>) {
+    async fn poll(&mut self) {
         let mut ticker = tokio::time::interval(self.config.poll_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            if let Some(c) = &mut child
-                && let Ok(Some(status)) = c.try_wait()
-            {
-                self.log.info(
-                    LOG_SOURCE,
-                    format!("the ollama serve this host started exited ({status})"),
-                );
+            if self.child.is_some() && !self.owns_ollama() {
                 self.update(|s| s.managed = false);
-                child = None;
             }
             let ps: PsResponse = match self.get_json("/api/ps").await {
                 Ok(ps) => ps,
@@ -1227,6 +1242,55 @@ mod tests {
         let log = std::fs::read_to_string(tmp.path().join("logs/ollama.log")).unwrap();
         assert!(log.contains("fake ollama serve"), "{log}");
         m.shutdown().await;
+    }
+
+    /// The serve this host started stays `managed` while pulls fail and are retried, until it
+    /// exits.
+    #[tokio::test]
+    async fn a_started_serve_stays_managed_across_failed_pulls_until_it_exits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = fake_binary(tmp.path(), "sleep 2");
+        let fake = Fake {
+            up_marker: Some(tmp.path().join("spawned")),
+            pull_lines: vec![json!({"error":"pull model manifest: file does not exist"})],
+            ..fake_with_model()
+        };
+        fake.up.store(false, Ordering::SeqCst);
+        fake.tags.lock().unwrap().clear();
+        let fake = Arc::new(fake);
+        let endpoint = serve(fake.clone()).await;
+        let mut config = test_config(endpoint, tmp.path());
+        config.binary_candidates = vec![bin];
+        let m = OllamaManager::new(config);
+        let (log, mut log_rx) = LogSink::channel();
+        m.start(log);
+
+        let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
+        assert!(s.managed);
+        // The retry finds Ollama answering: still the serve this host started.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.pull_bodies.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the pull is retried");
+        assert!(m.status().borrow().managed, "{:?}", m.status().borrow());
+
+        // Once it exits, whoever answers next is not ours.
+        let s = wait_for(&m, "not managed", |s| !s.managed).await;
+        assert_eq!(s.version.as_deref(), Some("0.40.21"));
+        m.shutdown().await;
+        let mut lines = Vec::new();
+        while let Ok(l) = log_rx.try_recv() {
+            lines.push(l.message);
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("the ollama serve this host started exited")),
+            "{lines:#?}"
+        );
     }
 
     #[tokio::test]

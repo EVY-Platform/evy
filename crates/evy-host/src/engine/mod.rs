@@ -26,7 +26,8 @@
 //! - **Model:** mirrors `ModelManager::status` into the snapshot; logs a warning when the served
 //!   context is below `model::CONTEXT_LENGTH` while Hermes is selected.
 //! - **Shutdown:** cancel the active turn and wait up to 5 s → shut down the ACP connection →
-//!   `stop()` the adapter → close sync → release the lock → resolve `done`. Ollama keeps running.
+//!   `stop()` both adapters, the current one first (a rollback whose stop failed can leave the
+//!   other running) → close sync → release the lock → resolve `done`. Ollama keeps running.
 //! - **Host death:** dropping every `commands` sender without `Shutdown` stops the engine
 //!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the lock is released and `done` resolves.
@@ -458,11 +459,11 @@ impl Core {
 
         if let Some((key, mut sync_config)) = self.sync_setup.take() {
             // The one merge point: injected config ∪ `settings.peers` ∪ `--peer` / `--peer-addr`.
-            for peer in self
-                .saved_peers()
-                .into_iter()
-                .chain(self.config.peers.clone())
-            {
+            let saved = self.saved_peers().unwrap_or_else(|e| {
+                self.log.warn(SRC, format!("{e:#}"));
+                Vec::new()
+            });
+            for peer in saved.into_iter().chain(self.config.peers.clone()) {
                 if !sync_config.peers.contains(&peer) {
                     sync_config.peers.push(peer);
                 }
@@ -1066,61 +1067,77 @@ impl Core {
         }
     }
 
-    fn saved_peers(&self) -> Vec<String> {
-        match self.store.get_setting(settings_keys::PEERS) {
-            Ok(Some(text)) => serde_json::from_str(&text).unwrap_or_else(|e| {
+    /// `settings.peers`. Unreadable JSON counts as an empty list (with a warning), so adding a
+    /// peer can replace it; a store error is an error.
+    fn saved_peers(&self) -> Result<Vec<String>> {
+        let text = self
+            .store
+            .get_setting(settings_keys::PEERS)
+            .context("reading saved peers")?;
+        Ok(match text {
+            Some(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                 self.log
                     .warn(SRC, format!("ignoring unreadable saved peers: {e}"));
                 Vec::new()
             }),
-            Ok(None) => Vec::new(),
-            Err(e) => {
-                self.log.warn(SRC, format!("reading saved peers: {e:#}"));
-                Vec::new()
-            }
-        }
+            None => Vec::new(),
+        })
     }
 
-    fn save_peers(&self, peers: &[String]) {
+    fn save_peers(&self, peers: &[String]) -> Result<()> {
         let text = serde_json::to_string(peers).expect("strings serialize");
-        if let Err(e) = self.store.set_setting(settings_keys::PEERS, &text) {
-            self.log.error(SRC, format!("saving peers: {e:#}"));
-        }
+        self.store
+            .set_setting(settings_keys::PEERS, &text)
+            .context("saving peers")
     }
 
+    /// Validate, save, then allowlist: a peer that could not be saved is not added at all.
     fn add_peer(&mut self, id: &str) {
         let id = id.trim();
-        let valid = match &self.sync {
-            Some(sync) => sync.add_peer(id),
-            None => match id.parse::<iroh::EndpointId>() {
-                Ok(_) if id == self.host_id => Err(anyhow!("{id} is this host's own ID")),
-                Ok(_) => Ok(()),
-                Err(e) => Err(anyhow!("{id:?} is not a host ID: {e}")),
-            },
+        let saved = match id.parse::<iroh::EndpointId>() {
+            Ok(peer) if peer.to_string() == self.host_id => {
+                Err(anyhow!("{id} is this host's own ID"))
+            }
+            Ok(_) => self.saved_peers().and_then(|mut peers| {
+                if peers.iter().any(|p| p == id) {
+                    return Ok(());
+                }
+                peers.push(id.to_owned());
+                self.save_peers(&peers)
+            }),
+            Err(e) => Err(anyhow!("{id:?} is not a host ID: {e}")),
         };
-        if let Err(e) = valid {
+        if let Err(e) = saved {
             self.log.warn(SRC, format!("peer not added: {e:#}"));
             return;
         }
-        let mut peers = self.saved_peers();
-        if !peers.iter().any(|p| p == id) {
-            peers.push(id.to_owned());
-            self.save_peers(&peers);
+        if let Some(sync) = &self.sync
+            && let Err(e) = sync.add_peer(id)
+        {
+            self.log.warn(SRC, format!("peer not added: {e:#}"));
+            return;
         }
         self.log.info(SRC, format!("peer {} added", short_id(id)));
         self.schedule_refresh();
     }
 
+    /// Save the shorter list first, then disconnect: a peer still saved stays connected.
     fn remove_peer(&mut self, id: &str) {
         let id = id.trim();
+        let saved = self.saved_peers().and_then(|mut peers| {
+            let before = peers.len();
+            peers.retain(|p| p != id);
+            if peers.len() == before {
+                return Ok(());
+            }
+            self.save_peers(&peers)
+        });
+        if let Err(e) = saved {
+            self.log.warn(SRC, format!("peer not removed: {e:#}"));
+            return;
+        }
         if let Some(sync) = &self.sync {
             sync.remove_peer(id);
-        }
-        let mut peers = self.saved_peers();
-        let before = peers.len();
-        peers.retain(|p| p != id);
-        if peers.len() != before {
-            self.save_peers(&peers);
         }
         self.log.info(SRC, format!("peer {} removed", short_id(id)));
         self.schedule_refresh();
@@ -1143,16 +1160,13 @@ impl Core {
         }
         // Abort in-flight work (a launch task drops its connection, which kills the child).
         self.tasks.shutdown().await;
-        let mut kinds = vec![self.kind];
-        if let Some(s) = self.switch.take() {
-            kinds.extend([s.from, s.to]);
-        }
-        kinds.sort();
-        kinds.dedup();
+        self.switch = None;
         if let Some(conn) = self.take_conn() {
             shutdown_conn(conn, &self.log).await;
         }
-        for kind in kinds {
+        // Both, not only the current one: a switch in flight, or a rollback whose stop failed, can
+        // leave the other runtime running. Stopping one that never ran is quick and quiet.
+        for kind in [self.kind, self.kind.other()] {
             if let Err(e) = self.adapter(kind).stop().await {
                 self.log.warn(SRC, format!("stopping {kind}: {e:#}"));
             }

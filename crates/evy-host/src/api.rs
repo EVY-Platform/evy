@@ -460,7 +460,8 @@ pub struct SwitchStatus {
     pub to: RuntimeKind,
     pub step: SwitchStep,
     pub started_at_ms: i64,
-    /// Set when the switch failed and was rolled back.
+    /// Set once a failed switch has ended, rollback included; `None` while it runs (also during
+    /// `RollBack`).
     pub error: Option<String>,
 }
 

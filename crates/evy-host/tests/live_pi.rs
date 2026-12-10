@@ -31,9 +31,10 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Harness {
-        // Under target/ (inside the home directory), which the Docker VM shares.
+        // Under target/ (inside the home directory), which the Docker VM shares. The colon, comma
+        // and space check that the bind mounts take any valid macOS path.
         let dir = tempfile::Builder::new()
-            .prefix("live-pi-")
+            .prefix("live-pi:a,b ")
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
         let host_id = format!(

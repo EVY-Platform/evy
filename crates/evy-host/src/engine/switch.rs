@@ -8,8 +8,10 @@
 //! | Start | Take the current connection out of `Running` (so its exit is never supervised), shut it down gracefully and `stop()` it, then `start()` the target — all in one launch task. If `stop()` fails, the target is not started. Failure → stop the target, restart the previous runtime, keep the previous selection. |
 //! | Commit | Save `settings.selected_runtime`. If that write fails, roll back as in Start. Otherwise the runtime is `Ready` and admission reopens. |
 //!
-//! Progress is published as `HostSnapshot::switch` (`SwitchStatus` / `SwitchStep`); a failed
-//! switch stays there with its error until the next switch starts.
+//! Progress is published as `HostSnapshot::switch` (`SwitchStatus` / `SwitchStep`). A failed
+//! switch's error is published once it has ended (rollback included: until then the step is
+//! `RollBack` with no error, so the app keeps showing progress), and stays there until the next
+//! switch starts.
 
 use anyhow::Result;
 
@@ -27,18 +29,29 @@ pub(super) struct Switch {
     pub started_at_ms: i64,
     /// Operation id of the Prepare task.
     pub prepare_op: u64,
-    /// Why the switch is rolling back.
+    /// Why the switch is rolling back; published by [`Switch::ended`].
     pub error: Option<String>,
 }
 
 impl Switch {
+    /// While the switch runs: never an error, since the app reads an error as "the switch is
+    /// over" and unlocks the switcher.
     pub fn status(&self) -> SwitchStatus {
         SwitchStatus {
             from: self.from,
             to: self.to,
             step: self.step,
             started_at_ms: self.started_at_ms,
-            error: self.error.clone(),
+            error: None,
+        }
+    }
+
+    /// Once the switch has ended (failed, rollback done): with its error.
+    pub fn ended(self) -> SwitchStatus {
+        let status = self.status();
+        SwitchStatus {
+            error: self.error,
+            ..status
         }
     }
 
@@ -232,7 +245,7 @@ impl Core {
 
     pub(super) fn on_rollback_started(&mut self, result: Result<StartedRuntime>) {
         if let Some(s) = self.switch.take() {
-            self.snap.switch = Some(s.status());
+            self.snap.switch = Some(s.ended());
         }
         match result {
             Ok(started) => self.set_running(started),
@@ -255,6 +268,6 @@ impl Core {
             format!("switch to {} failed: {error}; staying on {}", s.to, s.from),
         );
         s.error = Some(error);
-        self.snap.switch = Some(s.status());
+        self.snap.switch = Some(s.ended());
     }
 }

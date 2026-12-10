@@ -462,13 +462,11 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     assert!(snap.runtime.context_used.is_some());
     assert!(snap.active_turn.is_none());
 
-    // Ready → Busy → Ready.
+    // Busy → Ready. Snapshots are coalesced, so the recorder may miss the Ready before the turn.
     let seen = states.lock().unwrap().clone();
-    let pos_ready = seen.iter().position(|s| *s == RuntimeState::Ready).unwrap();
-    let pos_busy = seen[pos_ready..]
+    let pos_busy = seen
         .iter()
         .position(|s| *s == RuntimeState::Busy)
-        .map(|p| p + pos_ready)
         .unwrap_or_else(|| panic!("never Busy: {seen:?}"));
     assert!(seen[pos_busy..].contains(&RuntimeState::Ready), "{seen:?}");
     recorder.abort();
@@ -891,56 +889,11 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
     host.shutdown().await;
 }
 
+/// A failed stop of the old runtime fails the switch before the target starts; rollback is shown
+/// as in progress until Pi is back, then the error; the failed switch cleared its in-flight state,
+/// so the next switch runs to completion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failing_stop_of_the_old_runtime_fails_the_switch_before_the_target_starts() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
-    let conv = host
-        .prompt(None, "my code is ZX-4471")
-        .await
-        .conversation_id;
-
-    fakes.pi.fail_next_stop();
-    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host
-        .wait_snap("rolled back", |s| {
-            s.switch.as_ref().is_some_and(|w| w.error.is_some())
-                && s.runtime.kind == RuntimeKind::Pi
-                && s.runtime.state == RuntimeState::Ready
-        })
-        .await;
-    let status = snap.switch.unwrap();
-    assert_eq!(
-        (status.from, status.to, status.step),
-        (RuntimeKind::Pi, RuntimeKind::Hermes, SwitchStep::RollBack)
-    );
-    let error = status.error.unwrap();
-    assert!(error.contains("stopping Pi"), "{error}");
-    assert!(error.contains("scripted stop failure"), "{error}");
-    host.wait_logged("switch to Hermes failed").await;
-
-    assert_eq!(fakes.hermes.starts(), 0, "the target was never started");
-    assert_eq!(fakes.pi.stops(), 1);
-    assert_eq!(fakes.pi.starts(), 2, "Pi was started again");
-    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
-    assert_ne!(
-        host.store
-            .get_setting(settings_keys::SELECTED_RUNTIME)
-            .unwrap()
-            .as_deref(),
-        Some("hermes")
-    );
-
-    let reply = host.prompt(Some(&conv), "recall code").await;
-    assert_eq!(reply.runtime, RuntimeKind::Pi);
-    assert_eq!(reply.ok(), "Your code is ZX-4471.");
-    host.shutdown().await;
-}
-
-/// The failed switch cleared its in-flight state: the next switch runs to completion.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_switch_after_a_failed_stop_succeeds() {
+async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
     let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
@@ -951,18 +904,72 @@ async fn a_switch_after_a_failed_stop_succeeds() {
     let old_pid = fakes.pi.agent_pid().unwrap();
     assert!(alive(old_pid));
 
+    // Rollback stops the (unstarted) target first: record what was published at that moment.
+    let during_rollback = Arc::new(Mutex::new(None));
+    {
+        let during_rollback = during_rollback.clone();
+        let snapshot = host.snapshot.clone();
+        fakes.hermes.on_stop(move || {
+            let mut seen = during_rollback.lock().unwrap();
+            if seen.is_some() {
+                return;
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            *seen = loop {
+                let switch = snapshot.borrow().switch.clone();
+                if switch
+                    .as_ref()
+                    .is_some_and(|w| w.step == SwitchStep::RollBack)
+                    || std::time::Instant::now() >= deadline
+                {
+                    break Some(switch);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+        });
+    }
+
     fakes.pi.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    host.wait_snap("rolled back", |s| {
-        s.switch.as_ref().is_some_and(|w| w.error.is_some())
-            && s.runtime.kind == RuntimeKind::Pi
-            && s.runtime.state == RuntimeState::Ready
-    })
-    .await;
+    let snap = host
+        .wait_snap("rolled back", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+                && s.runtime.kind == RuntimeKind::Pi
+                && s.runtime.state == RuntimeState::Ready
+        })
+        .await;
+    let rolling_back = during_rollback
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("rollback stopped Hermes")
+        .expect("a switch was published during rollback");
+    assert_eq!(rolling_back.step, SwitchStep::RollBack);
+    assert_eq!(rolling_back.error, None, "no error until rollback ends");
+
+    let status = snap.switch.unwrap();
+    assert_eq!(
+        (status.from, status.to, status.step),
+        (RuntimeKind::Pi, RuntimeKind::Hermes, SwitchStep::RollBack)
+    );
+    let error = status.error.unwrap();
+    assert!(error.contains("stopping Pi"), "{error}");
+    assert!(error.contains("scripted stop failure"), "{error}");
+    host.wait_logged("switch to Hermes failed").await;
     assert_eq!(
         fakes.hermes.starts(),
         0,
         "the failed switch never started Hermes"
+    );
+    assert_eq!(fakes.pi.stops(), 1);
+    assert_eq!(fakes.pi.starts(), 2, "Pi was started again");
+    assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
+    assert_ne!(
+        host.store
+            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .unwrap()
+            .as_deref(),
+        Some("hermes")
     );
     assert!(!alive(old_pid), "the old Pi agent was shut down");
     let restarted = fakes.pi.agent_pid().unwrap();
@@ -1157,6 +1164,58 @@ async fn a_failing_selection_write_rolls_back() {
         .unwrap();
     host.switch(RuntimeKind::Hermes).await;
     host.shutdown().await;
+}
+
+/// Rollback could not stop the target that had started, so it may still run: quitting stops it
+/// too, after the current runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let stops = Arc::new(Mutex::new(Vec::new()));
+    for (fake, kind) in [
+        (&fakes.pi, RuntimeKind::Pi),
+        (&fakes.hermes, RuntimeKind::Hermes),
+    ] {
+        let stops = stops.clone();
+        fake.on_stop(move || stops.lock().unwrap().push(kind));
+    }
+    let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_sel_ins BEFORE INSERT ON settings WHEN NEW.key = 'selected_runtime'
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    )
+    .unwrap();
+
+    fakes.hermes.fail_next_stop();
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("rolled back", |s| {
+        s.switch.as_ref().is_some_and(|w| w.error.is_some())
+            && s.runtime.kind == RuntimeKind::Pi
+            && s.runtime.state == RuntimeState::Ready
+    })
+    .await;
+    host.wait_logged("stopping Hermes: scripted stop failure")
+        .await;
+    assert_eq!(fakes.hermes.starts(), 1, "the target had started");
+    assert_eq!(
+        *stops.lock().unwrap(),
+        [RuntimeKind::Pi, RuntimeKind::Hermes]
+    );
+
+    host.shutdown().await;
+    assert_eq!(
+        *stops.lock().unwrap(),
+        [
+            RuntimeKind::Pi,
+            RuntimeKind::Hermes,
+            RuntimeKind::Pi,
+            RuntimeKind::Hermes
+        ],
+        "quitting stops Pi, then Hermes"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1543,6 +1602,24 @@ async fn peers_are_saved_and_applied_live() {
     host.wait_logged("peer not added").await;
     host.send(Command::AddPeer(me.clone()));
     host.wait_logged("own ID").await;
+
+    // A change that cannot be saved is not applied either.
+    let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_peers BEFORE UPDATE ON settings WHEN NEW.key = 'peers'
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    )
+    .unwrap();
+    host.send(Command::RemovePeer(peer1.clone()));
+    host.wait_logged("peer not removed").await;
+    let peer3 = key_id(&tmp.path().join("p3"));
+    host.send(Command::AddPeer(peer3.clone()));
+    host.wait_logged("peer not added: saving peers").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(ids.contains(&peer1) && !ids.contains(&peer3), "{ids:?}");
+    db.execute_batch("DROP TRIGGER fail_peers;").unwrap();
 
     host.send(Command::RemovePeer(peer1.clone()));
     let snap = host.wait_snap("peer removed", |s| s.peers.len() == 1).await;

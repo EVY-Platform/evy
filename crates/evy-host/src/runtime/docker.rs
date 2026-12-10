@@ -32,8 +32,13 @@ use crate::runtime::ProgressSink;
 
 /// Lines of build output kept for the error message of a failed build.
 const BUILD_TAIL_LINES: usize = 40;
+/// Client-side bound for `docker ps` and `docker rm -f`: a daemon that accepted the request and
+/// stopped answering turns into an error instead of a hang.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+/// Added to `docker stop -t <secs>`'s own grace period for the client-side bound.
+const STOP_MARGIN: Duration = Duration::from_secs(15);
 
-/// A bind mount: `-v <host>:<container>`.
+/// A bind mount: `--mount type=bind,source=<host>,target=<container>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
     pub host: PathBuf,
@@ -248,8 +253,8 @@ impl Docker {
         Ok(())
     }
 
-    /// `docker run -d --name <name> [-u ..] [-w ..] [-e ..] [-v ..] [--entrypoint ..] <image>
-    /// [args]` (no `--rm`); returns the container id.
+    /// `docker run -d --name <name> [-u ..] [-w ..] [-e ..] [--mount ..] [--entrypoint ..]
+    /// <image> [args]` (no `--rm`); returns the container id.
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
         if spec.name.is_empty() {
             bail!("docker run needs a container name");
@@ -265,9 +270,9 @@ impl Docker {
         Ok(id.to_string())
     }
 
-    /// `docker run -i --rm --name <name> [-u ..] [-w ..] [-e ..] [-v ..] [--entrypoint ..] <image>
-    /// [args]` as a command ready for `AcpConnection::spawn` (stdio and `kill_on_drop` not yet
-    /// configured).
+    /// `docker run -i --rm --name <name> [-u ..] [-w ..] [-e ..] [--mount ..] [--entrypoint ..]
+    /// <image> [args]` as a command ready for `AcpConnection::spawn` (stdio and `kill_on_drop`
+    /// not yet configured).
     pub fn run_interactive_command(&self, spec: &RunSpec) -> Command {
         self.command(&run_args(spec, RunMode::Interactive))
     }
@@ -299,21 +304,30 @@ impl Docker {
         self.capture(&args, stdin, spec.timeout).await
     }
 
-    /// `docker stop -t <timeout_secs> <name>`. Ok if the container does not exist.
+    /// `docker stop -t <timeout_secs> <name>`. Ok if the container does not exist. The client
+    /// gives up (an error; the daemon keeps stopping the container) after `timeout_secs` plus
+    /// `STOP_MARGIN`.
     pub async fn stop(&self, name: &str, timeout_secs: u32) -> Result<()> {
         let args = os_args(["stop", "-t", &timeout_secs.to_string(), name]);
-        self.tolerate_missing(&args).await
+        self.tolerate_missing(&args, stop_limit(timeout_secs)).await
     }
 
-    /// `docker rm -f <name>`. Ok if the container does not exist.
+    /// `docker rm -f <name>`. Ok if the container does not exist. Error after `COMMAND_TIMEOUT`.
     pub async fn rm_force(&self, name: &str) -> Result<()> {
-        self.tolerate_missing(&os_args(["rm", "-f", name])).await
+        self.tolerate_missing(&os_args(["rm", "-f", name]), COMMAND_TIMEOUT)
+            .await
     }
 
-    /// Names of all containers (running or not) whose name starts with `prefix`, sorted.
+    /// Names of all containers (running or not) whose name starts with `prefix`, sorted. Error
+    /// after `COMMAND_TIMEOUT`.
     pub async fn ps_names(&self, prefix: &str) -> Result<Vec<String>> {
+        self.ps_names_within(prefix, COMMAND_TIMEOUT).await
+    }
+
+    /// [`Docker::ps_names`], giving up with an error after `limit`.
+    pub async fn ps_names_within(&self, prefix: &str, limit: Duration) -> Result<Vec<String>> {
         let args = os_args(["ps", "-a", "--format", "{{.Names}}"]);
-        let out = self.capture(&args, None, None).await?;
+        let out = self.capture(&args, None, Some(limit)).await?;
         let out = out.check(&describe(&args))?;
         let mut names: Vec<String> = out
             .stdout
@@ -389,9 +403,9 @@ impl Docker {
         Ok(out)
     }
 
-    /// Run a container command where "No such container" counts as success.
-    async fn tolerate_missing(&self, args: &[OsString]) -> Result<()> {
-        let out = self.capture(args, None, None).await?;
+    /// Run a container command where "No such container" counts as success; error after `limit`.
+    async fn tolerate_missing(&self, args: &[OsString], limit: Duration) -> Result<()> {
+        let out = self.capture(args, None, Some(limit)).await?;
         if out.success() || out.mentions("no such container") {
             Ok(())
         } else {
@@ -434,11 +448,8 @@ fn run_args(spec: &RunSpec, mode: RunMode) -> Vec<OsString> {
         &spec.env,
     );
     for mount in &spec.mounts {
-        let mut volume = OsString::from(mount.host.as_os_str());
-        volume.push(":");
-        volume.push(&mount.container);
-        args.push("-v".into());
-        args.push(volume);
+        args.push("--mount".into());
+        args.push(mount_arg(mount));
     }
     if let Some(entrypoint) = &spec.entrypoint {
         args.extend(os_args(["--entrypoint", entrypoint]));
@@ -446,6 +457,41 @@ fn run_args(spec: &RunSpec, mode: RunMode) -> Vec<OsString> {
     args.push(spec.image.as_str().into());
     args.extend(spec.args.iter().map(OsString::from));
     args
+}
+
+/// `type=bind,source=<host>,target=<container>`. Unlike `-v`, this allows a colon in the host
+/// path. The value is CSV: a field holding a comma, a quote or a line break is quoted, with its
+/// quotes doubled.
+fn mount_arg(mount: &Mount) -> OsString {
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    let mut source = b"source=".to_vec();
+    source.extend_from_slice(mount.host.as_os_str().as_bytes());
+    let target = format!("target={}", mount.container).into_bytes();
+    let mut out = b"type=bind".to_vec();
+    for field in [source, target] {
+        out.push(b',');
+        if field
+            .iter()
+            .any(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'))
+        {
+            out.push(b'"');
+            for &b in &field {
+                if b == b'"' {
+                    out.push(b'"');
+                }
+                out.push(b);
+            }
+            out.push(b'"');
+        } else {
+            out.extend_from_slice(&field);
+        }
+    }
+    OsString::from_vec(out)
+}
+
+/// Client-side bound for `docker stop -t <timeout_secs>`.
+fn stop_limit(timeout_secs: u32) -> Duration {
+    Duration::from_secs(timeout_secs.into()) + STOP_MARGIN
 }
 
 fn exec_args(container: &str, spec: &ExecSpec) -> Vec<OsString> {
@@ -572,7 +618,7 @@ async fn forward_lines(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn strings(args: &[OsString]) -> Vec<String> {
@@ -633,16 +679,39 @@ mod tests {
                 "A=1",
                 "-e",
                 "B=x=y z",
-                "-v",
-                "/Users/me/Library/Application Support/EVY/default/runtimes/pi/home:/home/node/.pi",
-                "-v",
-                "/data/ws:/workspace",
+                "--mount",
+                "type=bind,source=/Users/me/Library/Application Support/EVY/default/runtimes/pi/home,target=/home/node/.pi",
+                "--mount",
+                "type=bind,source=/data/ws,target=/workspace",
                 "--entrypoint",
                 "cat",
                 "evy-runtime-pi:1.8.0-69377cb5",
                 "--flag",
                 "value",
             ])
+        );
+    }
+
+    /// `--mount` is CSV (checked against Docker CLI 29.9 with a real bind mount): a colon needs no
+    /// quoting, a comma or quote quotes the whole `key=value` field and doubles the quotes.
+    #[test]
+    fn mount_paths_with_colons_commas_and_quotes() {
+        let arg = |host: &str| {
+            mount_arg(&Mount::new(host, "/workspace"))
+                .into_string()
+                .unwrap()
+        };
+        assert_eq!(
+            arg("/tmp/EVY:work"),
+            "type=bind,source=/tmp/EVY:work,target=/workspace"
+        );
+        assert_eq!(
+            arg("/tmp/EVY:wo,rk \"q\" x"),
+            r#"type=bind,"source=/tmp/EVY:wo,rk ""q"" x",target=/workspace"#
+        );
+        assert_eq!(
+            mount_arg(&Mount::new("/h", "/a,b")).into_string().unwrap(),
+            r#"type=bind,source=/h,"target=/a,b""#
         );
     }
 
@@ -681,10 +750,10 @@ mod tests {
                 "--rm",
                 "--name",
                 "evy-1a2b3c4d-pi",
-                "-v",
-                "/h/pi-home:/home/node/.pi",
-                "-v",
-                "/h/ws:/workspace",
+                "--mount",
+                "type=bind,source=/h/pi-home,target=/home/node/.pi",
+                "--mount",
+                "type=bind,source=/h/ws,target=/workspace",
                 "evy-runtime-pi:1.8.0-69377cb5",
             ])
         );
@@ -850,8 +919,8 @@ mod tests {
     // ---- behaviour against a fake `docker` script ----
 
     /// A fake `docker` running `body` under `/bin/sh`. `$D` is a scratch dir; every call's argv is
-    /// appended to `$D/argv` (one call per line).
-    fn fake_docker(body: &str) -> (tempfile::TempDir, Docker) {
+    /// appended to `$D/argv` (one call per line). Also used by the adapters' tests.
+    pub(crate) fn fake_docker(body: &str) -> (tempfile::TempDir, Docker) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("docker");
@@ -864,7 +933,7 @@ mod tests {
         (dir, Docker::with_binary(script))
     }
 
-    fn calls(dir: &tempfile::TempDir) -> Vec<String> {
+    pub(crate) fn calls(dir: &tempfile::TempDir) -> Vec<String> {
         std::fs::read_to_string(dir.path().join("argv"))
             .unwrap_or_default()
             .lines()
@@ -967,6 +1036,29 @@ esac"#,
         );
     }
 
+    /// A daemon that accepted the request and never answers: an error, not a hang.
+    #[tokio::test]
+    async fn stalled_stop_rm_and_ps_give_up() {
+        let (_dir, docker) = fake_docker("sleep 10");
+        let limit = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        let err = docker
+            .tolerate_missing(&os_args(["rm", "-f", "evy-a"]), limit)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("docker rm -f evy-a` timed out"), "{err}");
+        let err = docker
+            .ps_names_within("evy-", limit)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // `docker stop -t 10` gets its grace period plus a margin.
+        assert_eq!(stop_limit(10), Duration::from_secs(10) + STOP_MARGIN);
+    }
+
     #[tokio::test]
     async fn ps_names_filters_by_prefix() {
         let (dir, docker) = fake_docker(
@@ -990,7 +1082,10 @@ esac"#,
             ..RunSpec::default()
         };
         assert_eq!(docker.run_detached(&spec).await.unwrap(), "abc123def");
-        assert_eq!(calls(&dir), v(&["run -d --name evy-x -v /h:/data img:1"]));
+        assert_eq!(
+            calls(&dir),
+            v(&["run -d --name evy-x --mount type=bind,source=/h,target=/data img:1"])
+        );
 
         let unnamed = RunSpec {
             image: "img:1".into(),

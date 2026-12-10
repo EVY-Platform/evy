@@ -27,8 +27,12 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Harness {
-        // Under target/ (not $TMPDIR), so Docker on macOS can bind-mount it.
-        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        // Under target/ (not $TMPDIR), so Docker on macOS can bind-mount it. The colon, comma
+        // and space check that the bind mounts take any valid macOS path.
+        let dir = tempfile::Builder::new()
+            .prefix("live-hermes:a,b ")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
         let host_id = uuid::Uuid::new_v4().simple().to_string();
         let adapter = HermesAdapter::new(&HostConfig::new("live", dir.path()), &host_id);
         let container = adapter.describe().container;

@@ -4,7 +4,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `<hermes-data>/profiles/evy/config.yaml` from [`CONFIG_YAML`]; create the workspace |
-//! | `start` | `docker stop -t 10 <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name> -v <hermes-data>:/data -v <workspace>:/workspace <image>`; then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
+//! | `start` | `docker stop -t 10 <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name> --mount type=bind,source=<hermes-data>,target=/data --mount type=bind,source=<workspace>,target=/workspace <image>`; then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
 //! | `import_history` | write JSON to `<hermes-data>/evy-import/<session_id>.json`; `docker exec -i -e HERMES_HOME=/data/profiles/evy -e PYTHONPATH=/opt/hermes -e IMPORT_FILE=/data/evy-import/<session_id>.json <name> /opt/hermes/.venv/bin/python -` with [`IMPORT_SCRIPT`] on stdin; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | `docker stop -t 10 <name>`, then `docker rm -f` |
@@ -205,28 +205,8 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
-        check_session_id(session_id)?;
-        let docker = Docker::locate()?;
-        let file = self
-            .layout
-            .hermes_data()
-            .join(IMPORT_DIR)
-            .join(format!("{session_id}.json"));
-        let spec = import_spec(session_id, turns);
-        let bytes = serde_json::to_vec(&spec).context("encoding the Hermes import")?;
-        write_atomic(&file, &bytes)?;
-
-        let result = docker
-            .exec_capture(
-                &self.container,
-                &import_exec_spec(session_id),
-                Some(IMPORT_SCRIPT.as_bytes()),
-            )
-            .await;
-        let _ = std::fs::remove_file(&file);
-        result?
-            .check(&format!("Hermes import of session {session_id}"))
-            .map(|_| ())
+        self.import_with(&Docker::locate()?, session_id, turns)
+            .await
     }
 
     async fn discard_session(&self, _conn: &AcpConnection, _session_id: &str) {
@@ -243,6 +223,40 @@ impl RuntimeAdapter for HermesAdapter {
 }
 
 impl HermesAdapter {
+    /// `import_history` with a given `docker`. The staging file (a full copy of the chat) is
+    /// removed when this returns or is dropped, e.g. when quitting aborts a slow import.
+    async fn import_with(
+        &self,
+        docker: &Docker,
+        session_id: &str,
+        turns: &[HistoryTurn],
+    ) -> Result<()> {
+        check_session_id(session_id)?;
+        let file = self.import_file(session_id);
+        let spec = import_spec(session_id, turns);
+        let bytes = serde_json::to_vec(&spec).context("encoding the Hermes import")?;
+        write_atomic(&file, &bytes)?;
+        let _staged = RemoveOnDrop(file);
+
+        docker
+            .exec_capture(
+                &self.container,
+                &import_exec_spec(session_id),
+                Some(IMPORT_SCRIPT.as_bytes()),
+            )
+            .await?
+            .check(&format!("Hermes import of session {session_id}"))
+            .map(|_| ())
+    }
+
+    /// `<hermes-data>/evy-import/<session_id>.json`.
+    fn import_file(&self, session_id: &str) -> PathBuf {
+        self.layout
+            .hermes_data()
+            .join(IMPORT_DIR)
+            .join(format!("{session_id}.json"))
+    }
+
     fn run_spec(&self) -> RunSpec {
         RunSpec {
             name: self.container.clone(),
@@ -254,6 +268,15 @@ impl HermesAdapter {
             // The image's entrypoint runs the gateway; the slim image already runs as `hermes`.
             ..RunSpec::default()
         }
+    }
+}
+
+/// Removes the file when dropped.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -539,6 +562,49 @@ mod tests {
         assert_eq!(spec.entrypoint, None);
         assert_eq!(spec.user, None);
         assert!(spec.args.is_empty());
+    }
+
+    /// The staging file is removed after the import, and also when the import is dropped
+    /// mid-way (quitting aborts it).
+    #[tokio::test]
+    async fn the_staging_file_never_outlives_the_import() {
+        use crate::runtime::docker::tests::fake_docker;
+        let tmp = tempfile::tempdir().unwrap();
+        let a = adapter(tmp.path());
+        let turns = [turn("t1", "my code is ZX-4471", "Noted.", 1)];
+        let staging = |id: &str| a.import_file(id);
+
+        // The fake `docker exec` saves the staging file it was handed, then succeeds.
+        let seen = tmp.path().join("seen.json");
+        let (_dir, ok) = fake_docker(&format!(
+            "cat > /dev/null; cp '{}' '{}'",
+            staging("evy-ok").display(),
+            seen.display()
+        ));
+        a.import_with(&ok, "evy-ok", &turns).await.unwrap();
+        assert!(std::fs::read_to_string(&seen).unwrap().contains("ZX-4471"));
+        assert!(!staging("evy-ok").exists());
+
+        let (_dir, fails) = fake_docker("cat > /dev/null; echo boom >&2; exit 1");
+        let err = a.import_with(&fails, "evy-fail", &turns).await.unwrap_err();
+        assert!(err.to_string().contains("boom"), "{err:#}");
+        assert!(!staging("evy-fail").exists());
+
+        let (_dir, stalled) = fake_docker("sleep 10");
+        let mut import = Box::pin(a.import_with(&stalled, "evy-slow", &turns));
+        let path = staging("evy-slow");
+        tokio::select! {
+            _ = &mut import => panic!("the stalled import finished"),
+            _ = async {
+                while !path.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(path.exists(), "staged while the import runs");
+        drop(import);
+        assert!(!path.exists());
     }
 
     #[test]

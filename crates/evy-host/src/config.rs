@@ -216,34 +216,60 @@ impl HostLock {
 }
 
 /// Load a secret key stored as 64 hex chars (32 raw bytes), or create one with mode 0600.
+///
+/// A new key is written and synced to a temporary file in the same directory, then published
+/// with `hard_link`, which never replaces an existing file: `secret.key` only ever appears
+/// complete, and when two processes create it at once, both use the one that was linked first.
 pub fn load_or_create_secret_key(path: &Path) -> Result<SecretKey> {
     match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let bytes = hex::decode(text.trim())
-                .with_context(|| format!("{} is not hex", path.display()))?;
-            let bytes: [u8; 32] = bytes
-                .try_into()
-                .map_err(|_| anyhow!("{} must hold 32 bytes", path.display()))?;
-            Ok(SecretKey::from_bytes(&bytes))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("creating {}", parent.display()))?;
+        Ok(text) => parse_secret_key(path, &text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => create_secret_key(path),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+fn parse_secret_key(path: &Path, text: &str) -> Result<SecretKey> {
+    let bytes =
+        hex::decode(text.trim()).with_context(|| format!("{} is not hex", path.display()))?;
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow!("{} must hold 32 bytes", path.display()))?;
+    Ok(SecretKey::from_bytes(&bytes))
+}
+
+fn create_secret_key(path: &Path) -> Result<SecretKey> {
+    let parent = path
+        .parent()
+        .with_context(|| format!("{} has no parent directory", path.display()))?;
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let key = SecretKey::generate();
+    let tmp = parent.join(format!(".secret.key.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let published = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts.open(&tmp)?;
+        f.write_all(hex::encode(key.to_bytes()).as_bytes())?;
+        f.sync_all()?;
+        std::fs::hard_link(&tmp, path)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    match published {
+        Ok(()) => {
+            // Make the new name durable too (best effort).
+            if let Ok(dir) = File::open(parent) {
+                let _ = dir.sync_all();
             }
-            let key = SecretKey::generate();
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-            let mut f = opts
-                .open(path)
-                .with_context(|| format!("creating {}", path.display()))?;
-            f.write_all(hex::encode(key.to_bytes()).as_bytes())?;
-            f.sync_all()?;
             Ok(key)
         }
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        // Another process created it first: use theirs.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            parse_secret_key(path, &text)
+        }
+        Err(e) => Err(e).with_context(|| format!("creating {}", path.display())),
     }
 }
 
@@ -339,6 +365,40 @@ mod tests {
         assert_eq!(id, created.public().to_string());
         assert_eq!(id.parse::<iroh::EndpointId>().unwrap(), created.public());
         assert_eq!(short_id(&id), &id[..8]);
+    }
+
+    /// Hosts and `--print-id` racing on a first launch all get the same complete key, and no
+    /// temporary file is left behind. A temporary file left by an interrupted launch is ignored.
+    #[test]
+    fn concurrent_first_launches_share_one_complete_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("secret.key");
+        let interrupted = tmp.path().join(".secret.key.interrupted.tmp");
+        std::fs::write(&interrupted, "4f").unwrap();
+        for _ in 0..20 {
+            let _ = std::fs::remove_file(&path);
+            let barrier = std::sync::Barrier::new(8);
+            let keys: Vec<_> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            barrier.wait();
+                            load_or_create_secret_key(&path).unwrap().to_bytes()
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            assert!(keys.iter().all(|k| *k == keys[0]));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(hex::decode(text).unwrap(), keys[0]);
+        }
+        let mut names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, [".secret.key.interrupted.tmp", "secret.key"]);
     }
 
     #[test]

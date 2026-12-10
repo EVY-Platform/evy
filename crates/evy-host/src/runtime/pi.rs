@@ -4,7 +4,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `models.json`, `settings.json`, `SYSTEM.md` into `<pi-home>/agent/` (EVY-managed, overwritten each start); create the workspace |
-//! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> -v <pi-home>:/home/node/.pi -v <workspace>:/workspace <image>` as the ACP child |
+//! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> --mount type=bind,source=<pi-home>,target=/home/node/.pi --mount type=bind,source=<workspace>,target=/workspace <image>` as the ACP child |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | wait (≤ 5 s) for `--rm` to remove the container after the client exited, then `docker rm -f` |
@@ -118,17 +118,18 @@ impl PiAdapter {
         write_atomic(&agent.join("SYSTEM.md"), SYSTEM_MD.as_bytes())
     }
 
-    async fn container_exists(&self, docker: &Docker) -> Result<bool> {
-        let names = docker.ps_names(&self.container).await?;
-        Ok(names.contains(&self.container))
-    }
-
-    /// Polls until the container is gone or `limit` elapsed; true if it is gone.
+    /// Polls until the container is gone or `limit` elapsed; true if it is gone. Each `docker ps`
+    /// is bounded by the time left, so a stalled daemon cannot hold `stop` past `limit`.
     async fn wait_gone(&self, docker: &Docker, limit: Duration) -> Result<bool> {
         let deadline = Instant::now() + limit;
         loop {
-            if !self.container_exists(docker).await? {
-                return Ok(true);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match docker.ps_names_within(&self.container, remaining).await {
+                Ok(names) if !names.contains(&self.container) => return Ok(true),
+                Ok(_) => {}
+                // Out of time while `docker ps` ran: not known to be gone.
+                Err(_) if Instant::now() >= deadline => return Ok(false),
+                Err(e) => return Err(e),
             }
             if Instant::now() >= deadline {
                 return Ok(false);
@@ -456,6 +457,38 @@ mod tests {
         let mut found = Vec::new();
         find_session_files(tmp.path(), sid, &mut found);
         assert_eq!(found, vec![native]);
+    }
+
+    /// `stop`'s wait is bounded even when `docker ps` never answers; a failing `docker ps` is
+    /// still an error.
+    #[tokio::test]
+    async fn waiting_for_the_container_is_bounded_by_its_deadline() {
+        use crate::runtime::docker::tests::fake_docker;
+        let a = adapter();
+        let (_dir, stalled) = fake_docker("sleep 10");
+        let started = Instant::now();
+        let gone = a
+            .wait_gone(&stalled, Duration::from_millis(300))
+            .await
+            .unwrap();
+        assert!(!gone);
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let (_dir, down) = fake_docker("echo 'Cannot connect to the Docker daemon' >&2; exit 1");
+        let err = a
+            .wait_gone(&down, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Cannot connect"), "{err:#}");
+
+        let (_dir, listed) = fake_docker("echo evy-1a2b3c4d-pi");
+        assert!(
+            !a.wait_gone(&listed, Duration::from_millis(250))
+                .await
+                .unwrap()
+        );
+        let (_dir, empty) = fake_docker("true");
+        assert!(a.wait_gone(&empty, Duration::from_secs(5)).await.unwrap());
     }
 
     #[test]
