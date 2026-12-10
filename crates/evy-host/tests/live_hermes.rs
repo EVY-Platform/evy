@@ -377,6 +377,25 @@ async fn ready_when_start_returns() {
     assert!(info.capabilities["sessionCapabilities"]["list"].is_object());
     assert_eq!(h.adapter.kind(), RuntimeKind::Hermes);
 
+    let config = std::fs::read_to_string(h.adapter.config_path()).unwrap();
+    assert!(config.contains(evy_host::model::MODEL_NAME), "{config}");
+    assert!(
+        h.adapter
+            .config_path()
+            .ends_with("profiles/evy/config.yaml"),
+        "{}",
+        h.adapter.config_path().display()
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(h.adapter.config_path().parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "temp files left behind: {leftovers:?}"
+    );
+
     let session = conn.new_session(CWD).await.unwrap();
     let (reply, outcome, first) = run_prompt(&conn, &session, "Reply with exactly: pong").await;
     assert_eq!(outcome, TurnOutcome::EndTurn);

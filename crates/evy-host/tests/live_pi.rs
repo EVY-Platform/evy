@@ -221,11 +221,29 @@ async fn a_start_and_pong() {
     assert!(reply.to_lowercase().contains("pong"), "{reply:?}");
     assert!(conn.list_sessions().await.unwrap().contains(&sid));
 
-    // Config files are EVY-managed and in place.
+    // Config files are EVY-managed and in place, and they name the served model.
     let agent = h.dir.path().join("runtimes/pi/home/agent");
     for f in ["models.json", "settings.json", "SYSTEM.md"] {
         assert!(agent.join(f).is_file(), "{f}");
     }
+    let models = std::fs::read_to_string(agent.join("models.json")).unwrap();
+    let settings = std::fs::read_to_string(agent.join("settings.json")).unwrap();
+    assert!(models.contains(evy_host::model::MODEL_NAME), "{models}");
+    assert!(settings.contains(evy_host::model::MODEL_NAME), "{settings}");
+    assert!(
+        !std::fs::read_to_string(agent.join("SYSTEM.md"))
+            .unwrap()
+            .is_empty()
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&agent)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "temp files left behind: {leftovers:?}"
+    );
     h.finish(conn).await;
 }
 

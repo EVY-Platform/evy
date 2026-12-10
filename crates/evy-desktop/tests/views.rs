@@ -412,6 +412,118 @@ fn chunks_stream_into_the_active_reply_of_a_new_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, ME, "open", "Open chat", 1_000);
+    add_turn(
+        &fx.store,
+        ME,
+        "open",
+        "t-open",
+        "stored question",
+        "stored answer",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    add_conversation(&fx.store, ME, "hidden", "Hidden chat", 3_000);
+    add_turn(
+        &fx.store,
+        ME,
+        "hidden",
+        "t-hidden",
+        "earlier",
+        "earlier reply",
+        RuntimeKind::Hermes,
+        4_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-open");
+
+    let open_stored = vec!["me: stored question", "evy[Pi]: stored answer"];
+    assert_eq!(summary(&rows(&app, cx)), open_stored);
+
+    let mut expected = String::new();
+    fx.send(Event::TurnStarted {
+        conversation_id: "open".into(),
+        user_text: "stream this".into(),
+        runtime: RuntimeKind::Pi,
+    });
+    for i in 0..48 {
+        let chunk = format!("c{i:02}-");
+        expected.push_str(&chunk);
+        fx.send(Event::Chunk {
+            conversation_id: "open".into(),
+            kind: ChunkKind::Message,
+            text: chunk,
+        });
+    }
+    cx.run_until_parked();
+    let got = rows(&app, cx);
+    assert_eq!(
+        got.iter()
+            .filter(|r| matches!(r, Row::Streaming { .. }))
+            .count(),
+        1,
+        "streaming reply must appear once: {got:?}"
+    );
+    assert_eq!(
+        summary(&got),
+        vec![
+            "me: stored question".to_string(),
+            "evy[Pi]: stored answer".to_string(),
+            "me: stream this".to_string(),
+            format!("streaming: {expected}"),
+        ]
+    );
+
+    // The next turn belongs to a chat that is not open. Its chunks must not touch this one.
+    let mut hidden = String::new();
+    fx.send(Event::TurnStarted {
+        conversation_id: "hidden".into(),
+        user_text: "while you look elsewhere".into(),
+        runtime: RuntimeKind::Hermes,
+    });
+    for i in 0..48 {
+        let chunk = format!("h{i:02}|");
+        hidden.push_str(&chunk);
+        fx.send(Event::Chunk {
+            conversation_id: "hidden".into(),
+            kind: ChunkKind::Message,
+            text: chunk,
+        });
+    }
+    fx.send(Event::Chunk {
+        conversation_id: "open".into(),
+        kind: ChunkKind::Message,
+        text: "SHOULD-NOT-APPEAR".into(),
+    });
+    cx.run_until_parked();
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("open"));
+    assert_eq!(summary(&rows(&app, cx)), open_stored);
+
+    click(cx, "conversation-hidden");
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("hidden"));
+    let got = rows(&app, cx);
+    assert_eq!(
+        got.iter()
+            .filter(|r| matches!(r, Row::Streaming { .. }))
+            .count(),
+        1,
+        "hidden stream must appear once when opened: {got:?}"
+    );
+    assert_eq!(
+        summary(&got),
+        vec![
+            "me: earlier".to_string(),
+            "evy[Hermes]: earlier reply".to_string(),
+            "me: while you look elsewhere".to_string(),
+            format!("streaming: {hidden}"),
+        ]
+    );
+}
+
+#[gpui::test]
 fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     cx.simulate_input("ping");

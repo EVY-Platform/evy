@@ -7,7 +7,8 @@
 //! Fault injection into the store (a failing `selected_runtime` write) uses a trigger installed
 //! through a second `rusqlite::Connection` on `<data-dir>/evy.db` (see `tests/store.rs`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -80,6 +81,10 @@ struct Opts {
     sync: SyncConfig,
     hooks: EngineHooks,
     model: Arc<dyn ModelManager>,
+    /// `--peer` (also what `--peer-addr` allowlists). Merged with saved peers at startup.
+    peers: Vec<String>,
+    /// `--peer-addr`.
+    peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
 }
 
 impl Default for Opts {
@@ -90,6 +95,8 @@ impl Default for Opts {
             sync: SyncConfig::disabled(),
             hooks: EngineHooks::default(),
             model: Arc::new(NoopModelManager::new()),
+            peers: Vec::new(),
+            peer_addrs: BTreeMap::new(),
         }
     }
 }
@@ -112,6 +119,8 @@ impl Host {
     fn start(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
         let mut config = HostConfig::new(opts.name, dir);
         config.runtime = opts.runtime;
+        config.peers = opts.peers;
+        config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         parts.hooks = opts.hooks;
         let handle = Engine::start_with(config, parts).expect("engine start");
@@ -325,6 +334,13 @@ impl Host {
 
 fn key_id(dir: &Path) -> String {
     host_id(&DataLayout::new(dir).load_or_create_secret_key().unwrap())
+}
+
+fn read_sync_addrs(dir: &Path) -> Vec<SocketAddr> {
+    let text = std::fs::read_to_string(DataLayout::new(dir).sync_addr()).expect("sync.addr");
+    let addrs: Vec<SocketAddr> = text.lines().map(|l| l.parse().unwrap()).collect();
+    assert!(!addrs.is_empty(), "no sync address in {}", dir.display());
+    addrs
 }
 
 fn alive(pid: u32) -> bool {
@@ -1347,6 +1363,131 @@ async fn peers_are_saved_and_applied_live() {
     let snap = host.wait_snap("saved peer", |s| s.peers.len() == 1).await;
     assert_eq!(snap.peers[0].id, peer2);
     host.shutdown().await;
+}
+
+/// `--peer` / `--peer-addr` merged with a peer saved earlier by `AddPeer`: each id once, and both
+/// the saved peer (it dials us) and the addressed peer (we dial it) actually sync a turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dirs: Vec<PathBuf> = (0..3).map(|i| tmp.path().join(format!("h{i}"))).collect();
+    dirs.sort_by_key(|d| key_id(d));
+    // Lowest id dials; highest is dialed. The host under test sits in the middle.
+    let (dir_s, dir_a, dir_c) = (&dirs[0], &dirs[1], &dirs[2]);
+    let (id_s, id_a, id_c) = (key_id(dir_s), key_id(dir_a), key_id(dir_c));
+    assert!(id_s < id_a && id_a < id_c);
+
+    let fakes_a = Fakes::new(&tmp.path().join("fa"));
+    let fakes_s = Fakes::new(&tmp.path().join("fs"));
+    let fakes_c = Fakes::new(&tmp.path().join("fc"));
+
+    let mut first = Host::ready(
+        dir_a,
+        &fakes_a,
+        Opts {
+            sync: SyncConfig::local_test("A"),
+            ..Opts::default()
+        },
+    )
+    .await;
+    first.send(Command::AddPeer(id_s.clone()));
+    first
+        .wait_snap("saved peer listed", |s| {
+            s.peers.iter().any(|p| p.id == id_s)
+        })
+        .await;
+    first.shutdown().await;
+    drop(first);
+
+    let mut sync_c = SyncConfig::local_test("C");
+    sync_c.peers = vec![id_a.clone()];
+    let mut c = Host::ready(
+        dir_c,
+        &fakes_c,
+        Opts {
+            name: "C",
+            sync: sync_c,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let c_addrs = read_sync_addrs(dir_c);
+
+    // S is repeated on the command line (already saved) and must still appear once.
+    let mut a = Host::ready(
+        dir_a,
+        &fakes_a,
+        Opts {
+            name: "A",
+            sync: SyncConfig::local_test("A"),
+            peers: vec![id_s.clone(), id_c.clone(), id_s.clone()],
+            peer_addrs: BTreeMap::from([(id_c.clone(), c_addrs)]),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let a_addrs = read_sync_addrs(dir_a);
+
+    let mut sync_s = SyncConfig::local_test("S");
+    sync_s.peers = vec![id_a.clone()];
+    sync_s.static_addrs.insert(id_a.clone(), a_addrs);
+    let mut s = Host::ready(
+        dir_s,
+        &fakes_s,
+        Opts {
+            name: "S",
+            sync: sync_s,
+            ..Opts::default()
+        },
+    )
+    .await;
+
+    let snap = a
+        .wait_snap("both peers connected, each once", |p| {
+            p.peers.len() == 2
+                && p.peers
+                    .iter()
+                    .all(|peer| peer.state == PeerState::Connected)
+        })
+        .await;
+    let mut listed: Vec<&str> = snap.peers.iter().map(|p| p.id.as_str()).collect();
+    listed.sort_unstable();
+    let mut expect = vec![id_s.as_str(), id_c.as_str()];
+    expect.sort_unstable();
+    assert_eq!(listed, expect);
+    s.wait_snap("saved peer's dial connected", |p| {
+        p.peers
+            .iter()
+            .any(|peer| peer.id == id_a && peer.state == PeerState::Connected)
+    })
+    .await;
+    c.wait_snap("addressed peer accepted our dial", |p| {
+        p.peers
+            .iter()
+            .any(|peer| peer.id == id_a && peer.state == PeerState::Connected)
+    })
+    .await;
+
+    let saved: Vec<String> =
+        serde_json::from_str(&a.store.get_setting(settings_keys::PEERS).unwrap().unwrap()).unwrap();
+    assert_eq!(saved, vec![id_s.clone()]);
+
+    let told = a.prompt(None, "hello from A").await;
+    let conv = told.conversation_id.clone();
+    wait_until("saved peer has the turn", || {
+        s.store.turns(&conv).unwrap().len() == 1
+    })
+    .await;
+    wait_until("addressed peer has the turn", || {
+        c.store.turns(&conv).unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(s.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
+    assert_eq!(c.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
+
+    a.shutdown().await;
+    s.shutdown().await;
+    c.shutdown().await;
 }
 
 /// Two engines on loopback. B has the lower ID, so B dials A at A's `sync.addr`.
