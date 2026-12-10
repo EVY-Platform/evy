@@ -1,7 +1,8 @@
 //! `evy`: CLI → `HostConfig` → `Engine::start` → window → event pump (owner: Task 11).
 //!
-//! Wave 0 state: the CLI is final and `--print-id` works; the window and engine wiring are
-//! not done yet.
+//! Current state: the CLI is final and `--print-id` works; the window opens with the real views,
+//! fed by a TEMPORARY engine stand-in (`stand_in` below) until Task 11 calls `Engine::start`.
+//! Still to do in Task 11: SIGINT/SIGTERM → `AppView::begin_shutdown`.
 
 use std::path::PathBuf;
 
@@ -9,6 +10,7 @@ use anyhow::Result;
 use clap::Parser;
 use evy_host::config::{HostConfig, host_id, parse_peer_addr};
 use evy_host::runtime::RuntimeKind;
+use gpui_kit::TaskExt as _;
 
 #[derive(Debug, Parser)]
 #[command(name = "evy", version, about = "EVY desktop host")]
@@ -69,10 +71,86 @@ fn main() -> Result<()> {
         println!("{}", host_id(&key));
         return Ok(());
     }
-    // stub: Task 11 replaces this with the tokio runtime, Engine::start and the GPUI window
-    // (honouring `cli.fullscreen`).
-    anyhow::bail!(
-        "the EVY window is not wired yet (Task 11); fullscreen={}, config: {config:?}",
-        cli.fullscreen
-    )
+
+    // tokio runs on its own worker threads; GPUI owns the main thread.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("evy-tokio")
+        .enable_all()
+        .build()?;
+    // TEMPORARY (Task 11): replace with `Engine::start(config)` inside the runtime.
+    let handle = runtime.block_on(async { stand_in::start(&config) })?;
+
+    let name = config.name.clone();
+    let fullscreen = cli.fullscreen;
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            evy_desktop::init(cx);
+            evy_desktop::open_main_window(handle, &name, fullscreen, cx).detach_and_log_err(cx);
+            cx.activate(true);
+        });
+
+    drop(runtime); // shut tokio down after the GPUI loop exits
+    Ok(())
+}
+
+/// TEMPORARY stand-in for the engine until Task 11 wires `Engine::start` (still a `todo!()`).
+/// It opens the real store and publishes a snapshot whose runtime is `Stopped`, so the window can
+/// open, list stored chats, accept typing (sending stays disabled) and quit through the real
+/// shutdown path. Delete this module when the engine is wired.
+mod stand_in {
+    use std::sync::Arc;
+
+    use anyhow::Result;
+    use evy_host::api::{Command, Event, HostSnapshot, LogLevel, LogLine};
+    use evy_host::config::{HostConfig, host_id};
+    use evy_host::engine::EngineHandle;
+    use evy_host::store::Store;
+    use tokio::sync::{mpsc, oneshot, watch};
+
+    pub fn start(config: &HostConfig) -> Result<EngineHandle> {
+        let layout = config.layout();
+        let id = host_id(&layout.load_or_create_secret_key()?);
+        let store = Arc::new(Store::open(&layout.db())?);
+        let mut snapshot = HostSnapshot::new(
+            id,
+            config.name.clone(),
+            config.data_dir.clone(),
+            config.runtime.unwrap_or_default(),
+        );
+        snapshot.counts = store.counts()?;
+        snapshot.cursors = store.cursors()?;
+        let (commands_tx, mut commands_rx) = mpsc::unbounded_channel();
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let (snapshot_tx, snapshot_rx) = watch::channel(snapshot);
+        let (done_tx, done_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let log = |message: String| {
+                let _ = events_tx.send(Event::Log(LogLine::new(
+                    LogLevel::Warn,
+                    "stand-in",
+                    message,
+                )));
+            };
+            log("the engine is not wired yet (Task 11); the runtime stays stopped".into());
+            while let Some(command) = commands_rx.recv().await {
+                if command == Command::Shutdown {
+                    log("shutdown".into());
+                    break;
+                }
+                log(format!("ignored {command:?}"));
+            }
+            drop(snapshot_tx);
+            let _ = done_tx.send(());
+        });
+        Ok(EngineHandle {
+            commands: commands_tx,
+            events: events_rx,
+            snapshot: snapshot_rx,
+            store,
+            done: done_rx,
+        })
+    }
 }

@@ -1,6 +1,316 @@
-//! Root layout (owner: Task 5): sidebar · chat · debug panel, and the engine event pump.
+//! Root layout: sidebar · chat · debug panel, and the engine pumps.
 //!
-//! Driven only by `evy_host::api::Event`s, the `HostSnapshot` watch and `Store` reads. On
-//! `StoreChanged` both the sidebar **and the open conversation** reload from the store; a streaming
-//! reply in progress stays below the stored turns. Quitting (Cmd-Q, last window, SIGINT/SIGTERM)
-//! sends `Command::Shutdown`, shows "Closing…", awaits `done` (hard cap 20 s), then `cx.quit()`.
+//! Built from an [`EngineHandle`] (its fields are public, so tests fabricate one from channels and a
+//! temp store). Driven only by `evy_host::api::Event`s, the `HostSnapshot` watch and `Store` reads.
+//! On `StoreChanged` both the sidebar **and the open conversation** reload from the store; a
+//! streaming reply in progress stays below the stored turns.
+//!
+//! Quitting (Cmd-Q, Cmd-W, closing the window; the binary maps SIGINT/SIGTERM to
+//! [`AppView::begin_shutdown`]) sends `Command::Shutdown`, shows "Closing…", awaits `done` (hard
+//! cap [`SHUTDOWN_CAP`]), then calls `cx.quit()`. The window refuses to close until then. GPUI's
+//! `on_app_quit` only allows 200 ms, so it is not used.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use evy_host::api::{Command, Event, HostSnapshot};
+use evy_host::engine::EngineHandle;
+use evy_host::store::Store;
+use gpui::{
+    AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use gpui_kit::component::input::Enter;
+
+use crate::chat_view::{ChatEvent, ChatView};
+use crate::debug_panel::DebugPanel;
+use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::theme::{c, palette};
+use crate::{NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
+
+/// Longest the app waits for the engine to finish shutting down before it quits anyway.
+pub const SHUTDOWN_CAP: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownState {
+    Running,
+    /// `Shutdown` sent; waiting for `done` (or the cap).
+    Closing,
+    /// `done` resolved (or the cap passed); `cx.quit()` was called and the window may close.
+    Finished,
+}
+
+pub struct AppView {
+    commands: mpsc::UnboundedSender<Command>,
+    store: Arc<Store>,
+    sidebar: Entity<Sidebar>,
+    chat: Entity<ChatView>,
+    debug: Entity<DebugPanel>,
+    debug_open: bool,
+    shutdown: ShutdownState,
+    done: Option<oneshot::Receiver<()>>,
+    focus_handle: FocusHandle,
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AppView {
+    pub fn new(handle: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let EngineHandle {
+            commands,
+            events,
+            snapshot,
+            store,
+            done,
+        } = handle;
+        let initial = snapshot.borrow().clone();
+
+        let sidebar = cx.new(|_| Sidebar::new(store.clone(), initial.name.clone()));
+        let chat = cx
+            .new(|cx| ChatView::new(commands.clone(), store.clone(), initial.clone(), window, cx));
+        let debug = cx.new(|cx| DebugPanel::new(commands.clone(), initial, window, cx));
+
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &sidebar,
+                window,
+                |this, _, event: &SidebarEvent, window, cx| {
+                    let id = match event {
+                        SidebarEvent::NewChat => None,
+                        SidebarEvent::Open(id) => Some(id.clone()),
+                    };
+                    this.chat.update(cx, |chat, cx| chat.open(id, window, cx));
+                },
+            ),
+            cx.subscribe(&chat, |this, _, event: &ChatEvent, cx| match event {
+                ChatEvent::OpenChanged(id) => {
+                    let id = id.clone();
+                    this.sidebar.update(cx, |s, cx| s.set_selected(id, cx));
+                }
+            }),
+        ];
+
+        let mut subscriptions = subscriptions;
+        // A quit that bypasses the window (Dock menu, an Apple Event) still tells the engine, but
+        // GPUI gives it only 200 ms; Cmd-Q and closing the window take the graceful path below.
+        subscriptions.push(cx.on_app_quit(|this, _| {
+            if this.shutdown == ShutdownState::Running {
+                this.shutdown = ShutdownState::Closing;
+                let _ = this.commands.send(Command::Shutdown);
+            }
+            async {}
+        }));
+
+        // Closing the window starts a graceful shutdown and is refused until it has finished.
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.begin_shutdown(cx);
+                this.shutdown == ShutdownState::Finished
+            })
+            .unwrap_or(true)
+        });
+
+        let tasks = vec![
+            Self::pump_events(events, cx),
+            Self::pump_snapshots(snapshot, cx),
+        ];
+
+        AppView {
+            commands,
+            store,
+            sidebar,
+            chat,
+            debug,
+            debug_open: false,
+            shutdown: ShutdownState::Running,
+            done: Some(done),
+            focus_handle: cx.focus_handle(),
+            _tasks: tasks,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The tokio → GPUI bridge: a foreground task awaits the engine's event channel and applies
+    /// each event. It ends when the channel closes or the view is dropped.
+    fn pump_events(mut events: mpsc::UnboundedReceiver<Event>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Some(first) = events.recv().await {
+                // Apply whatever else is already queued in the same update (log bursts).
+                let mut batch = vec![first];
+                while let Ok(event) = events.try_recv() {
+                    batch.push(event);
+                }
+                let applied = this.update(cx, |view, cx| {
+                    for event in batch {
+                        view.apply_event(event, cx);
+                    }
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn pump_snapshots(
+        mut snapshot: watch::Receiver<HostSnapshot>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while snapshot.changed().await.is_ok() {
+                let latest = snapshot.borrow_and_update().clone();
+                if this
+                    .update(cx, |view, cx| view.apply_snapshot(latest, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    // ---- read access ----------------------------------------------------------------------------
+
+    pub fn chat(&self) -> &Entity<ChatView> {
+        &self.chat
+    }
+
+    pub fn sidebar(&self) -> &Entity<Sidebar> {
+        &self.sidebar
+    }
+
+    pub fn debug_panel(&self) -> &Entity<DebugPanel> {
+        &self.debug
+    }
+
+    pub fn debug_open(&self) -> bool {
+        self.debug_open
+    }
+
+    pub fn shutdown_state(&self) -> ShutdownState {
+        self.shutdown
+    }
+
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    // ---- inputs ---------------------------------------------------------------------------------
+
+    pub fn apply_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match &event {
+            Event::Log(line) => {
+                let line = line.clone();
+                self.debug.update(cx, |d, cx| d.push_log(line, cx));
+            }
+            Event::StoreChanged | Event::TurnFinished { .. } => {
+                self.sidebar.update(cx, |s, cx| s.reload(cx));
+                self.chat
+                    .update(cx, |chat, cx| chat.apply_event(&event, cx));
+            }
+            _ => self
+                .chat
+                .update(cx, |chat, cx| chat.apply_event(&event, cx)),
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |s, cx| s.set_host_name(&snapshot.name, cx));
+        self.debug
+            .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));
+        self.chat
+            .update(cx, |chat, cx| chat.set_snapshot(snapshot, cx));
+    }
+
+    pub fn set_debug_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.debug_open = open;
+        self.chat
+            .update(cx, |chat, cx| chat.set_debug_open(open, cx));
+        cx.notify();
+    }
+
+    /// Send `Shutdown` once, show "Closing…", and quit when `done` resolves or after
+    /// [`SHUTDOWN_CAP`]. Safe to call repeatedly.
+    pub fn begin_shutdown(&mut self, cx: &mut Context<Self>) {
+        if self.shutdown != ShutdownState::Running {
+            return;
+        }
+        self.shutdown = ShutdownState::Closing;
+        let _ = self.commands.send(Command::Shutdown);
+        self.chat.update(cx, |chat, cx| chat.set_closing(true, cx));
+        let done = self.done.take();
+        let cap = cx.background_executor().timer(SHUTDOWN_CAP);
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            if let Some(done) = done {
+                tokio::select! {
+                    biased;
+                    _ = done => {}
+                    _ = cap => {}
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.shutdown = ShutdownState::Finished;
+                cx.notify();
+                cx.quit();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn on_toggle_debug(&mut self, _: &ToggleDebugPanel, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_debug_open(!self.debug_open, cx);
+    }
+
+    fn on_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        self.begin_shutdown(cx);
+    }
+
+    fn on_toggle_fullscreen(
+        &mut self,
+        _: &ToggleFullscreen,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        window.toggle_fullscreen();
+    }
+
+    fn on_new_chat(&mut self, _: &NewChat, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.open(None, window, cx));
+    }
+}
+
+impl Focusable for AppView {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("app")
+            .key_context("EvyApp")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_toggle_debug))
+            .on_action(cx.listener(Self::on_quit))
+            .on_action(cx.listener(Self::on_toggle_fullscreen))
+            .on_action(cx.listener(Self::on_new_chat))
+            // Inputs submit on Enter by emitting `PressEnter` and propagating the action. Stop it
+            // here, or the window falls back to typing "\n" into the input (visible when sending
+            // is disabled and the draft is kept, or when the peer ID is refused).
+            .on_action(|_: &Enter, _, _| {})
+            .flex()
+            .flex_row()
+            .size_full()
+            .bg(c(palette::BG))
+            .text_color(c(palette::FG))
+            .child(self.sidebar.clone())
+            .child(self.chat.clone())
+            .when(self.debug_open, |el| el.child(self.debug.clone()))
+    }
+}
