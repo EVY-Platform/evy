@@ -1,0 +1,302 @@
+//! Canonical history records: the append-only log that the store keeps and sync exchanges.
+//!
+//! - IDs are UUID v7 strings ([`new_id`]).
+//! - `Record::id` equals the id inside its body (the conversation id or the turn id). Records are
+//!   create-only, so every entity has exactly one record.
+//! - `origin` is the host ID of the host that created the record; `seq` is per origin, contiguous
+//!   from 1.
+//! - Turn order within a conversation: `completed_at_ms`, then `id`.
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::runtime::RuntimeKind;
+
+/// A record body above this size (serialized JSON bytes) is rejected, so every stored record fits
+/// in one sync frame (8 MiB).
+pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub id: String,
+    pub origin: String,
+    pub seq: u64,
+    pub kind: RecordKind,
+    pub body: serde_json::Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordKind {
+    Conversation,
+    Turn,
+}
+
+impl RecordKind {
+    /// The value stored in `records.kind`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecordKind::Conversation => "conversation",
+            RecordKind::Turn => "turn",
+        }
+    }
+}
+
+impl std::str::FromStr for RecordKind {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "conversation" => Ok(RecordKind::Conversation),
+            "turn" => Ok(RecordKind::Turn),
+            other => bail!("unknown record kind {other:?}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationBody {
+    pub id: String,
+    pub title: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnBody {
+    pub id: String,
+    pub conversation_id: String,
+    /// The turn this one followed when it was admitted (recorded, not used for ordering yet).
+    pub parent_turn_id: Option<String>,
+    pub runtime: RuntimeKind,
+    pub model: String,
+    pub user_text: String,
+    pub assistant_text: String,
+    pub started_at_ms: i64,
+    pub completed_at_ms: i64,
+}
+
+/// A decoded record body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordBody {
+    Conversation(ConversationBody),
+    Turn(TurnBody),
+}
+
+impl RecordBody {
+    pub fn kind(&self) -> RecordKind {
+        match self {
+            RecordBody::Conversation(_) => RecordKind::Conversation,
+            RecordBody::Turn(_) => RecordKind::Turn,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            RecordBody::Conversation(c) => &c.id,
+            RecordBody::Turn(t) => &t.id,
+        }
+    }
+
+    pub fn to_value(&self) -> serde_json::Value {
+        match self {
+            RecordBody::Conversation(c) => serde_json::to_value(c),
+            RecordBody::Turn(t) => serde_json::to_value(t),
+        }
+        .expect("record bodies always serialize")
+    }
+}
+
+impl Record {
+    /// Decode and validate the body: it must match `kind`, and its id must equal the record id.
+    pub fn decode(&self) -> Result<RecordBody> {
+        let body = match self.kind {
+            RecordKind::Conversation => RecordBody::Conversation(
+                serde_json::from_value(self.body.clone())
+                    .with_context(|| format!("record {}: bad conversation body", self.id))?,
+            ),
+            RecordKind::Turn => RecordBody::Turn(
+                serde_json::from_value(self.body.clone())
+                    .with_context(|| format!("record {}: bad turn body", self.id))?,
+            ),
+        };
+        if body.id() != self.id {
+            bail!(
+                "record {} carries a body with a different id ({})",
+                self.id,
+                body.id()
+            );
+        }
+        Ok(body)
+    }
+
+    pub fn conversation(&self) -> Result<ConversationBody> {
+        match self.decode()? {
+            RecordBody::Conversation(c) => Ok(c),
+            RecordBody::Turn(_) => bail!("record {} is a turn, not a conversation", self.id),
+        }
+    }
+
+    pub fn turn(&self) -> Result<TurnBody> {
+        match self.decode()? {
+            RecordBody::Turn(t) => Ok(t),
+            RecordBody::Conversation(_) => {
+                bail!("record {} is a conversation, not a turn", self.id)
+            }
+        }
+    }
+
+    /// Serialized body size in bytes (what [`MAX_BODY_BYTES`] limits).
+    pub fn body_len(&self) -> usize {
+        serde_json::to_vec(&self.body)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX)
+    }
+}
+
+/// A fresh UUID v7 string (records, conversations, turns, `evy-<uuid>` session ids).
+pub fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+/// Wall-clock milliseconds since the Unix epoch.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Conversation title derived from its first prompt: first non-empty line, whitespace collapsed,
+/// at most 60 characters (with "…"). Empty input gives "New chat".
+pub fn title_from_prompt(text: &str) -> String {
+    const MAX: usize = 60;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return "New chat".to_string();
+    }
+    if collapsed.chars().count() <= MAX {
+        return collapsed;
+    }
+    let mut cut: String = collapsed.chars().take(MAX - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut
+}
+
+/// `ms` since the epoch as RFC 3339 UTC with milliseconds, e.g. `2026-12-11T09:30:05.042Z`
+/// (Pi session files, logs). No date crate needed.
+pub fn format_utc_ms(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let milli = ms.rem_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{milli:03}Z",
+        sod / 3600,
+        (sod % 3600) / 60,
+        sod % 60
+    )
+}
+
+/// Howard Hinnant's days-to-civil algorithm (proleptic Gregorian).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(id: &str) -> TurnBody {
+        TurnBody {
+            id: id.into(),
+            conversation_id: "c".into(),
+            parent_turn_id: None,
+            runtime: RuntimeKind::Pi,
+            model: "m".into(),
+            user_text: "u".into(),
+            assistant_text: "a".into(),
+            started_at_ms: 1,
+            completed_at_ms: 2,
+        }
+    }
+
+    #[test]
+    fn decode_checks_kind_and_id() {
+        let body = RecordBody::Turn(turn("t1"));
+        let ok = Record {
+            id: "t1".into(),
+            origin: "o".into(),
+            seq: 1,
+            kind: RecordKind::Turn,
+            body: body.to_value(),
+        };
+        assert_eq!(ok.decode().unwrap(), body);
+        assert!(ok.conversation().is_err());
+
+        let wrong_id = Record {
+            id: "t2".into(),
+            ..ok.clone()
+        };
+        assert!(wrong_id.decode().is_err());
+
+        let wrong_kind = Record {
+            kind: RecordKind::Conversation,
+            ..ok
+        };
+        assert!(wrong_kind.decode().is_err());
+    }
+
+    #[test]
+    fn kinds_round_trip() {
+        for k in [RecordKind::Conversation, RecordKind::Turn] {
+            assert_eq!(k.as_str().parse::<RecordKind>().unwrap(), k);
+            assert_eq!(
+                serde_json::to_value(k).unwrap(),
+                serde_json::json!(k.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn ids_are_uuid_v7() {
+        let id = new_id();
+        let parsed = uuid::Uuid::parse_str(&id).unwrap();
+        assert_eq!(parsed.get_version_num(), 7);
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(
+            title_from_prompt("  \n  hello   world \nmore"),
+            "hello world"
+        );
+        assert_eq!(title_from_prompt("   "), "New chat");
+        let long = "a".repeat(100);
+        let t = title_from_prompt(&long);
+        assert_eq!(t.chars().count(), 60);
+        assert!(t.ends_with('…'));
+    }
+
+    #[test]
+    fn utc_formatting() {
+        assert_eq!(format_utc_ms(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(format_utc_ms(951_782_400_000), "2000-02-29T00:00:00.000Z");
+        assert_eq!(format_utc_ms(1_796_995_805_042), "2026-12-11T13:30:05.042Z");
+        assert_eq!(format_utc_ms(-1), "1969-12-31T23:59:59.999Z");
+    }
+}

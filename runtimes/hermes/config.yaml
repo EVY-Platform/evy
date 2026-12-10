@@ -1,0 +1,16 @@
+# <data>/profiles/evy/config.yaml  (HERMES_HOME of profile evy = /opt/data/profiles/evy in the official image,
+# /data/profiles/evy in the slim image). No .env / API key needed: custom provider sends "Bearer no-key-required".
+model:
+  provider: custom
+  default: qwen3.5:2b-mlx
+  base_url: http://host.docker.internal:11434/v1
+  context_length: 65536      # Hermes refuses any window < 64,000 tokens (MINIMUM_CONTEXT_LENGTH)
+  ollama_num_ctx: 65536      # Hermes sends options.num_ctx per request (Ollama's /v1 endpoint ignores it: see report)
+agent:
+  reasoning_effort: none     # Qwen3.5 thinks by default (1-6k thought tokens per reply); 'none' disables it via Ollama
+  disabled_toolsets: [mobile_device]   # plugin toolset that survives platform_toolsets.acp: []
+platform_toolsets:
+  acp: []                    # zero tool schemas in ACP sessions (verified: request has no "tools")
+auxiliary:
+  title_generation:
+    model_upgrade_enabled: false   # keep the derived title; skip the extra LLM call on new sessions

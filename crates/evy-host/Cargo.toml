@@ -1,0 +1,75 @@
+[package]
+name = "evy-host"
+description = "EVY host engine: runtimes over ACP, canonical history store, host-to-host sync, local model manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# Headless engine: must never depend on GPUI.
+[dependencies]
+agent-client-protocol.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+futures.workspace = true
+hex.workspace = true
+iroh.workspace = true
+iroh-mdns-address-lookup.workspace = true
+libc.workspace = true
+n0-future.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+# Scriptable ACP agent used by acp/engine tests (`env!("CARGO_BIN_EXE_evy-fake-agent")`).
+[[bin]]
+name = "evy-fake-agent"
+path = "src/bin/evy-fake-agent.rs"
+
+[[test]]
+name = "store"
+path = "tests/store.rs"
+
+[[test]]
+name = "acp"
+path = "tests/acp.rs"
+
+[[test]]
+name = "engine"
+path = "tests/engine.rs"
+
+[[test]]
+name = "sync"
+path = "tests/sync.rs"
+
+# Live tests: every test is #[ignore] and needs Docker and/or Ollama.
+# Run with: cargo test -p evy-host --test live_<name> -- --ignored --test-threads=1
+[[test]]
+name = "live_acp"
+path = "tests/live_acp.rs"
+
+[[test]]
+name = "live_pi"
+path = "tests/live_pi.rs"
+
+[[test]]
+name = "live_hermes"
+path = "tests/live_hermes.rs"
+
+[[test]]
+name = "live_engine"
+path = "tests/live_engine.rs"

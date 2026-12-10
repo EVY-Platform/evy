@@ -1,0 +1,542 @@
+//! The UI contract: commands into the engine, events out of it, and the published [`HostSnapshot`].
+//!
+//! The desktop app depends only on these types, an [`crate::engine::EngineHandle`] and
+//! [`crate::store::Store`] reads, so view tests can drive it without an engine.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+
+use crate::acp::AgentInfo;
+use crate::model::{MODEL_NAME, OLLAMA_ENDPOINT};
+use crate::record::now_ms;
+use crate::runtime::{RuntimeDescription, RuntimeKind};
+use crate::store::StoreCounts;
+
+// ---------------------------------------------------------------------------------------------
+// Commands and events
+// ---------------------------------------------------------------------------------------------
+
+/// UI → engine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// `None` starts a new conversation (its id is announced by `Event::TurnStarted`).
+    SendPrompt {
+        conversation_id: Option<String>,
+        text: String,
+    },
+    /// Cancel the active turn, if any.
+    CancelTurn,
+    /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
+    SwitchRuntime(RuntimeKind),
+    /// Restart the current runtime and reset the supervision backoff counter.
+    RestartRuntime,
+    /// Allowlist a peer host ID (saved in settings) and start syncing with it.
+    AddPeer(String),
+    /// Remove a peer from the allowlist and close its connection.
+    RemovePeer(String),
+    /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
+    Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChunkKind {
+    Message,
+    Thought,
+}
+
+/// Engine → UI.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum Event {
+    TurnStarted {
+        conversation_id: String,
+        user_text: String,
+        runtime: RuntimeKind,
+    },
+    /// Streaming text for the active turn, in wire order.
+    Chunk {
+        conversation_id: String,
+        kind: ChunkKind,
+        text: String,
+    },
+    /// Published only after the turn's commit transaction; the turn is in the store.
+    TurnFinished {
+        conversation_id: String,
+        turn_id: String,
+    },
+    /// The turn was not recorded. `cancelled` is true when I stopped it.
+    TurnFailed {
+        conversation_id: String,
+        error: String,
+        cancelled: bool,
+    },
+    /// Conversations or turns changed (local or synced): reload from the store.
+    StoreChanged,
+    Log(LogLine),
+}
+
+// ---------------------------------------------------------------------------------------------
+// Logging
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LogLevel::Debug => "debug",
+            LogLevel::Info => "info",
+            LogLevel::Warn => "warn",
+            LogLevel::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub ts_ms: i64,
+    pub level: LogLevel,
+    /// Component, e.g. "engine", "acp", "pi", "hermes", "sync", "model", "store".
+    pub source: String,
+    pub message: String,
+}
+
+impl LogLine {
+    pub fn new(level: LogLevel, source: impl Into<String>, message: impl Into<String>) -> Self {
+        LogLine {
+            ts_ms: now_ms(),
+            level,
+            source: source.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for LogLine {
+    /// `2026-12-11T09:30:05.042Z info  engine: message` (the `logs/host.log` line format).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {:<5} {}: {}",
+            crate::record::format_utc_ms(self.ts_ms),
+            self.level.as_str(),
+            self.source,
+            self.message
+        )
+    }
+}
+
+/// Cloneable sender of [`LogLine`]s. The engine drains the receiving end into `logs/host.log` and
+/// `Event::Log`. Sending never blocks and never fails (lines are dropped if nobody listens).
+#[derive(Clone, Default)]
+pub struct LogSink {
+    target: LogTarget,
+}
+
+#[derive(Clone, Default)]
+enum LogTarget {
+    #[default]
+    Discard,
+    Channel(mpsc::UnboundedSender<LogLine>),
+    Stderr,
+}
+
+impl LogSink {
+    pub fn new(tx: mpsc::UnboundedSender<LogLine>) -> Self {
+        LogSink {
+            target: LogTarget::Channel(tx),
+        }
+    }
+
+    /// A sink plus its receiving end.
+    pub fn channel() -> (Self, mpsc::UnboundedReceiver<LogLine>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (LogSink::new(tx), rx)
+    }
+
+    /// Drops every line.
+    pub fn discard() -> Self {
+        LogSink {
+            target: LogTarget::Discard,
+        }
+    }
+
+    /// Prints every line to stderr (handy in tests: `cargo test -- --nocapture`).
+    pub fn stderr() -> Self {
+        LogSink {
+            target: LogTarget::Stderr,
+        }
+    }
+
+    pub fn send(&self, line: LogLine) {
+        match &self.target {
+            LogTarget::Discard => {}
+            LogTarget::Channel(tx) => {
+                let _ = tx.send(line);
+            }
+            LogTarget::Stderr => eprintln!("{line}"),
+        }
+    }
+
+    pub fn log(&self, level: LogLevel, source: &str, message: impl Into<String>) {
+        if !matches!(self.target, LogTarget::Discard) {
+            self.send(LogLine::new(level, source, message));
+        }
+    }
+
+    pub fn debug(&self, source: &str, message: impl Into<String>) {
+        self.log(LogLevel::Debug, source, message);
+    }
+
+    pub fn info(&self, source: &str, message: impl Into<String>) {
+        self.log(LogLevel::Info, source, message);
+    }
+
+    pub fn warn(&self, source: &str, message: impl Into<String>) {
+        self.log(LogLevel::Warn, source, message);
+    }
+
+    pub fn error(&self, source: &str, message: impl Into<String>) {
+        self.log(LogLevel::Error, source, message);
+    }
+}
+
+impl fmt::Debug for LogSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let target = match self.target {
+            LogTarget::Discard => "discard",
+            LogTarget::Channel(_) => "channel",
+            LogTarget::Stderr => "stderr",
+        };
+        write!(f, "LogSink({target})")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Snapshot
+// ---------------------------------------------------------------------------------------------
+
+/// Everything the header, status line and debug panel show. Published through
+/// `tokio::sync::watch` on every change.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HostSnapshot {
+    pub host_id: String,
+    pub name: String,
+    pub data_dir: PathBuf,
+    pub app_version: String,
+    pub selected_runtime: RuntimeKind,
+    pub runtime: RuntimeStatus,
+    pub model: ModelStatus,
+    pub peers: Vec<PeerStatus>,
+    /// origin host ID → last contiguous seq held locally.
+    pub cursors: BTreeMap<String, u64>,
+    pub counts: StoreCounts,
+    pub switch: Option<SwitchStatus>,
+    pub active_turn: Option<ActiveTurn>,
+}
+
+impl HostSnapshot {
+    /// Initial snapshot before anything has started: runtime `Stopped`, model `Checking`, no peers.
+    pub fn new(
+        host_id: impl Into<String>,
+        name: impl Into<String>,
+        data_dir: impl Into<PathBuf>,
+        selected_runtime: RuntimeKind,
+    ) -> Self {
+        HostSnapshot {
+            host_id: host_id.into(),
+            name: name.into(),
+            data_dir: data_dir.into(),
+            app_version: crate::APP_VERSION.to_string(),
+            selected_runtime,
+            runtime: RuntimeStatus::new(selected_runtime),
+            model: ModelStatus::default(),
+            peers: Vec::new(),
+            cursors: BTreeMap::new(),
+            counts: StoreCounts::default(),
+            switch: None,
+            active_turn: None,
+        }
+    }
+
+    /// Whether the composer may send: runtime `Ready`, no switch draining, no active turn.
+    pub fn can_send(&self) -> bool {
+        self.runtime.state == RuntimeState::Ready && self.active_turn.is_none()
+    }
+}
+
+impl Default for HostSnapshot {
+    fn default() -> Self {
+        HostSnapshot::new("", "EVY", PathBuf::new(), RuntimeKind::default())
+    }
+}
+
+/// The current runtime (the selected one, or the switch target while a switch starts it).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RuntimeStatus {
+    pub kind: RuntimeKind,
+    pub state: RuntimeState,
+    /// Image, container, session cwd and pinned versions (from `RuntimeAdapter::describe`).
+    pub description: Option<RuntimeDescription>,
+    /// What the agent reported in `initialize` (name, version, protocol, capabilities).
+    pub agent: Option<AgentInfo>,
+    /// Native session of the active or last turn.
+    pub session_id: Option<String>,
+    /// Context window use from the last `usage_update`.
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
+    /// Duration of the last completed turn.
+    pub last_turn_ms: Option<u64>,
+    /// Supervised restarts since the last successful start or `RestartRuntime`.
+    pub restart_count: u32,
+    pub started_at_ms: Option<i64>,
+}
+
+impl RuntimeStatus {
+    pub fn new(kind: RuntimeKind) -> Self {
+        RuntimeStatus {
+            kind,
+            state: RuntimeState::Stopped,
+            description: None,
+            agent: None,
+            session_id: None,
+            context_used: None,
+            context_size: None,
+            last_turn_ms: None,
+            restart_count: 0,
+            started_at_ms: None,
+        }
+    }
+}
+
+impl Default for RuntimeStatus {
+    fn default() -> Self {
+        RuntimeStatus::new(RuntimeKind::default())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RuntimeState {
+    #[default]
+    Stopped,
+    /// `step` is the latest `ProgressSink` report, e.g. "building image…".
+    Preparing {
+        step: String,
+    },
+    Starting,
+    Ready,
+    Busy,
+    /// A switch closed prompt admission and waits for the active turn to finish.
+    Draining,
+    Failed {
+        error: String,
+    },
+}
+
+impl RuntimeState {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, RuntimeState::Ready)
+    }
+}
+
+/// The shared local Ollama service.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModelStatus {
+    /// e.g. `http://127.0.0.1:11434`.
+    pub endpoint: String,
+    pub state: ModelState,
+    /// True when this host started `ollama serve` itself (it is never stopped by EVY).
+    pub managed: bool,
+    /// From `/api/version`.
+    pub version: Option<String>,
+    /// e.g. `qwen3.5:2b-mlx`.
+    pub model: String,
+    /// Whether the model is loaded (from `/api/ps`).
+    pub loaded: bool,
+    /// Runner reported by `/api/ps`, e.g. `mlx`.
+    pub runner: Option<String>,
+    /// Served context length reported by `/api/ps`.
+    pub context_length: Option<u64>,
+}
+
+impl Default for ModelStatus {
+    fn default() -> Self {
+        ModelStatus {
+            endpoint: OLLAMA_ENDPOINT.to_string(),
+            state: ModelState::Checking,
+            managed: false,
+            version: None,
+            model: MODEL_NAME.to_string(),
+            loaded: false,
+            runner: None,
+            context_length: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
+pub enum ModelState {
+    /// Looking for a running Ollama.
+    #[default]
+    Checking,
+    /// Spawned `ollama serve`, waiting for `/api/version`.
+    Starting,
+    /// `POST /api/pull` in progress (`status` is Ollama's own status text).
+    Pulling {
+        status: String,
+        completed: Option<u64>,
+        total: Option<u64>,
+    },
+    Ready,
+    /// e.g. "Ollama is not installed". The app still opens.
+    Failed(String),
+}
+
+/// One allowlisted peer host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PeerStatus {
+    /// Peer host ID (Iroh public key, hex).
+    pub id: String,
+    /// Peer's display name, if it told us in its `Hello`.
+    pub name: Option<String>,
+    pub state: PeerState,
+    /// Selected network path while connected.
+    pub path: Option<PeerPath>,
+    pub last_sync_ms: Option<i64>,
+    pub records_sent: u64,
+    pub records_received: u64,
+    pub last_error: Option<String>,
+}
+
+impl PeerStatus {
+    pub fn new(id: impl Into<String>) -> Self {
+        PeerStatus {
+            id: id.into(),
+            name: None,
+            state: PeerState::Disconnected,
+            path: None,
+            last_sync_ms: None,
+            records_sent: 0,
+            records_received: 0,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerState {
+    #[default]
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PeerPath {
+    pub kind: PeerPathKind,
+    /// Remote socket address or relay URL.
+    pub addr: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerPathKind {
+    Direct,
+    Relay,
+}
+
+/// A runtime switch in progress (or the last one that failed, until the next switch starts).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SwitchStatus {
+    pub from: RuntimeKind,
+    pub to: RuntimeKind,
+    pub step: SwitchStep,
+    pub started_at_ms: i64,
+    /// Set when the switch failed and was rolled back.
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchStep {
+    Prepare,
+    Drain,
+    Start,
+    Commit,
+    /// Restarting the previous runtime after a failed Start or Commit.
+    RollBack,
+}
+
+/// The turn currently running on this host (at most one).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActiveTurn {
+    pub conversation_id: String,
+    pub runtime: RuntimeKind,
+    pub user_text: String,
+    pub started_at_ms: i64,
+    /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
+    pub cancelling: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_sink_channel_and_discard() {
+        let (sink, mut rx) = LogSink::channel();
+        sink.info("engine", "hello");
+        sink.clone().warn("sync", "careful");
+        LogSink::discard().error("x", "dropped");
+        let a = rx.try_recv().unwrap();
+        assert_eq!(
+            (a.level, a.source.as_str(), a.message.as_str()),
+            (LogLevel::Info, "engine", "hello")
+        );
+        assert_eq!(rx.try_recv().unwrap().level, LogLevel::Warn);
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        sink.info("engine", "nobody listens; must not panic");
+    }
+
+    #[test]
+    fn log_line_display() {
+        let line = LogLine {
+            ts_ms: 0,
+            level: LogLevel::Info,
+            source: "engine".into(),
+            message: "ready".into(),
+        };
+        assert_eq!(
+            line.to_string(),
+            "1970-01-01T00:00:00.000Z info  engine: ready"
+        );
+    }
+
+    #[test]
+    fn snapshot_defaults() {
+        let s = HostSnapshot::new("abc", "A", "/tmp/a", RuntimeKind::Hermes);
+        assert_eq!(s.runtime.kind, RuntimeKind::Hermes);
+        assert_eq!(s.runtime.state, RuntimeState::Stopped);
+        assert_eq!(s.model.model, MODEL_NAME);
+        assert_eq!(s.model.state, ModelState::Checking);
+        assert!(!s.can_send());
+        assert_eq!(s.app_version, crate::APP_VERSION);
+        // The snapshot serializes (debug dumps).
+        serde_json::to_string(&s).unwrap();
+    }
+}

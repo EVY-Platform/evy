@@ -1,0 +1,245 @@
+//! Agent runtimes (Pi, Hermes, and a fake for tests) behind one [`RuntimeAdapter`] trait.
+//!
+//! An adapter owns everything runtime-specific: images, containers, config files, history import.
+//! The engine owns the ACP connection it gets back from [`RuntimeAdapter::start`] and decides when
+//! to create, load or import native sessions (see the plan, section 3).
+
+pub mod docker;
+pub mod fake;
+pub mod hermes;
+pub mod pi;
+pub mod pi_session;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use anyhow::{Result, bail};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
+use crate::acp::{AcpConnection, AgentInfo};
+use crate::api::LogSink;
+use crate::record::TurnBody;
+
+pub use fake::FakeAdapter;
+pub use hermes::HermesAdapter;
+pub use pi::PiAdapter;
+
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeKind {
+    #[default]
+    Pi,
+    Hermes,
+}
+
+impl RuntimeKind {
+    pub const ALL: [RuntimeKind; 2] = [RuntimeKind::Pi, RuntimeKind::Hermes];
+
+    /// Stable lowercase id: settings values, `runtime_sessions.runtime`, CLI `--runtime`, container suffix.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuntimeKind::Pi => "pi",
+            RuntimeKind::Hermes => "hermes",
+        }
+    }
+
+    /// Name shown in the UI ("Pi", "Hermes").
+    pub fn display_name(self) -> &'static str {
+        match self {
+            RuntimeKind::Pi => "Pi",
+            RuntimeKind::Hermes => "Hermes",
+        }
+    }
+
+    /// The other runtime.
+    pub fn other(self) -> RuntimeKind {
+        match self {
+            RuntimeKind::Pi => RuntimeKind::Hermes,
+            RuntimeKind::Hermes => RuntimeKind::Pi,
+        }
+    }
+}
+
+impl fmt::Display for RuntimeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.display_name())
+    }
+}
+
+impl std::str::FromStr for RuntimeKind {
+    type Err = anyhow::Error;
+    /// Accepts "pi" / "hermes", case-insensitive.
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pi" => Ok(RuntimeKind::Pi),
+            "hermes" => Ok(RuntimeKind::Hermes),
+            other => bail!("unknown runtime {other:?} (expected pi or hermes)"),
+        }
+    }
+}
+
+/// Container name for a runtime on this host: `evy-<first 8 chars of host id>-<kind>`, so two hosts
+/// on one Mac never collide.
+pub fn container_name(host_id: &str, kind: RuntimeKind) -> String {
+    let short: String = host_id.chars().take(8).collect();
+    format!("evy-{short}-{}", kind.as_str())
+}
+
+/// One canonical turn handed to [`RuntimeAdapter::import_history`], in canonical order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryTurn {
+    pub turn_id: String,
+    pub user_text: String,
+    pub assistant_text: String,
+    pub completed_at_ms: i64,
+}
+
+impl From<&TurnBody> for HistoryTurn {
+    fn from(t: &TurnBody) -> Self {
+        HistoryTurn {
+            turn_id: t.id.clone(),
+            user_text: t.user_text.clone(),
+            assistant_text: t.assistant_text.clone(),
+            completed_at_ms: t.completed_at_ms,
+        }
+    }
+}
+
+/// Static facts about an adapter, shown in the debug panel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeDescription {
+    pub kind: RuntimeKind,
+    /// Docker image tag, e.g. `evy-runtime-pi:1.8.0-69377cb5` (empty for the fake adapter).
+    pub image: String,
+    /// Container name, e.g. `evy-1a2b3c4d-pi` (empty for the fake adapter).
+    pub container: String,
+    /// The `cwd` the engine passes to `session/new` and `session/load` (`/workspace` in containers).
+    pub session_cwd: String,
+    /// Pinned component versions, e.g. `{"pi": "1.8.0", "pi-acp": "69377cb5"}`.
+    pub versions: BTreeMap<String, String>,
+}
+
+/// Reports human-readable progress steps while an adapter prepares ("building image…").
+/// The engine turns each step into `RuntimeState::Preparing { step }`. Cheap to clone.
+#[derive(Clone)]
+pub struct ProgressSink {
+    f: Option<Arc<dyn Fn(String) + Send + Sync>>,
+}
+
+impl ProgressSink {
+    pub fn new(f: impl Fn(String) + Send + Sync + 'static) -> Self {
+        ProgressSink {
+            f: Some(Arc::new(f)),
+        }
+    }
+
+    /// A sink that drops every step.
+    pub fn discard() -> Self {
+        ProgressSink { f: None }
+    }
+
+    /// A sink plus the receiving end, for tests and for the engine loop.
+    pub fn channel() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            ProgressSink::new(move |s| {
+                let _ = tx.send(s);
+            }),
+            rx,
+        )
+    }
+
+    pub fn report(&self, step: impl Into<String>) {
+        if let Some(f) = &self.f {
+            f(step.into());
+        }
+    }
+}
+
+impl fmt::Debug for ProgressSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProgressSink")
+    }
+}
+
+/// What [`RuntimeAdapter::start`] returns: a connected, initialized ACP connection.
+pub struct StartedRuntime {
+    pub conn: AcpConnection,
+    pub info: AgentInfo,
+}
+
+#[async_trait]
+pub trait RuntimeAdapter: Send + Sync {
+    fn kind(&self) -> RuntimeKind;
+
+    /// Image tag, container name, session cwd, pinned versions.
+    fn describe(&self) -> RuntimeDescription;
+
+    /// Build the image if missing and write config files. Safe while another runtime is serving.
+    async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
+
+    /// Start containers/processes and return a connected, initialized ACP connection.
+    async fn start(&self, log: LogSink) -> Result<StartedRuntime>;
+
+    /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
+    /// chosen by the engine for every attempt). The engine then calls `session/load` and saves the
+    /// mapping only if that succeeds.
+    async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()>;
+
+    /// Best-effort removal of a native session the engine no longer maps (old import). Never fails
+    /// the turn.
+    async fn discard_session(&self, conn: &AcpConnection, session_id: &str);
+
+    /// Graceful stop. The caller has already cancelled any active turn and dropped the connection.
+    async fn stop(&self) -> Result<()>;
+
+    /// Remove leftovers from a previous crash (named containers). Called at startup.
+    async fn cleanup(&self) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kind_strings() {
+        for k in RuntimeKind::ALL {
+            assert_eq!(k.as_str().parse::<RuntimeKind>().unwrap(), k);
+            assert_eq!(
+                serde_json::to_value(k).unwrap(),
+                serde_json::json!(k.as_str())
+            );
+            assert_eq!(k.other().other(), k);
+        }
+        assert_eq!(
+            "Hermes".parse::<RuntimeKind>().unwrap(),
+            RuntimeKind::Hermes
+        );
+        assert!("claude".parse::<RuntimeKind>().is_err());
+    }
+
+    #[test]
+    fn container_names() {
+        assert_eq!(
+            container_name("1a2b3c4d5e6f", RuntimeKind::Pi),
+            "evy-1a2b3c4d-pi"
+        );
+        assert_eq!(
+            container_name("1a2b3c4d5e6f", RuntimeKind::Hermes),
+            "evy-1a2b3c4d-hermes"
+        );
+    }
+
+    #[test]
+    fn progress_channel() {
+        let (sink, mut rx) = ProgressSink::channel();
+        sink.report("building image…");
+        ProgressSink::discard().report("dropped");
+        assert_eq!(rx.try_recv().unwrap(), "building image…");
+        assert!(rx.try_recv().is_err());
+    }
+}

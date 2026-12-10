@@ -1,0 +1,26 @@
+{
+  "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "defaultProvider": "ollama",
+  "defaultModel": "qwen3.5:2b-mlx",
+  "defaultThinkingLevel": "off",
+  "defaultTools": [],
+  "extensions": [
+    "-builtin:mcp",
+    "-builtin:llama.cpp",
+    "-builtin:codemode",
+    "-builtin:tool-search"
+  ],
+  "enableSkillCommands": false,
+  "quietStartup": true,
+  "cacheWarming": "off",
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 4096,
+    "keepRecentTokens": 8000
+  },
+  "retry": {
+    "enabled": true,
+    "maxRetries": 1,
+    "baseDelayMs": 1000
+  }
+}

@@ -1,0 +1,42 @@
+[package]
+name = "evy-desktop"
+description = "EVY desktop app (GPUI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+evy-host.workspace = true
+gpui.workspace = true
+gpui-kit.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }
+image.workspace = true
+tempfile.workspace = true
+
+[lib]
+name = "evy_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "evy"
+path = "src/main.rs"
+
+# #[gpui::test] view tests with TestAppContext.
+[[test]]
+name = "views"
+path = "tests/views.rs"
+
+# Offscreen Metal render of the real views to PNGs (HeadlessAppContext + capture_screenshot);
+# no window server capture, so no Screen Recording permission. Run: cargo test -p evy-desktop --test screenshots
+[[test]]
+name = "screenshots"
+path = "tests/screenshots.rs"
+harness = false
