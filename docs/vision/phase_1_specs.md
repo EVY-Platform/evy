@@ -462,3 +462,9 @@ I can manage EVY in chat or open either entry in Settings.
 - **Configure** shows my linked channels, connected accounts, current model and provider, and spending across my hosts. I can view spending by host, link or disconnect a channel or account, and change which actions need my approval.
 
 Back both views with the same host status query and management operations used by conversation. Include host and profile on each connection, effective grants, pending sign-in or installation progress, usage freshness and recoverable errors. Keep secrets out of chat history. From web and iOS, start a switch or sign-in in chat and observe its progress in Settings. Reverse the entry points, change a grant, restart and verify the next actual tool call observes the displayed setting.
+
+The GUI follows Linear's look exactly. Settings is aimed at technical users. Most people will just chat with EVY.
+
+- [Linear design spec on shadcn.io](https://www.shadcn.io/design/linear)
+- [Linear DESIGN.md on getdesign.md](https://getdesign.md/linear.app/design-md)
+- [Linear brand guidelines](https://linear.app/brand)
