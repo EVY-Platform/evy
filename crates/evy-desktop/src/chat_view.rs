@@ -16,7 +16,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use evy_host::api::{
-    ChunkKind, Command, Event, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep,
+    ChunkKind, Command, Event, HostSnapshot, MAX_MISSED_LISTED, ModelState, PeerStatus,
+    RuntimeState, SwitchStep, ToolActivity,
 };
 use evy_host::record::title_from_prompt;
 use evy_host::runtime::RuntimeKind;
@@ -39,6 +40,7 @@ use gpui_kit::component::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::chrome::WindowChrome as _;
 use crate::format::short_id;
 use crate::theme::{TEXT_MESSAGE, TEXT_SM, TEXT_XS, c, palette};
 use crate::{HEADER_HEIGHT, ToggleDebugPanel};
@@ -53,6 +55,7 @@ pub enum Row {
     Mine {
         key: SharedString,
         text: SharedString,
+        scheduled: bool,
     },
     /// A stored reply. `from` is the origin host's name when it came from another host.
     Reply {
@@ -60,6 +63,7 @@ pub enum Row {
         text: SharedString,
         runtime: RuntimeKind,
         from: Option<SharedString>,
+        tools: Vec<ToolActivity>,
     },
     /// The reply being streamed for the active turn. `replying` is false once it stopped or
     /// failed (the partial text stays, without the in-progress tag).
@@ -68,6 +72,7 @@ pub enum Row {
         runtime: RuntimeKind,
         thinking: bool,
         replying: bool,
+        tools: Vec<ToolActivity>,
     },
     /// Something went wrong with the active turn (not stored).
     Notice { text: SharedString, error: bool },
@@ -91,6 +96,8 @@ struct ActiveReply {
     baseline: HashSet<String>,
     /// Set by `TurnFailed`: why the reply ended without being stored.
     failure: Option<(String, bool)>,
+    scheduled: bool,
+    tools: Vec<ToolActivity>,
 }
 
 pub struct ChatView {
@@ -278,7 +285,9 @@ impl ChatView {
             RuntimeState::Starting => format!("Starting {runtime}…"),
             RuntimeState::Ready | RuntimeState::Busy => match &s.model.state {
                 ModelState::Ready | ModelState::Checking => {
-                    if matches!(s.runtime.state, RuntimeState::Busy) {
+                    if s.scheduled_turn.is_some() {
+                        format!("Running scheduled prompt · {}", s.model.model)
+                    } else if matches!(s.runtime.state, RuntimeState::Busy) {
                         format!("Replying · {}", s.model.model)
                     } else {
                         format!("Ready · {}", s.model.model)
@@ -412,7 +421,9 @@ impl ChatView {
                 conversation_id,
                 user_text,
                 runtime,
+                scheduled,
             } => {
+                let scheduled = *scheduled;
                 let baseline = self
                     .store
                     .turn_ids(conversation_id)
@@ -427,13 +438,42 @@ impl ChatView {
                     thinking: false,
                     baseline,
                     failure: None,
+                    scheduled,
+                    tools: Vec::new(),
                 });
-                if self.awaiting_new && self.open.is_none() {
+                if !scheduled && self.awaiting_new && self.open.is_none() {
                     self.awaiting_new = false;
                     self.open = Some(conversation_id.clone());
                     cx.emit(ChatEvent::OpenChanged(self.open.clone()));
                 }
                 self.reload(cx);
+            }
+            Event::ToolActivity {
+                conversation_id,
+                activity,
+            } => {
+                if let Some(active) = self.active.as_mut()
+                    && active.conversation_id == *conversation_id
+                {
+                    let slot = active.tools.iter_mut().find(|tool| tool.id == activity.id);
+                    if let Some(tool) = slot {
+                        *tool = activity.clone();
+                    } else {
+                        active.tools.push(activity.clone());
+                    }
+                    if self.open.as_deref() == Some(conversation_id) {
+                        self.rebuild_active_rows(cx);
+                    }
+                }
+            }
+            Event::ScheduledRunFailed {
+                conversation_id,
+                error,
+            } => {
+                if self.open.as_deref() == Some(conversation_id) {
+                    self.notice = Some(error.clone());
+                    self.rebuild_rows(cx);
+                }
             }
             Event::Chunk {
                 conversation_id,
@@ -631,12 +671,14 @@ impl ChatView {
             rows.push(Row::Mine {
                 key: format!("mine-{}", t.turn.id).into(),
                 text: t.turn.user_text.clone().into(),
+                scheduled: t.turn.scheduled.is_some(),
             });
             rows.push(Row::Reply {
                 key: format!("reply-{}", t.turn.id).into(),
                 text: t.turn.assistant_text.clone().into(),
                 runtime: t.turn.runtime,
                 from: self.host_label(&t.origin),
+                tools: t.turn.tool_activity.clone(),
             });
         }
         rows.extend(self.active_rows());
@@ -650,13 +692,15 @@ impl ChatView {
             rows.push(Row::Mine {
                 key: "mine-active".into(),
                 text: active.user_text.clone().into(),
+                scheduled: active.scheduled,
             });
-            if !active.text.is_empty() || active.failure.is_none() {
+            if !active.text.is_empty() || !active.tools.is_empty() || active.failure.is_none() {
                 rows.push(Row::Streaming {
                     text: active.text.clone().into(),
                     runtime: active.runtime,
                     thinking: active.thinking,
                     replying: active.failure.is_none(),
+                    tools: active.tools.clone(),
                 });
             }
             if let Some((error, cancelled)) = &active.failure {
@@ -726,12 +770,17 @@ impl ChatView {
             return div().into_any_element();
         };
         let body = match row {
-            Row::Mine { text, .. } => h_flex()
+            Row::Mine {
+                text, scheduled, ..
+            } => h_flex()
                 .w_full()
                 .justify_end()
                 .pt(px(if ix == 0 { 20. } else { 28. }))
                 .child(
-                    div()
+                    v_flex()
+                        .id(SharedString::from(format!("transcript-{ix}")))
+                        .test_support()
+                        .block_mouse_except_scroll()
                         .max_w(relative(0.8))
                         .px(px(14.))
                         .py(px(9.))
@@ -742,6 +791,14 @@ impl ChatView {
                         .text_size(px(TEXT_MESSAGE))
                         .line_height(px(22.))
                         .text_color(c(palette::FG))
+                        .when(scheduled, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(TEXT_XS))
+                                    .text_color(c(palette::MUTED_FG))
+                                    .child("Scheduled prompt"),
+                            )
+                        })
                         .child(text),
                 )
                 .into_any_element(),
@@ -750,10 +807,15 @@ impl ChatView {
                 text,
                 runtime,
                 from,
+                tools,
             } => v_flex()
+                .id(SharedString::from(format!("transcript-{ix}")))
+                .test_support()
+                .block_mouse_except_scroll()
                 .w_full()
                 .pt(px(14.))
                 .gap(px(10.))
+                .children(tools.iter().map(tool_status))
                 .child(reply_text(key, text))
                 .child(reply_tag(runtime, from, false))
                 .into_any_element(),
@@ -762,10 +824,15 @@ impl ChatView {
                 runtime,
                 thinking,
                 replying,
+                tools,
             } => v_flex()
+                .id(SharedString::from(format!("transcript-{ix}")))
+                .test_support()
+                .block_mouse_except_scroll()
                 .w_full()
                 .pt(px(14.))
                 .gap(px(10.))
+                .children(tools.iter().map(tool_status))
                 .when(text.is_empty(), |el| {
                     el.child(
                         div()
@@ -780,6 +847,9 @@ impl ChatView {
                 .child(reply_tag(runtime, None, replying))
                 .into_any_element(),
             Row::Notice { text, error } => div()
+                .id(SharedString::from(format!("transcript-{ix}")))
+                .test_support()
+                .block_mouse_except_scroll()
                 .w_full()
                 .pt_3()
                 .text_size(px(TEXT_XS))
@@ -801,6 +871,73 @@ impl ChatView {
             .into_any_element()
     }
 
+    fn render_missed_schedule(&self) -> Option<impl IntoElement> {
+        let missed = &self.snapshot.missed_schedules;
+        let group = missed
+            .iter()
+            .find(|group| self.open.as_deref() == Some(group.conversation_id.as_str()))
+            .or_else(|| missed.first())?;
+        let count = group.occurrences.len();
+        let message = if count == 1 {
+            "A scheduled run was missed while EVY was offline.".into()
+        } else if count < MAX_MISSED_LISTED {
+            format!("{count} scheduled runs were missed while EVY was offline.")
+        } else {
+            "Many scheduled runs were missed while EVY was offline.".into()
+        };
+        let decision = |id, label, run| {
+            let commands = self.commands.clone();
+            let occurrences = group.occurrences.clone();
+            let version = group.version.clone();
+            Button::new(id)
+                .small()
+                .label(label)
+                .on_click(move |_, _, _| {
+                    let _ = commands.send(Command::ResolveMissed {
+                        occurrences: occurrences.clone(),
+                        version: version.clone(),
+                        run,
+                    });
+                })
+        };
+        Some(
+            v_flex()
+                .mx_6()
+                .my_2()
+                .p_3()
+                .rounded(px(8.))
+                .bg(c(palette::PANEL))
+                .border_1()
+                .border_color(c(palette::BORDER))
+                .gap_2()
+                .text_size(px(TEXT_SM))
+                .child(message)
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(c(palette::MUTED_FG))
+                        .child(group.prompt.clone()),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            decision(
+                                "missed-run",
+                                if count == 1 { "Run" } else { "Run once" },
+                                true,
+                            )
+                            .primary(),
+                        )
+                        .child(decision(
+                            "missed-skip",
+                            if count == 1 { "Skip" } else { "Skip all" },
+                            false,
+                        )),
+                ),
+        )
+    }
+
     /// Which runtime the switcher paints as current. During a rollback that has not
     /// published its error yet, that is the one EVY is going back to.
     fn switcher_shown(&self) -> RuntimeKind {
@@ -818,6 +955,7 @@ impl ChatView {
         let locked = self.switcher_locked();
         h_flex()
             .id("runtime-switcher")
+            .block_mouse_except_scroll()
             .p(px(2.))
             .gap(px(2.))
             .rounded(px(7.))
@@ -854,6 +992,8 @@ impl ChatView {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .id("chat-header")
+            .test_support()
+            .titlebar_strip()
             .h(px(HEADER_HEIGHT))
             .flex_none()
             .px_4()
@@ -862,6 +1002,7 @@ impl ChatView {
             .border_color(c(palette::BORDER))
             .child(
                 v_flex()
+                    .block_mouse_except_scroll()
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
@@ -898,6 +1039,7 @@ impl ChatView {
             .child(
                 div()
                     .id("toggle-debug")
+                    .block_mouse_except_scroll()
                     .px(px(10.))
                     .h(px(28.))
                     .flex()
@@ -960,6 +1102,9 @@ impl ChatView {
                 .on_click(cx.listener(|this, _, window, cx| this.send_from_composer(window, cx)))
         };
         h_flex()
+            .id("composer-pad")
+            .test_support()
+            .blank_fullscreen()
             .w_full()
             .flex_none()
             .justify_center()
@@ -974,6 +1119,8 @@ impl ChatView {
                     .child(
                         v_flex()
                             .id("composer")
+                            .test_support()
+                            .block_mouse_except_scroll()
                             .w_full()
                             .rounded(px(12.))
                             .border_1()
@@ -1017,6 +1164,9 @@ impl ChatView {
             .gap_2()
             .child(
                 div()
+                    .id("empty-title")
+                    .test_support()
+                    .block_mouse_except_scroll()
                     .text_size(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(palette::FG))
@@ -1024,6 +1174,7 @@ impl ChatView {
             )
             .child(
                 div()
+                    .block_mouse_except_scroll()
                     .text_size(px(TEXT_SM))
                     .text_color(c(palette::MUTED_FG))
                     .child("Replies come from a model running on this Mac."),
@@ -1078,6 +1229,9 @@ impl Render for ChatView {
         let weak = cx.weak_entity();
         let empty = self.rows.is_empty();
         let messages = div()
+            .id("chat-canvas")
+            .test_support()
+            .blank_fullscreen()
             .flex_1()
             .min_h_0()
             .when(empty && self.open.is_none(), |el| {
@@ -1087,6 +1241,7 @@ impl Render for ChatView {
                 el.child(
                     div()
                         .p_4()
+                        .block_mouse_except_scroll()
                         .text_size(px(TEXT_XS))
                         .text_color(c(palette::RED))
                         .child(format!("I couldn't load this chat: {e}")),
@@ -1110,7 +1265,22 @@ impl Render for ChatView {
             .h_full()
             .bg(c(palette::BG))
             .child(self.render_header(cx))
+            .children(self.render_missed_schedule())
             .child(messages)
             .child(self.render_composer(cx))
     }
+}
+
+fn tool_status(activity: &ToolActivity) -> impl IntoElement {
+    let name = activity.title.as_deref().unwrap_or("Tool");
+    let status = match activity.status.as_deref() {
+        Some("completed") => "completed",
+        Some("failed") => "failed",
+        Some("pending") => "queued",
+        _ => "running",
+    };
+    div()
+        .text_size(px(TEXT_XS))
+        .text_color(c(palette::MUTED_FG))
+        .child(format!("{name} · {status}"))
 }

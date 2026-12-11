@@ -102,10 +102,23 @@ pub struct HistoryTurn {
 
 impl From<TurnBody> for HistoryTurn {
     fn from(t: TurnBody) -> Self {
+        let user_text = match t.scheduled {
+            Some(occurrence) => occurrence.prompt_text(&t.user_text),
+            None => t.user_text,
+        };
+        let mut assistant_text = t.assistant_text;
+        if !t.tool_activity.is_empty() {
+            // Canonical ACP updates may be partial, and a different runtime can use different
+            // model tool IDs. Keep each call and its result together as historical data.
+            assistant_text.push_str("\n\nTool activity recorded in this turn:\n");
+            assistant_text.push_str(
+                &serde_json::to_string(&t.tool_activity).expect("tool activity always serializes"),
+            );
+        }
         HistoryTurn {
             turn_id: t.id,
-            user_text: t.user_text,
-            assistant_text: t.assistant_text,
+            user_text,
+            assistant_text,
             completed_at_ms: t.completed_at_ms,
         }
     }
@@ -115,6 +128,33 @@ impl From<TurnBody> for HistoryTurn {
 /// scans it), fsync, rename. Creates the parent directory. Used for the adapters' config and
 /// import files.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_with(path, bytes, |name| std::fs::File::create(name))
+}
+
+/// Write a generated profile containing an ephemeral credential with owner-only permissions.
+#[cfg(unix)]
+pub(crate) fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    write_atomic_with(path, bytes, |name| {
+        match std::fs::remove_file(name) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(name)
+    })
+}
+
+fn write_atomic_with(
+    path: &Path,
+    bytes: &[u8],
+    open: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
+) -> Result<()> {
     let parent = path
         .parent()
         .with_context(|| format!("{} has no parent directory", path.display()))?;
@@ -123,7 +163,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     tmp_name.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp_name);
     let written = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)

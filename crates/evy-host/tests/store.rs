@@ -34,6 +34,8 @@ fn turn(id: &str, conversation: &str, completed: i64) -> TurnBody {
         model: "qwen3.5:2b-mlx".into(),
         user_text: format!("question {id}"),
         assistant_text: format!("answer {id}"),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: completed - 10,
         completed_at_ms: completed,
     }
@@ -496,7 +498,14 @@ fn subscribe_fires_for_local_and_remote_commits() {
 
     let (conv_rec, turn_rec) = {
         let records = s
-            .commit_turn(A, Some(&conv("c2", 2)), &turn("t2", "c2", 20), &[], "evy-x")
+            .commit_turn(
+                A,
+                Some(&conv("c2", 2)),
+                &turn("t2", "c2", 20),
+                &[],
+                "evy-x",
+                None,
+            )
             .unwrap();
         (records[0].clone(), records[1].clone())
     };
@@ -547,7 +556,7 @@ fn oversized_body_is_rejected() {
         )
         .unwrap_err();
     assert!(err.to_string().contains("too large"), "{err:#}");
-    assert!(s.commit_turn(A, None, &big, &[], "s").is_err());
+    assert!(s.commit_turn(A, None, &big, &[], "s", None).is_err());
     assert!(s.insert_remote(&turn_record(B, 1, &big)).is_err());
 
     assert!(s.turn_ids("c1").unwrap().is_empty());
@@ -569,7 +578,7 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     let s = open(tmp.path());
     let c = conv("c1", 100);
     let t1 = turn("t1", "c1", 110);
-    let records = s.commit_turn(A, Some(&c), &t1, &[], "evy-1").unwrap();
+    let records = s.commit_turn(A, Some(&c), &t1, &[], "evy-1", None).unwrap();
     assert_eq!(records.len(), 2);
     assert_eq!(records[0], conv_record(A, 1, &c));
     assert_eq!(records[1], turn_record(A, 2, &t1));
@@ -591,7 +600,7 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     let mut t2 = turn("t2", "c1", 120);
     t2.parent_turn_id = Some("t1".into());
     let records = s
-        .commit_turn(A, None, &t2, &ids(&["t1"]), &row.session_id)
+        .commit_turn(A, None, &t2, &ids(&["t1"]), &row.session_id, None)
         .unwrap();
     assert_eq!(records, vec![turn_record(A, 3, &t2)]);
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
@@ -615,8 +624,15 @@ fn commit_turn_stays_dirty_when_a_remote_turn_was_appended_after_base() {
     // While A generates, B's turn arrives and completes first.
     s.insert_remote(&turn_record(B, 1, &turn("tb", "c1", 15)))
         .unwrap();
-    s.commit_turn(A, None, &turn("ta", "c1", 20), &base, &sess.session_id)
-        .unwrap();
+    s.commit_turn(
+        A,
+        None,
+        &turn("ta", "c1", 20),
+        &base,
+        &sess.session_id,
+        None,
+    )
+    .unwrap();
 
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "tb", "ta"]));
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
@@ -640,7 +656,7 @@ fn commit_turn_stays_dirty_when_a_remote_turn_sorts_before_it() {
         .unwrap();
     let mut tz = turn("tz", "c1", 20);
     tz.runtime = RuntimeKind::Hermes;
-    s.commit_turn(A, None, &tz, &base, "evy-h").unwrap();
+    s.commit_turn(A, None, &tz, &base, "evy-h", None).unwrap();
 
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "t0", "tz", "tb"]));
     let row = s
@@ -659,8 +675,15 @@ fn commit_turn_rejects_inconsistent_arguments() {
     let s = open(tmp.path());
     // New conversation that is not the turn's.
     assert!(
-        s.commit_turn(A, Some(&conv("c2", 1)), &turn("t1", "c1", 10), &[], "s")
-            .is_err()
+        s.commit_turn(
+            A,
+            Some(&conv("c2", 1)),
+            &turn("t1", "c1", 10),
+            &[],
+            "s",
+            None
+        )
+        .is_err()
     );
     assert_eq!(s.counts().unwrap(), StoreCounts::default());
 }
@@ -679,7 +702,14 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     .unwrap();
 
     let err = s
-        .commit_turn(A, Some(&conv("c1", 1)), &turn("t1", "c1", 10), &[], "evy-1")
+        .commit_turn(
+            A,
+            Some(&conv("c1", 1)),
+            &turn("t1", "c1", 10),
+            &[],
+            "evy-1",
+            None,
+        )
         .unwrap_err();
     assert!(format!("{err:#}").contains("injected failure"), "{err:#}");
 
@@ -692,7 +722,14 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     // Once the fault is gone, the same commit succeeds with seq 1.
     db.execute_batch("DROP TRIGGER fail_turns;").unwrap();
     let records = s
-        .commit_turn(A, Some(&conv("c1", 1)), &turn("t1", "c1", 10), &[], "evy-1")
+        .commit_turn(
+            A,
+            Some(&conv("c1", 1)),
+            &turn("t1", "c1", 10),
+            &[],
+            "evy-1",
+            None,
+        )
         .unwrap();
     assert_eq!(records[0].seq, 1);
 }

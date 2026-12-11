@@ -22,6 +22,9 @@ use tokio::sync::broadcast;
 
 use crate::record::{ConversationBody, MAX_BODY_BYTES, Record, RecordBody, RecordKind, TurnBody};
 use crate::runtime::RuntimeKind;
+use crate::schedule::RunState;
+
+mod schedules;
 
 /// Capacity of the commit feed. A subscriber that falls this far behind gets `Lagged` (sync then
 /// reconnects and resumes from durable cursors; the engine just reloads).
@@ -134,6 +137,8 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)
             .context("creating the store schema")?;
+        conn.execute_batch(schedules::SCHEMA)
+            .context("creating schedule projections")?;
         let (feed, _) = broadcast::channel(SUBSCRIBE_CAPACITY);
         Ok(Store {
             conn: Mutex::new(conn),
@@ -189,6 +194,9 @@ impl Store {
     /// `seen_hash = history_hash(base + [turn.id])` only if the conversation's ordered turn IDs are
     /// exactly that after the insert; otherwise it is written dirty. Returns the new records
     /// (conversation first).
+    ///
+    /// A scheduled turn also records its dispatch as completed, so `version` is the schedule
+    /// version this host claimed.
     pub fn commit_turn(
         &self,
         origin: &str,
@@ -196,7 +204,11 @@ impl Store {
         turn: &TurnBody,
         base: &[String],
         session_id: &str,
+        version: Option<&str>,
     ) -> Result<Vec<Record>> {
+        if turn.scheduled.is_some() != version.is_some() {
+            bail!("scheduled turns require the dispatched schedule version");
+        }
         if let Some(c) = new_conversation
             && c.id != turn.conversation_id
         {
@@ -209,13 +221,7 @@ impl Store {
         let (_, records) = self.write(|tx| {
             let mut records = Vec::with_capacity(2);
             if let Some(c) = new_conversation {
-                records.push(append_in(
-                    tx,
-                    origin,
-                    RecordKind::Conversation,
-                    &c.id,
-                    serde_json::to_value(c)?,
-                )?);
+                records.extend(append_conversation_if_absent(tx, origin, c)?);
             }
             records.push(append_in(
                 tx,
@@ -225,6 +231,19 @@ impl Store {
                 serde_json::to_value(turn)?,
             )?);
 
+            if let Some((occurrence, version)) = turn.scheduled.as_ref().zip(version) {
+                let record = schedules::finish_in(
+                    tx,
+                    origin,
+                    occurrence,
+                    version,
+                    RunState::Completed {
+                        turn_id: turn.id.clone(),
+                    },
+                    turn.completed_at_ms,
+                )?;
+                records.push(record.context("the scheduled dispatch is not open on this host")?);
+            }
             let mut expected = base.to_vec();
             expected.push(turn.id.clone());
             let actual = turn_ids_in(tx, &turn.conversation_id)?;
@@ -337,7 +356,7 @@ impl Store {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT c.id, c.title, c.created_at_ms, c.updated_at_ms,
-                    (SELECT COUNT(*) FROM turns t WHERE t.conversation_id = c.id)
+                    (SELECT COUNT(*) FROM visible_turns t WHERE t.conversation_id = c.id)
              FROM conversations c ORDER BY c.updated_at_ms DESC, c.id DESC",
         )?;
         let rows = stmt.query_map([], conversation_row)?;
@@ -349,7 +368,7 @@ impl Store {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT c.id, c.title, c.created_at_ms, c.updated_at_ms,
-                    (SELECT COUNT(*) FROM turns t WHERE t.conversation_id = c.id)
+                    (SELECT COUNT(*) FROM visible_turns t WHERE t.conversation_id = c.id)
              FROM conversations c WHERE c.id = ?1",
         )?;
         Ok(stmt.query_row([id], conversation_row).optional()?)
@@ -368,26 +387,15 @@ impl Store {
     pub fn turn_rows(&self, conversation_id: &str) -> Result<Vec<TurnRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
-            "SELECT id, conversation_id, parent_turn_id, runtime, model, user_text, assistant_text,
-                    started_at_ms, completed_at_ms, origin
-             FROM turns WHERE conversation_id = ?1 ORDER BY completed_at_ms, id",
+            "SELECT records.body, t.origin FROM visible_turns t JOIN records ON records.id=t.id
+             WHERE t.conversation_id = ?1 ORDER BY t.completed_at_ms, t.id",
         )?;
         let mut rows = stmt.query([conversation_id])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             out.push(TurnRow {
-                turn: TurnBody {
-                    id: r.get(0)?,
-                    conversation_id: r.get(1)?,
-                    parent_turn_id: r.get(2)?,
-                    runtime: r.get::<_, String>(3)?.parse()?,
-                    model: r.get(4)?,
-                    user_text: r.get(5)?,
-                    assistant_text: r.get(6)?,
-                    started_at_ms: r.get(7)?,
-                    completed_at_ms: r.get(8)?,
-                },
-                origin: r.get(9)?,
+                turn: serde_json::from_str(&r.get::<_, String>(0)?)?,
+                origin: r.get(1)?,
             });
         }
         Ok(out)
@@ -497,7 +505,7 @@ fn cursor_in(conn: &Connection, origin: &str) -> Result<u64> {
 
 fn turn_ids_in(conn: &Connection, conversation_id: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id FROM turns WHERE conversation_id = ?1 ORDER BY completed_at_ms, id",
+        "SELECT id FROM visible_turns WHERE conversation_id = ?1 ORDER BY completed_at_ms, id",
     )?;
     let ids = stmt.query_map([conversation_id], |r| r.get(0))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
@@ -519,6 +527,29 @@ fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+/// Multiple operations can establish a new conversation (including a tool before its turn ends).
+fn append_conversation_if_absent(
+    tx: &Transaction<'_>,
+    origin: &str,
+    conversation: &ConversationBody,
+) -> Result<Option<Record>> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)",
+        [&conversation.id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Ok(None);
+    }
+    Ok(Some(append_in(
+        tx,
+        origin,
+        RecordKind::Conversation,
+        &conversation.id,
+        serde_json::to_value(conversation)?,
+    )?))
 }
 
 /// Next seq for `origin`, then [`insert_in`].
@@ -577,6 +608,8 @@ fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
             )
             .with_context(|| format!("projecting conversation {}", c.id))?;
         }
+        RecordBody::Schedule(s) => schedules::project_schedule(tx, &s)?,
+        RecordBody::Run(e) => schedules::project_run(tx, record, &e)?,
         RecordBody::Turn(t) => {
             tx.execute(
                 "INSERT INTO turns(id, conversation_id, parent_turn_id, runtime, model, user_text,

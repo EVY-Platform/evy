@@ -1,5 +1,5 @@
 # EVY spike: slim Hermes v1.0.0 image for ACP-only use (no s6, no Chromium/Node/TUI/webapp).
-# Hermes is installed from the pinned source tag with uv (uv.lock is uv-0.13-format) and only the `acp` extra.
+# Hermes is installed from the pinned source tag with uv and the `acp` and `mcp` extras.
 # SQLite is rebuilt like the official image does: Debian trixie's 3.46.1 has the WAL-reset bug and
 # Hermes falls back to journal_mode=DELETE on every DB when it sees it.
 
@@ -29,7 +29,7 @@ RUN git clone --depth 1 --branch ${HERMES_REF} https://github.com/NousResearch/h
  && test "$(git -C /opt/hermes rev-parse HEAD)" = "${HERMES_COMMIT}" \
  && rm -rf /opt/hermes/.git /opt/hermes/website /opt/hermes/apps /opt/hermes/tests
 WORKDIR /opt/hermes
-RUN uv sync --frozen --no-dev --extra acp --python /usr/local/bin/python3 && rm -rf /root/.cache/uv
+RUN uv sync --frozen --no-dev --extra acp --extra mcp --python /usr/local/bin/python3 && rm -rf /root/.cache/uv
 # Version identity for `hermes --version` / ACP agentInfo (the official image writes the same stamp).
 RUN printf '{"schemaVersion": 2, "commit": "%s", "branch": "main", "dirty": false, "source": "ci", "distribution": "docker", "updateMechanism": "external", "baseVersion": "1.0.0", "displayVersion": "1.0.0", "distance": 0, "tag": null}\n' "${HERMES_COMMIT}" > /opt/hermes/install-stamp.json
 

@@ -178,6 +178,7 @@ impl SyncService {
             None
         };
         let (status, _) = watch::channel(Vec::new());
+        let (scheduler, _) = watch::channel(None);
         let shared = Arc::new(Shared {
             me,
             name: config.name.clone(),
@@ -188,6 +189,7 @@ impl SyncService {
             net,
             state: Mutex::new(State::default()),
             status,
+            scheduler,
         });
 
         for (id, addrs) in &config.static_addrs {
@@ -276,6 +278,31 @@ impl SyncService {
     /// Per-peer status (one entry per allowlisted peer, sorted by ID), updated on every change.
     pub fn peers(&self) -> watch::Receiver<Vec<PeerStatus>> {
         self.shared.status.subscribe()
+    }
+
+    /// Publish this host's scheduling offer. Each connected peer receives it after every record
+    /// this host held when it was sent.
+    pub fn advertise_scheduler(&self, offer: SchedulerOffer) {
+        self.shared.scheduler.send_if_modified(|current| {
+            if current.as_ref() == Some(&offer) {
+                return false;
+            }
+            *current = Some(offer);
+            true
+        });
+    }
+
+    /// Every connected peer with its latest offer, or `None` until it makes one in this
+    /// session. An offer stands until the peer replaces it or the session ends. A slow peer
+    /// keeps its vote, because dropping it would let both hosts choose themselves.
+    pub fn scheduler_peers(&self) -> Vec<(String, Option<SchedulerOffer>)> {
+        self.shared
+            .lock()
+            .peers
+            .iter()
+            .filter(|(_, peer)| peer.status.state == PeerState::Connected)
+            .map(|(id, peer)| (id.to_string(), peer.scheduler.clone()))
+            .collect()
     }
 
     /// Close every connection and the endpoint. Bounded: each step gives up after a few seconds.
@@ -368,6 +395,7 @@ struct Shared {
     net: Option<Net>,
     state: Mutex<State>,
     status: watch::Sender<Vec<PeerStatus>>,
+    scheduler: watch::Sender<Option<SchedulerOffer>>,
 }
 
 #[derive(Default)]
@@ -388,6 +416,8 @@ struct Peer {
     status: PeerStatus,
     /// The live session (id, token). A newer inbound session replaces (cancels) an older one.
     session: Option<(u64, CancellationToken)>,
+    /// The peer's latest offer in this session.
+    scheduler: Option<SchedulerOffer>,
 }
 
 impl Shared {
@@ -443,6 +473,7 @@ impl Shared {
                 cancel: cancel.clone(),
                 status: PeerStatus::new(peer.to_string()),
                 session: None,
+                scheduler: None,
             },
         );
         let dials = self.net.is_some() && self.me < peer;
@@ -578,6 +609,7 @@ impl Shared {
                     if let Some((_, older)) = p.session.replace((sid, token.clone())) {
                         older.cancel();
                     }
+                    p.scheduler = None;
                     sid
                 }
                 None => {
@@ -589,7 +621,7 @@ impl Shared {
 
         let mut established = false;
         let result = tokio::select! {
-            r = self.session(&conn, opener, peer, epoch, &mut established) => r,
+            r = self.session(&conn, opener, peer, epoch, sid, &mut established) => r,
             _ = token.cancelled() => Err(anyhow!(if self.stop.is_cancelled() {
                 "host shutting down"
             } else if peer_cancel.is_cancelled() {
@@ -621,6 +653,7 @@ impl Shared {
             && p.session.as_ref().is_some_and(|(s, _)| *s == sid)
         {
             p.session = None;
+            p.scheduler = None;
             p.status.state = PeerState::Disconnected;
             p.status.path = None;
             if error.is_some() {
@@ -637,6 +670,7 @@ impl Shared {
         opener: bool,
         peer: EndpointId,
         epoch: u64,
+        sid: u64,
         established: &mut bool,
     ) -> Result<()> {
         // Subscribe before reading cursors, so every commit from here on is either in the backlog
@@ -653,6 +687,7 @@ impl Shared {
                 host: self.me.to_string(),
                 name: self.name.clone(),
                 cursors,
+                scheduler: true,
             };
             write_frame(&mut send, &hello).await?;
             let theirs = read_frame(&mut recv)
@@ -668,12 +703,16 @@ impl Shared {
             host,
             name,
             cursors,
+            scheduler,
         } = hello
         else {
             bail!("the peer did not start with a hello");
         };
         if host != peer.to_string() {
             bail!("hello claims host {host}, but the connection is from {peer}");
+        }
+        if !scheduler {
+            bail!("this peer must upgrade EVY before syncing the schedule-enabled history");
         }
         *established = true;
         self.update(peer, epoch, |s| {
@@ -694,7 +733,7 @@ impl Shared {
 
         let known = PeerCursors(Mutex::new(cursors));
         let writer = self.writer(&mut send, feed, &known, peer, epoch);
-        let reader = self.reader(&mut recv, &known, peer, epoch);
+        let reader = self.reader(&mut recv, &known, peer, epoch, sid);
         let closed = conn.closed();
         tokio::pin!(writer, reader, closed);
         let mut refresh = tokio::time::interval(PATH_REFRESH);
@@ -722,8 +761,25 @@ impl Shared {
         epoch: u64,
     ) -> Result<()> {
         self.send_missing(send, known, peer, epoch).await?;
+        let mut offers = self.scheduler.subscribe();
+        // A new session starts with the current offer.
+        offers.mark_changed();
         loop {
-            match feed.recv().await {
+            let record = tokio::select! {
+                record = feed.recv() => Some(record),
+                _ = offers.changed() => None,
+            };
+            let Some(record) = record else {
+                let offer = offers.borrow_and_update().clone();
+                if let Some(offer) = offer {
+                    // Records first: the peer reads this offer as "you now hold everything I
+                    // had written", including a dispatch this host started.
+                    self.send_missing(send, known, peer, epoch).await?;
+                    write_frame(send, &Frame::Scheduler(offer)).await?;
+                }
+                continue;
+            };
+            match record {
                 Ok(record) => {
                     let held = known.held(&record.origin);
                     if record.seq <= held {
@@ -807,10 +863,21 @@ impl Shared {
         known: &PeerCursors,
         peer: EndpointId,
         epoch: u64,
+        sid: u64,
     ) -> Result<()> {
         while let Some(frame) = read_frame(recv).await? {
-            let Frame::Record(record) = frame else {
-                bail!("unexpected second hello");
+            let record = match frame {
+                Frame::Record(record) => record,
+                Frame::Scheduler(offer) => {
+                    if let Some(entry) = self.lock().peers.get_mut(&peer)
+                        && entry.epoch == epoch
+                        && entry.session.as_ref().is_some_and(|(id, _)| *id == sid)
+                    {
+                        entry.scheduler = Some(offer);
+                    }
+                    continue;
+                }
+                Frame::Hello { .. } => bail!("unexpected second hello"),
             };
             // The peer holds this origin up to `seq` (it only sends from its own contiguous log).
             // Record that before inserting: the insert announces the record on the commit feed,
@@ -894,6 +961,23 @@ impl PeerCursors {
 // Wire format
 // ---------------------------------------------------------------------------------------------
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchedulerOffer {
+    pub open_since_ms: i64,
+    /// Only hosts that can currently dispatch advertise a rank.
+    pub rank: Option<SchedulerRank>,
+    pub selected_host: Option<String>,
+    /// Changes when this host's availability or choice changes. Peers echo the offer they saw.
+    pub generation: String,
+    pub seen: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SchedulerRank {
+    pub plugged_in: bool,
+    pub enough_memory: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Frame {
@@ -901,8 +985,11 @@ enum Frame {
         host: String,
         name: String,
         cursors: BTreeMap<String, u64>,
+        #[serde(default)]
+        scheduler: bool,
     },
     Record(Record),
+    Scheduler(SchedulerOffer),
 }
 
 async fn write_frame(send: &mut SendStream, frame: &Frame) -> Result<()> {

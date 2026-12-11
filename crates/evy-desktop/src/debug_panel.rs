@@ -28,6 +28,7 @@ use gpui_kit::component::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::HEADER_HEIGHT;
+use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, short_id, thousands, timestamp};
 use crate::theme::{MONO_FONT, TEXT_MONO, TEXT_SM, TEXT_XS, c, palette};
 
@@ -555,6 +556,9 @@ impl Render for DebugPanel {
             .text_size(px(TEXT_XS))
             .child(
                 h_flex()
+                    .id("debug-titlebar")
+                    .test_support()
+                    .titlebar_strip()
                     .h(px(HEADER_HEIGHT))
                     .flex_none()
                     .px_4()
@@ -563,12 +567,18 @@ impl Render for DebugPanel {
                     .border_color(c(palette::BORDER))
                     .child(
                         div()
+                            .block_mouse_except_scroll()
                             .text_size(px(TEXT_SM))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(palette::FG))
                             .child("Debug"),
                     )
-                    .child(div().text_color(c(palette::SUBTLE_FG)).child("⌘D")),
+                    .child(
+                        div()
+                            .block_mouse_except_scroll()
+                            .text_color(c(palette::SUBTLE_FG))
+                            .child("⌘D"),
+                    ),
             )
             .child(
                 v_flex()

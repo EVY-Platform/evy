@@ -6,6 +6,9 @@ use std::time::Duration;
 
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
+use evy_desktop::sidebar::{
+    MIN_CHAT_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_DIVIDER_WIDTH, SIDEBAR_WIDTH, clamp_sidebar_width,
+};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerState, PeerStatus,
     RuntimeState, SwitchStatus, SwitchStep,
@@ -14,9 +17,9 @@ use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
 use gpui_kit::component::Root;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
 
 const ME: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
@@ -34,6 +37,16 @@ struct Fixture {
 impl Fixture {
     fn send(&self, event: Event) {
         self.events.send(event).unwrap();
+    }
+
+    /// A prompt I sent was admitted.
+    fn start_user_turn(&self, conversation_id: &str, text: &str, runtime: RuntimeKind) {
+        self.send(Event::TurnStarted {
+            conversation_id: conversation_id.into(),
+            user_text: text.into(),
+            runtime,
+            scheduled: false,
+        });
     }
 
     fn commands(&mut self) -> Vec<Command> {
@@ -126,6 +139,8 @@ fn add_turn(
         model: "qwen3.5:2b-mlx".into(),
         user_text: user.into(),
         assistant_text: reply.into(),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: at - 500,
         completed_at_ms: at,
     });
@@ -206,11 +221,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
             text: "what next?".into()
         }]
     );
-    fx.send(Event::TurnStarted {
-        conversation_id: "c1".into(),
-        user_text: "what next?".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c1", "what next?", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
         kind: ChunkKind::Message,
@@ -419,11 +430,7 @@ fn chunks_stream_into_the_active_reply_of_a_new_chat(cx: &mut TestAppContext) {
     cx.simulate_input("tell me a story");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "tell me a story".into(),
-        runtime: RuntimeKind::Hermes,
-    });
+    fx.start_user_turn("new1", "tell me a story", RuntimeKind::Hermes);
     for t in ["Once ", "upon ", "a **time**"] {
         fx.send(Event::Chunk {
             conversation_id: "new1".into(),
@@ -492,11 +499,7 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
     assert_eq!(summary(&rows(&app, cx)), open_stored);
 
     let mut expected = String::new();
-    fx.send(Event::TurnStarted {
-        conversation_id: "open".into(),
-        user_text: "stream this".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("open", "stream this", RuntimeKind::Pi);
     for i in 0..48 {
         let chunk = format!("c{i:02}-");
         expected.push_str(&chunk);
@@ -527,11 +530,7 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
 
     // The next turn belongs to a chat that is not open. Its chunks must not touch this one.
     let mut hidden = String::new();
-    fx.send(Event::TurnStarted {
-        conversation_id: "hidden".into(),
-        user_text: "while you look elsewhere".into(),
-        runtime: RuntimeKind::Hermes,
-    });
+    fx.start_user_turn("hidden", "while you look elsewhere", RuntimeKind::Hermes);
     for i in 0..48 {
         let chunk = format!("h{i:02}|");
         hidden.push_str(&chunk);
@@ -577,11 +576,7 @@ fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestA
     cx.simulate_input("ping");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c9".into(),
-        user_text: "ping".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c9", "ping", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c9".into(),
         kind: ChunkKind::Message,
@@ -622,11 +617,7 @@ fn a_failed_turn_shows_why_and_keeps_the_partial_reply(cx: &mut TestAppContext) 
     cx.simulate_input("long one");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c2".into(),
-        user_text: "long one".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c2", "long one", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c2".into(),
         kind: ChunkKind::Message,
@@ -654,11 +645,7 @@ fn stop_cancels_the_active_turn(cx: &mut TestAppContext) {
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c3".into(),
-        user_text: "go".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c3", "go", RuntimeKind::Pi);
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(evy_host::api::ActiveTurn {
@@ -883,11 +870,7 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
     cx.simulate_input("plan my week");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "plan my week".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new1", "plan my week", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -983,11 +966,7 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     assert!(fx.commands().is_empty());
 
     // The first reply streams untouched.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c1".into(),
-        user_text: "first".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c1", "first", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
         kind: ChunkKind::Message,
@@ -1059,11 +1038,7 @@ fn a_stopped_partial_reply_no_longer_shows_it_is_replying(cx: &mut TestAppContex
     cx.simulate_input("long one");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c2".into(),
-        user_text: "long one".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c2", "long one", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c2".into(),
         kind: ChunkKind::Message,
@@ -1196,11 +1171,7 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     assert_eq!(fx.commands().len(), 1);
 
     // Cancel after the reply has started.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c-cancel".into(),
-        user_text: "second".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c-cancel", "second", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
         kind: ChunkKind::Message,
@@ -1226,11 +1197,7 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     assert_eq!(fx.commands().len(), 1);
 
     // The engine goes away mid-reply, on the chat that is open.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c-cancel".into(),
-        user_text: "third".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c-cancel", "third", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
         kind: ChunkKind::Message,
@@ -1272,11 +1239,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     cx.simulate_input("plan my week");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "plan my week".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new1", "plan my week", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -1319,11 +1282,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     cx.simulate_input("and Thursday");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new2".into(),
-        user_text: "and Thursday".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new2", "and Thursday", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new2".into(),
         kind: ChunkKind::Message,
@@ -1353,4 +1312,178 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
             .any(|r| r.contains("Thursday") || r.contains("model stopped")),
         "the failure stays off the chat that is open"
     );
+}
+
+fn double_click_at(cx: &mut VisualTestContext, id: &str, offset: gpui::Point<gpui::Pixels>) {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.click_with_options(
+            id,
+            ClickOptions::new().with_count(2).with_offset(offset),
+            cx,
+        );
+    });
+}
+
+fn element_width(cx: &mut VisualTestContext, id: &str) -> f32 {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds().size.width.as_f32()
+    })
+}
+
+#[gpui::test]
+fn double_click_on_blank_sidebar_toggles_fullscreen(cx: &mut TestAppContext) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    let height = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("sidebar").bounds().size.height
+    });
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+}
+
+#[gpui::test]
+fn double_click_on_blank_titlebar_toggles_fullscreen_and_controls_do_not(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+
+    cx.update(|window, cx| window.double_click("new-chat", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("sidebar-host", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("runtime-hermes", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("empty-title", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("composer", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    double_click_at(cx, "sidebar-titlebar", point(px(20.), px(16.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    double_click_at(cx, "sidebar-titlebar", point(px(20.), px(16.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    double_click_at(cx, "chat-header", point(px(8.), px(8.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    double_click_at(cx, "chat-header", point(px(8.), px(8.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("conversation-c1", cx));
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    assert_eq!(
+        app.read_with(cx, |a, cx| a
+            .sidebar()
+            .read(cx)
+            .selected()
+            .map(str::to_string)),
+        Some("c1".into())
+    );
+}
+
+#[gpui::test]
+fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    let start = element_width(cx, "sidebar");
+    assert!((start - SIDEBAR_WIDTH).abs() < 1.);
+
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(from.x + px(140.), from.y), cx);
+    });
+    let wider = element_width(cx, "sidebar");
+    assert!(
+        wider > start + 100.,
+        "dragging right widens the sidebar, got {start} -> {wider}"
+    );
+
+    let (viewport, debug) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(px(4_000.), from.y), cx);
+        (window.viewport_size().width.as_f32(), 0.)
+    });
+    let capped = element_width(cx, "sidebar");
+    let max = clamp_sidebar_width(10_000., viewport, debug);
+    assert!(
+        (capped - max).abs() < 1.5,
+        "sidebar stops where the chat stays usable ({capped} vs {max})"
+    );
+    assert!(capped <= viewport - SIDEBAR_DIVIDER_WIDTH - MIN_CHAT_WIDTH + 1.5);
+
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(px(-2_000.), from.y), cx);
+    });
+    let narrow = element_width(cx, "sidebar");
+    assert!(
+        (narrow - MIN_SIDEBAR_WIDTH).abs() < 1.5,
+        "sidebar keeps a readable width, got {narrow}"
+    );
+}
+
+#[gpui::test]
+fn sidebar_width_comes_back_after_the_debug_panel_closes(cx: &mut TestAppContext) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(px(4_000.), from.y), cx);
+    });
+    let wide = element_width(cx, "sidebar");
+    cx.simulate_keystrokes("cmd-d");
+    let narrowed = element_width(cx, "sidebar");
+    assert!(
+        narrowed < wide - 100.,
+        "the debug panel borrows width, {wide} -> {narrowed}"
+    );
+    cx.simulate_keystrokes("cmd-d");
+    let restored = element_width(cx, "sidebar");
+    assert!(
+        (restored - wide).abs() < 1.5,
+        "the chosen width returns, {wide} vs {restored}"
+    );
+}
+
+#[gpui::test]
+fn double_click_on_blank_transcript_toggles_fullscreen(cx: &mut TestAppContext) {
+    let (_app, cx, fx) = open_app(cx, ready_snapshot());
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    double_click_at(cx, "chat-canvas", point(px(12.), px(24.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    double_click_at(cx, "chat-canvas", point(px(12.), px(24.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+
+    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        ME,
+        "c1",
+        "t1",
+        "hi",
+        "hello from the model",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+
+    double_click_at(cx, "chat-canvas", point(px(12.), px(36.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("transcript-1", cx));
+    cx.update(|window, _| {
+        assert!(
+            window.is_fullscreen(),
+            "double-clicking the reply keeps fullscreen"
+        )
+    });
+    double_click_at(cx, "chat-canvas", point(px(12.), px(36.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
 }

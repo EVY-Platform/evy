@@ -11,7 +11,11 @@ rust-version.workspace = true
 [dependencies]
 agent-client-protocol.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+iana-time-zone.workspace = true
 async-trait.workspace = true
+axum.workspace = true
 clap.workspace = true
 futures.workspace = true
 hex.workspace = true
@@ -28,7 +32,6 @@ tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-axum.workspace = true
 tempfile.workspace = true
 
 [lib]

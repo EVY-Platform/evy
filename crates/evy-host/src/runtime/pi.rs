@@ -3,15 +3,15 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `models.json`, `settings.json`, `SYSTEM.md` into `<pi-home>/agent/` (EVY-managed, overwritten each start); create the workspace |
+//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` (EVY-managed, overwritten each start); create the workspace |
 //! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> --mount type=bind,source=<pi-home>,target=/home/node/.pi --mount type=bind,source=<workspace>,target=/workspace <image>` as the ACP child |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | wait (≤ 5 s) for `--rm` to remove the container after the client exited, then `docker rm -f` |
 //!
-//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` and the disabled
-//! extensions remove all tools; `samplingParams.reasoning_effort: "none"` turns thinking off; the
-//! provider needs a placeholder `apiKey`. Capabilities: `loadSession`,
+//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` excludes native
+//! tools and the managed `mcp.json` supplies EVY's tools. `samplingParams.reasoning_effort: "none"`
+//! turns thinking off; the provider needs a placeholder `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
 //! `*.jsonl` under `agent/sessions/` by the id in its header and replays history as message chunks.
 //! Stop: `session/cancel` and wait for `stopReason: "cancelled"` before closing stdin (closing
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
@@ -34,8 +34,9 @@ use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, pi_session, write_atomic,
+    container_name, pi_session, write_atomic, write_atomic_private,
 };
+use crate::tools::{SERVER_NAME, ToolEndpoint};
 
 pub const IMAGE_TAG: &str = "evy-runtime-pi:1.8.0-69377cb5";
 pub const PI_VERSION: &str = "1.8.0";
@@ -59,6 +60,7 @@ const SRC: &str = "pi";
 pub struct PiAdapter {
     layout: DataLayout,
     container: String,
+    tools: Option<ToolEndpoint>,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
     log: Mutex<LogSink>,
 }
@@ -70,8 +72,14 @@ impl PiAdapter {
         PiAdapter {
             layout: config.layout(),
             container: container_name(host_id, RuntimeKind::Pi),
+            tools: None,
             log: Mutex::new(LogSink::discard()),
         }
+    }
+
+    pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
+        self.tools = Some(tools);
+        self
     }
 
     /// `<pi-home>/agent` (Pi's `PI_CODING_AGENT_DIR`).
@@ -115,6 +123,24 @@ impl PiAdapter {
         }
         write_atomic(&agent.join("models.json"), MODELS_JSON.as_bytes())?;
         write_atomic(&agent.join("settings.json"), SETTINGS_JSON.as_bytes())?;
+        // Pi's pinned ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
+        // goes in Pi's own profile. The file holds this launch's credential and nothing older.
+        let servers: serde_json::Map<String, Value> = self
+            .tools
+            .iter()
+            .map(|tools| {
+                let server = json!({
+                    "url": tools.url(),
+                    "exposure": "direct",
+                    "headers": {"Authorization": tools.authorization()},
+                });
+                (SERVER_NAME.to_owned(), server)
+            })
+            .collect();
+        write_atomic_private(
+            &agent.join("mcp.json"),
+            &serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?,
+        )?;
         write_atomic(&agent.join("SYSTEM.md"), SYSTEM_MD.as_bytes())
     }
 
@@ -387,6 +413,35 @@ mod tests {
         assert_eq!(settings["defaultTools"], serde_json::json!([]));
         assert_eq!(settings["defaultThinkingLevel"], "off");
         assert!(SYSTEM_MD.contains("EVY"));
+    }
+
+    #[test]
+    fn writes_the_tool_server_into_an_owner_only_mcp_config() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let endpoint = ToolEndpoint::fixture();
+        let a = PiAdapter::new(&HostConfig::new("A", tmp.path()), "abcdef0123")
+            .with_tools(endpoint.clone());
+        let path = tmp.path().join("runtimes/pi/home/agent/mcp.json");
+        // A file left by an earlier launch is replaced, not merged.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "not json").unwrap();
+        a.write_config().unwrap();
+        let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            config,
+            json!({"mcpServers": {"evy-schedule": {
+                "url": endpoint.url(),
+                "exposure": "direct",
+                "headers": {"Authorization": endpoint.authorization()},
+            }}})
+        );
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        // Pi's own MCP client stays on: it is what reads this file.
+        let settings: Value = serde_json::from_str(SETTINGS_JSON).unwrap();
+        let extensions = settings["extensions"].as_array().unwrap();
+        assert!(!extensions.iter().any(|e| e == "-builtin:mcp"));
     }
 
     #[test]

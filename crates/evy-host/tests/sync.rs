@@ -13,7 +13,7 @@ use evy_host::config::host_id;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, new_id, now_ms};
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
-use evy_host::sync::{SyncConfig, SyncService};
+use evy_host::sync::{SchedulerOffer, SchedulerRank, SyncConfig, SyncService};
 use iroh::SecretKey;
 
 // ---------------------------------------------------------------------------------------------
@@ -147,6 +147,8 @@ fn append_turn(store: &Store, origin: &str, conversation_id: &str, len: usize) -
         model: "qwen3.5:2b-mlx".into(),
         user_text: format!("question {id}"),
         assistant_text: "x".repeat(len),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: now - 5,
         completed_at_ms: now,
     };
@@ -654,4 +656,76 @@ async fn static_addrs_from_config_are_used() {
     .await;
     svc_b.shutdown().await;
     a.stop().await;
+}
+
+/// The engine elects a scheduler only after each peer echoes its offer, and trusts that echo to
+/// mean the peer has also sent everything it had written, including a dispatch it started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
+    let mut a = Host::new("A");
+    let mut b = Host::new("B");
+    start_pair(&mut a, &mut b).await;
+    let (aid, bid) = (a.id.clone(), b.id.clone());
+    let offer = |generation: String, seen: &[(&str, &str)]| SchedulerOffer {
+        open_since_ms: 1,
+        rank: Some(SchedulerRank {
+            plugged_in: true,
+            enough_memory: true,
+        }),
+        selected_host: Some(aid.clone()),
+        generation,
+        seen: seen
+            .iter()
+            .map(|(host, generation)| (host.to_string(), generation.to_string()))
+            .collect(),
+    };
+    let generation_seen = |by: &Host| {
+        let peers = by.sync().scheduler_peers();
+        peers
+            .first()
+            .and_then(|(_, offer)| Some(offer.as_ref()?.generation.clone()))
+    };
+    // A connected peer that has not made an offer is listed without one, which holds an
+    // election back.
+    assert_eq!(b.sync().scheduler_peers(), [(aid.clone(), None)]);
+
+    let chat = a.new_conversation("backlog");
+    for round in 0..20 {
+        for _ in 0..25 {
+            a.append_turn(&chat.id, 64);
+        }
+        let written = a.origin_count(&aid);
+        let generation = format!("a{round}");
+        a.sync().advertise_scheduler(offer(generation.clone(), &[]));
+        wait_until("B sees A's offer", Duration::from_secs(10), || {
+            generation_seen(&b).as_ref() == Some(&generation)
+        })
+        .await;
+        assert!(
+            b.origin_count(&aid) >= written,
+            "round {round}: the offer overtook {} records",
+            written - b.origin_count(&aid)
+        );
+    }
+
+    let echo = offer("b0".into(), &[(&aid, "a19")]);
+    b.sync().advertise_scheduler(echo.clone());
+    wait_until("A sees B's echo", Duration::from_secs(10), || {
+        a.sync().scheduler_peers() == [(bid.clone(), Some(echo.clone()))]
+    })
+    .await;
+
+    // A peer that goes away takes its vote with it, and a returning one must offer again.
+    b.stop().await;
+    wait_until("A drops B's offer", Duration::from_secs(10), || {
+        a.sync().scheduler_peers().is_empty()
+    })
+    .await;
+    b.start(&[&aid]).await;
+    introduce(&a, &b);
+    wait_until("A and B reconnect", Duration::from_secs(15), || {
+        a.connected_to(&bid) && b.connected_to(&aid)
+    })
+    .await;
+    assert_eq!(a.sync().scheduler_peers(), [(bid.clone(), None)]);
 }

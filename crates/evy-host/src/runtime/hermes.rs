@@ -31,10 +31,11 @@ use crate::config::{DataLayout, HostConfig};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, write_atomic,
+    container_name, write_atomic, write_atomic_private,
 };
+use crate::tools::{SERVER_NAME, ToolEndpoint};
 
-pub const IMAGE_TAG: &str = "evy-runtime-hermes:1.0.0-2e0157dd";
+pub const IMAGE_TAG: &str = "evy-runtime-hermes:1.0.0-2e0157dd-mcp";
 pub const HERMES_VERSION: &str = "1.0.0";
 pub const HERMES_COMMIT: &str = "2e0157dd";
 /// Container path of the session cwd and workspace mount.
@@ -66,6 +67,7 @@ const SRC: &str = "hermes";
 pub struct HermesAdapter {
     layout: DataLayout,
     container: String,
+    tools: Option<ToolEndpoint>,
 }
 
 impl HermesAdapter {
@@ -75,7 +77,13 @@ impl HermesAdapter {
         HermesAdapter {
             layout: config.layout(),
             container: container_name(host_id, RuntimeKind::Hermes),
+            tools: None,
         }
+    }
+
+    pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
+        self.tools = Some(tools);
+        self
     }
 
     pub fn container(&self) -> &str {
@@ -93,7 +101,20 @@ impl HermesAdapter {
         let workspace = self.layout.hermes_workspace();
         std::fs::create_dir_all(&workspace)
             .with_context(|| format!("creating {}", workspace.display()))?;
-        write_atomic(&self.config_path(), CONFIG_YAML.as_bytes())
+        if let Some(tools) = &self.tools {
+            // JSON's inline map syntax is valid YAML and quotes the URL and header value.
+            let servers = json!({SERVER_NAME: {
+                "url": tools.url(),
+                // The gateway multiplexes the EVY profile, which cannot inherit a custom token
+                // from its launch environment. This local-only file is owner-readable.
+                "headers": {"Authorization": tools.authorization()},
+            }});
+            let config = CONFIG_YAML.replace("  acp: []\n", &format!("  acp: [{SERVER_NAME}]\n"));
+            let config = format!("{config}\nmcp_servers: {servers}\n");
+            write_atomic_private(&self.config_path(), config.as_bytes())
+        } else {
+            write_atomic(&self.config_path(), CONFIG_YAML.as_bytes())
+        }
     }
 
     /// One readiness attempt: spawn `hermes -p evy acp` and require `session/list` to answer.
@@ -411,7 +432,7 @@ mod tests {
         assert_eq!(a.container(), "evy-1a2b3c4d-hermes");
         let d = a.describe();
         assert_eq!(d.kind, RuntimeKind::Hermes);
-        assert_eq!(d.image, "evy-runtime-hermes:1.0.0-2e0157dd");
+        assert_eq!(d.image, "evy-runtime-hermes:1.0.0-2e0157dd-mcp");
         assert_eq!(d.container, "evy-1a2b3c4d-hermes");
         assert_eq!(d.session_cwd, "/workspace");
         assert_eq!(d.versions["hermes"], "1.0.0");
@@ -444,6 +465,31 @@ mod tests {
         assert_eq!(line("reasoning_effort"), "none");
         assert_eq!(line("acp"), "[]");
         assert_eq!(line("model_upgrade_enabled"), "false");
+    }
+
+    #[test]
+    fn write_files_adds_the_tool_server_to_an_owner_only_config() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let endpoint = ToolEndpoint::fixture();
+        let a = adapter(tmp.path()).with_tools(endpoint.clone());
+        a.write_files().unwrap();
+        let yaml = std::fs::read_to_string(a.config_path()).unwrap();
+        // The ACP toolset must name the server, or Hermes hides its tools from the model.
+        assert!(yaml.contains("\nplatform_toolsets:\n  acp: [evy-schedule]\n"));
+        assert!(!yaml.contains("acp: []"));
+        let servers = yaml.lines().last().unwrap().strip_prefix("mcp_servers: ");
+        let servers: Value = serde_json::from_str(servers.unwrap()).unwrap();
+        assert_eq!(
+            servers,
+            json!({"evy-schedule": {
+                "url": endpoint.url(),
+                "headers": {"Authorization": endpoint.authorization()},
+            }})
+        );
+        let mode = a.config_path().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
