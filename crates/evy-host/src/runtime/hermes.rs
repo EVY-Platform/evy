@@ -468,6 +468,31 @@ mod tests {
     }
 
     #[test]
+    fn write_files_adds_the_tool_server_to_an_owner_only_config() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let endpoint = ToolEndpoint::fixture();
+        let a = adapter(tmp.path()).with_tools(endpoint.clone());
+        a.write_files().unwrap();
+        let yaml = std::fs::read_to_string(a.config_path()).unwrap();
+        // The ACP toolset must name the server, or Hermes hides its tools from the model.
+        assert!(yaml.contains("\nplatform_toolsets:\n  acp: [evy-schedule]\n"));
+        assert!(!yaml.contains("acp: []"));
+        let servers = yaml.lines().last().unwrap().strip_prefix("mcp_servers: ");
+        let servers: Value = serde_json::from_str(servers.unwrap()).unwrap();
+        assert_eq!(
+            servers,
+            json!({"evy-schedule": {
+                "url": endpoint.url(),
+                "headers": {"Authorization": endpoint.authorization()},
+            }})
+        );
+        let mode = a.config_path().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
     fn write_files_creates_mounts_and_overwrites_the_config() {
         let tmp = tempfile::tempdir().unwrap();
         let a = adapter(tmp.path());

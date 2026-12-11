@@ -194,38 +194,10 @@ impl Store {
     /// `seen_hash = history_hash(base + [turn.id])` only if the conversation's ordered turn IDs are
     /// exactly that after the insert; otherwise it is written dirty. Returns the new records
     /// (conversation first).
+    ///
+    /// A scheduled turn also records its dispatch as completed, so `version` is the schedule
+    /// version this host claimed.
     pub fn commit_turn(
-        &self,
-        origin: &str,
-        new_conversation: Option<&ConversationBody>,
-        turn: &TurnBody,
-        base: &[String],
-        session_id: &str,
-    ) -> Result<Vec<Record>> {
-        self.commit_turn_and_run(origin, new_conversation, turn, base, session_id, None)
-    }
-
-    /// Finish the originating chat turn and its persisted dispatch together.
-    pub fn commit_scheduled_turn(
-        &self,
-        origin: &str,
-        new_conversation: Option<&ConversationBody>,
-        turn: &TurnBody,
-        base: &[String],
-        session_id: &str,
-        version: &str,
-    ) -> Result<Vec<Record>> {
-        self.commit_turn_and_run(
-            origin,
-            new_conversation,
-            turn,
-            base,
-            session_id,
-            Some(version),
-        )
-    }
-
-    fn commit_turn_and_run(
         &self,
         origin: &str,
         new_conversation: Option<&ConversationBody>,

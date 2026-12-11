@@ -121,9 +121,13 @@ fn get_body<T: DeserializeOwned>(conn: &Connection, sql: &str, id: &str) -> Resu
     Ok(body.map(|json| serde_json::from_str(&json)).transpose()?)
 }
 
-fn bodies<T: DeserializeOwned>(conn: &Connection, sql: &str) -> Result<Vec<T>> {
+fn bodies<T: DeserializeOwned>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<T>> {
     let mut stmt = conn.prepare_cached(sql)?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let rows = stmt.query_map(params, |row| row.get::<_, String>(0))?;
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
 }
 
@@ -149,17 +153,39 @@ fn append_schedule(tx: &Transaction<'_>, origin: &str, schedule: &Schedule) -> R
     )
 }
 
+/// A queued run belongs to the revision it was requested under, so a pause, resume, edit or
+/// removal cancels it in the same transaction. A request another host queued that has not
+/// arrived yet stays in the log; `requested_runs` ignores it because its version is not current.
 fn save_revision(
     tx: &Transaction<'_>,
     origin: &str,
     mut schedule: Schedule,
     now: i64,
 ) -> Result<(Schedule, Vec<Record>)> {
+    let queued: Vec<Run> = bodies(
+        tx,
+        "SELECT body FROM schedule_runs
+         WHERE rank=0 AND json_extract(body,'$.occurrence.schedule_id')=?1",
+        [&schedule.id],
+    )?;
+    let mut records = queued
+        .iter()
+        .map(|run| {
+            append_run(
+                tx,
+                origin,
+                &run.occurrence,
+                &run.version,
+                RunState::Skipped,
+                now,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     schedule.version = new_id();
     schedule.revision += 1;
     schedule.effective_ms = now;
-    let record = append_schedule(tx, origin, &schedule)?;
-    Ok((schedule, vec![record]))
+    records.push(append_schedule(tx, origin, &schedule)?);
+    Ok((schedule, records))
 }
 
 fn append_run(
@@ -214,6 +240,36 @@ fn eligible(
             == Some(occurrence.due_ms))
 }
 
+/// Record a state for an occurrence that has not reached a runtime. A queued request can be
+/// started, skipped or failed. An occurrence with no run can take any state, except that a manual
+/// run must be requested before it starts.
+fn open_in(
+    tx: &Transaction<'_>,
+    origin: &str,
+    occurrence: &Occurrence,
+    version: &str,
+    state: RunState,
+    now: i64,
+) -> Result<Option<Record>> {
+    if !eligible(tx, occurrence, version, now)? {
+        return Ok(None);
+    }
+    let admissible = match run_in(tx, occurrence)? {
+        Some(previous) => {
+            state != RunState::Requested
+                && previous.state == RunState::Requested
+                && previous.version == version
+        }
+        None => state != RunState::Started || occurrence.manual_id.is_none(),
+    };
+    if !admissible {
+        return Ok(None);
+    }
+    Ok(Some(append_run(
+        tx, origin, occurrence, version, state, now,
+    )?))
+}
+
 /// Terminal reports refer to a local dispatch. An observer's newer pause or another host's
 /// completion must not discard evidence of what this host already sent to its runtime.
 pub(super) fn finish_in(
@@ -241,13 +297,14 @@ impl Store {
 
     /// Includes removal tombstones so callers can distinguish removal from an unknown ID.
     pub fn schedules(&self) -> Result<Vec<Schedule>> {
-        bodies(&self.lock(), "SELECT body FROM schedules ORDER BY id")
+        bodies(&self.lock(), "SELECT body FROM schedules ORDER BY id", [])
     }
 
     pub fn runs(&self) -> Result<Vec<Run>> {
         bodies(
             &self.lock(),
             "SELECT body FROM schedule_runs ORDER BY occurrence",
+            [],
         )
     }
 
@@ -260,6 +317,7 @@ impl Store {
                 AND s.version=json_extract(r.body,'$.version')
              WHERE r.rank=0 AND json_extract(s.body,'$.status')='active'
              ORDER BY r.occurrence",
+            [],
         )
     }
 
@@ -357,86 +415,141 @@ impl Store {
         Ok(schedule)
     }
 
-    /// Atomically fence a dispatch immediately before ACP. Refused and duplicate transitions
-    /// return false. A Completed outcome can only be appended together with its chat turn.
-    pub fn transition_run(
+    /// Queue one run. False when the schedule moved on or the occurrence already has a run.
+    pub(crate) fn request_run(
+        &self,
+        origin: &str,
+        occurrence: &Occurrence,
+        version: &str,
+        now: i64,
+    ) -> Result<bool> {
+        self.open_run(origin, occurrence, version, RunState::Requested, &[], now)
+    }
+
+    /// Atomically fence a dispatch immediately before ACP. False when the schedule moved on or
+    /// another host already holds the occurrence.
+    pub(crate) fn claim_run(
+        &self,
+        origin: &str,
+        occurrence: &Occurrence,
+        version: &str,
+        superseded: &[Occurrence],
+        now: i64,
+    ) -> Result<bool> {
+        self.open_run(
+            origin,
+            occurrence,
+            version,
+            RunState::Started,
+            superseded,
+            now,
+        )
+    }
+
+    /// Close an occurrence that never reached the runtime: failed with `error`, or skipped.
+    pub(crate) fn decline_run(
+        &self,
+        origin: &str,
+        occurrence: &Occurrence,
+        version: &str,
+        superseded: &[Occurrence],
+        error: Option<&str>,
+        now: i64,
+    ) -> Result<bool> {
+        let state = match error {
+            Some(error) => RunState::FailedBeforeDispatch {
+                error: error.to_owned(),
+            },
+            None => RunState::Skipped,
+        };
+        self.open_run(origin, occurrence, version, state, superseded, now)
+    }
+
+    /// `superseded` are older due occurrences this one stands in for. Those that still have no
+    /// run are skipped in the same transaction, so one outcome settles the whole backlog.
+    fn open_run(
         &self,
         origin: &str,
         occurrence: &Occurrence,
         version: &str,
         state: RunState,
+        superseded: &[Occurrence],
         now: i64,
     ) -> Result<bool> {
-        let (added, _) = self.write(|tx| {
-            let record = match state {
-                RunState::Completed { .. } => {
-                    anyhow::bail!("use commit_scheduled_turn to finish a scheduled turn")
-                }
-                RunState::Failed { .. } | RunState::Interrupted => {
-                    finish_in(tx, origin, occurrence, version, state, now)?
-                }
-                RunState::Requested
-                | RunState::Skipped
-                | RunState::Started
-                | RunState::FailedBeforeDispatch { .. } => {
-                    if !eligible(tx, occurrence, version, now)? {
-                        return Ok((false, vec![]));
-                    }
-                    let previous = run_in(tx, occurrence)?;
-                    let admissible = match (&state, &previous) {
-                        (
-                            RunState::Started
-                            | RunState::Skipped
-                            | RunState::FailedBeforeDispatch { .. },
-                            Some(run),
-                        ) => run.state == RunState::Requested && run.version == version,
-                        (RunState::Started, None) => occurrence.manual_id.is_none(),
-                        (_, None) => true,
-                        _ => false,
-                    };
-                    if !admissible {
-                        return Ok((false, vec![]));
-                    }
-                    Some(append_run(tx, origin, occurrence, version, state, now)?)
-                }
+        let (opened, _) = self.write(|tx| {
+            let Some(record) = open_in(tx, origin, occurrence, version, state, now)? else {
+                return Ok((false, vec![]));
             };
-            Ok((record.is_some(), record.into_iter().collect()))
+            let mut records = vec![record];
+            for older in superseded {
+                if run_in(tx, older)?.is_none() && eligible(tx, older, version, now)? {
+                    let skipped = RunState::Skipped;
+                    records.push(append_run(tx, origin, older, version, skipped, now)?);
+                }
+            }
+            Ok((true, records))
         })?;
-        Ok(added)
+        Ok(opened)
     }
 
-    /// All missed occurrences in one user decision pass the current-revision check together.
-    pub fn decide_missed(
+    /// Close a dispatch this host claimed: failed with `error`, or interrupted when the host
+    /// stopped before it learned the outcome. False when this host holds no open claim. A
+    /// completion is written by `commit_turn` together with its chat turn.
+    pub(crate) fn finish_run(
         &self,
         origin: &str,
-        decisions: &[(Occurrence, String)],
+        occurrence: &Occurrence,
+        version: &str,
+        error: Option<&str>,
+        now: i64,
+    ) -> Result<bool> {
+        let state = match error {
+            Some(error) => RunState::Failed {
+                error: error.to_owned(),
+            },
+            None => RunState::Interrupted,
+        };
+        let (closed, _) = self.write(|tx| {
+            let record = finish_in(tx, origin, occurrence, version, state, now)?;
+            Ok((record.is_some(), record.into_iter().collect()))
+        })?;
+        Ok(closed)
+    }
+
+    /// One user decision for every missed occurrence of a schedule version. Running them means
+    /// one catch-up run: the latest occurrence is queued and the earlier ones are skipped. All
+    /// of them pass the current-revision check together.
+    pub(crate) fn decide_missed(
+        &self,
+        origin: &str,
+        occurrences: &[Occurrence],
+        version: &str,
         run: bool,
         now: i64,
     ) -> Result<bool> {
+        let latest = occurrences.iter().map(|occurrence| occurrence.due_ms).max();
         let (added, _) = self.write(|tx| {
-            let state = if run {
-                RunState::Requested
-            } else {
-                RunState::Skipped
-            };
-            let mut pending = std::collections::BTreeSet::new();
-            for (occurrence, version) in decisions {
+            let mut pending = std::collections::BTreeMap::new();
+            for occurrence in occurrences {
                 if occurrence.manual_id.is_some() || !eligible(tx, occurrence, version, now)? {
                     return Ok((false, vec![]));
                 }
+                let state = if run && Some(occurrence.due_ms) == latest {
+                    RunState::Requested
+                } else {
+                    RunState::Skipped
+                };
                 match run_in(tx, occurrence)? {
                     None => {
-                        pending.insert((occurrence, version));
+                        pending.insert(occurrence, state);
                     }
-                    Some(previous) if previous.version == *version && previous.state == state => {}
+                    Some(previous) if previous.version == version && previous.state == state => {}
                     Some(_) => return Ok((false, vec![])),
                 }
             }
             let records = pending
                 .into_iter()
-                .map(|(occurrence, version)| {
-                    append_run(tx, origin, occurrence, version, state.clone(), now)
-                })
+                .map(|(occurrence, state)| append_run(tx, origin, occurrence, version, state, now))
                 .collect::<Result<Vec<_>>>()?;
             Ok((!records.is_empty(), records))
         })?;
@@ -486,49 +599,84 @@ mod tests {
     }
 
     #[test]
-    fn multiple_missed_decisions_are_atomic_and_do_not_replay() {
+    fn one_missed_decision_runs_the_latest_and_a_revision_cancels_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
         let s = create(&store);
         let early = occurrence(&s, 0);
         let late = occurrence(&s, 3_600_000);
-        let batch = vec![
-            (early.clone(), s.version.clone()),
-            (late.clone(), s.version.clone()),
-        ];
-        assert!(!store.decide_missed("a", &batch, true, 1).unwrap());
+        let batch = [early.clone(), late.clone()];
+        let state = |occurrence| store.run(occurrence).unwrap().map(|run| run.state);
+        assert!(
+            !store
+                .decide_missed("a", &batch, &s.version, true, 1)
+                .unwrap()
+        );
         assert!(store.runs().unwrap().is_empty());
-        assert!(store.decide_missed("a", &batch, true, 3_600_000).unwrap());
-        assert!(!store.decide_missed("a", &batch, true, 3_600_000).unwrap());
-        assert!(!store.decide_missed("a", &batch, false, 3_600_000).unwrap());
+        let decide = |run| {
+            store
+                .decide_missed("a", &batch, &s.version, run, 3_600_000)
+                .unwrap()
+        };
+        assert!(decide(true));
+        assert_eq!(state(&early), Some(RunState::Skipped));
+        assert_eq!(state(&late), Some(RunState::Requested));
+        assert!(!decide(true));
+        assert!(!decide(false));
         let paused = store
             .set_schedule_status("a", &s.id, ScheduleStatus::Paused, 3_600_001)
             .unwrap();
         assert_eq!(paused.revision, 2);
-        assert!(
-            !store
-                .transition_run("a", &late, &s.version, RunState::Started, 3_600_002)
-                .unwrap()
-        );
+        assert_eq!(state(&late), Some(RunState::Skipped));
+        let claim = |occurrence, version: &str, now| {
+            store.claim_run("a", occurrence, version, &[], now).unwrap()
+        };
+        assert!(!claim(&late, &s.version, 3_600_002));
         let resumed = store
             .set_schedule_status("a", &s.id, ScheduleStatus::Active, 7_200_000)
             .unwrap();
-        assert!(
-            !store
-                .transition_run("a", &late, &resumed.version, RunState::Started, 7_200_001)
-                .unwrap()
-        );
+        assert!(store.requested_runs().unwrap().is_empty());
+        assert!(!claim(&late, &resumed.version, 7_200_001));
+        assert!(claim(
+            &occurrence(&s, 7_200_000),
+            &resumed.version,
+            7_200_001
+        ));
+    }
+
+    #[test]
+    fn a_claim_skips_the_older_occurrences_it_stands_in_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db")).unwrap();
+        let s = create(&store);
+        let [first, second, latest] = [0, 3_600_000, 7_200_000].map(|due| occurrence(&s, due));
+        let now = 7_200_001;
+        assert!(store.claim_run("b", &first, &s.version, &[], now).unwrap());
+        let older = [first.clone(), second.clone()];
         assert!(
             store
-                .transition_run(
-                    "a",
-                    &occurrence(&s, 7_200_000),
-                    &resumed.version,
-                    RunState::Started,
-                    7_200_001
-                )
+                .claim_run("a", &latest, &s.version, &older, now)
                 .unwrap()
         );
+        let state = |occurrence| store.run(occurrence).unwrap().unwrap().state;
+        assert_eq!(state(&first), RunState::Started);
+        assert_eq!(state(&second), RunState::Skipped);
+        assert_eq!(state(&latest), RunState::Started);
+        let records = store.counts().unwrap().records;
+        assert!(
+            !store
+                .claim_run("a", &latest, &s.version, &older, now)
+                .unwrap()
+        );
+        assert_eq!(store.counts().unwrap().records, records);
+
+        // A run stopped before it reached the runtime settles its backlog the same way.
+        let [third, fourth] = [10_800_000, 14_400_000].map(|due| occurrence(&s, due));
+        let older = [third.clone()];
+        let stopped = store.decline_run("a", &fourth, &s.version, &older, None, 14_400_000);
+        assert!(stopped.unwrap());
+        assert_eq!(state(&third), RunState::Skipped);
+        assert_eq!(state(&fourth), RunState::Skipped);
     }
 
     #[test]
@@ -539,36 +687,16 @@ mod tests {
         let s = create(&store);
         assert!(store.conversation("chat").unwrap().is_some());
         let due = occurrence(&s, 0);
-        assert!(
-            store
-                .transition_run("a", &due, &s.version, RunState::Started, 1)
-                .unwrap()
-        );
+        assert!(store.claim_run("a", &due, &s.version, &[], 1).unwrap());
         drop(store);
         let store = Store::open(&path).unwrap();
-        assert!(
-            !store
-                .transition_run("a", &due, &s.version, RunState::Started, 2)
-                .unwrap()
-        );
-        assert!(
-            !store
-                .transition_run("b", &due, &s.version, RunState::Interrupted, 2)
-                .unwrap()
-        );
+        assert!(!store.claim_run("a", &due, &s.version, &[], 2).unwrap());
+        assert!(!store.finish_run("b", &due, &s.version, None, 2).unwrap());
         store
             .set_schedule_status("a", &s.id, ScheduleStatus::Removed, 3)
             .unwrap();
-        assert!(
-            store
-                .transition_run("a", &due, &s.version, RunState::Interrupted, 4)
-                .unwrap()
-        );
-        assert!(
-            !store
-                .transition_run("a", &due, &s.version, RunState::Interrupted, 5)
-                .unwrap()
-        );
+        assert!(store.finish_run("a", &due, &s.version, None, 4).unwrap());
+        assert!(!store.finish_run("a", &due, &s.version, None, 5).unwrap());
     }
 
     fn finish(store: &Store, origin: &str, s: &Schedule, due: &Occurrence) {
@@ -586,7 +714,7 @@ mod tests {
             completed_at_ms: 2,
         };
         store
-            .commit_scheduled_turn(origin, None, &turn, &[], "session", &s.version)
+            .commit_turn(origin, None, &turn, &[], "session", Some(&s.version))
             .unwrap();
     }
 
@@ -636,26 +764,14 @@ mod tests {
         let s = create(&store);
         let mut manual = occurrence(&s, 0);
         manual.manual_id = Some("manual-request".into());
-        assert!(
-            !store
-                .transition_run("a", &manual, &s.version, RunState::Started, 0)
-                .unwrap()
-        );
-        assert!(
-            store
-                .transition_run("a", &manual, &s.version, RunState::Requested, 0)
-                .unwrap()
-        );
+        assert!(!store.claim_run("a", &manual, &s.version, &[], 0).unwrap());
+        assert!(store.request_run("a", &manual, &s.version, 0).unwrap());
         assert_eq!(store.requested_runs().unwrap().len(), 1);
-        assert!(
-            store
-                .transition_run("b", &manual, &s.version, RunState::Started, 0)
-                .unwrap()
-        );
+        assert!(store.claim_run("b", &manual, &s.version, &[], 0).unwrap());
         assert!(store.requested_runs().unwrap().is_empty());
         assert!(
             store
-                .transition_run("a", &occurrence(&s, 0), &s.version, RunState::Started, 0)
+                .claim_run("a", &occurrence(&s, 0), &s.version, &[], 0)
                 .unwrap()
         );
         assert_eq!(store.open_attempts("b").unwrap(), vec![(manual, s.version)]);
@@ -670,11 +786,7 @@ mod tests {
         let due = occurrence(&s, 0);
         peer_copy(&a, &b, "a");
         for (store, origin) in [(&a, "a"), (&b, "b")] {
-            assert!(
-                store
-                    .transition_run(origin, &due, &s.version, RunState::Started, 1)
-                    .unwrap()
-            );
+            assert!(store.claim_run(origin, &due, &s.version, &[], 1).unwrap());
             finish(store, origin, &s, &due);
         }
         a.set_schedule_status("a", &s.id, ScheduleStatus::Paused, 2)

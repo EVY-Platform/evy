@@ -136,6 +136,7 @@ impl Scene {
             conversation_id: conversation.into(),
             user_text: user.into(),
             runtime,
+            scheduled: false,
         });
         for chunk in chunks {
             self.send(Event::Chunk {
@@ -530,10 +531,14 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
             conversation_id: conversation.into(),
             prompt: prompt.clone(),
             version: "one".into(),
-            occurrences: vec![Occurrence {
-                due_ms: now - 7 * 24 * 60 * 60 * 1000,
-                ..occurrence.clone()
-            }],
+            // Three missed weeks: one question, answered with one catch-up run.
+            occurrences: (1..=3)
+                .rev()
+                .map(|weeks| Occurrence {
+                    due_ms: now - weeks * 7 * 24 * 60 * 60 * 1000,
+                    ..occurrence.clone()
+                })
+                .collect(),
         }];
         snapshot.runtime.state = RuntimeState::Busy;
         snapshot.scheduled_turn = Some(occurrence.clone());
@@ -547,10 +552,11 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     });
     scene.send(Event::StoreChanged);
     scene.open_conversation(conversation)?;
-    scene.send(Event::ScheduledTurnStarted {
+    scene.send(Event::TurnStarted {
         conversation_id: conversation.into(),
         user_text: prompt,
         runtime: RuntimeKind::Pi,
+        scheduled: true,
     });
     scene.send(Event::ToolActivity {
         conversation_id: conversation.into(),

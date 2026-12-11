@@ -18,9 +18,9 @@
 //! 4. On `Done(EndTurn)`: `Store::commit_turn` (conversation record if this is its first turn,
 //!    turn record, projections, session row clean only if nothing else arrived since admission).
 //!    Only then publish `TurnFinished`.
-//! 5. On cancel, failure or a crashed runtime: write no record; the row stays dirty.
+//! 5. A cancelled or failed turn commits no chat reply; the row stays dirty.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -32,8 +32,8 @@ use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
 use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
-use crate::schedule::RunState;
 use crate::store::{RuntimeSession, Store};
+use crate::tools::Change;
 
 /// The active turn (at most one per host).
 pub(super) struct Turn {
@@ -51,7 +51,8 @@ pub(super) struct Turn {
     pub generation: u64,
     pub scheduled: Option<ScheduledTurn>,
     pub tool_activity: Vec<ToolActivity>,
-    pub tool_results: HashMap<(String, String), serde_json::Value>,
+    /// The latest schedule change made in this turn (tool and arguments) with its result.
+    pub last_change: Option<((Change, String), serde_json::Value)>,
 }
 
 pub(super) enum TurnPhase {
@@ -65,6 +66,15 @@ pub(super) enum TurnPhase {
 }
 
 impl Turn {
+    /// The chat this turn belongs to, as it is saved if this turn is the first to write there.
+    pub fn conversation_body(&self) -> ConversationBody {
+        ConversationBody {
+            id: self.conversation_id.clone(),
+            title: title_from_prompt(&self.user_text),
+            created_at_ms: self.started_at_ms,
+        }
+    }
+
     pub fn stream_mut(&mut self) -> Option<&mut mpsc::UnboundedReceiver<TurnEvent>> {
         match &mut self.phase {
             TurnPhase::Streaming { stream, .. } => Some(stream),
@@ -344,13 +354,14 @@ impl Core {
             generation: op,
             scheduled,
             tool_activity: Vec::new(),
-            tool_results: HashMap::new(),
+            last_change: None,
         });
         if !is_scheduled {
             self.emit(Event::TurnStarted {
                 conversation_id,
                 user_text: text,
                 runtime: kind,
+                scheduled: false,
             });
         }
     }
@@ -402,23 +413,11 @@ impl Core {
             return;
         };
         let (conversation_id, text) = (turn.conversation_id.clone(), turn.user_text.clone());
-        let scheduled = turn.scheduled.clone();
         let generation = turn.generation;
-        // Dirty before send: if the host dies from here on, the next prompt re-imports.
-        if let Err(e) = self
-            .store
-            .mark_runtime_session_dirty(&conversation_id, self.kind)
-        {
-            self.log
-                .error(SRC, format!("marking the session dirty: {e:#}"));
-            self.finish_turn(TurnEnd::Failed {
-                error: format!("EVY couldn't save this chat: {e:#}"),
-                cancelled: false,
-            });
-            return;
-        }
-        let prompt = if let Some(scheduled) = &scheduled {
-            match self.claim_scheduled_turn(scheduled) {
+        // Claim before the session is marked dirty, so a withdrawn claim leaves it clean.
+        let scheduled = turn.scheduled.as_ref().map(|run| run.occurrence.clone());
+        let prompt = if let Some(occurrence) = &scheduled {
+            match self.claim_scheduled_turn() {
                 Ok(true) => {}
                 Ok(false) => {
                     self.turn = None;
@@ -432,27 +431,38 @@ impl Core {
                     return;
                 }
             }
-            scheduled.occurrence.prompt_text(&text)
+            occurrence.prompt_text(&text)
         } else {
             text.clone()
         };
+        // Dirty before send: if the host dies from here on, the next prompt re-imports.
+        if let Err(e) = self
+            .store
+            .mark_runtime_session_dirty(&conversation_id, self.kind)
+        {
+            self.log
+                .error(SRC, format!("marking the session dirty: {e:#}"));
+            self.finish_turn(TurnEnd::Failed {
+                error: format!("EVY couldn't save this chat: {e:#}"),
+                cancelled: false,
+            });
+            return;
+        }
         self.snap.runtime.session_id = Some(ready.session_id.clone());
-        self.tool_server.set_turn(Some((self.kind, generation)));
+        self.tool_server.set_turn(Some(generation));
         let stream = conn.prompt(&ready.session_id, &prompt);
         if let Some(turn) = self.turn.as_mut() {
-            if let Some(scheduled) = turn.scheduled.as_mut() {
-                scheduled.started = true;
-            }
             turn.phase = TurnPhase::Streaming {
                 session_id: ready.session_id,
                 stream,
             };
         }
         if scheduled.is_some() {
-            self.emit(Event::ScheduledTurnStarted {
+            self.emit(Event::TurnStarted {
                 conversation_id,
                 user_text: text,
                 runtime: self.kind,
+                scheduled: true,
             });
         }
     }
@@ -550,34 +560,15 @@ impl Core {
                 .as_ref()
                 .map(|scheduled| scheduled.occurrence.clone()),
         };
-        let result = self
-            .store
-            .conversation(&body.conversation_id)
-            .and_then(|existing| {
-                let new_conversation = existing.is_none().then(|| ConversationBody {
-                    id: body.conversation_id.clone(),
-                    title: title_from_prompt(&body.user_text),
-                    created_at_ms: body.started_at_ms,
-                });
-                if let Some(scheduled) = &turn.scheduled {
-                    self.store.commit_scheduled_turn(
-                        &self.host_id,
-                        new_conversation.as_ref(),
-                        &body,
-                        &turn.base,
-                        session_id,
-                        &scheduled.version,
-                    )
-                } else {
-                    self.store.commit_turn(
-                        &self.host_id,
-                        new_conversation.as_ref(),
-                        &body,
-                        &turn.base,
-                        session_id,
-                    )
-                }
-            });
+        // The store writes the conversation only if nothing has saved it yet.
+        let result = self.store.commit_turn(
+            &self.host_id,
+            Some(&turn.conversation_body()),
+            &body,
+            &turn.base,
+            session_id,
+            turn.scheduled.as_ref().map(|run| run.version.as_str()),
+        );
         match result {
             Ok(_) => {
                 self.snap.runtime.last_turn_ms =
@@ -603,7 +594,6 @@ impl Core {
             return;
         }
         turn.cancelling = true;
-        self.tool_server.set_turn(None);
         self.log.info(
             SRC,
             format!("cancelling the turn in {}", turn.conversation_id),
@@ -613,14 +603,14 @@ impl Core {
         }
     }
 
-    /// The one place a turn ends: the store already holds its outcome (commit done, or nothing
-    /// written).
+    /// The one place a turn ends.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
         let Some(turn) = self.turn.take() else {
             return;
         };
         self.tool_server.set_turn(None);
         let conversation_id = turn.conversation_id;
+        let prompted = matches!(turn.phase, TurnPhase::Streaming { .. });
         match end {
             TurnEnd::Committed { turn_id } => {
                 self.log.info(
@@ -633,23 +623,13 @@ impl Core {
                 });
             }
             TurnEnd::Failed { error, cancelled } => {
-                if let Some(scheduled) = turn.scheduled {
-                    if !scheduled.started && !cancelled && self.defer_scheduled_setup(&scheduled) {
+                if let Some(run) = turn.scheduled {
+                    if !run.claimed && !cancelled && self.defer_scheduled_setup(&run) {
                         return;
                     }
-                    let state = if scheduled.started {
-                        RunState::Failed {
-                            error: error.clone(),
-                        }
-                    } else if cancelled {
-                        RunState::Skipped
-                    } else {
-                        RunState::FailedBeforeDispatch {
-                            error: error.clone(),
-                        }
-                    };
-                    self.update_run(&scheduled.occurrence, &scheduled.version, state);
-                    if !scheduled.started {
+                    self.close_scheduled_turn(&run, &error, cancelled);
+                    // The chat has not shown this turn yet, so there is no reply to mark failed.
+                    if !prompted {
                         self.emit(Event::ScheduledRunFailed {
                             conversation_id,
                             error,

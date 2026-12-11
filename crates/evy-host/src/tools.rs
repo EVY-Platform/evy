@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::runtime::RuntimeKind;
+use crate::schedule::ScheduleStatus;
 
 pub(crate) const SERVER_NAME: &str = "evy-schedule";
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -25,13 +26,29 @@ const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.
 pub(crate) struct ToolRequest {
     pub runtime: RuntimeKind,
+    /// Generation of the turn that was active when the call arrived.
     pub turn: u64,
-    pub name: String,
+    pub tool: Tool,
     pub arguments: Value,
     pub reply: oneshot::Sender<Result<Value, String>>,
 }
 
-/// Runtime-profile configuration for a server started on the Docker host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tool {
+    Time,
+    List,
+    Change(Change),
+}
+
+/// A tool that changes schedules. Only a turn the user started may call one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    Create,
+    Run,
+    Status(ScheduleStatus),
+}
+
+/// How one runtime reaches the tool server and proves which runtime it is.
 #[derive(Clone)]
 pub(crate) struct ToolEndpoint {
     url: String,
@@ -46,6 +63,14 @@ impl ToolEndpoint {
     pub(crate) fn authorization(&self) -> String {
         format!("Bearer {}", self.token)
     }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            url: "http://host.docker.internal:4321/mcp".into(),
+            token: "secret".into(),
+        }
+    }
 }
 
 pub(crate) struct ToolServer {
@@ -55,7 +80,8 @@ pub(crate) struct ToolServer {
     _shutdown: oneshot::Sender<()>,
 }
 
-type ActiveTurn = Arc<Mutex<Option<(RuntimeKind, u64)>>>;
+/// Generation of the turn whose prompt is streaming, if any.
+type ActiveTurn = Arc<Mutex<Option<u64>>>;
 
 impl ToolServer {
     /// Bind before the runtime profiles start. Docker Desktop forwards host.docker.internal to
@@ -97,16 +123,26 @@ impl ToolServer {
         ))
     }
 
+    /// The endpoint as a runtime container reaches it.
     pub(crate) fn endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
+        self.endpoint_at("host.docker.internal", runtime)
+    }
+
+    /// The endpoint as a process on this machine reaches it.
+    pub(crate) fn local_endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
+        self.endpoint_at("127.0.0.1", runtime)
+    }
+
+    fn endpoint_at(&self, host: &str, runtime: RuntimeKind) -> ToolEndpoint {
         ToolEndpoint {
-            url: format!("http://host.docker.internal:{}/mcp", self.port),
+            url: format!("http://{host}:{}/mcp", self.port),
             token: self.tokens.get(runtime).to_owned(),
         }
     }
 
-    /// Advance the admission context. The actor also checks the generation before executing a
-    /// queued request so a tool from an ended or cancelled turn cannot reach the next one.
-    pub(crate) fn set_turn(&self, turn: Option<(RuntimeKind, u64)>) {
+    /// Each request captures the generation that is active when it arrives. The actor compares
+    /// it with the turn it then holds, so a call queued by an ended turn cannot reach the next.
+    pub(crate) fn set_turn(&self, turn: Option<u64>) {
         *self.active_turn.lock().expect("tool turn lock") = turn;
     }
 }
@@ -210,9 +246,9 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
             let Some(name) = request["params"]["name"].as_str() else {
                 return rpc_error(id, -32602, "Missing tool name");
             };
-            if !TOOL_DEFINITIONS.iter().any(|tool| tool.name == name) {
+            let Some(definition) = TOOL_DEFINITIONS.iter().find(|tool| tool.name == name) else {
                 return rpc_error(id, -32602, "Unknown tool");
-            }
+            };
             let arguments = request["params"]
                 .get("arguments")
                 .cloned()
@@ -221,10 +257,8 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
                 return rpc_error(id, -32602, "Tool arguments must be an object");
             }
             match active_turn {
-                Some((active_runtime, turn)) if active_runtime == runtime => {
-                    call_tool(state, runtime, turn, name, arguments).await
-                }
-                _ => tool_result(Err("This tool needs an active EVY turn".into())),
+                Some(turn) => call_tool(state, runtime, turn, definition.tool, arguments).await,
+                None => tool_result(Err("This tool needs an active EVY turn".into())),
             }
         }
         _ => return rpc_error(id, -32601, "Method not supported"),
@@ -241,14 +275,14 @@ async fn call_tool(
     state: RpcState,
     runtime: RuntimeKind,
     turn: u64,
-    name: &str,
+    tool: Tool,
     arguments: Value,
 ) -> Value {
     let (reply, response) = oneshot::channel();
     let result = match state.requests.try_send(ToolRequest {
         runtime,
         turn,
-        name: name.to_owned(),
+        tool,
         arguments,
         reply,
     }) {
@@ -268,53 +302,47 @@ fn tool_result(result: Result<Value, String>) -> Value {
     }
 }
 
-enum ToolInput {
-    None,
-    Schedule,
-    ScheduleId,
-}
-
 struct ToolDefinition {
     name: &'static str,
     description: &'static str,
-    input: ToolInput,
+    tool: Tool,
 }
 
 const TOOL_DEFINITIONS: [ToolDefinition; 7] = [
     ToolDefinition {
         name: "evy_time",
         description: "Get the current date, local time, IANA time zone and UTC time from EVY.",
-        input: ToolInput::None,
+        tool: Tool::Time,
     },
     ToolDefinition {
         name: "schedule_create",
         description: "When the user asks to schedule a task, save a prompt in this chat. When the user asks to edit a schedule, supply its ID to update it.",
-        input: ToolInput::Schedule,
+        tool: Tool::Change(Change::Create),
     },
     ToolDefinition {
         name: "schedule_list",
         description: "List EVY schedules and their IDs.",
-        input: ToolInput::None,
+        tool: Tool::List,
     },
     ToolDefinition {
         name: "schedule_pause",
         description: "Pause a schedule when the user asks to stop its upcoming runs temporarily.",
-        input: ToolInput::ScheduleId,
+        tool: Tool::Change(Change::Status(ScheduleStatus::Paused)),
     },
     ToolDefinition {
         name: "schedule_resume",
         description: "Resume future occurrences of a paused schedule when the user asks.",
-        input: ToolInput::ScheduleId,
+        tool: Tool::Change(Change::Status(ScheduleStatus::Active)),
     },
     ToolDefinition {
         name: "schedule_remove",
         description: "Remove a schedule when the user asks to delete it.",
-        input: ToolInput::ScheduleId,
+        tool: Tool::Change(Change::Status(ScheduleStatus::Removed)),
     },
     ToolDefinition {
         name: "schedule_run",
         description: "Queue one immediate run of a schedule when the user asks to run it now.",
-        input: ToolInput::ScheduleId,
+        tool: Tool::Change(Change::Run),
     },
 ];
 
@@ -322,9 +350,9 @@ fn tool_list() -> Vec<Value> {
     TOOL_DEFINITIONS
         .iter()
         .map(|definition| {
-            let schema = match definition.input {
-                ToolInput::None => json!({"type": "object", "additionalProperties": false}),
-                ToolInput::Schedule => json!({
+            let schema = match definition.tool {
+                Tool::Time | Tool::List => json!({"type": "object", "additionalProperties": false}),
+                Tool::Change(Change::Create) => json!({
                     "type": "object",
                     "properties": {
                         "id": {"type": "string", "description": "Existing schedule ID when editing. Omit for a new schedule."},
@@ -336,7 +364,7 @@ fn tool_list() -> Vec<Value> {
                     "required": ["prompt", "starts_at", "recurrence"],
                     "additionalProperties": false,
                 }),
-                ToolInput::ScheduleId => json!({
+                Tool::Change(Change::Run | Change::Status(_)) => json!({
                     "type": "object",
                     "properties": {"id": {"type": "string", "description": "Schedule ID from schedule_create or schedule_list."}},
                     "required": ["id"],
@@ -353,8 +381,11 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn discovers_tools_and_routes_only_the_authenticated_active_runtime() {
+    async fn discovers_tools_and_routes_authenticated_calls_during_a_turn() {
         let (server, mut requests) = ToolServer::start().unwrap();
+        let from_container = server.endpoint(RuntimeKind::Pi);
+        let expected = format!("http://host.docker.internal:{}/mcp", server.port);
+        assert_eq!(from_container.url(), expected);
         let client = reqwest::Client::new();
         let url = format!("http://127.0.0.1:{}/mcp", server.port);
         let list = json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1});
@@ -387,9 +418,8 @@ mod tests {
                 })
         );
 
-        server.set_turn(Some((RuntimeKind::Pi, 7)));
         let call = json!({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "schedule_list"}, "id": 2});
-        let different_runtime: Value = post(RuntimeKind::Hermes)
+        let no_turn: Value = post(RuntimeKind::Pi)
             .json(&call)
             .send()
             .await
@@ -397,9 +427,10 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(different_runtime["result"]["isError"], true);
+        assert_eq!(no_turn["result"]["isError"], true);
         assert!(requests.try_recv().is_err());
 
+        server.set_turn(Some(7));
         let response = post(RuntimeKind::Pi).json(&call).send();
         let actor = async {
             let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
@@ -408,7 +439,7 @@ mod tests {
                 .unwrap();
             assert_eq!(request.runtime, RuntimeKind::Pi);
             assert_eq!(request.turn, 7);
-            assert_eq!(request.name, "schedule_list");
+            assert_eq!(request.tool, Tool::List);
             assert_eq!(request.arguments, json!({}));
             request.reply.send(Ok(json!({"schedules": []}))).unwrap();
         };

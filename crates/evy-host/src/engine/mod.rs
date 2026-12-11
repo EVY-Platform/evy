@@ -42,8 +42,8 @@ use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -133,6 +133,9 @@ pub struct EngineHooks {
     pub die_before_commit: Arc<AtomicBool>,
     /// Supervised restart delays instead of [`RESTART_BACKOFF`] (the attempt count is the length).
     pub restart_backoff: Option<Vec<Duration>>,
+    /// Filled at start with the tool server's loopback URL and each runtime's `Authorization`
+    /// header, so a test can call tools the way a runtime does.
+    pub tool_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
 }
 
 pub struct Engine;
@@ -195,6 +198,15 @@ fn start_inner(
     let (tool_server, tool_requests) =
         ToolServer::start().context("starting the host tool server")?;
     let parts = make_parts(&config, &host_id, &tool_server);
+    let _ = parts.hooks.tool_endpoints.set(
+        RuntimeKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let local = tool_server.local_endpoint(kind);
+                (kind, (local.url().to_owned(), local.authorization()))
+            })
+            .collect(),
+    );
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");

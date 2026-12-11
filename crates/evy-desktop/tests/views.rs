@@ -39,6 +39,16 @@ impl Fixture {
         self.events.send(event).unwrap();
     }
 
+    /// A prompt I sent was admitted.
+    fn start_user_turn(&self, conversation_id: &str, text: &str, runtime: RuntimeKind) {
+        self.send(Event::TurnStarted {
+            conversation_id: conversation_id.into(),
+            user_text: text.into(),
+            runtime,
+            scheduled: false,
+        });
+    }
+
     fn commands(&mut self) -> Vec<Command> {
         let mut out = Vec::new();
         while let Ok(c) = self.commands.try_recv() {
@@ -211,11 +221,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
             text: "what next?".into()
         }]
     );
-    fx.send(Event::TurnStarted {
-        conversation_id: "c1".into(),
-        user_text: "what next?".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c1", "what next?", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
         kind: ChunkKind::Message,
@@ -424,11 +430,7 @@ fn chunks_stream_into_the_active_reply_of_a_new_chat(cx: &mut TestAppContext) {
     cx.simulate_input("tell me a story");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "tell me a story".into(),
-        runtime: RuntimeKind::Hermes,
-    });
+    fx.start_user_turn("new1", "tell me a story", RuntimeKind::Hermes);
     for t in ["Once ", "upon ", "a **time**"] {
         fx.send(Event::Chunk {
             conversation_id: "new1".into(),
@@ -497,11 +499,7 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
     assert_eq!(summary(&rows(&app, cx)), open_stored);
 
     let mut expected = String::new();
-    fx.send(Event::TurnStarted {
-        conversation_id: "open".into(),
-        user_text: "stream this".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("open", "stream this", RuntimeKind::Pi);
     for i in 0..48 {
         let chunk = format!("c{i:02}-");
         expected.push_str(&chunk);
@@ -532,11 +530,7 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
 
     // The next turn belongs to a chat that is not open. Its chunks must not touch this one.
     let mut hidden = String::new();
-    fx.send(Event::TurnStarted {
-        conversation_id: "hidden".into(),
-        user_text: "while you look elsewhere".into(),
-        runtime: RuntimeKind::Hermes,
-    });
+    fx.start_user_turn("hidden", "while you look elsewhere", RuntimeKind::Hermes);
     for i in 0..48 {
         let chunk = format!("h{i:02}|");
         hidden.push_str(&chunk);
@@ -582,11 +576,7 @@ fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestA
     cx.simulate_input("ping");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c9".into(),
-        user_text: "ping".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c9", "ping", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c9".into(),
         kind: ChunkKind::Message,
@@ -627,11 +617,7 @@ fn a_failed_turn_shows_why_and_keeps_the_partial_reply(cx: &mut TestAppContext) 
     cx.simulate_input("long one");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c2".into(),
-        user_text: "long one".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c2", "long one", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c2".into(),
         kind: ChunkKind::Message,
@@ -659,11 +645,7 @@ fn stop_cancels_the_active_turn(cx: &mut TestAppContext) {
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c3".into(),
-        user_text: "go".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c3", "go", RuntimeKind::Pi);
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(evy_host::api::ActiveTurn {
@@ -888,11 +870,7 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
     cx.simulate_input("plan my week");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "plan my week".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new1", "plan my week", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -988,11 +966,7 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     assert!(fx.commands().is_empty());
 
     // The first reply streams untouched.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c1".into(),
-        user_text: "first".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c1", "first", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
         kind: ChunkKind::Message,
@@ -1064,11 +1038,7 @@ fn a_stopped_partial_reply_no_longer_shows_it_is_replying(cx: &mut TestAppContex
     cx.simulate_input("long one");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c2".into(),
-        user_text: "long one".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c2", "long one", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c2".into(),
         kind: ChunkKind::Message,
@@ -1201,11 +1171,7 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     assert_eq!(fx.commands().len(), 1);
 
     // Cancel after the reply has started.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c-cancel".into(),
-        user_text: "second".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c-cancel", "second", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
         kind: ChunkKind::Message,
@@ -1231,11 +1197,7 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     assert_eq!(fx.commands().len(), 1);
 
     // The engine goes away mid-reply, on the chat that is open.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c-cancel".into(),
-        user_text: "third".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c-cancel", "third", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
         kind: ChunkKind::Message,
@@ -1277,11 +1239,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     cx.simulate_input("plan my week");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "plan my week".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new1", "plan my week", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -1324,11 +1282,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     cx.simulate_input("and Thursday");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new2".into(),
-        user_text: "and Thursday".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new2", "and Thursday", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new2".into(),
         kind: ChunkKind::Message,

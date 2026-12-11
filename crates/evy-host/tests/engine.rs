@@ -11,13 +11,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use evy_host::api::{
-    Command, Event, HostSnapshot, LogSink, ModelState, ModelStatus, PeerState, RuntimeState,
-    SwitchStep,
+    Command, Event, HostSnapshot, LogSink, MAX_MISSED_LISTED, ModelState, ModelStatus, PeerState,
+    RuntimeState, SwitchStep,
 };
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::engine::{Engine, EngineHooks, EngineParts};
@@ -26,9 +26,10 @@ use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
 };
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
-use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule};
+use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
 use evy_host::store::{Store, settings_keys};
 use evy_host::sync::SyncConfig;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
@@ -116,6 +117,8 @@ struct Host {
     snapshot: watch::Receiver<HostSnapshot>,
     store: Arc<Store>,
     done: Option<oneshot::Receiver<()>>,
+    /// The tool server's URL and each runtime's `Authorization` header.
+    tool_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
 }
 
 impl Host {
@@ -126,8 +129,10 @@ impl Host {
         config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         parts.hooks = opts.hooks;
+        let tool_endpoints = parts.hooks.tool_endpoints.clone();
         let handle = Engine::start_with(config, parts).expect("engine start");
         Host {
+            tool_endpoints,
             commands: Some(handle.commands),
             events: handle.events,
             seen: Vec::new(),
@@ -327,6 +332,40 @@ impl Host {
         self.store.turn_ids(conversation_id).unwrap()
     }
 
+    /// Calls an EVY tool over MCP with `runtime`'s credential, as its container does. Returns
+    /// the tool's JSON result, or the error text the model would read.
+    async fn call_tool(
+        &self,
+        runtime: RuntimeKind,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        let (url, authorization) = &self.tool_endpoints.get().expect("engine started")[&runtime];
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        });
+        let response = reqwest::Client::new()
+            .post(url)
+            .header("Authorization", authorization)
+            .json(&call)
+            .send()
+            .await
+            .expect("tool server reachable");
+        let response: Value = response.json().await.expect("JSON-RPC response");
+        let result = &response["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no tool result in {response}"));
+        if result["isError"] == true {
+            Err(text.to_owned())
+        } else {
+            Ok(serde_json::from_str(text).expect("tool results are JSON"))
+        }
+    }
+
     fn row(&self, conversation_id: &str, kind: RuntimeKind) -> evy_host::store::RuntimeSession {
         self.store
             .runtime_session(conversation_id, kind)
@@ -349,6 +388,12 @@ fn read_sync_addrs(dir: &Path) -> Vec<SocketAddr> {
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+/// The stopped host no longer holds its data dir. Tests share one process: a child that another
+/// test is spawning at this instant inherits the lock file until it execs, so allow a moment.
+async fn lock_released(dir: &Path, what: &str) {
+    wait_until(what, || DataLayout::new(dir).lock().is_ok()).await;
 }
 
 async fn wait_until(what: &str, f: impl Fn() -> bool) {
@@ -1234,7 +1279,7 @@ async fn quitting_during_a_rollback_stops_both_runtimes() {
     assert_eq!(fakes.pi.stops(), 2, "the failed switch plus quit");
     assert_eq!(fakes.hermes.stops(), 2, "the held rollback stop plus quit");
     assert!(!alive(old_pid));
-    drop(DataLayout::new(&dir).lock().expect("lock released"));
+    lock_released(&dir, "lock released").await;
 }
 
 /// The second runtime's stop fails during quit: the host still stops and releases its lock.
@@ -1256,7 +1301,7 @@ async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
     assert_eq!(fakes.pi.stops(), 1);
     assert_eq!(fakes.hermes.stops(), 1);
     assert!(!alive(pid));
-    drop(DataLayout::new(&dir).lock().expect("lock released"));
+    lock_released(&dir, "lock released").await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1545,7 +1590,7 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     assert_eq!(fakes.pi.stops(), 1);
     assert!(!alive(pid), "the agent was stopped");
     assert_eq!(host.snap().runtime.state, RuntimeState::Stopped);
-    drop(DataLayout::new(&dir).lock().expect("lock released"));
+    lock_released(&dir, "lock released").await;
     drop(host);
 
     // The same data dir starts again.
@@ -1974,8 +2019,8 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     b.shutdown().await;
     assert_eq!(fakes_a.pi.stops(), 1);
     assert_eq!(fakes_b.hermes.stops(), 1);
-    drop(DataLayout::new(&dir_a).lock().expect("A's lock released"));
-    drop(DataLayout::new(&dir_b).lock().expect("B's lock released"));
+    lock_released(&dir_a, "A's lock released").await;
+    lock_released(&dir_b, "B's lock released").await;
 }
 
 fn schedule_for(host: &Host, frequency: Frequency, baseline: i64, due: i64) -> Schedule {
@@ -2030,19 +2075,21 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
 }
 
 #[tokio::test]
-async fn missed_weekly_runs_wait_for_one_decision() {
+async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
     let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
-    let due = now_ms() - 14 * 24 * 60 * 60 * 1000 - 30_000;
-    let schedule = schedule_for(&host, Frequency::Weekly, due, due);
+    const HOUR: i64 = 60 * 60 * 1000;
+    let first = now_ms() - 120 * HOUR - 30_000;
+    let schedule = schedule_for(&host, Frequency::Hourly, first, first);
     let snap = host
-        .wait_snap("three missed weeks", |snap| {
+        .wait_snap("a missed-run question", |snap| {
             snap.missed_schedules.len() == 1
         })
         .await;
+    // 121 hours were missed. The question lists the first 100 and nothing runs unasked.
     let group = &snap.missed_schedules[0];
-    assert_eq!(group.occurrences.len(), 3);
+    assert_eq!(group.occurrences.len(), MAX_MISSED_LISTED);
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
     host.switch(RuntimeKind::Hermes).await;
     let decision = Command::ResolveMissed {
@@ -2052,29 +2099,27 @@ async fn missed_weekly_runs_wait_for_one_decision() {
     };
     host.send(decision.clone());
     host.send(decision);
-    wait_until("three approved runs completed", || {
-        host.turn_ids(&schedule.conversation_id).len() == 3
+    wait_until("the catch-up run completed", || {
+        host.turn_ids(&schedule.conversation_id).len() == 1
     })
     .await;
-    assert!(
-        host.store
-            .turn_rows(&schedule.conversation_id)
-            .unwrap()
-            .iter()
-            .all(|row| { row.turn.runtime == RuntimeKind::Hermes && row.turn.scheduled.is_some() })
-    );
-    assert!(
-        host.store
-            .runs()
-            .unwrap()
-            .iter()
-            .all(|run| matches!(run.state, RunState::Completed { .. }))
-    );
     host.wait_snap("missed question cleared", |snap| {
         snap.missed_schedules.is_empty()
     })
     .await;
     host.shutdown().await;
+    // One reply, for the latest missed hour and not the last one listed. The rest are skipped.
+    let rows = host.store.turn_rows(&schedule.conversation_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].turn.runtime, RuntimeKind::Hermes);
+    let ran = rows[0].turn.scheduled.as_ref().unwrap();
+    assert_eq!(ran.due_ms, first + 120 * HOUR);
+    let runs = host.store.runs().unwrap();
+    assert_eq!(runs.len(), 121);
+    let skipped = runs.iter().filter(|run| run.state == RunState::Skipped);
+    assert_eq!(skipped.count(), 120);
+    let latest = host.store.run(ran).unwrap().unwrap();
+    assert!(matches!(latest.state, RunState::Completed { .. }));
 }
 
 #[tokio::test]
@@ -2110,7 +2155,7 @@ async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() 
         !after
             .seen
             .iter()
-            .any(|event| matches!(event, Event::ScheduledTurnStarted { .. }))
+            .any(|event| matches!(event, Event::TurnStarted { .. }))
     );
 }
 
@@ -2149,5 +2194,163 @@ async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
     let runs = host.store.runs().unwrap();
     assert_eq!(runs.len(), 1);
     assert!(matches!(runs[0].state, RunState::Completed { .. }));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    fakes.pi.set_chunk_delay_ms(500);
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let pi = RuntimeKind::Pi;
+    let chat = host.begin(None, LONG).await;
+    host.wait_chunk(&chat).await;
+    let time = host.call_tool(pi, "evy_time", json!({})).await.unwrap();
+    assert!(time["utc"].as_str().unwrap().ends_with('Z'));
+    assert!(time.get("local").is_some() && time.get("time_zone").is_some());
+
+    // EVY supplies the chat the schedule belongs to. The model supplies the prompt and time.
+    let weekly = json!({
+        "prompt": " Quiz me ",
+        "starts_at": "2099-01-04T09:00",
+        "time_zone": "Australia/Sydney",
+        "recurrence": "weekly",
+    });
+    let created = host.call_tool(pi, "schedule_create", weekly.clone()).await;
+    let created = created.unwrap();
+    let id = created["schedule"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["schedule"]["conversation_id"], chat);
+    assert_eq!(created["schedule"]["prompt"], "Quiz me");
+    assert_eq!(created["next_due_utc"], "2099-01-03T22:00:00.000Z");
+    // A model that repeats the call gets the first answer, not a second schedule.
+    let repeated = host.call_tool(pi, "schedule_create", weekly).await;
+    assert_eq!(repeated.unwrap(), created);
+    let listed = host
+        .call_tool(pi, "schedule_list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    let by_id = json!({"id": id});
+    // The stopped runtime's credential cannot act in this turn.
+    let other = host
+        .call_tool(RuntimeKind::Hermes, "schedule_pause", by_id.clone())
+        .await;
+    assert!(other.unwrap_err().contains("no longer active"));
+    let missing = host
+        .call_tool(pi, "schedule_pause", json!({"id": "missing"}))
+        .await;
+    assert!(missing.unwrap_err().contains("does not exist"));
+    let vague = json!({"prompt": "Quiz me", "starts_at": "soon", "recurrence": "daily"});
+    assert!(host.call_tool(pi, "schedule_create", vague).await.is_err());
+
+    // Pausing cancels a run that is still queued behind this turn.
+    let queued = host.call_tool(pi, "schedule_run", by_id.clone()).await;
+    assert!(queued.unwrap()["queued"]["manual_id"].is_string());
+    assert_eq!(host.store.requested_runs().unwrap().len(), 1);
+    let paused = host.call_tool(pi, "schedule_pause", by_id.clone()).await;
+    assert_eq!(paused.unwrap()["status"], "paused");
+    let runs = host.store.runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, RunState::Skipped);
+    let queued = host.call_tool(pi, "schedule_run", by_id.clone()).await;
+    assert!(queued.unwrap_err().contains("no longer active"));
+    // Only an immediate repeat is answered from memory: each of these reaches the schedule.
+    for status in ["active", "paused", "active"] {
+        let tool = if status == "paused" {
+            "schedule_pause"
+        } else {
+            "schedule_resume"
+        };
+        let changed = host.call_tool(pi, tool, by_id.clone()).await.unwrap();
+        assert_eq!(changed["status"], status);
+        let saved = host.store.schedule(&id).unwrap().unwrap();
+        assert_eq!(json!(saved.status), status);
+    }
+
+    let daily = json!({
+        "id": id,
+        "prompt": "Quiz me harder",
+        "starts_at": "2099-01-04T09:00",
+        "time_zone": "Australia/Sydney",
+        "recurrence": "daily",
+    });
+    let edited = host.call_tool(pi, "schedule_create", daily).await.unwrap();
+    assert_eq!(edited["schedule"]["id"], id.as_str());
+    assert_eq!(edited["schedule"]["revision"], 6);
+    assert_eq!(edited["schedule"]["conversation_id"], chat);
+    let removed = host.call_tool(pi, "schedule_remove", by_id).await;
+    assert_eq!(removed.unwrap()["status"], "removed");
+    let listed = host
+        .call_tool(pi, "schedule_list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed, json!([]));
+
+    // A tool's effect is saved when the tool replies. Stopping the turn keeps it, with the chat
+    // it belongs to, even though this first turn is never saved.
+    host.send(Command::CancelTurn);
+    assert!(host.finish(&chat).await.cancelled);
+    let list = host.call_tool(pi, "schedule_list", json!({})).await;
+    assert_eq!(list.unwrap_err(), "This tool needs an active EVY turn");
+    assert!(host.turn_ids(&chat).is_empty());
+    assert!(host.store.conversation(&chat).unwrap().is_some());
+    let schedule = host.store.schedule(&id).unwrap().unwrap();
+    assert_eq!(schedule.status, ScheduleStatus::Removed);
+    assert_eq!(schedule.prompt, "Quiz me harder");
+    assert_eq!(schedule.revision, 7);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    fakes.pi.set_chunk_delay_ms(400);
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let now = now_ms();
+    let schedule = schedule_for(&host, Frequency::Once, now, now + 500);
+    let chat = schedule.conversation_id.clone();
+    host.wait_event(|event| {
+        matches!(
+            event,
+            Event::TurnStarted {
+                scheduled: true,
+                ..
+            }
+        )
+    })
+    .await;
+    host.wait_chunk(&chat).await;
+
+    let pi = RuntimeKind::Pi;
+    let listed = host
+        .call_tool(pi, "schedule_list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed[0]["id"], schedule.id.as_str());
+    let by_id = json!({"id": schedule.id});
+    let another =
+        json!({"prompt": "Again", "starts_at": "2099-01-04T09:00", "recurrence": "daily"});
+    for (tool, arguments) in [
+        ("schedule_pause", by_id.clone()),
+        ("schedule_remove", by_id.clone()),
+        ("schedule_run", by_id),
+        ("schedule_create", another),
+    ] {
+        let refused = host.call_tool(pi, tool, arguments).await.unwrap_err();
+        assert!(
+            refused.contains("scheduled turn cannot"),
+            "{tool}: {refused}"
+        );
+    }
+
+    wait_until("the scheduled reply is saved", || {
+        host.turn_ids(&chat).len() == 1
+    })
+    .await;
+    assert_eq!(host.store.schedules().unwrap(), [schedule]);
+    assert_eq!(host.store.runs().unwrap().len(), 1);
     host.shutdown().await;
 }

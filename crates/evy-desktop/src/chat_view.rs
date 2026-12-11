@@ -16,8 +16,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use evy_host::api::{
-    ChunkKind, Command, Event, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep,
-    ToolActivity,
+    ChunkKind, Command, Event, HostSnapshot, MAX_MISSED_LISTED, ModelState, PeerStatus,
+    RuntimeState, SwitchStep, ToolActivity,
 };
 use evy_host::record::title_from_prompt;
 use evy_host::runtime::RuntimeKind;
@@ -421,13 +421,9 @@ impl ChatView {
                 conversation_id,
                 user_text,
                 runtime,
-            }
-            | Event::ScheduledTurnStarted {
-                conversation_id,
-                user_text,
-                runtime,
+                scheduled,
             } => {
-                let scheduled = matches!(event, Event::ScheduledTurnStarted { .. });
+                let scheduled = *scheduled;
                 let baseline = self
                     .store
                     .turn_ids(conversation_id)
@@ -884,8 +880,10 @@ impl ChatView {
         let count = group.occurrences.len();
         let message = if count == 1 {
             "A scheduled run was missed while EVY was offline.".into()
-        } else {
+        } else if count < MAX_MISSED_LISTED {
             format!("{count} scheduled runs were missed while EVY was offline.")
+        } else {
+            "Many scheduled runs were missed while EVY was offline.".into()
         };
         let decision = |id, label, run| {
             let commands = self.commands.clone();
@@ -926,7 +924,7 @@ impl ChatView {
                         .child(
                             decision(
                                 "missed-run",
-                                if count == 1 { "Run" } else { "Run all" },
+                                if count == 1 { "Run" } else { "Run once" },
                                 true,
                             )
                             .primary(),

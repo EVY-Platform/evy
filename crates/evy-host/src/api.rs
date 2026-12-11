@@ -58,15 +58,12 @@ pub enum ChunkKind {
 /// Engine → UI.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Event {
+    /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime.
     TurnStarted {
         conversation_id: String,
         user_text: String,
         runtime: RuntimeKind,
-    },
-    ScheduledTurnStarted {
-        conversation_id: String,
-        user_text: String,
-        runtime: RuntimeKind,
+        scheduled: bool,
     },
     ScheduledRunFailed {
         conversation_id: String,
@@ -107,11 +104,17 @@ pub struct ToolActivity {
     pub output: Option<serde_json::Value>,
 }
 
+/// The most missed occurrences one question lists. The answer covers any beyond it too.
+pub const MAX_MISSED_LISTED: usize = 100;
+
+/// Runs of one schedule that came due while EVY was closed on every host, waiting for my
+/// decision to run once now or skip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MissedSchedule {
     pub conversation_id: String,
     pub prompt: String,
     pub version: String,
+    /// Oldest first, at most [`MAX_MISSED_LISTED`].
     pub occurrences: Vec<Occurrence>,
 }
 

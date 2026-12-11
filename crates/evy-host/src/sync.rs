@@ -280,7 +280,9 @@ impl SyncService {
         self.shared.status.subscribe()
     }
 
-    pub(crate) fn advertise_scheduler(&self, offer: SchedulerOffer) {
+    /// Publish this host's scheduling offer. Each connected peer receives it after every record
+    /// this host held when it was sent.
+    pub fn advertise_scheduler(&self, offer: SchedulerOffer) {
         self.shared.scheduler.send_if_modified(|current| {
             if current.as_ref() == Some(&offer) {
                 return false;
@@ -290,21 +292,16 @@ impl SyncService {
         });
     }
 
-    /// Connected scheduling peers must exchange their offers after sending the initial backlog.
-    /// An expired offer is treated as unavailable even if QUIC is still deciding it lost a peer.
-    pub(crate) fn scheduler_peers(&self) -> Vec<(String, Option<SchedulerOffer>)> {
+    /// Every connected peer with its latest offer, or `None` until it makes one in this
+    /// session. An offer stands until the peer replaces it or the session ends. A slow peer
+    /// keeps its vote, because dropping it would let both hosts choose themselves.
+    pub fn scheduler_peers(&self) -> Vec<(String, Option<SchedulerOffer>)> {
         self.shared
             .lock()
             .peers
             .iter()
             .filter(|(_, peer)| peer.status.state == PeerState::Connected)
-            .filter_map(|(id, peer)| match &peer.scheduler {
-                Some((_, last_seen)) if last_seen.elapsed() > Duration::from_secs(20) => None,
-                offer => Some((
-                    id.to_string(),
-                    offer.as_ref().map(|(offer, _)| offer.clone()),
-                )),
-            })
+            .map(|(id, peer)| (id.to_string(), peer.scheduler.clone()))
             .collect()
     }
 
@@ -419,7 +416,8 @@ struct Peer {
     status: PeerStatus,
     /// The live session (id, token). A newer inbound session replaces (cancels) an older one.
     session: Option<(u64, CancellationToken)>,
-    scheduler: Option<(SchedulerOffer, tokio::time::Instant)>,
+    /// The peer's latest offer in this session.
+    scheduler: Option<SchedulerOffer>,
 }
 
 impl Shared {
@@ -764,16 +762,18 @@ impl Shared {
     ) -> Result<()> {
         self.send_missing(send, known, peer, epoch).await?;
         let mut offers = self.scheduler.subscribe();
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
+        // A new session starts with the current offer.
+        offers.mark_changed();
         loop {
             let record = tokio::select! {
                 record = feed.recv() => Some(record),
-                _ = heartbeat.tick() => None,
                 _ = offers.changed() => None,
             };
             let Some(record) = record else {
                 let offer = offers.borrow_and_update().clone();
                 if let Some(offer) = offer {
+                    // Records first: the peer reads this offer as "you now hold everything I
+                    // had written", including a dispatch this host started.
                     self.send_missing(send, known, peer, epoch).await?;
                     write_frame(send, &Frame::Scheduler(offer)).await?;
                 }
@@ -873,7 +873,7 @@ impl Shared {
                         && entry.epoch == epoch
                         && entry.session.as_ref().is_some_and(|(id, _)| *id == sid)
                     {
-                        entry.scheduler = Some((offer, tokio::time::Instant::now()));
+                        entry.scheduler = Some(offer);
                     }
                     continue;
                 }
@@ -962,7 +962,7 @@ impl PeerCursors {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SchedulerOffer {
+pub struct SchedulerOffer {
     pub open_since_ms: i64,
     /// Only hosts that can currently dispatch advertise a rank.
     pub rank: Option<SchedulerRank>,
@@ -973,7 +973,7 @@ pub(crate) struct SchedulerOffer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) struct SchedulerRank {
+pub struct SchedulerRank {
     pub plugged_in: bool,
     pub enough_memory: bool,
 }

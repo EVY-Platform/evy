@@ -141,12 +141,11 @@ async fn wait_turn(host: &mut EngineHandle, scheduled: bool) -> TurnBody {
         let mut started = false;
         while let Some(event) = host.events.recv().await {
             match event {
-                Event::TurnStarted { .. } => {
-                    assert!(!scheduled);
-                    started = true;
-                }
-                Event::ScheduledTurnStarted { .. } => {
-                    assert!(scheduled);
+                Event::TurnStarted {
+                    scheduled: from_schedule,
+                    ..
+                } => {
+                    assert_eq!(from_schedule, scheduled);
                     started = true;
                 }
                 Event::TurnFailed { error, .. } => panic!("packaged turn failed: {error}"),
@@ -182,6 +181,12 @@ fn log_warnings(event: Event) {
     if let Event::Log(line) = event
         && line.level >= LogLevel::Warn
     {
+        // EVY answers every permission request with "cancelled", so a runtime that starts
+        // asking before it calls an EVY tool would lose scheduling without any other sign.
+        assert!(
+            !line.message.contains("session/request_permission"),
+            "a runtime asked for permission: {line}"
+        );
         eprintln!("{line}");
     }
 }

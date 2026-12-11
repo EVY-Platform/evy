@@ -80,7 +80,7 @@ The host keeps the canonical history of every chat. A runtime's own session is o
 
 For example, ask "Every Sunday at 9 am, ask me a geography quiz question in this chat." EVY uses the host's time zone unless you name another one. Ask it to list, pause, resume, remove or run a schedule. Both runtimes use the same schedule store, and the reply appears in the chat where the schedule was created. The schedules support one-time, hourly, daily and weekly prompts.
 
-Keep EVY open on at least one host for automatic runs. When every host was closed, reopen EVY and choose **Run** or **Skip** for the missed occurrences. Paired hosts exchange schedule changes and choose a host with a ready model to run each due prompt. During a network partition, each side may run an occurrence based on its own view of availability. Both peers need the schedule-enabled build to sync.
+Keep EVY open on at least one host for automatic runs. When every host was closed, reopen EVY and choose **Run** or **Skip** for the missed occurrences. **Run** catches up with one run, however many were missed. The same applies when EVY was open but could not answer: one run covers the occurrences that came due meanwhile. Pausing, resuming or editing a schedule cancels a run that is still queued. Paired hosts exchange schedule changes and choose a host with a ready model to run each due prompt. During a network partition, each side may run an occurrence based on its own view of availability. Both peers need the schedule-enabled build to sync.
 
 ## Tests
 
