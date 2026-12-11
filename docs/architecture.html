@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EVY Host Architecture</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one reading column (max 980px); diagrams and tables scroll sideways inside their own frames. */
+:root {
+  --bg: #fbfbfd; --panel: #f2f3f8; --raised: #ffffff;
+  --fg: #1b1c22; --muted: #5a5d6e; --line: #d9dbe6; --line-strong: #8b8fa3;
+  --accent: #4b57cf; --accent-soft: #e6e8fb;
+  --ok: #1f7a52; --warn: #8a6100; --bad: #b3352f;
+  --sans: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1011; --panel: #17181b; --raised: #1c1d21;
+    --fg: #f1f2f4; --muted: #9a9fab; --line: #2a2c33; --line-strong: #6d7180;
+    --accent: #8891ec; --accent-soft: #23264a;
+    --ok: #5cc596; --warn: #e2b340; --bad: #f07b72;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1011; --panel: #17181b; --raised: #1c1d21;
+  --fg: #f1f2f4; --muted: #9a9fab; --line: #2a2c33; --line-strong: #6d7180;
+  --accent: #8891ec; --accent-soft: #23264a;
+  --ok: #5cc596; --warn: #e2b340; --bad: #f07b72;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: 400 16px/1.6 var(--sans);
+  padding-block: 40px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.page { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 56px; }
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+header.top { display: flex; flex-direction: column; gap: 12px; }
+h1 { font: 600 34px/1.15 var(--sans); letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
+h2 { font: 600 23px/1.25 var(--sans); margin: 0; text-wrap: balance; padding-top: 20px; border-top: 1px solid var(--line); }
+h3 { font: 600 17px/1.3 var(--sans); margin: 12px 0 0; text-wrap: balance; }
+p, ul, ol { margin: 0; max-width: 70ch; }
+ul, ol { padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; }
+.lede { font-size: 18px; color: var(--fg); }
+.meta { font: 400 13px/1.5 var(--mono); color: var(--muted); }
+code { font: 400 0.88em var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0.05em 0.35em; overflow-wrap: anywhere; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+nav.toc { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 14.5px; }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); min-width: 0; }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; line-height: 1.45; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+th { font: 500 12px/1.3 var(--mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); background: var(--panel); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.n { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; color: var(--muted); }
+td.k { white-space: nowrap; font-weight: 500; }
+figure { margin: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+figcaption { font-size: 14px; color: var(--muted); max-width: 75ch; }
+.diagram { padding: 14px; }
+.diagram svg { display: block; width: 100%; min-width: 860px; height: auto; }
+pre.mermaid { margin: 0; padding: 14px; min-width: 720px; font: 400 12.5px/1.5 var(--mono); color: var(--muted); background: transparent; }
+pre.tree { margin: 0; padding: 14px 16px; font: 400 13px/1.55 var(--mono); color: var(--fg); min-width: 560px; }
+/* SVG parts */
+.bx { fill: var(--raised); stroke: var(--line-strong); stroke-width: 1.2; }
+.bxa { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.4; }
+.bd { fill: none; stroke: var(--line-strong); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.ln { fill: none; stroke: var(--line-strong); stroke-width: 1.4; }
+.ah { fill: var(--line-strong); }
+.t { fill: var(--fg); font: 500 13px var(--sans); }
+.ts { fill: var(--muted); font: 400 11.5px var(--mono); }
+.tl { fill: var(--muted); font: 400 11.5px var(--sans); }
+@media (max-width: 600px) { h1 { font-size: 27px; } h2 { font-size: 20px; } .page { gap: 44px; } }
+</style>
+<script type="module">
+// Draws the Mermaid blocks when the page is opened as a plain file. Offline, they stay as readable source.
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+const forced = document.documentElement.dataset.theme;
+const dark = forced ? forced === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "neutral", fontFamily: '"IBM Plex Sans", sans-serif' });
+// Label sizes are measured at draw time, so the page font has to be loaded first.
+await Promise.all(["400", "500", "600"].map((w) => document.fonts.load(`${w} 16px "IBM Plex Sans"`))).catch(() => {});
+// Each diagram gets its own id: Mermaid's default ids are time-based and can collide.
+let n = 0;
+for (const block of document.querySelectorAll("pre.mermaid")) {
+  try {
+    const { svg } = await mermaid.render(`evy-diagram-${++n}`, block.textContent);
+    block.innerHTML = svg;
+  } catch (error) {
+    console.error(error);
+  }
+}
+</script>
+</head>
+<body>
+<div class="page">
+
+<header class="top">
+  <p class="meta">EVY · Phase 1 desktop host · as coded on branch dev at 2f66fc11 · 11 December 2026</p>
+  <h1>EVY Host Architecture</h1>
+  <p class="lede">One Mac process holds everything: a GPUI window, an engine that owns all state, a SQLite store, and three connections to the outside. Those are an agent runtime in Docker, the local Ollama model, and other EVY hosts.</p>
+  <nav class="toc" aria-label="Sections">
+    <a href="#components">Components</a>
+    <a href="#code">Where code lives</a>
+    <a href="#boundaries">Boundaries</a>
+    <a href="#data">Data</a>
+    <a href="#startup">Startup</a>
+    <a href="#turn">Sending a message</a>
+    <a href="#swap">Switching runtime</a>
+    <a href="#sync">Two hosts</a>
+    <a href="#failures">Failures</a>
+    <a href="#quit">Quitting</a>
+    <a href="#model">Local model</a>
+    <a href="#tasks">Threads and tasks</a>
+    <a href="#tests">Tests</a>
+  </nav>
+</header>
+
+<section id="components">
+  <h2>Components</h2>
+  <p>The workspace has two crates. <code>evy-host</code> is the headless engine. <code>evy-desktop</code> is the window. The window never touches a runtime, Docker, Ollama or the network. It sends commands to the engine, receives events, watches one published snapshot, and reads the store.</p>
+  <figure>
+    <div class="scroll diagram">
+      <svg viewBox="0 0 1030 590" role="img" aria-label="Component diagram. Inside the evy process, the desktop app talks to the engine loop through commands, events and a snapshot. The engine drives the store, sync service, model manager and runtime adapters. Outside the process are Docker with the Pi and Hermes containers, Ollama, the data folder and another EVY host.">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
+        </defs>
+        <!-- process boundary -->
+        <rect x="20" y="20" width="640" height="450" rx="10" class="bd"/>
+        <text x="34" y="40" class="ts">evy process · one per host</text>
+
+        <!-- desktop app -->
+        <rect x="46" y="54" width="594" height="76" rx="8" class="bx"/>
+        <text x="62" y="82" class="t">Desktop app · crates/evy-desktop</text>
+        <text x="62" y="104" class="ts">GPUI main thread · AppView · Sidebar · ChatView · DebugPanel</text>
+
+        <!-- handle arrows -->
+        <line x1="200" y1="130" x2="200" y2="190" class="ln" marker-end="url(#arr)"/>
+        <text x="208" y="164" class="tl">Command · mpsc</text>
+        <line x1="350" y1="190" x2="350" y2="130" class="ln" marker-end="url(#arr)"/>
+        <text x="358" y="164" class="tl">Event · mpsc</text>
+        <line x1="490" y1="190" x2="490" y2="130" class="ln" marker-end="url(#arr)"/>
+        <text x="498" y="164" class="tl">HostSnapshot · watch</text>
+
+        <!-- engine -->
+        <rect x="46" y="190" width="594" height="80" rx="8" class="bxa"/>
+        <text x="62" y="218" class="t">Engine loop · crates/evy-host/src/engine</text>
+        <text x="62" y="240" class="ts">one select! loop owns all state · turn.rs · switch.rs · tokio</text>
+
+        <!-- engine to services -->
+        <line x1="113" y1="270" x2="113" y2="330" class="ln" marker-end="url(#arr)"/>
+        <text x="121" y="304" class="tl">commit · read</text>
+        <line x1="268" y1="270" x2="268" y2="330" class="ln" marker-end="url(#arr)"/>
+        <text x="276" y="304" class="tl">peers · status</text>
+        <line x1="423" y1="270" x2="423" y2="330" class="ln" marker-end="url(#arr)"/>
+        <text x="431" y="304" class="tl">status</text>
+        <line x1="572" y1="270" x2="572" y2="330" class="ln" marker-end="url(#arr)"/>
+        <text x="497" y="304" class="tl">start · stop</text>
+
+        <!-- services row -->
+        <rect x="46" y="330" width="135" height="90" rx="8" class="bx"/>
+        <text x="58" y="356" class="t">Store</text>
+        <text x="58" y="378" class="ts">store.rs</text>
+        <text x="58" y="396" class="ts">record.rs</text>
+
+        <rect x="201" y="330" width="135" height="90" rx="8" class="bx"/>
+        <text x="213" y="356" class="t">Sync service</text>
+        <text x="213" y="378" class="ts">sync.rs</text>
+        <text x="213" y="396" class="ts">Iroh endpoint</text>
+
+        <rect x="356" y="330" width="135" height="90" rx="8" class="bx"/>
+        <text x="368" y="356" class="t">Model manager</text>
+        <text x="368" y="378" class="ts">model.rs</text>
+        <text x="368" y="396" class="ts">HTTP client</text>
+
+        <rect x="511" y="330" width="129" height="90" rx="8" class="bx"/>
+        <text x="523" y="356" class="t">Runtime adapters</text>
+        <text x="523" y="378" class="ts">runtime/*.rs</text>
+        <text x="523" y="396" class="ts">acp.rs</text>
+
+        <!-- UI store reads -->
+        <polyline points="46,96 32,96 32,375 46,375" class="ln" marker-end="url(#arr)"/>
+        <text x="14" y="236" class="tl" transform="rotate(-90 14 236)" text-anchor="middle">Store reads from the UI thread</text>
+
+        <!-- data dir -->
+        <line x1="113" y1="420" x2="113" y2="510" class="ln" marker-end="url(#arr)"/>
+        <text x="121" y="496" class="tl">SQLite, WAL</text>
+        <rect x="46" y="510" width="206" height="56" rx="8" class="bx"/>
+        <text x="58" y="534" class="t">Data folder</text>
+        <text x="58" y="553" class="ts">evy.db · secret.key · logs</text>
+
+        <!-- sync to peer -->
+        <polyline points="268,420 268,540 720,540" class="ln" marker-end="url(#arr)" marker-start="url(#arr)"/>
+        <text x="296" y="532" class="tl">Iroh QUIC · ALPN evy-sync/0 · records and cursors</text>
+        <rect x="720" y="510" width="290" height="56" rx="8" class="bx"/>
+        <text x="734" y="534" class="t">Another EVY host</text>
+        <text x="734" y="553" class="ts">same code · allowlisted by host ID</text>
+
+        <!-- model to ollama -->
+        <polyline points="423,420 423,446 720,446" class="ln" marker-end="url(#arr)"/>
+        <text x="436" y="439" class="tl">HTTP /api/version · tags · ps · pull</text>
+        <rect x="720" y="410" width="290" height="60" rx="8" class="bx"/>
+        <text x="734" y="435" class="t">Ollama · 127.0.0.1:11434</text>
+        <text x="734" y="455" class="ts">qwen3.5:2b-mlx on MLX · shared</text>
+
+        <!-- adapters to docker -->
+        <polyline points="640,360 706,360 706,280 720,280" class="ln" marker-end="url(#arr)" marker-start="url(#arr)"/>
+        <text x="683" y="316" class="tl" text-anchor="middle">ACP</text>
+        <text x="683" y="331" class="tl" text-anchor="middle">stdio</text>
+
+        <!-- docker -->
+        <rect x="720" y="186" width="290" height="184" rx="10" class="bd"/>
+        <text x="734" y="207" class="ts">Docker · one container per runtime</text>
+        <rect x="734" y="220" width="262" height="62" rx="8" class="bx"/>
+        <text x="746" y="244" class="t">Pi container</text>
+        <text x="746" y="264" class="ts">docker run -i · pi-acp · pi 1.8.0</text>
+        <rect x="734" y="296" width="262" height="62" rx="8" class="bx"/>
+        <text x="746" y="320" class="t">Hermes container</text>
+        <text x="746" y="340" class="ts">gateway + docker exec hermes acp</text>
+
+        <!-- docker to ollama -->
+        <line x1="865" y1="370" x2="865" y2="410" class="ln" marker-end="url(#arr)"/>
+        <text x="874" y="394" class="tl">/v1 · host.docker.internal</text>
+
+        <!-- legend -->
+        <rect x="720" y="54" width="22" height="14" rx="3" class="bxa"/>
+        <text x="750" y="66" class="tl">owns all host state</text>
+        <rect x="720" y="80" width="22" height="14" rx="3" class="bx"/>
+        <text x="750" y="92" class="tl">component</text>
+        <rect x="720" y="106" width="22" height="14" rx="3" class="bd"/>
+        <text x="750" y="118" class="tl">process or daemon boundary</text>
+        <line x1="720" y1="139" x2="742" y2="139" class="ln" marker-end="url(#arr)"/>
+        <text x="750" y="143" class="tl">who calls whom</text>
+      </svg>
+    </div>
+    <figcaption>Everything inside the dashed box is one process. The engine loop is the only writer of host state. Only one runtime container runs at a time, and both runtimes reach the same Ollama server from inside Docker.</figcaption>
+  </figure>
+
+  <h3>What each part is responsible for</h3>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Part</th><th>Owns</th><th>Does not do</th></tr></thead>
+      <tbody>
+        <tr><td class="k">Desktop app</td><td>Window, sidebar, chat, composer, debug panel, the quit sequence.</td><td>No I/O beyond store reads. Every action is a <code>Command</code>.</td></tr>
+        <tr><td class="k">Engine loop</td><td>The active turn, the current runtime and its ACP connection, the switch state machine, supervision, the published snapshot, shutdown.</td><td>Long work. Prepare, start, stop, import and load run in spawned tasks that report back with an operation id.</td></tr>
+        <tr><td class="k">Store</td><td>The append-only record log, its projections, settings, and the map from a chat to each runtime's native session.</td><td>Nothing runtime-specific.</td></tr>
+        <tr><td class="k">Runtime adapters</td><td>Images, containers, config files, history import, graceful stop. One adapter per runtime behind the <code>RuntimeAdapter</code> trait.</td><td>They do not decide when to create, load or import a session. The engine does.</td></tr>
+        <tr><td class="k">ACP client</td><td>One child process's stdio, request and response matching, and one ordered event stream per prompt.</td><td>It does not know which runtime is on the other end.</td></tr>
+        <tr><td class="k">Model manager</td><td>Finding or starting Ollama, pulling the model, polling what is loaded.</td><td>It never stops Ollama and never sends prompts. The runtimes call the model themselves.</td></tr>
+        <tr><td class="k">Sync service</td><td>The Iroh endpoint, the peer allowlist, one session per connected peer.</td><td>No merge logic. Records are create-only, so sync is "send what the other side lacks".</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="code">
+  <h2>Where code lives</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Path</th><th>What it holds</th><th>Lines</th></tr></thead>
+      <tbody>
+        <tr><td colspan="3"><strong>crates/evy-host</strong> · the engine, no UI</td></tr>
+        <tr><td><code>src/api.rs</code></td><td>The UI contract: <code>Command</code>, <code>Event</code>, <code>HostSnapshot</code> and its status types, <code>LogSink</code>.</td><td class="n">537</td></tr>
+        <tr><td><code>src/engine/mod.rs</code></td><td>The loop (<code>Core</code>), startup, launch tasks, supervision, peers, snapshot, shutdown.</td><td class="n">1,259</td></tr>
+        <tr><td><code>src/engine/turn.rs</code></td><td>One turn: admit, pick a session plan, mark dirty, prompt, commit.</td><td class="n">625</td></tr>
+        <tr><td><code>src/engine/switch.rs</code></td><td>Hot-swap: Prepare, Drain, Start, Commit, and rollback.</td><td class="n">273</td></tr>
+        <tr><td><code>src/store.rs</code></td><td>SQLite schema, <code>commit_turn</code>, <code>insert_remote</code>, the commit feed, read queries.</td><td class="n">606</td></tr>
+        <tr><td><code>src/record.rs</code></td><td>Record and body types, IDs, title from the first prompt.</td><td class="n">288</td></tr>
+        <tr><td><code>src/config.rs</code></td><td><code>HostConfig</code>, data folder layout, the single-process lock, the host key.</td><td class="n">451</td></tr>
+        <tr><td><code>src/acp.rs</code></td><td>Hand-rolled ACP v1 client over a child's stdio.</td><td class="n">1,035</td></tr>
+        <tr><td><code>src/runtime/mod.rs</code></td><td><code>RuntimeAdapter</code> trait, <code>RuntimeKind</code>, container naming, atomic file writes.</td><td class="n">290</td></tr>
+        <tr><td><code>src/runtime/docker.rs</code></td><td>Docker CLI wrapper: build, run, exec, stop, rm, ps, with deadlines.</td><td class="n">1,469</td></tr>
+        <tr><td><code>src/runtime/pi.rs</code>, <code>pi_session.rs</code></td><td>Pi adapter and the writer for Pi's session file format.</td><td class="n">856</td></tr>
+        <tr><td><code>src/runtime/hermes.rs</code></td><td>Hermes adapter: gateway container, ACP through <code>docker exec</code>, import script.</td><td class="n">688</td></tr>
+        <tr><td><code>src/runtime/fake.rs</code>, <code>bin/evy-fake-agent.rs</code></td><td>Test adapter and a scriptable ACP agent, so engine tests need no Docker.</td><td class="n">930</td></tr>
+        <tr><td><code>src/model.rs</code></td><td>Ollama manager.</td><td class="n">1,529</td></tr>
+        <tr><td><code>src/sync.rs</code></td><td>Host-to-host sync over Iroh.</td><td class="n">990</td></tr>
+        <tr><td colspan="3"><strong>crates/evy-desktop</strong> · the window</td></tr>
+        <tr><td><code>src/main.rs</code></td><td>The <code>evy</code> binary: command-line flags, tokio runtime, <code>Engine::start</code>, signals.</td><td class="n">231</td></tr>
+        <tr><td><code>src/app_view.rs</code></td><td>Root layout, the two pumps from engine to views, the quit sequence.</td><td class="n">312</td></tr>
+        <tr><td><code>src/chat_view.rs</code></td><td>Header, runtime switcher, messages, streaming reply, composer.</td><td class="n">1,116</td></tr>
+        <tr><td><code>src/sidebar.rs</code></td><td>"New chat" and the chat list.</td><td class="n">244</td></tr>
+        <tr><td><code>src/debug_panel.rs</code></td><td>Every snapshot field, peers, store counts, the log.</td><td class="n">665</td></tr>
+        <tr><td colspan="3"><strong>Outside the crates</strong></td></tr>
+        <tr><td><code>runtimes/pi/</code></td><td>Dockerfile, <code>models.json</code>, <code>settings.json</code>, <code>SYSTEM.md</code>. Compiled into the binary with <code>include_str!</code>.</td><td class="n">113</td></tr>
+        <tr><td><code>runtimes/hermes/</code></td><td>Dockerfile, <code>config.yaml</code>, <code>import_session.py</code>. Also compiled in.</td><td class="n">106</td></tr>
+        <tr><td><code>scripts/dev-two-hosts.sh</code></td><td>Starts hosts A and B on one Mac as mutual peers.</td><td class="n">56</td></tr>
+        <tr><td><code>docs/desktop_host.md</code></td><td>How to run it.</td><td class="n">144</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="boundaries">
+  <h2>Boundaries and what crosses them</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Between</th><th>Transport</th><th>What crosses</th><th>Defined in</th></tr></thead>
+      <tbody>
+        <tr><td class="k">Window → engine</td><td>tokio <code>mpsc</code></td><td><code>SendPrompt</code>, <code>CancelTurn</code>, <code>SwitchRuntime</code>, <code>RestartRuntime</code>, <code>AddPeer</code>, <code>RemovePeer</code>, <code>Shutdown</code></td><td><code>api.rs</code></td></tr>
+        <tr><td class="k">Engine → window</td><td>tokio <code>mpsc</code> and <code>watch</code></td><td>Events: <code>TurnStarted</code>, <code>Chunk</code>, <code>TurnFinished</code>, <code>TurnFailed</code>, <code>StoreChanged</code>, <code>Log</code>. Snapshot: runtime, model, peers, cursors, counts, switch, active turn.</td><td><code>api.rs</code></td></tr>
+        <tr><td class="k">Window → store</td><td>Direct calls on <code>Arc&lt;Store&gt;</code></td><td>Chat list and turns, re-read on <code>StoreChanged</code>.</td><td><code>store.rs</code></td></tr>
+        <tr><td class="k">Engine ↔ runtime</td><td>ACP v1: JSON-RPC, one JSON object per line, over the stdio of <code>docker run -i</code> (Pi) or <code>docker exec -i</code> (Hermes)</td><td><code>initialize</code>, <code>session/new</code>, <code>session/load</code>, <code>session/prompt</code>, <code>session/cancel</code>, <code>session/close</code>, and <code>session/update</code> notifications back.</td><td><code>acp.rs</code></td></tr>
+        <tr><td class="k">Adapter → Docker</td><td>The <code>docker</code> command line</td><td>build, run, exec, stop, rm, ps. Each has a client-side deadline.</td><td><code>runtime/docker.rs</code></td></tr>
+        <tr><td class="k">Adapter → runtime files</td><td>Bind-mounted folders under the data folder</td><td>Config written at prepare. History written at import: a JSONL file for Pi, a JSON file plus a script for Hermes.</td><td><code>pi.rs</code>, <code>hermes.rs</code></td></tr>
+        <tr><td class="k">Runtime → model</td><td>HTTP from inside the container to <code>host.docker.internal:11434/v1</code></td><td>OpenAI-style chat completions, streamed. Thinking is turned off with <code>reasoning_effort: none</code>.</td><td><code>runtimes/*/</code> config</td></tr>
+        <tr><td class="k">Model manager → Ollama</td><td>HTTP to <code>127.0.0.1:11434</code></td><td><code>/api/version</code>, <code>/api/tags</code>, <code>/api/ps</code>, <code>/api/pull</code>.</td><td><code>model.rs</code></td></tr>
+        <tr><td class="k">Host ↔ host</td><td>Iroh QUIC, ALPN <code>evy-sync/0</code>, frames of 4-byte length + JSON</td><td><code>Hello { host, name, cursors }</code>, then <code>Record</code> frames both ways.</td><td><code>sync.rs</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="data">
+  <h2>Data</h2>
+  <p>The store is the only source of truth for chats. A runtime's own session is a cache that EVY can rebuild from the store at any time. That is what makes hot-swap and sync work.</p>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Table</th><th>Holds</th><th>Synced</th></tr></thead>
+      <tbody>
+        <tr><td class="k"><code>records</code></td><td>The append-only log. <code>id</code>, <code>origin</code> (host ID that created it), <code>seq</code> (per origin, contiguous from 1), <code>kind</code> (conversation or turn), JSON <code>body</code>. Records are create-only.</td><td>Yes</td></tr>
+        <tr><td class="k"><code>conversations</code>, <code>turns</code></td><td>Projections of the log, updated in the same transaction as the record. A turn holds my text, EVY's reply, the runtime and model that answered, and timestamps.</td><td>Derived</td></tr>
+        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code>, <code>peers</code>, <code>name</code>.</td><td>No</td></tr>
+        <tr><td class="k"><code>runtime_sessions</code></td><td>For each (chat, runtime): the native <code>session_id</code>, a <code>seen_hash</code> of the turn IDs that session contains, and a <code>dirty</code> flag.</td><td>No</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Turn order within a chat is <code>completed_at_ms</code>, then <code>id</code>. IDs are UUID v7. A record body is capped at 4 MiB so it always fits one 8 MiB sync frame.</p>
+  <h3>Data folder</h3>
+  <div class="scroll">
+<pre class="tree">~/Library/Application Support/EVY/default/     (or --data-dir)
+├── host.lock                  one host per folder
+├── secret.key                 Iroh key, mode 0600. The host ID is its public half
+├── evy.db                     SQLite, WAL, synchronous=FULL
+├── sync.addr                  the sync socket addresses this host bound
+├── logs/host.log              engine log, the same lines the debug panel shows
+├── logs/ollama.log            output of an ollama serve this host started
+└── runtimes/
+    ├── pi/home/               mounted at /home/node/.pi
+    ├── pi/workspace/          mounted at /workspace
+    ├── hermes/data/           mounted at /data, profile at profiles/evy/
+    └── hermes/workspace/      mounted at /workspace</pre>
+  </div>
+</section>
+
+<section id="startup">
+  <h2>Startup</h2>
+  <p><code>main.rs</code> builds a tokio runtime with four worker threads, starts the engine on it, then gives the main thread to GPUI. The window opens straight away. Sending is disabled until the runtime reports <code>Ready</code>.</p>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+sequenceDiagram
+    participant M as main.rs
+    participant E as Engine
+    participant S as Store
+    participant Y as Sync service
+    participant D as Runtime adapters
+    participant O as Model manager
+    participant UI as Window
+    M->>E: Engine start with HostConfig
+    E->>E: make the data folder path absolute, take host.lock
+    E->>S: open evy.db
+    E->>E: load or create secret.key
+    E-->>M: EngineHandle
+    M->>UI: open the window, start the event and snapshot pumps
+    Note over E,O: the rest runs inside the engine task
+    E->>Y: start with saved peers plus the peer flags
+    E->>D: cleanup on both adapters removes leftover containers
+    E->>O: start, look for Ollama
+    E->>D: prepare then start the saved runtime
+    D-->>E: ACP connection and agent info
+    E-->>UI: snapshot says Ready
+</pre>
+    </div>
+    <figcaption>If the folder is locked by another host or the store cannot open, <code>Engine::start</code> fails before any window exists and the binary prints why and exits with status 1.</figcaption>
+  </figure>
+</section>
+
+<section id="turn">
+  <h2>Sending a message</h2>
+  <p>A host runs one turn at a time. A prompt sent while the engine is busy is refused. The engine writes nothing to the log until the runtime has finished the reply, so a stopped or failed reply leaves no record.</p>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant UI as ChatView
+    participant E as Engine loop
+    participant J as Session task
+    participant A as ACP connection
+    participant R as Agent in Docker
+    participant O as Ollama
+    participant S as Store
+    UI->>E: Command SendPrompt
+    E->>S: read the chat's turn IDs and its session row
+    E-->>UI: Event TurnStarted
+    E->>J: spawn with a session plan
+    J->>A: session/new, session/load, or import then load
+    A->>R: JSON-RPC lines on stdin
+    J-->>E: session ready
+    E->>S: mark the session row dirty
+    E->>A: session/prompt
+    R->>O: POST /v1/chat/completions
+    O-->>R: streamed tokens
+    R-->>A: session/update notifications
+    A-->>E: MessageChunk, ThoughtChunk, Usage
+    E-->>UI: Event Chunk, in wire order
+    R-->>A: prompt result with a stop reason
+    A-->>E: Done
+    E->>S: commit_turn in one transaction
+    E-->>UI: Event TurnFinished
+    S-->>E: commit feed, then Event StoreChanged
+</pre>
+    </div>
+    <figcaption>Step 8 happens before step 9 on purpose. If EVY dies mid-reply, the row is already dirty, so the next prompt rebuilds the runtime's session from the store instead of trusting it.</figcaption>
+  </figure>
+
+  <h3>Which session the runtime uses</h3>
+  <p>At step 4 the engine compares the store with what it believes the runtime's session contains. <code>seen_hash</code> is a SHA-256 over the chat's ordered turn IDs.</p>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+flowchart TD
+    A[Prompt admitted for a chat on the current runtime] --> B{Does the chat have any turns?}
+    B -- no --> N[session/new]
+    B -- yes --> C{Session row exists, is clean, and its seen_hash matches the store?}
+    C -- no --> I[import_history under a fresh evy-uuid, then session/load]
+    C -- yes --> D{Already loaded in this ACP connection?}
+    D -- yes --> U[Use it as is]
+    D -- no --> L[session/load]
+    L -- load fails --> I
+    I --> K[Save the new mapping only if the load succeeded, then discard the old session]
+</pre>
+    </div>
+    <figcaption>Import is the path taken after a runtime switch, after turns arrive from another host, and after a stopped or failed reply.</figcaption>
+  </figure>
+</section>
+
+<section id="swap">
+  <h2>Switching runtime</h2>
+  <p>A switch never copies anything between runtimes. It stops one, starts the other, and saves the choice. Each chat is brought over lazily, on its next prompt, by importing its history from the store.</p>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+sequenceDiagram
+    participant UI as Switcher
+    participant E as Engine loop
+    participant P as Pi adapter, current
+    participant H as Hermes adapter, target
+    participant S as Store
+    UI->>E: Command SwitchRuntime Hermes
+    Note over E,H: Prepare. Pi keeps answering
+    E->>H: prepare builds the image if missing and writes config
+    H-->>E: prepared
+    Note over E: Drain. New prompts are refused. The active turn finishes or I stop it
+    Note over E,H: Start. One launch task
+    E->>P: shut down the ACP connection, then stop
+    E->>H: start
+    H-->>E: new ACP connection
+    Note over E,S: Commit
+    E->>S: save selected_runtime as hermes
+    E-->>UI: snapshot says Ready on Hermes
+    Note over UI,S: Later, my next prompt in an older chat
+    UI->>E: Command SendPrompt
+    E->>S: no clean Hermes session for this chat
+    E->>H: import_history under a fresh evy-uuid
+    E->>H: session/load, then session/prompt
+</pre>
+    </div>
+    <figcaption>The selection is saved only after the target has started. Until then a restart of the app comes back on the old runtime.</figcaption>
+  </figure>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+stateDiagram-v2
+    [*] --> Prepare: SwitchRuntime
+    Prepare --> Drain: target prepared
+    Prepare --> [*]: prepare failed, nothing changes
+    Drain --> Start: active turn finalized
+    Start --> Commit: old stopped and target started
+    Start --> RollBack: old would not stop, or target failed to start
+    Commit --> [*]: selection saved, Ready
+    Commit --> RollBack: saving the selection failed
+    RollBack --> [*]: previous runtime restarted, error published
+</pre>
+    </div>
+    <figcaption>During RollBack the snapshot shows the step with no error, so the window keeps showing progress. The error appears once the previous runtime is back.</figcaption>
+  </figure>
+
+  <h3>How each runtime differs behind the adapter</h3>
+  <div class="scroll">
+    <table>
+      <thead><tr><th></th><th>Pi</th><th>Hermes</th></tr></thead>
+      <tbody>
+        <tr><td class="k">Image</td><td><code>evy-runtime-pi:1.8.0-69377cb5</code>: Pi 1.8.0 plus pi-acp at a pinned commit.</td><td><code>evy-runtime-hermes:1.0.0-2e0157dd</code>: a slim build of Hermes v1.0.0.</td></tr>
+        <tr><td class="k">Container</td><td>One per ACP connection. <code>docker run -i --rm</code> is the ACP child.</td><td>One long-lived gateway (<code>docker run -d</code>). Each ACP connection is <code>docker exec -i … hermes -p evy acp</code>.</td></tr>
+        <tr><td class="k">Start</td><td>Force-remove any old container, then run.</td><td>Graceful stop of any old gateway, run, then retry the exec for up to 60 s until it answers.</td></tr>
+        <tr><td class="k">Import history</td><td>Write a Pi v3 session file to <code>agent/sessions/evy/&lt;id&gt;.jsonl</code> (temp file, then rename). pi-acp finds it by the ID in its header.</td><td>Write JSON to <code>evy-import/&lt;id&gt;.json</code>, run <code>import_session.py</code> inside the container, which asks the gateway to import it. The file is removed even if the import is dropped.</td></tr>
+        <tr><td class="k">Discard old session</td><td><code>session/close</code>, then delete the file.</td><td>Nothing. Old sessions stay in the profile.</td></tr>
+        <tr><td class="k">Stop</td><td>Wait up to 5 s for <code>--rm</code> to remove it, then <code>docker rm -f</code>.</td><td><code>docker stop -t 10</code>, then <code>docker rm -f</code>. Never killed mid-turn: the gateway owns the turn and a hard kill leaves a stale lock.</td></tr>
+        <tr><td class="k">Model config</td><td><code>models.json</code>: Ollama provider, no tools, thinking off.</td><td><code>config.yaml</code>: custom provider, 65,536 context (Hermes refuses less than 64,000), no tools.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="sync">
+  <h2>Two hosts</h2>
+  <p>Hosts trust each other by host ID. Both sides must list the other (<code>--peer</code>, or "Add peer" in the debug panel). For each pair, the host with the lower ID dials and the other only accepts. They find each other through mDNS, a known address (<code>--peer-addr</code>), or Iroh's relays unless <code>--no-relay</code> is set.</p>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+sequenceDiagram
+    participant SA as Store on A
+    participant A as Sync on A
+    participant B as Sync on B
+    participant SB as Store on B
+    participant EB as Engine and window on B
+    A->>B: dial over Iroh QUIC, ALPN evy-sync/0
+    Note over B: connections from host IDs not on the allowlist are closed
+    A->>B: Hello with host, name, cursors
+    B->>A: Hello with host, name, cursors
+    Note over SA,EB: from here each side runs a reader and a writer at the same time
+    A->>SA: records the peer lacks, per origin, 200 at a time
+    A->>B: Record frames, the backlog
+    B->>SB: insert_remote accepts only the next seq per origin
+    SB-->>EB: commit feed, Event StoreChanged, views reload
+    SA-->>A: commit feed after a local commit_turn
+    A->>B: Record frame, live
+    B->>SB: insert_remote
+    Note over SA,EB: on a gap the session closes. The dialer reconnects and both restart from stored cursors
+</pre>
+    </div>
+    <figcaption>A cursor is the last contiguous <code>seq</code> a host holds from one origin. The reader raises its view of the peer's cursor before inserting a record, so a record received from a peer is never sent back to it.</figcaption>
+  </figure>
+  <p>Continuing a chat on the other host needs nothing extra. When I reply on B to a chat that started on A, B's runtime has no session for it, so the session plan above imports the history and carries on. B's new turn is a record with origin B, and it flows back to A the same way.</p>
+</section>
+
+<section id="failures">
+  <h2>Failures and stops</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>What happens</th><th>What the engine does</th><th>What is stored</th><th>What I see</th></tr></thead>
+      <tbody>
+        <tr><td class="k">I press Stop</td><td>Sends <code>session/cancel</code> and waits for the runtime to end the turn.</td><td>No record. The session row stays dirty, so the next prompt re-imports.</td><td>The partial reply with "I stopped this reply."</td></tr>
+        <tr><td class="k">The runtime reports an error</td><td>Ends the turn.</td><td>No record. Row stays dirty.</td><td>"EVY couldn't finish this reply: …"</td></tr>
+        <tr><td class="k">The runtime dies</td><td>Fails the active turn, then restarts it with waits of 1, 2, 4, 8 and 16 s. After five failed attempts the runtime is marked failed.</td><td>No record for the lost turn.</td><td>The debug panel counts the restarts. Its "Restart runtime" button tries again and resets the count.</td></tr>
+        <tr><td class="k">A switch fails</td><td>Rolls back to the previous runtime. See the state diagram above.</td><td>The selection is unchanged.</td><td>"Going back to Pi…", then why it failed.</td></tr>
+        <tr><td class="k">A peer drops</td><td>The dialer retries with waits from 250 ms up to 5 s.</td><td>Nothing is lost. Both resume from their cursors.</td><td>The peer shows as disconnected in the debug panel.</td></tr>
+        <tr><td class="k">Ollama stops answering</td><td>The model manager goes back to its start and tries to bring it up again.</td><td>Nothing.</td><td>Model status leaves Ready in the debug panel.</td></tr>
+        <tr><td class="k">The app is killed</td><td>Nothing runs. On the next start, <code>cleanup</code> removes leftover containers.</td><td>Everything committed is safe. A reply in flight is gone and its row is dirty.</td><td>The chat as of the last finished reply.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+stateDiagram-v2
+    direction LR
+    [*] --> Starting: engine start
+    Starting --> Running: ACP connection initialized
+    Starting --> Failed: first or manual start failed
+    Running --> Backoff: connection closed unasked
+    Backoff --> Starting: wait 1, 2, 4, 8, 16 s
+    Starting --> Backoff: supervised start failed
+    Backoff --> Failed: five attempts used
+    Failed --> Starting: RestartRuntime
+    Running --> Starting: RestartRuntime or a switch
+</pre>
+    </div>
+    <figcaption>The engine only watches the connection it currently considers running. A planned stop takes the connection out of that state first, so it is never mistaken for a crash.</figcaption>
+  </figure>
+</section>
+
+<section id="quit">
+  <h2>Quitting</h2>
+  <p>⌘Q, closing the window, <code>SIGINT</code> and <code>SIGTERM</code> all take the same path. The window stays open showing "Closing…" until the engine says it has finished.</p>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+sequenceDiagram
+    participant UI as AppView
+    participant E as Engine loop
+    participant A as ACP connection
+    participant D as Both adapters
+    participant Y as Sync service
+    UI->>E: Command Shutdown
+    E->>A: cancel the active turn, wait up to 5 s
+    E->>A: shut down the connection
+    E->>D: stop the current runtime, then the other one
+    E->>Y: close, up to 3 s
+    E->>E: release host.lock
+    E-->>UI: done
+    UI->>UI: quit, or give up waiting after 20 s
+</pre>
+    </div>
+    <figcaption>Both adapters are stopped because a rollback whose stop failed can leave the other runtime's container running. Ollama is left running: it is shared with any other host on the Mac.</figcaption>
+  </figure>
+</section>
+
+<section id="model">
+  <h2>Local model</h2>
+  <p>The model manager only keeps Ollama available and reports on it. Prompts never pass through it. Pi and Hermes call Ollama themselves from inside Docker.</p>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+stateDiagram-v2
+    direction LR
+    [*] --> Checking: GET /api/version
+    Checking --> Starting: not running, binary found
+    Checking --> Failed: Ollama is not installed
+    Starting --> Checking: spawned ollama serve, detached
+    Checking --> Pulling: model missing from /api/tags
+    Pulling --> Ready: pull succeeded
+    Pulling --> Failed: pull error or no progress for 120 s
+    Checking --> Ready: model present
+    Ready --> Checking: Ollama stopped answering
+    Failed --> Checking: retry after one poll interval
+</pre>
+    </div>
+    <figcaption>An <code>ollama serve</code> that EVY starts runs detached with <code>OLLAMA_CONTEXT_LENGTH=65536</code>. If two hosts race to start it, one fails to bind and both find the winner.</figcaption>
+  </figure>
+</section>
+
+<section id="tasks">
+  <h2>Threads and tasks</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Where</th><th>What runs there</th></tr></thead>
+      <tbody>
+        <tr><td class="k">Main thread</td><td>GPUI. Two foreground tasks in <code>AppView</code> await the engine's event channel and snapshot watch and apply them to the views.</td></tr>
+        <tr><td class="k">tokio, 4 workers</td><td>Everything else, for the life of the process.</td></tr>
+        <tr><td class="k">Engine task</td><td>The <code>select!</code> loop. Inputs: commands, task results, the active turn's stream, the current connection closing, the store's commit feed, sync and model status, log lines, timers.</td></tr>
+        <tr><td class="k">Engine work tasks</td><td>Launch (stop old, prepare, start), switch prepare, and the per-turn session task. Each reports back with an operation id. A late answer for an abandoned operation is dropped.</td></tr>
+        <tr><td class="k">Per ACP connection</td><td>A writer (child stdin), a line reader (stdout), a dispatcher that sees every line in wire order, a waiter that owns and kills the child, and a stderr forwarder to the log.</td></tr>
+        <tr><td class="k">Sync</td><td>An accept loop, one dial task per peer, and per session a reader and a writer polled together.</td></tr>
+        <tr><td class="k">Model</td><td>One worker that checks, starts, pulls and polls.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Timeouts and limits</h3>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Limit</th><th>Value</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr><td>ACP <code>initialize</code></td><td class="n">30 s</td><td><code>acp.rs</code></td></tr>
+        <tr><td>Hermes ready after start</td><td class="n">60 s</td><td><code>hermes.rs</code></td></tr>
+        <tr><td>Hermes import</td><td class="n">120 s</td><td><code>hermes.rs</code></td></tr>
+        <tr><td>Hermes graceful stop</td><td class="n">10 s + 15 s margin</td><td><code>hermes.rs</code>, <code>docker.rs</code></td></tr>
+        <tr><td><code>docker ps</code>, <code>rm</code> · <code>docker run -d</code></td><td class="n">15 s · 60 s</td><td><code>docker.rs</code></td></tr>
+        <tr><td>Supervised restarts</td><td class="n">1, 2, 4, 8, 16 s</td><td><code>engine/mod.rs</code></td></tr>
+        <tr><td>Snapshot refresh for store counts and peers</td><td class="n">every 50 ms at most</td><td><code>engine/mod.rs</code></td></tr>
+        <tr><td>Sync dial attempt · backoff</td><td class="n">2 s · 250 ms to 5 s</td><td><code>sync.rs</code></td></tr>
+        <tr><td>Sync frame · record body · backlog page</td><td class="n">8 MiB · 4 MiB · 200</td><td><code>sync.rs</code>, <code>record.rs</code></td></tr>
+        <tr><td>Ollama status calls · pull idle</td><td class="n">5 s · 120 s</td><td><code>model.rs</code></td></tr>
+        <tr><td>Quit cap in the window</td><td class="n">20 s</td><td><code>app_view.rs</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="tests">
+  <h2>Tests</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>File</th><th>What it exercises</th><th>Needs</th></tr></thead>
+      <tbody>
+        <tr><td><code>evy-host/tests/store.rs</code></td><td>Log, projections, cursors, remote inserts, the session map.</td><td>Nothing</td></tr>
+        <tr><td><code>evy-host/tests/acp.rs</code></td><td>The ACP client against <code>evy-fake-agent</code>: ordering, replay, odd input, kill paths.</td><td>Nothing</td></tr>
+        <tr><td><code>evy-host/tests/engine.rs</code></td><td>Turns, session plans, switch and rollback, supervision, peers, quit, with fake adapters.</td><td>Nothing</td></tr>
+        <tr><td><code>evy-host/tests/sync.rs</code></td><td>Two in-process hosts syncing: backlog then live, both directions, reconnects, the allowlist.</td><td>Loopback network</td></tr>
+        <tr><td><code>evy-host/tests/live_pi.rs</code>, <code>live_hermes.rs</code></td><td>The real adapters: start, prompt, import, reload, stop.</td><td>Docker, Ollama</td></tr>
+        <tr><td><code>evy-host/tests/live_engine.rs</code></td><td>The whole engine on real runtimes, including switches and two hosts.</td><td>Docker, Ollama</td></tr>
+        <tr><td><code>evy-desktop/tests/views.rs</code></td><td>The views driven by fabricated events and snapshots.</td><td>Nothing</td></tr>
+        <tr><td><code>evy-desktop/tests/screenshots.rs</code></td><td>Offscreen renders to <code>target/screenshots/</code>. With <code>EVY_LIVE=1</code>, the real app flow too.</td><td>Docker and Ollama for the live scenes</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>The live suites are marked <code>#[ignore]</code> and run with <code>-- --ignored --test-threads=1</code>. At 2f66fc11 the default run is 203 tests.</p>
+</section>
+
+</div>
+</body>
+</html>
