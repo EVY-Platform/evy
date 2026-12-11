@@ -9,8 +9,8 @@
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | wait (≤ 5 s) for `--rm` to remove the container after the client exited, then `docker rm -f` |
 //!
-//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` and the disabled
-//! extensions remove all tools; `samplingParams.reasoning_effort: "none"` turns thinking off; the
+//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` excludes native
+//! tools and the managed `mcp.json` supplies EVY's tools. `samplingParams.reasoning_effort: "none"` turns thinking off; the
 //! provider needs a placeholder `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
 //! `*.jsonl` under `agent/sessions/` by the id in its header and replays history as message chunks.
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
@@ -34,8 +34,9 @@ use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, pi_session, write_atomic,
+    container_name, pi_session, write_atomic, write_atomic_private,
 };
+use crate::tools::{SERVER_NAME, ToolEndpoint};
 
 pub const IMAGE_TAG: &str = "evy-runtime-pi:1.8.0-69377cb5";
 pub const PI_VERSION: &str = "1.8.0";
@@ -59,6 +60,7 @@ const SRC: &str = "pi";
 pub struct PiAdapter {
     layout: DataLayout,
     container: String,
+    tools: Option<ToolEndpoint>,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
     log: Mutex<LogSink>,
 }
@@ -70,8 +72,14 @@ impl PiAdapter {
         PiAdapter {
             layout: config.layout(),
             container: container_name(host_id, RuntimeKind::Pi),
+            tools: None,
             log: Mutex::new(LogSink::discard()),
         }
+    }
+
+    pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
+        self.tools = Some(tools);
+        self
     }
 
     /// `<pi-home>/agent` (Pi's `PI_CODING_AGENT_DIR`).
@@ -114,8 +122,46 @@ impl PiAdapter {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         write_atomic(&agent.join("models.json"), MODELS_JSON.as_bytes())?;
-        write_atomic(&agent.join("settings.json"), SETTINGS_JSON.as_bytes())?;
+        let settings_path = agent.join("settings.json");
+        if let Some(tools) = &self.tools {
+            let mut settings: Value = serde_json::from_str(SETTINGS_JSON)?;
+            settings["extensions"]
+                .as_array_mut()
+                .expect("shipped Pi extensions are an array")
+                .retain(|extension| extension != "-builtin:mcp");
+            self.write_mcp_config(tools)?;
+            write_atomic(&settings_path, &serde_json::to_vec_pretty(&settings)?)?;
+        } else {
+            write_atomic(&settings_path, SETTINGS_JSON.as_bytes())?;
+        }
         write_atomic(&agent.join("SYSTEM.md"), SYSTEM_MD.as_bytes())
+    }
+
+    /// Pi's pinned ACP adapter ignores `mcpServers` on session requests. Install EVY's endpoint
+    /// in Pi's native profile and keep any other profile server entries.
+    fn write_mcp_config(&self, tools: &ToolEndpoint) -> Result<()> {
+        let path = self.agent_dir().join("mcp.json");
+        let mut config: Value = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).context("reading the Pi MCP config")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(error) => return Err(error).context("reading the Pi MCP config"),
+        };
+        let servers = config
+            .as_object_mut()
+            .context("the Pi MCP config must be an object")?
+            .entry("mcpServers")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .context("Pi mcpServers must be an object")?;
+        servers.insert(
+            SERVER_NAME.into(),
+            json!({
+                "url": tools.url(),
+                "exposure": "direct",
+                "headers": {"Authorization": tools.authorization()},
+            }),
+        );
+        write_atomic_private(&path, &serde_json::to_vec_pretty(&config)?)
     }
 
     /// Polls until the container is gone or `limit` elapsed; true if it is gone. Each `docker ps`

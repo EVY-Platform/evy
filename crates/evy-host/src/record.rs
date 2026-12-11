@@ -1,8 +1,8 @@
 //! Canonical history records: the append-only log that the store keeps and sync exchanges.
 //!
 //! - IDs are UUID v7 strings ([`new_id`]).
-//! - `Record::id` equals the id inside its body (the conversation id or the turn id). Records are
-//!   create-only, so every entity has exactly one record.
+//! - Each conversation or turn record uses its entity ID. Each schedule revision and run
+//!   transition has its own event ID, so independent hosts can append to the same occurrence.
 //! - `origin` is the host ID of the host that created the record; `seq` is per origin, contiguous
 //!   from 1.
 //! - Turn order within a conversation: `completed_at_ms`, then `id`.
@@ -10,7 +10,9 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::api::ToolActivity;
 use crate::runtime::RuntimeKind;
+use crate::schedule::{Occurrence, RunEvent, Schedule};
 
 /// A record body above this size (serialized JSON bytes) is rejected, so every stored record fits
 /// in one sync frame (8 MiB).
@@ -30,6 +32,8 @@ pub struct Record {
 pub enum RecordKind {
     Conversation,
     Turn,
+    Schedule,
+    Run,
 }
 
 impl RecordKind {
@@ -38,6 +42,8 @@ impl RecordKind {
         match self {
             RecordKind::Conversation => "conversation",
             RecordKind::Turn => "turn",
+            RecordKind::Schedule => "schedule",
+            RecordKind::Run => "run",
         }
     }
 }
@@ -48,6 +54,8 @@ impl std::str::FromStr for RecordKind {
         match s {
             "conversation" => Ok(RecordKind::Conversation),
             "turn" => Ok(RecordKind::Turn),
+            "schedule" => Ok(RecordKind::Schedule),
+            "run" => Ok(RecordKind::Run),
             other => bail!("unknown record kind {other:?}"),
         }
     }
@@ -70,6 +78,10 @@ pub struct TurnBody {
     pub model: String,
     pub user_text: String,
     pub assistant_text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_activity: Vec<ToolActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<Occurrence>,
     pub started_at_ms: i64,
     pub completed_at_ms: i64,
 }
@@ -79,6 +91,8 @@ pub struct TurnBody {
 pub enum RecordBody {
     Conversation(ConversationBody),
     Turn(TurnBody),
+    Schedule(Schedule),
+    Run(RunEvent),
 }
 
 impl RecordBody {
@@ -86,6 +100,8 @@ impl RecordBody {
         match self {
             RecordBody::Conversation(c) => &c.id,
             RecordBody::Turn(t) => &t.id,
+            RecordBody::Schedule(s) => &s.version,
+            RecordBody::Run(e) => &e.id,
         }
     }
 
@@ -93,6 +109,8 @@ impl RecordBody {
         match self {
             RecordBody::Conversation(c) => serde_json::to_value(c),
             RecordBody::Turn(t) => serde_json::to_value(t),
+            RecordBody::Schedule(s) => serde_json::to_value(s),
+            RecordBody::Run(e) => serde_json::to_value(e),
         }
         .expect("record bodies always serialize")
     }
@@ -110,6 +128,12 @@ impl Record {
                 serde_json::from_value(self.body.clone())
                     .with_context(|| format!("record {}: bad turn body", self.id))?,
             ),
+            RecordKind::Schedule => RecordBody::Schedule(
+                serde_json::from_value(self.body.clone()).context("invalid schedule event")?,
+            ),
+            RecordKind::Run => RecordBody::Run(
+                serde_json::from_value(self.body.clone()).context("invalid run event")?,
+            ),
         };
         if body.id() != self.id {
             bail!(
@@ -124,16 +148,14 @@ impl Record {
     pub fn conversation(&self) -> Result<ConversationBody> {
         match self.decode()? {
             RecordBody::Conversation(c) => Ok(c),
-            RecordBody::Turn(_) => bail!("record {} is a turn, not a conversation", self.id),
+            _ => bail!("expected a conversation for record {}", self.id),
         }
     }
 
     pub fn turn(&self) -> Result<TurnBody> {
         match self.decode()? {
             RecordBody::Turn(t) => Ok(t),
-            RecordBody::Conversation(_) => {
-                bail!("record {} is a conversation, not a turn", self.id)
-            }
+            _ => bail!("expected a turn for record {}", self.id),
         }
     }
 }
@@ -216,6 +238,8 @@ mod tests {
             model: "m".into(),
             user_text: "u".into(),
             assistant_text: "a".into(),
+            tool_activity: Vec::new(),
+            scheduled: None,
             started_at_ms: 1,
             completed_at_ms: 2,
         }
@@ -249,7 +273,12 @@ mod tests {
 
     #[test]
     fn kinds_round_trip() {
-        for k in [RecordKind::Conversation, RecordKind::Turn] {
+        for k in [
+            RecordKind::Conversation,
+            RecordKind::Turn,
+            RecordKind::Schedule,
+            RecordKind::Run,
+        ] {
             assert_eq!(k.as_str().parse::<RecordKind>().unwrap(), k);
             assert_eq!(
                 serde_json::to_value(k).unwrap(),

@@ -32,6 +32,7 @@
 //!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the lock is released and `done` resolves.
 
+mod scheduler;
 mod switch;
 mod turn;
 
@@ -62,7 +63,9 @@ use crate::runtime::{
 };
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
+use crate::tools::{ToolRequest, ToolServer};
 
+use scheduler::Scheduler;
 use switch::Switch;
 use turn::{SessionReady, Turn};
 
@@ -143,15 +146,20 @@ impl Engine {
     /// everything after that is reported through events and the snapshot. Must be called inside a
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        start_inner(config, |config, host_id| {
+        start_inner(config, |config, host_id, tools| {
             let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
                 (
                     RuntimeKind::Pi,
-                    Arc::new(PiAdapter::new(config, host_id)) as Arc<dyn RuntimeAdapter>,
+                    Arc::new(
+                        PiAdapter::new(config, host_id).with_tools(tools.endpoint(RuntimeKind::Pi)),
+                    ) as Arc<dyn RuntimeAdapter>,
                 ),
                 (
                     RuntimeKind::Hermes,
-                    Arc::new(HermesAdapter::new(config, host_id)) as Arc<dyn RuntimeAdapter>,
+                    Arc::new(
+                        HermesAdapter::new(config, host_id)
+                            .with_tools(tools.endpoint(RuntimeKind::Hermes)),
+                    ) as Arc<dyn RuntimeAdapter>,
                 ),
             ]);
             EngineParts::new(
@@ -164,13 +172,13 @@ impl Engine {
 
     /// Like [`Engine::start`] with injected parts.
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        start_inner(config, |_, _| parts)
+        start_inner(config, |_, _, _| parts)
     }
 }
 
 fn start_inner(
     mut config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &str) -> EngineParts,
+    make_parts: impl FnOnce(&HostConfig, &str, &ToolServer) -> EngineParts,
 ) -> Result<EngineHandle> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
@@ -184,7 +192,9 @@ fn start_inner(
     let store = Arc::new(Store::open(&layout.db())?);
     let secret_key = layout.load_or_create_secret_key()?;
     let host_id = host_id_of(&secret_key);
-    let parts = make_parts(&config, &host_id);
+    let (tool_server, tool_requests) =
+        ToolServer::start().context("starting the host tool server")?;
+    let parts = make_parts(&config, &host_id, &tool_server);
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");
@@ -253,6 +263,9 @@ fn start_inner(
         refresh_at: None,
         store_changed: false,
         context_warned: None,
+        scheduler: Scheduler::new(),
+        tool_server,
+        tool_requests,
     };
     rt.spawn(core.run(done_tx));
 
@@ -348,6 +361,7 @@ enum Input {
     /// `None`: every command sender is gone.
     Command(Option<Command>),
     Task(TaskMsg),
+    Tool(ToolRequest),
     /// From the active turn's stream (`None` if it closed without `Done`).
     Turn(Option<TurnEvent>),
     ConnClosed {
@@ -417,6 +431,9 @@ pub(crate) struct Core {
     store_changed: bool,
     /// Context length the Hermes warning was last logged for.
     context_warned: Option<u64>,
+    scheduler: Scheduler,
+    tool_server: ToolServer,
+    tool_requests: mpsc::Receiver<ToolRequest>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -526,6 +543,7 @@ impl Core {
                 prepare: true,
             },
         );
+        self.recover_schedules();
     }
 
     async fn next_input(&mut self) -> Input {
@@ -537,6 +555,7 @@ impl Core {
             cmd = self.commands.recv() => Input::Command(cmd),
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
+            Some(request) = self.tool_requests.recv() => Input::Tool(request),
             (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
             _ = self.store_feed.recv() => Input::StoreChanged,
             Some(line) = self.log_rx.recv() => Input::Log(line),
@@ -552,6 +571,7 @@ impl Core {
             Input::Command(Some(cmd)) => self.on_command(cmd),
             Input::Task(msg) => self.on_task(msg),
             Input::Turn(event) => return self.on_turn_event(event),
+            Input::Tool(request) => self.on_tool_request(request),
             Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, reason),
             Input::StoreChanged => {
                 self.store_changed = true;
@@ -587,6 +607,13 @@ impl Core {
             Command::RestartRuntime => self.restart_runtime(),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
+            Command::ResolveMissed {
+                occurrences,
+                version,
+                run,
+            } => {
+                self.resolve_missed(occurrences, version, run);
+            }
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(SRC, "shutdown requested");
@@ -632,6 +659,9 @@ impl Core {
 
     fn on_timer(&mut self) -> Option<Exit> {
         let now = Instant::now();
+        if self.scheduler.tick_at <= now {
+            self.tick_scheduler();
+        }
         if self.refresh_at.is_some_and(|at| at <= now) {
             self.refresh_at = None;
             self.refresh();
@@ -670,10 +700,15 @@ impl Core {
             _ => None,
         };
         let closing = self.closing.filter(|_| self.turn.is_some());
-        [self.refresh_at, backoff, closing]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.refresh_at,
+            backoff,
+            closing,
+            Some(self.scheduler.tick_at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn reap_tasks(&mut self) {
@@ -995,6 +1030,11 @@ impl Core {
             started_at_ms: t.started_at_ms,
             cancelling: t.cancelling,
         });
+        self.snap.scheduled_turn = self
+            .turn
+            .as_ref()
+            .and_then(|turn| turn.scheduled.as_ref())
+            .map(|scheduled| scheduled.occurrence.clone());
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
         }

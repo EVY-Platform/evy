@@ -6,6 +6,9 @@ use std::time::Duration;
 
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
+use evy_desktop::sidebar::{
+    MIN_CHAT_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_DIVIDER_WIDTH, SIDEBAR_WIDTH, clamp_sidebar_width,
+};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerState, PeerStatus,
     RuntimeState, SwitchStatus, SwitchStep,
@@ -14,9 +17,9 @@ use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
 use gpui_kit::component::Root;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
 
 const ME: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
@@ -126,6 +129,8 @@ fn add_turn(
         model: "qwen3.5:2b-mlx".into(),
         user_text: user.into(),
         assistant_text: reply.into(),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: at - 500,
         completed_at_ms: at,
     });
@@ -1353,4 +1358,178 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
             .any(|r| r.contains("Thursday") || r.contains("model stopped")),
         "the failure stays off the chat that is open"
     );
+}
+
+fn double_click_at(cx: &mut VisualTestContext, id: &str, offset: gpui::Point<gpui::Pixels>) {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.click_with_options(
+            id,
+            ClickOptions::new().with_count(2).with_offset(offset),
+            cx,
+        );
+    });
+}
+
+fn element_width(cx: &mut VisualTestContext, id: &str) -> f32 {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds().size.width.as_f32()
+    })
+}
+
+#[gpui::test]
+fn double_click_on_blank_sidebar_toggles_fullscreen(cx: &mut TestAppContext) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    let height = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("sidebar").bounds().size.height
+    });
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+}
+
+#[gpui::test]
+fn double_click_on_blank_titlebar_toggles_fullscreen_and_controls_do_not(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+
+    cx.update(|window, cx| window.double_click("new-chat", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("sidebar-host", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("runtime-hermes", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("empty-title", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("composer", cx));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    double_click_at(cx, "sidebar-titlebar", point(px(20.), px(16.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    double_click_at(cx, "sidebar-titlebar", point(px(20.), px(16.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    double_click_at(cx, "chat-header", point(px(8.), px(8.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    double_click_at(cx, "chat-header", point(px(8.), px(8.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("conversation-c1", cx));
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    assert_eq!(
+        app.read_with(cx, |a, cx| a
+            .sidebar()
+            .read(cx)
+            .selected()
+            .map(str::to_string)),
+        Some("c1".into())
+    );
+}
+
+#[gpui::test]
+fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    let start = element_width(cx, "sidebar");
+    assert!((start - SIDEBAR_WIDTH).abs() < 1.);
+
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(from.x + px(140.), from.y), cx);
+    });
+    let wider = element_width(cx, "sidebar");
+    assert!(
+        wider > start + 100.,
+        "dragging right widens the sidebar, got {start} -> {wider}"
+    );
+
+    let (viewport, debug) = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(px(4_000.), from.y), cx);
+        (window.viewport_size().width.as_f32(), 0.)
+    });
+    let capped = element_width(cx, "sidebar");
+    let max = clamp_sidebar_width(10_000., viewport, debug);
+    assert!(
+        (capped - max).abs() < 1.5,
+        "sidebar stops where the chat stays usable ({capped} vs {max})"
+    );
+    assert!(capped <= viewport - SIDEBAR_DIVIDER_WIDTH - MIN_CHAT_WIDTH + 1.5);
+
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(px(-2_000.), from.y), cx);
+    });
+    let narrow = element_width(cx, "sidebar");
+    assert!(
+        (narrow - MIN_SIDEBAR_WIDTH).abs() < 1.5,
+        "sidebar keeps a readable width, got {narrow}"
+    );
+}
+
+#[gpui::test]
+fn sidebar_width_comes_back_after_the_debug_panel_closes(cx: &mut TestAppContext) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(px(4_000.), from.y), cx);
+    });
+    let wide = element_width(cx, "sidebar");
+    cx.simulate_keystrokes("cmd-d");
+    let narrowed = element_width(cx, "sidebar");
+    assert!(
+        narrowed < wide - 100.,
+        "the debug panel borrows width, {wide} -> {narrowed}"
+    );
+    cx.simulate_keystrokes("cmd-d");
+    let restored = element_width(cx, "sidebar");
+    assert!(
+        (restored - wide).abs() < 1.5,
+        "the chosen width returns, {wide} vs {restored}"
+    );
+}
+
+#[gpui::test]
+fn double_click_on_blank_transcript_toggles_fullscreen(cx: &mut TestAppContext) {
+    let (_app, cx, fx) = open_app(cx, ready_snapshot());
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    double_click_at(cx, "chat-canvas", point(px(12.), px(24.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    double_click_at(cx, "chat-canvas", point(px(12.), px(24.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+
+    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        ME,
+        "c1",
+        "t1",
+        "hi",
+        "hello from the model",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+
+    double_click_at(cx, "chat-canvas", point(px(12.), px(36.)));
+    cx.update(|window, _| assert!(window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("transcript-1", cx));
+    cx.update(|window, _| {
+        assert!(
+            window.is_fullscreen(),
+            "double-clicking the reply keeps fullscreen"
+        )
+    });
+    double_click_at(cx, "chat-canvas", point(px(12.), px(36.)));
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
 }

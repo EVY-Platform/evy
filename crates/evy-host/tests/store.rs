@@ -34,6 +34,8 @@ fn turn(id: &str, conversation: &str, completed: i64) -> TurnBody {
         model: "qwen3.5:2b-mlx".into(),
         user_text: format!("question {id}"),
         assistant_text: format!("answer {id}"),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: completed - 10,
         completed_at_ms: completed,
     }

@@ -160,7 +160,9 @@ async fn ask(conn: &AcpConnection, session_id: &str, text: &str) -> (String, Tur
             match event {
                 TurnEvent::MessageChunk(s) => reply.push_str(&s),
                 TurnEvent::Done(outcome) => return outcome,
-                TurnEvent::ThoughtChunk(_) | TurnEvent::Usage { .. } => {}
+                TurnEvent::ThoughtChunk(_)
+                | TurnEvent::ToolActivity(_)
+                | TurnEvent::Usage { .. } => {}
             }
         }
         panic!("stream ended without Done");

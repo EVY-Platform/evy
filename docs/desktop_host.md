@@ -7,7 +7,7 @@ This page covers how to run it, how to test it, and what is still a stand-in. Th
 ## Prerequisites
 
 - **macOS on Apple silicon.**
-- **Docker.** Any Docker CLI and engine works. EVY looks for `docker` in `EVY_DOCKER`, then `PATH`, then `~/.kiri/bin/docker`, `/usr/local/bin/docker` and `/opt/homebrew/bin/docker`. EVY builds the runtime images (`evy-runtime-pi:1.8.0-69377cb5`, `evy-runtime-hermes:1.0.0-2e0157dd`) the first time each runtime starts, which takes a minute or two. I never install Pi or Hermes on the Mac itself.
+- **Docker.** Use an engine that provides `host.docker.internal` access to macOS loopback. EVY looks for `docker` in `EVY_DOCKER`, then `PATH`, then `~/.kiri/bin/docker`, `/usr/local/bin/docker` and `/opt/homebrew/bin/docker`. EVY builds the runtime images (`evy-runtime-pi:1.8.0-69377cb5`, `evy-runtime-hermes:1.0.0-2e0157dd-mcp`) the first time each runtime starts.
 - **Ollama with the model.**
 
   ```sh
@@ -25,6 +25,8 @@ cargo run -p evy-desktop -- --name A --data-dir target/dev-hosts/a
 ```
 
 Without `--data-dir`, the data lives in `~/Library/Application Support/EVY/default`. The window opens straight away and shows progress while the runtime starts. I can send once the header says "Ready · qwen3.5:2b-mlx".
+
+Double-click blank space to toggle native full screen. Drag the divider beside the chat list to resize it.
 
 | Flag | What it does |
 | --- | --- |
@@ -74,6 +76,12 @@ The host keeps the canonical history of every chat. A runtime's own session is o
 - **Switching** keeps the chat. When I pick the other runtime, EVY prepares it while the current one keeps answering, waits for a reply in progress to finish (I can stop it), stops the old runtime, then starts the new one. If the new one fails to start, EVY goes back to the old one. The next message in a chat that the new runtime has not seen imports the history into it first, so a code I told Pi is known to Hermes. A switch takes about 2–3 seconds once the image exists.
 - **Sync** copies chats and finished replies between allowlisted hosts. Each reply shows its runtime, plus "from B" when it came from another host. A host that was offline catches up when it reconnects. Each host answers with its own runtime and model, and a chat can continue on either host. Replies that were stopped or failed are not recorded or synced.
 
+## Schedule a prompt from chat
+
+For example, ask "Every Sunday at 9 am, ask me a geography quiz question in this chat." EVY uses the host's time zone unless you name another one. Ask it to list, pause, resume, remove or run a schedule. Both runtimes use the same schedule store, and the reply appears in the chat where the schedule was created. The schedules support one-time, hourly, daily and weekly prompts.
+
+Keep EVY open on at least one host for automatic runs. When every host was closed, reopen EVY and choose **Run** or **Skip** for the missed occurrences. Paired hosts exchange schedule changes and choose a host with a ready model to run each due prompt. During a network partition, each side may run an occurrence based on its own view of availability. Both peers need the schedule-enabled build to sync.
+
 ## Tests
 
 Unit and integration tests (fake runtimes, no Docker or Ollama needed):
@@ -91,6 +99,7 @@ cargo test -p evy-host --test live_pi --test live_hermes --test live_engine -- -
 
 - `live_pi` and `live_hermes` test each adapter on its own: chat, history import and recall, cancel, stop and restart.
 - `live_engine` runs the real engine. It covers a Pi chat, switching Pi → Hermes → Pi → Hermes while keeping a planted code, switching while a reply streams, two synced hosts (A on Pi, B on Hermes), an offline host catching up, one host quitting while the other is replying, quitting during a Hermes reply and then continuing the chat after a restart, killing a runtime (or only Hermes's ACP process) mid-reply, and `/api/ps` reporting the model on the `mlx` runner. Add `--nocapture` to see replies and timings. Each test checks that none of its `evy-` containers is left.
+- `cargo test -p evy-host --test live_tools -- --ignored --test-threads=1` verifies the packaged Pi and Hermes MCP calls and a scheduled turn after a runtime switch. It uses a scripted model and needs Docker with port 11434 free.
 
 ## Screenshots
 
@@ -131,11 +140,11 @@ Containers are named `evy-<first 8 characters of the host ID>-pi` and `-hermes`,
 ## Known limits and stand-ins
 
 - **Peer allowlist instead of pairing.** Hosts trust each other because each has been given the other's ID (`--peer`, `--peer-addr` or "Add peer"). There is no invitation or approval step yet.
-- **No tools.** Both runtimes run without tools. An unexpected permission request is refused and logged.
+- **Tool profile.** Pi and Hermes can read the current time and manage EVY schedules through MCP. Scheduled prompts can read schedules and time. Replies use chat while channel linking is unavailable, and the host still declines native permission requests.
 - **Ollama is shared and left running.** Two hosts on one Mac use the same Ollama. EVY starts it if needed but never stops it, so one host quitting does not stop the other.
 - **Clocks are assumed in sync.** Turns are ordered by completion time, then ID.
 - **Hermes imports.** Moving a chat into Hermes sends its whole history to the Hermes gateway in one import. Imports of about 300 turns (300 KB) are tested. Much longer chats are untested and may hit the gateway's limits or the 120-second import timeout. Old imported sessions stay in the Hermes profile.
-- **A small local model.** `qwen3.5:2b-mlx` with thinking off is fast but weak. Tests only check that it recalls a planted code or says "pong".
+- **A small local model.** `qwen3.5:2b-mlx` may miss a tool call. The packaged tool test exercises the same connection with deterministic model output.
 - **Quitting while a peer is gone.** When the other host has already quit, closing the sync endpoint can wait about 3 seconds. The log then shows "the endpoint did not close in time". This is harmless.
 - **Terminal only.** Launched from Finder, the app would not have the shell's `PATH`. The Docker and Ollama lookups cover the usual install locations, but v1 is run from a terminal.
 

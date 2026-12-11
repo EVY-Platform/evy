@@ -1,4 +1,4 @@
-//! Root layout: sidebar · chat · debug panel, and the engine pumps.
+//! Root layout: sidebar, a drag divider, chat, and the debug panel, and the engine pumps.
 //!
 //! Built from an [`EngineHandle`] (its fields are public, so tests fabricate one from channels and a
 //! temp store). Driven only by `evy_host::api::Event`s, the `HostSnapshot` watch and `Store` reads.
@@ -15,17 +15,21 @@ use std::time::Duration;
 use evy_host::api::{Command, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _,
+    AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::Enter;
 
 use crate::chat_view::{ChatEvent, ChatView};
-use crate::debug_panel::DebugPanel;
-use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::debug_panel::{DEBUG_PANEL_WIDTH, DebugPanel};
+use crate::sidebar::{
+    SIDEBAR_DIVIDER_WIDTH, SIDEBAR_WIDTH, Sidebar, SidebarEvent, clamp_sidebar_width,
+};
 use crate::theme::{c, palette};
 use crate::{NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
 
@@ -47,6 +51,8 @@ pub struct AppView {
     chat: Entity<ChatView>,
     debug: Entity<DebugPanel>,
     debug_open: bool,
+    sidebar_width: Pixels,
+    sidebar_drag: Option<SidebarDrag>,
     shutdown: ShutdownState,
     done: Option<oneshot::Receiver<()>>,
     focus_handle: FocusHandle,
@@ -121,6 +127,8 @@ impl AppView {
             chat,
             debug,
             debug_open: false,
+            sidebar_width: px(SIDEBAR_WIDTH),
+            sidebar_drag: None,
             shutdown: ShutdownState::Running,
             done: Some(done),
             focus_handle: cx.focus_handle(),
@@ -278,6 +286,86 @@ impl AppView {
     fn on_new_chat(&mut self, _: &NewChat, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.update(cx, |chat, cx| chat.open(None, window, cx));
     }
+
+    fn effective_sidebar_width(&self, window: &Window) -> Pixels {
+        let debug_width = if self.debug_open {
+            DEBUG_PANEL_WIDTH
+        } else {
+            0.
+        };
+        px(clamp_sidebar_width(
+            self.sidebar_width.as_f32(),
+            window.viewport_size().width.as_f32(),
+            debug_width,
+        ))
+    }
+
+    fn sidebar_divider(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("sidebar-divider")
+            .test_support()
+            .occlude()
+            .w(px(SIDEBAR_DIVIDER_WIDTH))
+            .h_full()
+            .flex_none()
+            .cursor_col_resize()
+            .flex()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, _| {
+                    this.sidebar_drag = Some(SidebarDrag {
+                        origin_x: event.position.x,
+                        origin_width: this.effective_sidebar_width(window),
+                    });
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.sidebar_drag = None;
+                }),
+            )
+            .on_drag(SidebarResize, |_: &SidebarResize, _, _, cx| {
+                cx.new(|_| ResizeAffordance)
+            })
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<SidebarResize>, window, cx| {
+                    let Some(drag) = this.sidebar_drag else {
+                        return;
+                    };
+                    let next = drag.origin_width + (event.event.position.x - drag.origin_x);
+                    let debug_width = if this.debug_open {
+                        DEBUG_PANEL_WIDTH
+                    } else {
+                        0.
+                    };
+                    this.sidebar_width = px(clamp_sidebar_width(
+                        next.as_f32(),
+                        window.viewport_size().width.as_f32(),
+                        debug_width,
+                    ));
+                    cx.notify();
+                }),
+            )
+            .child(div().w(px(1.)).h_full().bg(c(palette::BORDER)))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SidebarDrag {
+    origin_x: Pixels,
+    origin_width: Pixels,
+}
+
+struct SidebarResize;
+
+struct ResizeAffordance;
+
+impl Render for ResizeAffordance {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_0()
+    }
 }
 
 impl Focusable for AppView {
@@ -287,7 +375,8 @@ impl Focusable for AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar_width = self.effective_sidebar_width(window);
         div()
             .id("app")
             .key_context("EvyApp")
@@ -305,7 +394,14 @@ impl Render for AppView {
             .size_full()
             .bg(c(palette::BG))
             .text_color(c(palette::FG))
-            .child(self.sidebar.clone())
+            .child(
+                div()
+                    .w(sidebar_width)
+                    .flex_none()
+                    .h_full()
+                    .child(self.sidebar.clone()),
+            )
+            .child(self.sidebar_divider(cx))
             .child(self.chat.clone())
             .when(self.debug_open, |el| el.child(self.debug.clone()))
     }

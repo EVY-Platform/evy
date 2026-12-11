@@ -1,0 +1,243 @@
+//! Host-owned schedules use wall-clock recurrence in an IANA time zone, with UTC occurrence keys.
+
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Duration, LocalResult, NaiveDateTime, TimeZone as _, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Frequency {
+    Once,
+    Hourly,
+    Daily,
+    Weekly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Recurrence {
+    pub frequency: Frequency,
+    /// ISO local calendar time with no offset, e.g. 2026-12-13T09:00.
+    pub start_local: String,
+    pub timezone: String,
+}
+
+impl Recurrence {
+    fn parsed(&self) -> Result<(NaiveDateTime, Tz)> {
+        let start = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
+            .into_iter()
+            .find_map(|fmt| NaiveDateTime::parse_from_str(&self.start_local, fmt).ok())
+            .context("start_local must be a local ISO date and time, e.g. 2026-12-13T09:00")?;
+        let zone: Tz = self.timezone.parse().context("unknown IANA time zone")?;
+        ensure!(
+            self.frequency != Frequency::Once
+                || zone.from_local_datetime(&start) != LocalResult::None,
+            "the requested local time does not exist in this time zone"
+        );
+        Ok((start, zone))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.parsed().map(|_| ())
+    }
+
+    /// Earliest UTC instant strictly later than `after_ms`. Nonexistent recurring wall times are
+    /// skipped. Hourly schedules visit both instants in a repeated hour. Other rules use the first.
+    pub fn next_after(&self, after_ms: i64) -> Result<Option<i64>> {
+        let (start, zone) = self.parsed()?;
+        let interval = match self.frequency {
+            Frequency::Once => {
+                let instant = zone
+                    .from_local_datetime(&start)
+                    .earliest()
+                    .context("invalid one-time occurrence")?
+                    .timestamp_millis();
+                return Ok((instant > after_ms).then_some(instant));
+            }
+            Frequency::Hourly => Duration::hours(1),
+            Frequency::Daily => Duration::days(1),
+            Frequency::Weekly => Duration::weeks(1),
+        };
+        let start_ms = start.and_utc().timestamp_millis();
+        let interval_ms = interval.num_milliseconds();
+        // Every IANA offset lies strictly inside +/-24h. This bounds the search across a
+        // fall-back even when the next physical instant has an earlier local clock reading.
+        let offset_bound = Duration::days(1).num_milliseconds();
+        let mut n = after_ms
+            .saturating_sub(offset_bound)
+            .saturating_sub(start_ms)
+            .max(0)
+            / interval_ms;
+        let mut best: Option<i64> = None;
+        while let Some(local_ms) = n
+            .checked_mul(interval_ms)
+            .and_then(|delta| start_ms.checked_add(delta))
+        {
+            if best.is_some_and(|due| local_ms.saturating_sub(offset_bound) >= due) {
+                break;
+            }
+            let Some(local) = DateTime::<Utc>::from_timestamp_millis(local_ms) else {
+                break;
+            };
+            let candidates = zone.from_local_datetime(&local.naive_utc());
+            let repeated = match self.frequency {
+                Frequency::Hourly => candidates.latest(),
+                _ => None,
+            };
+            for instant in [candidates.earliest(), repeated].into_iter().flatten() {
+                let due = instant.timestamp_millis();
+                if due > after_ms && best.is_none_or(|previous| due < previous) {
+                    best = Some(due);
+                }
+            }
+            n += 1;
+        }
+        Ok(best)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduleStatus {
+    Active,
+    Paused,
+    Removed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Schedule {
+    pub id: String,
+    /// Globally unique ID of the immutable revision event.
+    pub version: String,
+    pub revision: u64,
+    pub status: ScheduleStatus,
+    pub recurrence: Recurrence,
+    pub prompt: String,
+    /// The conversation that owns the schedule and receives its replies.
+    pub conversation_id: String,
+    /// Inclusive lower bound for occurrences under this version (including a resume).
+    pub effective_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Occurrence {
+    pub schedule_id: String,
+    pub due_ms: i64,
+    pub manual_id: Option<String>,
+}
+
+impl Occurrence {
+    pub(crate) fn prompt_text(&self, text: &str) -> String {
+        format!(
+            "[EVY scheduled run, due {}]\n\n{text}",
+            crate::record::format_utc_ms(self.due_ms)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Requested,
+    Started,
+    Completed { turn_id: String },
+    Failed { error: String },
+    FailedBeforeDispatch { error: String },
+    Interrupted,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Run {
+    pub occurrence: Occurrence,
+    pub version: String,
+    pub state: RunState,
+    pub at_ms: i64,
+    pub host: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunEvent {
+    pub id: String,
+    #[serde(flatten)]
+    pub run: Run,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn millis(s: &str) -> i64 {
+        DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
+    }
+
+    fn rule(frequency: Frequency, start_local: &str) -> Recurrence {
+        Recurrence {
+            frequency,
+            start_local: start_local.into(),
+            timezone: "America/New_York".into(),
+        }
+    }
+
+    #[test]
+    fn fall_back_visits_both_instants_and_advances_strictly() {
+        let r = rule(Frequency::Hourly, "2026-10-31T12:30");
+        let first = millis("2026-11-01T01:30:00-04:00");
+        let second = millis("2026-11-01T01:30:00-05:00");
+        assert_eq!(r.next_after(first - 1).unwrap(), Some(first));
+        assert_eq!(r.next_after(first).unwrap(), Some(second));
+        assert_eq!(r.next_after(second - 1).unwrap(), Some(second));
+        assert_eq!(
+            r.next_after(second).unwrap(),
+            Some(millis("2026-11-01T02:30:00-05:00"))
+        );
+        let one = rule(Frequency::Once, "2026-11-01T01:30");
+        assert_eq!(one.next_after(first).unwrap(), None);
+    }
+
+    #[test]
+    fn daily_and_weekly_fire_once_each_when_clocks_go_back() {
+        let first = millis("2026-11-01T01:30:00-04:00");
+        let daily = rule(Frequency::Daily, "2026-11-01T01:30");
+        let weekly = rule(Frequency::Weekly, "2026-11-01T01:30");
+        assert_eq!(daily.next_after(first - 1).unwrap(), Some(first));
+        assert_eq!(
+            daily.next_after(first).unwrap(),
+            Some(millis("2026-11-02T01:30:00-05:00"))
+        );
+        assert_eq!(
+            weekly.next_after(first).unwrap(),
+            Some(millis("2026-11-08T01:30:00-05:00"))
+        );
+    }
+
+    #[test]
+    fn spring_gap_is_skipped_and_weekly_time_stays_local() {
+        let r = rule(Frequency::Daily, "2026-03-06T02:30");
+        assert_eq!(
+            r.next_after(millis("2026-03-07T02:30:00-05:00")).unwrap(),
+            Some(millis("2026-03-09T02:30:00-04:00"))
+        );
+        let sunday = rule(Frequency::Weekly, "2025-01-05T09:00");
+        assert_eq!(
+            sunday
+                .next_after(millis("2026-03-01T09:00:00-05:00"))
+                .unwrap(),
+            Some(millis("2026-03-08T09:00:00-04:00"))
+        );
+        assert!(
+            rule(Frequency::Once, "2026-03-08T02:01")
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_zone_or_nonlocal_time_is_rejected() {
+        let mut r = rule(Frequency::Daily, "2026-11-01T00:00Z");
+        assert!(r.validate().is_err());
+        r.start_local = "2026-11-01T00:00".into();
+        r.timezone = "Earth/Nowhere".into();
+        assert!(r.validate().is_err());
+    }
+}

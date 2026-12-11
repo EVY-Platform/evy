@@ -61,7 +61,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::api::LogSink;
+use crate::api::{LogSink, ToolActivity};
 
 /// Timeout for `initialize` inside [`AcpConnection::spawn`].
 pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,6 +100,7 @@ pub enum TurnEvent {
     MessageChunk(String),
     /// `agent_thought_chunk` text.
     ThoughtChunk(String),
+    ToolActivity(ToolActivity),
     /// `usage_update` (`used` / `size` tokens of the context window).
     Usage {
         used: u64,
@@ -818,9 +819,7 @@ impl Dispatcher {
                 .unwrap_or_else(|| "?".to_owned());
             self.log.warn(
                 SRC,
-                format!(
-                    "session/request_permission in {session} for {tool} answered cancelled (no tools in v1)"
-                ),
+                format!("session/request_permission in {session} for {tool} answered cancelled"),
             );
             let result = serde_json::to_value(RequestPermissionResponse::new(
                 RequestPermissionOutcome::Cancelled,
@@ -890,6 +889,22 @@ impl Dispatcher {
     fn classify(&self, kind: &str, params: &Value) -> Option<TurnEvent> {
         let update = &params["update"];
         match kind {
+            "tool_call" | "tool_call_update" => {
+                let input = tool_payload(update.get("rawInput"));
+                let output = tool_payload(
+                    update
+                        .get("rawOutput")
+                        .filter(|value| !value.is_null())
+                        .or_else(|| update.get("content")),
+                );
+                Some(TurnEvent::ToolActivity(ToolActivity {
+                    id: update.get("toolCallId")?.as_str()?.to_owned(),
+                    title: update.get("title").and_then(Value::as_str).map(clip),
+                    status: update.get("status").and_then(Value::as_str).map(clip),
+                    input,
+                    output,
+                }))
+            }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let content = &update["content"];
                 let is_text = content
@@ -923,7 +938,7 @@ impl Dispatcher {
                 }
             },
             _ => {
-                // Known variants we do not stream (tool calls, plans, user chunks, …) are
+                // Known variants we do not stream (plans, user chunks, …) are
                 // routine; anything the v1 schema does not know is worth a warning.
                 if serde_json::from_value::<SessionNotification>(params.clone()).is_ok() {
                     self.log.debug(SRC, format!("{kind} update ignored"));
@@ -951,7 +966,17 @@ fn prompt_outcome(result: &Value) -> TurnOutcome {
     }
 }
 
-/// Shortens long wire text for log lines.
+fn tool_payload(value: Option<&Value>) -> Option<Value> {
+    const MAX_BYTES: usize = 32 * 1024;
+    let value = value.filter(|value| !value.is_null())?;
+    Some(if value.to_string().len() <= MAX_BYTES {
+        value.clone()
+    } else {
+        Value::String("Tool payload exceeds the history size limit.".into())
+    })
+}
+
+/// Shortens long wire text for display or logging.
 fn clip(s: &str) -> String {
     const MAX: usize = 300;
     if s.len() <= MAX {

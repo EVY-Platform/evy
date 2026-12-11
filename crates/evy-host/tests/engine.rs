@@ -22,8 +22,11 @@ use evy_host::api::{
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::engine::{Engine, EngineHooks, EngineParts};
 use evy_host::model::{ModelManager, NoopModelManager};
-use evy_host::record::{Record, RecordKind, TurnBody, new_id, now_ms};
+use evy_host::record::{
+    ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
+};
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
+use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule};
 use evy_host::store::{Store, settings_keys};
 use evy_host::sync::SyncConfig;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -373,6 +376,8 @@ fn remote_turn(
         model: "qwen3.5:2b-mlx".into(),
         user_text: user.into(),
         assistant_text: assistant.into(),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: completed_at_ms - 5,
         completed_at_ms,
     }
@@ -1971,4 +1976,178 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     assert_eq!(fakes_b.hermes.stops(), 1);
     drop(DataLayout::new(&dir_a).lock().expect("A's lock released"));
     drop(DataLayout::new(&dir_b).lock().expect("B's lock released"));
+}
+
+fn schedule_for(host: &Host, frequency: Frequency, baseline: i64, due: i64) -> Schedule {
+    host.store
+        .create_schedule(
+            &host.snap().host_id,
+            &ConversationBody {
+                id: new_id(),
+                title: "Check in".into(),
+                created_at_ms: baseline,
+            },
+            Recurrence {
+                frequency,
+                start_local: format_utc_ms(due).trim_end_matches('Z').into(),
+                timezone: "Etc/UTC".into(),
+            },
+            "Check in",
+            baseline,
+        )
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, mut b, _, _, _, _) = synced_pair(tmp.path()).await;
+    let now = now_ms();
+    let schedule = schedule_for(&a, Frequency::Once, now, now + 4_600);
+    wait_until("schedule synced to B", || {
+        b.store.schedule(&schedule.id).unwrap().is_some()
+    })
+    .await;
+    wait_until("both hosts have the scheduled reply", || {
+        let a_turns = a.store.turns(&schedule.conversation_id).unwrap();
+        !a_turns.is_empty() && a_turns == b.store.turns(&schedule.conversation_id).unwrap()
+    })
+    .await;
+    let row = &a.store.turn_rows(&schedule.conversation_id).unwrap()[0];
+    assert_eq!(row.origin, b.snap().host_id);
+    assert_eq!(row.turn.runtime, RuntimeKind::Hermes);
+    assert_eq!(row.turn.user_text, "Check in");
+    let occurrence = row.turn.scheduled.as_ref().unwrap();
+    assert_eq!(occurrence.schedule_id, schedule.id);
+    let attempts: Vec<_> = a.store.cursors().unwrap().keys().flat_map(|origin| {
+        a.store.records_after(origin, 0, 30).unwrap()
+    }).filter(|record| {
+        matches!(record.decode().unwrap(), RecordBody::Run(event) if event.run.state == RunState::Started)
+    }).collect();
+    assert_eq!(attempts.len(), 1);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn missed_weekly_runs_wait_for_one_decision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let due = now_ms() - 14 * 24 * 60 * 60 * 1000 - 30_000;
+    let schedule = schedule_for(&host, Frequency::Weekly, due, due);
+    let snap = host
+        .wait_snap("three missed weeks", |snap| {
+            snap.missed_schedules.len() == 1
+        })
+        .await;
+    let group = &snap.missed_schedules[0];
+    assert_eq!(group.occurrences.len(), 3);
+    assert!(host.turn_ids(&schedule.conversation_id).is_empty());
+    host.switch(RuntimeKind::Hermes).await;
+    let decision = Command::ResolveMissed {
+        occurrences: group.occurrences.clone(),
+        version: group.version.clone(),
+        run: true,
+    };
+    host.send(decision.clone());
+    host.send(decision);
+    wait_until("three approved runs completed", || {
+        host.turn_ids(&schedule.conversation_id).len() == 3
+    })
+    .await;
+    assert!(
+        host.store
+            .turn_rows(&schedule.conversation_id)
+            .unwrap()
+            .iter()
+            .all(|row| { row.turn.runtime == RuntimeKind::Hermes && row.turn.scheduled.is_some() })
+    );
+    assert!(
+        host.store
+            .runs()
+            .unwrap()
+            .iter()
+            .all(|run| matches!(run.state, RunState::Completed { .. }))
+    );
+    host.wait_snap("missed question cleared", |snap| {
+        snap.missed_schedules.is_empty()
+    })
+    .await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("host");
+    let fakes = Fakes::new(tmp.path());
+    let hooks = EngineHooks::default();
+    hooks.die_before_commit.store(true, Ordering::SeqCst);
+    let mut before = Host::ready(
+        &dir,
+        &fakes,
+        Opts {
+            hooks,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let now = now_ms();
+    let schedule = schedule_for(&before, Frequency::Once, now, now + 1_000);
+    before.wait_done().await;
+    let runs = before.store.runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, RunState::Started);
+    let mut after = Host::ready(&dir, &fakes, Opts::default()).await;
+    assert_eq!(
+        after.store.run(&runs[0].occurrence).unwrap().unwrap().state,
+        RunState::Interrupted
+    );
+    after.shutdown().await;
+    assert!(after.turn_ids(&schedule.conversation_id).is_empty());
+    assert!(
+        !after
+            .seen
+            .iter()
+            .any(|event| matches!(event, Event::ScheduledTurnStarted { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let first = host.prompt(None, "First conversation turn").await;
+    let conversation = first.conversation_id;
+    host.switch(RuntimeKind::Hermes).await;
+    fakes.hermes.fail_next_import();
+    let now = now_ms();
+    host.store
+        .create_schedule(
+            &host.snap().host_id,
+            &ConversationBody {
+                id: conversation.clone(),
+                title: "Check in".into(),
+                created_at_ms: now,
+            },
+            Recurrence {
+                frequency: Frequency::Once,
+                start_local: format_utc_ms(now + 400).trim_end_matches('Z').into(),
+                timezone: "Etc/UTC".into(),
+            },
+            "Check in",
+            now,
+        )
+        .unwrap();
+    host.wait_logged("turn not started:").await;
+    wait_until("scheduled turn finished after retry", || {
+        host.turn_ids(&conversation).len() == 2
+    })
+    .await;
+    let runs = host.store.runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert!(matches!(runs[0].state, RunState::Completed { .. }));
+    host.shutdown().await;
 }

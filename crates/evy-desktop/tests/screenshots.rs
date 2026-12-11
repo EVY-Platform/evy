@@ -1,7 +1,7 @@
 //! Offscreen PNGs (`harness = false`): renders the real views with `HeadlessAppContext` +
 //! `capture_screenshot` (GPUI's offscreen Metal renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
-//! `target/screenshots/{empty,streaming,reply-elsewhere,debug-open,switching,fullscreen-debug}.png`.
+//! PNGs in `target/screenshots/`, including the resized sidebar and scheduling scenes.
 //!
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails.
 //!
@@ -16,16 +16,18 @@ use anyhow::{Context as _, Result, anyhow};
 use evy_desktop::app_view::AppView;
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
-    ActiveTurn, ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerPath,
-    PeerPathKind, PeerState, PeerStatus, RuntimeState, SwitchStatus, SwitchStep,
+    ActiveTurn, ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, MissedSchedule,
+    ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, RuntimeState, SwitchStatus,
+    SwitchStep, ToolActivity,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::{RuntimeDescription, RuntimeKind};
+use evy_host::schedule::Occurrence;
 use evy_host::store::Store;
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext, WindowBounds,
-    WindowOptions, px, size,
+    WindowOptions, point, px, size,
 };
 use gpui_kit::test::TestWindowExt as _;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -40,13 +42,15 @@ fn main() {
         eprintln!("screenshots: cannot create {}: {e}", out_dir.display());
         std::process::exit(1);
     }
-    let scenes: [(&str, SceneFn, (f32, f32)); 6] = [
+    let scenes: [(&str, SceneFn, (f32, f32)); 8] = [
         ("empty", scene_empty, (1280., 800.)),
         ("streaming", scene_streaming, (1280., 800.)),
         ("reply-elsewhere", scene_reply_elsewhere, (1280., 800.)),
         ("debug-open", scene_debug_open, (1280., 800.)),
         ("switching", scene_switching, (1280., 800.)),
         ("fullscreen-debug", scene_fullscreen_debug, (1728., 1117.)),
+        ("scheduling", scene_scheduling, (1280., 800.)),
+        ("wide-sidebar", scene_wide_sidebar, (1280., 800.)),
     ];
     let mut failed = 0;
     for (name, build, (w, h)) in scenes {
@@ -329,6 +333,8 @@ fn add_turn(
         model: "qwen3.5:2b-mlx".into(),
         user_text: user.into(),
         assistant_text: reply.into(),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: at - 2_000,
         completed_at_ms: at,
     });
@@ -480,6 +486,87 @@ fn log_lines(scene: &Scene) {
 
 /// First launch: no chats, runtime ready, the empty state.
 fn scene_empty(_scene: &mut Scene) -> Result<()> {
+    Ok(())
+}
+
+fn scene_wide_sidebar(scene: &mut Scene) -> Result<()> {
+    seed(&scene.store, 3);
+    scene.send(Event::StoreChanged);
+    scene.cx.run_until_parked();
+    scene.open_conversation(FERRY)?;
+    scene.cx.update_window(scene.window, |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(from.x + px(210.), from.y), cx);
+        window.render_frame(cx);
+        let resized = window.find("sidebar").bounds().size.width.as_f32();
+        assert!(resized > 390., "expected a wider sidebar, got {resized}");
+    })?;
+    Ok(())
+}
+
+fn scene_scheduling(scene: &mut Scene) -> Result<()> {
+    let prompt = "Ask me a geography quiz question".to_string();
+    let conversation = "quiz-chat";
+    let now = now_ms();
+    scene.store.append_local(
+        ME,
+        RecordKind::Conversation,
+        conversation,
+        RecordBody::Conversation(ConversationBody {
+            id: conversation.into(),
+            title: "Geography quiz".into(),
+            created_at_ms: now - 7 * 24 * 60 * 60 * 1000,
+        })
+        .to_value(),
+    )?;
+    let occurrence = Occurrence {
+        schedule_id: "geography-quiz".into(),
+        due_ms: now,
+        manual_id: None,
+    };
+    scene.set_snapshot(|snapshot| {
+        snapshot.missed_schedules = vec![MissedSchedule {
+            conversation_id: conversation.into(),
+            prompt: prompt.clone(),
+            version: "one".into(),
+            occurrences: vec![Occurrence {
+                due_ms: now - 7 * 24 * 60 * 60 * 1000,
+                ..occurrence.clone()
+            }],
+        }];
+        snapshot.runtime.state = RuntimeState::Busy;
+        snapshot.scheduled_turn = Some(occurrence.clone());
+        snapshot.active_turn = Some(ActiveTurn {
+            conversation_id: conversation.into(),
+            runtime: RuntimeKind::Pi,
+            user_text: prompt.clone(),
+            started_at_ms: now,
+            cancelling: false,
+        });
+    });
+    scene.send(Event::StoreChanged);
+    scene.open_conversation(conversation)?;
+    scene.send(Event::ScheduledTurnStarted {
+        conversation_id: conversation.into(),
+        user_text: prompt,
+        runtime: RuntimeKind::Pi,
+    });
+    scene.send(Event::ToolActivity {
+        conversation_id: conversation.into(),
+        activity: ToolActivity {
+            id: "call-one".into(),
+            title: Some("Read current time".into()),
+            status: Some("completed".into()),
+            input: None,
+            output: None,
+        },
+    });
+    scene.send(Event::Chunk {
+        conversation_id: conversation.into(),
+        kind: ChunkKind::Message,
+        text: "Which country has the longest coastline?".into(),
+    });
     Ok(())
 }
 

@@ -1,5 +1,5 @@
-//! Sidebar, 220 px: "New chat" and the conversation list (title, relative time), reloaded from the
-//! store on `StoreChanged`.
+//! Sidebar: "New chat" and the conversation list (title, relative time), reloaded from the
+//! store on `StoreChanged`. The root view sets the width; empty space toggles fullscreen.
 
 use std::sync::Arc;
 
@@ -14,10 +14,27 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 
 use crate::HEADER_HEIGHT;
+use crate::chrome::WindowChrome as _;
 use crate::format::relative_time;
 use crate::theme::{TEXT_SM, TEXT_XS, c, palette};
 
 pub const SIDEBAR_WIDTH: f32 = 220.;
+/// Narrowest sidebar that still shows "New chat" and a truncated title.
+pub const MIN_SIDEBAR_WIDTH: f32 = 168.;
+/// Chat column kept beside the sidebar, including while the debug panel is open.
+pub const MIN_CHAT_WIDTH: f32 = 320.;
+pub const SIDEBAR_DIVIDER_WIDTH: f32 = 6.;
+
+/// Width the divider may settle on: at least [`MIN_SIDEBAR_WIDTH`], and no wider than the
+/// window minus the divider, the debug panel and a usable chat column.
+pub fn clamp_sidebar_width(width: f32, window_width: f32, debug_width: f32) -> f32 {
+    if window_width <= 0. {
+        return width.max(MIN_SIDEBAR_WIDTH);
+    }
+    let max = (window_width - debug_width - SIDEBAR_DIVIDER_WIDTH - MIN_CHAT_WIDTH)
+        .max(MIN_SIDEBAR_WIDTH);
+    width.clamp(MIN_SIDEBAR_WIDTH, max)
+}
 
 /// What the sidebar asks the root view to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +121,7 @@ impl Sidebar {
             .gap_2()
             .rounded(px(6.))
             .cursor_pointer()
+            .block_mouse_except_scroll()
             .when(selected, |el| el.bg(c(palette::SELECTED)))
             .when(!selected, |el| el.hover(|s| s.bg(c(palette::ELEVATED))))
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -148,6 +166,7 @@ impl Render for Sidebar {
             .bg(c(palette::ELEVATED))
             .hover(|s| s.bg(c(palette::SELECTED)))
             .cursor_pointer()
+            .block_mouse_except_scroll()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)))
             .child(
                 div()
@@ -184,6 +203,7 @@ impl Render for Sidebar {
                     .text_size(px(TEXT_XS))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(palette::SUBTLE_FG))
+                    .block_mouse_except_scroll()
                     .child("Chats"),
             )
             .when_some(self.load_error.clone(), |el, e| {
@@ -192,6 +212,7 @@ impl Render for Sidebar {
                         .px_4()
                         .text_size(px(TEXT_XS))
                         .text_color(c(palette::RED))
+                        .block_mouse_except_scroll()
                         .child(format!("I couldn't load my chats: {e}")),
                 )
             })
@@ -202,6 +223,7 @@ impl Render for Sidebar {
                         .py_1()
                         .text_size(px(TEXT_SM))
                         .text_color(c(palette::SUBTLE_FG))
+                        .block_mouse_except_scroll()
                         .child("No chats yet"),
                 )
             })
@@ -214,16 +236,17 @@ impl Render for Sidebar {
 
         v_flex()
             .id("sidebar")
-            .w(px(SIDEBAR_WIDTH))
-            .flex_none()
+            .test_support()
+            .blank_fullscreen()
+            .w_full()
             .h_full()
             .bg(c(palette::PANEL))
-            .border_r_1()
-            .border_color(c(palette::BORDER))
             .child(
                 // Title-bar strip: traffic lights on the left, my host name on the right.
                 h_flex()
                     .id("sidebar-titlebar")
+                    .test_support()
+                    .titlebar_strip()
                     .h(px(HEADER_HEIGHT))
                     .flex_none()
                     .pl(px(84.))
@@ -231,6 +254,9 @@ impl Render for Sidebar {
                     .justify_end()
                     .child(
                         div()
+                            .id("sidebar-host")
+                            .test_support()
+                            .block_mouse_except_scroll()
                             .text_size(px(TEXT_XS))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(palette::MUTED_FG))

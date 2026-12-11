@@ -147,6 +147,8 @@ fn append_turn(store: &Store, origin: &str, conversation_id: &str, len: usize) -
         model: "qwen3.5:2b-mlx".into(),
         user_text: format!("question {id}"),
         assistant_text: "x".repeat(len),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: now - 5,
         completed_at_ms: now,
     };

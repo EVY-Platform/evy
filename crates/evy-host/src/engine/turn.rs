@@ -20,17 +20,19 @@
 //!    Only then publish `TurnFinished`.
 //! 5. On cancel, failure or a crashed runtime: write no record; the row stays dirty.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
+use super::scheduler::ScheduledTurn;
 use super::{Core, Exit, Runtime, SRC, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
-use crate::api::{ChunkKind, Event, LogSink};
+use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
 use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
+use crate::schedule::RunState;
 use crate::store::{RuntimeSession, Store};
 
 /// The active turn (at most one per host).
@@ -46,6 +48,10 @@ pub(super) struct Turn {
     /// Message text received so far.
     pub reply: String,
     pub phase: TurnPhase,
+    pub generation: u64,
+    pub scheduled: Option<ScheduledTurn>,
+    pub tool_activity: Vec<ToolActivity>,
+    pub tool_results: HashMap<(String, String), serde_json::Value>,
 }
 
 pub(super) enum TurnPhase {
@@ -225,7 +231,7 @@ impl SessionJob {
 
 impl Core {
     /// Why a prompt cannot be admitted right now (user-facing), if it cannot.
-    fn admission_error(&self) -> Option<String> {
+    pub(super) fn admission_error(&self) -> Option<String> {
         if self.closing.is_some() {
             return Some("EVY is closing.".to_owned());
         }
@@ -248,6 +254,15 @@ impl Core {
     }
 
     pub(super) fn send_prompt(&mut self, conversation_id: Option<String>, text: String) {
+        self.admit_prompt(conversation_id, text, None);
+    }
+
+    pub(super) fn admit_prompt(
+        &mut self,
+        conversation_id: Option<String>,
+        text: String,
+        scheduled: Option<ScheduledTurn>,
+    ) {
         let conversation_id = conversation_id.unwrap_or_else(new_id);
         if let Some(error) = self.admission_error() {
             self.log.info(SRC, format!("prompt refused: {error}"));
@@ -316,6 +331,7 @@ impl Core {
             conn_id,
             result: Err(anyhow::anyhow!("panicked: {panic}")),
         });
+        let is_scheduled = scheduled.is_some();
         self.turn = Some(Turn {
             conversation_id: conversation_id.clone(),
             user_text: text.clone(),
@@ -325,12 +341,18 @@ impl Core {
             cancelling: false,
             reply: String::new(),
             phase: TurnPhase::Session { op },
+            generation: op,
+            scheduled,
+            tool_activity: Vec::new(),
+            tool_results: HashMap::new(),
         });
-        self.emit(Event::TurnStarted {
-            conversation_id,
-            user_text: text,
-            runtime: kind,
-        });
+        if !is_scheduled {
+            self.emit(Event::TurnStarted {
+                conversation_id,
+                user_text: text,
+                runtime: kind,
+            });
+        }
     }
 
     pub(super) fn on_session(&mut self, op: u64, conn_id: u64, result: Result<SessionReady>) {
@@ -380,6 +402,8 @@ impl Core {
             return;
         };
         let (conversation_id, text) = (turn.conversation_id.clone(), turn.user_text.clone());
+        let scheduled = turn.scheduled.clone();
+        let generation = turn.generation;
         // Dirty before send: if the host dies from here on, the next prompt re-imports.
         if let Err(e) = self
             .store
@@ -393,13 +417,43 @@ impl Core {
             });
             return;
         }
+        let prompt = if let Some(scheduled) = &scheduled {
+            match self.claim_scheduled_turn(scheduled) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.turn = None;
+                    return;
+                }
+                Err(error) => {
+                    self.finish_turn(TurnEnd::Failed {
+                        error: format!("EVY couldn't record this scheduled run: {error:#}"),
+                        cancelled: false,
+                    });
+                    return;
+                }
+            }
+            scheduled.occurrence.prompt_text(&text)
+        } else {
+            text.clone()
+        };
         self.snap.runtime.session_id = Some(ready.session_id.clone());
-        let stream = conn.prompt(&ready.session_id, &text);
+        self.tool_server.set_turn(Some((self.kind, generation)));
+        let stream = conn.prompt(&ready.session_id, &prompt);
         if let Some(turn) = self.turn.as_mut() {
+            if let Some(scheduled) = turn.scheduled.as_mut() {
+                scheduled.started = true;
+            }
             turn.phase = TurnPhase::Streaming {
                 session_id: ready.session_id,
                 stream,
             };
+        }
+        if scheduled.is_some() {
+            self.emit(Event::ScheduledTurnStarted {
+                conversation_id,
+                user_text: text,
+                runtime: self.kind,
+            });
         }
     }
 
@@ -423,6 +477,28 @@ impl Core {
             Some(TurnEvent::Usage { used, size }) => {
                 self.snap.runtime.context_used = Some(used);
                 self.snap.runtime.context_size = Some(size);
+            }
+            Some(TurnEvent::ToolActivity(activity)) => {
+                let stored = turn
+                    .tool_activity
+                    .iter_mut()
+                    .find(|previous| previous.id == activity.id);
+                let activity = if let Some(stored) = stored {
+                    stored.title = activity.title.or_else(|| stored.title.take());
+                    stored.status = activity.status.or_else(|| stored.status.take());
+                    stored.input = activity.input.or_else(|| stored.input.take());
+                    stored.output = activity.output.or_else(|| stored.output.take());
+                    stored.clone()
+                } else if turn.tool_activity.len() < 32 {
+                    turn.tool_activity.push(activity.clone());
+                    activity
+                } else {
+                    return None;
+                };
+                self.emit(Event::ToolActivity {
+                    conversation_id,
+                    activity,
+                });
             }
             Some(TurnEvent::Done(TurnOutcome::EndTurn)) => {
                 if hook_set(&self.hooks.die_before_commit) {
@@ -468,6 +544,11 @@ impl Core {
             assistant_text: turn.reply.clone(),
             started_at_ms: turn.started_at_ms,
             completed_at_ms,
+            tool_activity: turn.tool_activity.clone(),
+            scheduled: turn
+                .scheduled
+                .as_ref()
+                .map(|scheduled| scheduled.occurrence.clone()),
         };
         let result = self
             .store
@@ -478,13 +559,24 @@ impl Core {
                     title: title_from_prompt(&body.user_text),
                     created_at_ms: body.started_at_ms,
                 });
-                self.store.commit_turn(
-                    &self.host_id,
-                    new_conversation.as_ref(),
-                    &body,
-                    &turn.base,
-                    session_id,
-                )
+                if let Some(scheduled) = &turn.scheduled {
+                    self.store.commit_scheduled_turn(
+                        &self.host_id,
+                        new_conversation.as_ref(),
+                        &body,
+                        &turn.base,
+                        session_id,
+                        &scheduled.version,
+                    )
+                } else {
+                    self.store.commit_turn(
+                        &self.host_id,
+                        new_conversation.as_ref(),
+                        &body,
+                        &turn.base,
+                        session_id,
+                    )
+                }
             });
         match result {
             Ok(_) => {
@@ -511,6 +603,7 @@ impl Core {
             return;
         }
         turn.cancelling = true;
+        self.tool_server.set_turn(None);
         self.log.info(
             SRC,
             format!("cancelling the turn in {}", turn.conversation_id),
@@ -526,6 +619,7 @@ impl Core {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        self.tool_server.set_turn(None);
         let conversation_id = turn.conversation_id;
         match end {
             TurnEnd::Committed { turn_id } => {
@@ -539,6 +633,30 @@ impl Core {
                 });
             }
             TurnEnd::Failed { error, cancelled } => {
+                if let Some(scheduled) = turn.scheduled {
+                    if !scheduled.started && !cancelled && self.defer_scheduled_setup(&scheduled) {
+                        return;
+                    }
+                    let state = if scheduled.started {
+                        RunState::Failed {
+                            error: error.clone(),
+                        }
+                    } else if cancelled {
+                        RunState::Skipped
+                    } else {
+                        RunState::FailedBeforeDispatch {
+                            error: error.clone(),
+                        }
+                    };
+                    self.update_run(&scheduled.occurrence, &scheduled.version, state);
+                    if !scheduled.started {
+                        self.emit(Event::ScheduledRunFailed {
+                            conversation_id,
+                            error,
+                        });
+                        return;
+                    }
+                }
                 self.log.info(
                     SRC,
                     format!(

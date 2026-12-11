@@ -14,6 +14,7 @@ use crate::acp::AgentInfo;
 use crate::model::{MODEL_NAME, OLLAMA_ENDPOINT};
 use crate::record::now_ms;
 use crate::runtime::{RuntimeDescription, RuntimeKind};
+use crate::schedule::Occurrence;
 use crate::store::StoreCounts;
 
 // ---------------------------------------------------------------------------------------------
@@ -38,6 +39,11 @@ pub enum Command {
     AddPeer(String),
     /// Remove a peer from the allowlist and close its connection.
     RemovePeer(String),
+    ResolveMissed {
+        occurrences: Vec<Occurrence>,
+        version: String,
+        run: bool,
+    },
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
 }
@@ -57,11 +63,24 @@ pub enum Event {
         user_text: String,
         runtime: RuntimeKind,
     },
+    ScheduledTurnStarted {
+        conversation_id: String,
+        user_text: String,
+        runtime: RuntimeKind,
+    },
+    ScheduledRunFailed {
+        conversation_id: String,
+        error: String,
+    },
     /// Streaming text for the active turn, in wire order.
     Chunk {
         conversation_id: String,
         kind: ChunkKind,
         text: String,
+    },
+    ToolActivity {
+        conversation_id: String,
+        activity: ToolActivity,
     },
     /// Published only after the turn's commit transaction; the turn is in the store.
     TurnFinished {
@@ -77,6 +96,23 @@ pub enum Event {
     /// Conversations or turns changed (local or synced): reload from the store.
     StoreChanged,
     Log(LogLine),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolActivity {
+    pub id: String,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub input: Option<serde_json::Value>,
+    pub output: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MissedSchedule {
+    pub conversation_id: String,
+    pub prompt: String,
+    pub version: String,
+    pub occurrences: Vec<Occurrence>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -244,6 +280,8 @@ pub struct HostSnapshot {
     pub counts: StoreCounts,
     pub switch: Option<SwitchStatus>,
     pub active_turn: Option<ActiveTurn>,
+    pub missed_schedules: Vec<MissedSchedule>,
+    pub scheduled_turn: Option<Occurrence>,
 }
 
 impl HostSnapshot {
@@ -267,6 +305,8 @@ impl HostSnapshot {
             counts: StoreCounts::default(),
             switch: None,
             active_turn: None,
+            missed_schedules: Vec::new(),
+            scheduled_turn: None,
         }
     }
 

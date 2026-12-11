@@ -8,9 +8,12 @@ model:
   ollama_num_ctx: 65536      # Hermes sends options.num_ctx per request (Ollama's /v1 endpoint ignores it: see report)
 agent:
   reasoning_effort: none     # Qwen3.5 thinks by default (1-6k thought tokens per reply); 'none' disables it via Ollama
-  disabled_toolsets: [mobile_device]   # plugin toolset that survives platform_toolsets.acp: []
+  disabled_toolsets: [mobile_device, cronjob]
 platform_toolsets:
-  acp: []                    # zero tool schemas in ACP sessions (verified: request has no "tools")
+  acp: []
+tools:
+  tool_search:
+    enabled: "off"  # the small local model receives the EVY tool schemas directly
 auxiliary:
   title_generation:
     model_upgrade_enabled: false   # keep the derived title; skip the extra LLM call on new sessions

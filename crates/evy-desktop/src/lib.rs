@@ -13,6 +13,7 @@
 
 pub mod app_view;
 pub mod chat_view;
+pub mod chrome;
 pub mod debug_panel;
 pub mod format;
 pub mod sidebar;
