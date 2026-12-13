@@ -671,6 +671,10 @@ impl Core {
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
+            // Wired by the approval state (engine/approval.rs).
+            Command::ResolvePermission { .. }
+            | Command::RevokeGrant { .. }
+            | Command::ShowPermissionHistory => {}
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(Component::Engine, "shutdown requested");
