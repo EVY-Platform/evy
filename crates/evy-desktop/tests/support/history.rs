@@ -114,6 +114,27 @@ impl FakeHistory {
         what
     }
 
+    /// Answer the oldest queued request for `what` (skipping older ones for something else) from
+    /// the store as it is now. Panics if none is queued.
+    pub fn release_first(&self, what: &Asked) {
+        let mut state = self.state.borrow_mut();
+        let request = take_first(&mut state.held, what);
+        answer(&state.store, request);
+    }
+
+    /// Fail the oldest queued request for `what` with `message`. Panics if none is queued.
+    pub fn fail_first(&self, what: &Asked, message: &str) {
+        let request = take_first(&mut self.state.borrow_mut().held, what);
+        match request {
+            HistoryRequest::List { reply } => {
+                let _ = reply.send(Err(message.to_owned()));
+            }
+            HistoryRequest::Open { reply, .. } => {
+                let _ = reply.send(Err(message.to_owned()));
+            }
+        }
+    }
+
     /// Drop the oldest queued request unanswered (its reply channel closes).
     pub fn drop_next(&self) -> Asked {
         let request = self
@@ -129,6 +150,14 @@ impl FakeHistory {
     pub fn take_asked(&self) -> Vec<Asked> {
         std::mem::take(&mut self.state.borrow_mut().asked)
     }
+}
+
+fn take_first(held: &mut VecDeque<HistoryRequest>, what: &Asked) -> HistoryRequest {
+    let at = held
+        .iter()
+        .position(|r| asked(r) == *what)
+        .unwrap_or_else(|| panic!("a held {what:?} request"));
+    held.remove(at).expect("in range")
 }
 
 fn asked(request: &HistoryRequest) -> Asked {

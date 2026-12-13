@@ -244,6 +244,12 @@ impl ChatView {
         self.title.clone()
     }
 
+    /// Why the last read of the open chat failed (its rows stay, possibly stale); `None` once a
+    /// read succeeds or another chat opens.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
     /// Whether a finished reply is still shown from its stream, waiting for a read to show its
     /// saved copy.
     pub fn has_pending(&self) -> bool {
