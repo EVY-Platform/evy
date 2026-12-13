@@ -2601,6 +2601,24 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
         host.turn_ids(&schedule.conversation_id).len() == 1
     })
     .await;
+    // The scheduled start is announced only after the session import on Hermes, and it carries
+    // the id the run is saved and finished under.
+    let finished = host
+        .wait_event(|e| is_turn_end(e, &schedule.conversation_id))
+        .await;
+    let started = host.seen.iter().find_map(|e| match e {
+        Event::TurnStarted {
+            conversation_id,
+            turn_id,
+            scheduled: true,
+            ..
+        } if *conversation_id == schedule.conversation_id => Some(turn_id.clone()),
+        _ => None,
+    });
+    let Event::TurnFinished { turn_id, .. } = finished else {
+        panic!("the catch-up run failed: {finished:?}");
+    };
+    assert_eq!(started.as_ref(), Some(&turn_id));
     host.wait_snap("missed question cleared", |snap| {
         snap.missed_schedules.is_empty()
     })
@@ -2609,6 +2627,7 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     // One reply, for the latest missed hour and not the last one listed. The rest are skipped.
     let rows = host.store.turn_rows(&schedule.conversation_id).unwrap();
     assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].turn.id, turn_id);
     assert_eq!(rows[0].turn.runtime, RuntimeKind::Hermes);
     let ran = rows[0].turn.scheduled.as_ref().unwrap();
     assert_eq!(ran.due_ms, first + missed.hours * missed.hour_ms);

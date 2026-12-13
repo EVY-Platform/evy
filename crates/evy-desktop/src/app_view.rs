@@ -61,6 +61,7 @@ impl AppView {
             commands,
             events,
             snapshot,
+            history: _,
             store,
             done,
         } = handle;

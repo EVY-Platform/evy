@@ -254,6 +254,7 @@ impl Scene {
     fn stream(&self, conversation: &str, user: &str, runtime: RuntimeKind, chunks: &[&str]) {
         self.send(Event::TurnStarted {
             conversation_id: conversation.into(),
+            turn_id: format!("{conversation}-streaming"),
             user_text: user.into(),
             runtime,
             scheduled: false,
@@ -296,6 +297,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         commands: commands_tx,
         events: events_rx,
         snapshot: snapshot_rx,
+        history: mpsc::unbounded_channel().0,
         store: store.clone(),
         done: done_rx,
     };
@@ -653,6 +655,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     scene.open_conversation(conversation)?;
     scene.send(Event::TurnStarted {
         conversation_id: conversation.into(),
+        turn_id: format!("{conversation}-scheduled"),
         title: evy_host::record::title_from_prompt(
             &prompt,
             evy_host::config::Settings::defaults()

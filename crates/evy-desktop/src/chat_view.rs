@@ -12,7 +12,6 @@
 //! - the active (streaming) reply lives below the stored turns until `TurnFinished`, or until a
 //!   new turn from this host shows up in the store (one turn at a time per host, so that is it).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use evy_host::api::{
@@ -96,15 +95,14 @@ pub enum ChatEvent {
 /// The turn this host is running, as reported by `TurnStarted` and `Chunk`s.
 struct ActiveReply {
     conversation_id: String,
+    /// The id the engine saves this turn under; its stored copy replaces the stream.
+    turn_id: String,
     user_text: String,
     /// The title the engine derived for a new chat from this prompt.
     title: String,
     runtime: RuntimeKind,
     text: String,
     thinking: bool,
-    /// Turn IDs already stored when the turn started; a new turn from this host that is not in
-    /// here is this turn, committed.
-    baseline: HashSet<String>,
     /// Set by `TurnFailed`: why the reply ended without being stored.
     failure: Option<(String, bool)>,
     scheduled: bool,
@@ -436,26 +434,21 @@ impl ChatView {
         match event {
             Event::TurnStarted {
                 conversation_id,
+                turn_id,
                 user_text,
                 runtime,
                 scheduled,
                 title,
             } => {
                 let scheduled = *scheduled;
-                let baseline = self
-                    .store
-                    .turn_ids(conversation_id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
                 self.active = Some(ActiveReply {
                     conversation_id: conversation_id.clone(),
+                    turn_id: turn_id.clone(),
                     user_text: user_text.clone(),
                     title: title.clone(),
                     runtime: *runtime,
                     text: String::new(),
                     thinking: false,
-                    baseline,
                     failure: None,
                     scheduled,
                     tools: Vec::new(),
@@ -514,13 +507,15 @@ impl ChatView {
                 }
             }
             Event::TurnFinished {
-                conversation_id, ..
+                conversation_id,
+                turn_id,
             } => {
                 self.sending = false;
+                // Only the turn that finished ends the stream (not an earlier one's late finish).
                 if self
                     .active
                     .as_ref()
-                    .is_some_and(|a| a.conversation_id == *conversation_id)
+                    .is_some_and(|a| a.conversation_id == *conversation_id && a.turn_id == *turn_id)
                 {
                     self.active = None;
                 }
@@ -635,11 +630,10 @@ impl ChatView {
             }),
             None => Vec::new(),
         };
-        // The active turn is committed once a new turn from this host is stored for its
-        // conversation (`StoreChanged` may arrive before `TurnFinished`).
+        // The active turn is committed once its own id is stored (`StoreChanged` may arrive
+        // before `TurnFinished`).
         if let Some(active) = &self.active
             && active.failure.is_none()
-            && !self.snapshot.host_id.is_empty()
         {
             let stored = if self.open.as_deref() == Some(active.conversation_id.as_str()) {
                 self.turns.clone()
@@ -648,10 +642,7 @@ impl ChatView {
                     .turn_rows(&active.conversation_id)
                     .unwrap_or_default()
             };
-            if stored
-                .iter()
-                .any(|t| t.origin == self.snapshot.host_id && !active.baseline.contains(&t.turn.id))
-            {
+            if stored.iter().any(|t| t.turn.id == active.turn_id) {
                 self.active = None;
             }
         }

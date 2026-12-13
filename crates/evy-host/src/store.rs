@@ -1,8 +1,9 @@
 //! SQLite store: the canonical record log, its projections (conversations, turns), settings and
 //! the local-only runtime-session map.
 //!
-//! - One `Mutex<Connection>` inside; every method takes `&self` and is cheap enough to call from the
-//!   UI thread.
+//! - One `Mutex<Connection>` inside; every method takes `&self` and may wait for that lock, so
+//!   callers keep it off UI threads. Views read saved chats through the engine's
+//!   [`HistoryRequest`](crate::api::HistoryRequest)s instead.
 //! - WAL, `synchronous=FULL`, `foreign_keys=ON`.
 //! - Every write that adds records runs in one transaction that also updates the projections.
 //!   [`Store::subscribe`] fires only after that transaction has committed, in commit order (the
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
+use crate::api::{ConversationSummary, ConversationTurn};
 use crate::config::StoreSettings;
 use crate::contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
 use crate::record::{ConversationBody, Record, RecordBody, RecordKind, TurnBody, max_body_bytes};
@@ -90,6 +92,32 @@ pub struct TurnRow {
     pub turn: TurnBody,
     /// Host ID of the origin host.
     pub origin: String,
+}
+
+impl From<ConversationRow> for ConversationSummary {
+    fn from(row: ConversationRow) -> Self {
+        ConversationSummary {
+            id: row.id,
+            title: row.title,
+            updated_at_ms: row.updated_at_ms,
+            turn_count: row.turn_count,
+        }
+    }
+}
+
+impl From<TurnRow> for ConversationTurn {
+    fn from(row: TurnRow) -> Self {
+        let TurnRow { turn, origin } = row;
+        ConversationTurn {
+            id: turn.id,
+            origin,
+            user_text: turn.user_text,
+            assistant_text: turn.assistant_text,
+            runtime: turn.runtime,
+            scheduled: turn.scheduled.is_some(),
+            tool_activity: turn.tool_activity,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -354,13 +382,21 @@ impl Store {
 
     /// One conversation, if its record is held.
     pub fn conversation(&self, id: &str) -> Result<Option<ConversationRow>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare_cached(
-            "SELECT c.id, c.title, c.created_at_ms, c.updated_at_ms,
-                    (SELECT COUNT(*) FROM visible_turns t WHERE t.conversation_id = c.id)
-             FROM conversations c WHERE c.id = ?1",
-        )?;
-        Ok(stmt.query_row([id], conversation_row).optional()?)
+        conversation_in(&self.lock(), id)
+    }
+
+    /// One conversation (if its record is held) and its visible turns in canonical order, read
+    /// under one lock in one read transaction so the title and turns agree.
+    pub(crate) fn conversation_history(
+        &self,
+        id: &str,
+    ) -> Result<(Option<ConversationRow>, Vec<TurnRow>)> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let conversation = conversation_in(&tx, id)?;
+        let turns = turn_rows_in(&tx, id)?;
+        tx.finish()?;
+        Ok((conversation, turns))
     }
 
     /// The conversation's turns in canonical order.
@@ -374,20 +410,7 @@ impl Store {
 
     /// The conversation's turns in canonical order, with their origin host.
     pub fn turn_rows(&self, conversation_id: &str) -> Result<Vec<TurnRow>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare_cached(
-            "SELECT records.body, t.origin FROM visible_turns t JOIN records ON records.id=t.id
-             WHERE t.conversation_id = ?1 ORDER BY t.completed_at_ms, t.id",
-        )?;
-        let mut rows = stmt.query([conversation_id])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push(TurnRow {
-                turn: serde_json::from_str(&r.get::<_, String>(0)?)?,
-                origin: r.get(1)?,
-            });
-        }
-        Ok(out)
+        turn_rows_in(&self.lock(), conversation_id)
     }
 
     pub fn counts(&self) -> Result<StoreCounts> {
@@ -530,6 +553,31 @@ fn cursor_in(conn: &Connection, origin: &str) -> Result<u64> {
         |r| r.get(0),
     )?;
     Ok(seq as u64)
+}
+
+fn conversation_in(conn: &Connection, id: &str) -> Result<Option<ConversationRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.id, c.title, c.created_at_ms, c.updated_at_ms,
+                (SELECT COUNT(*) FROM visible_turns t WHERE t.conversation_id = c.id)
+         FROM conversations c WHERE c.id = ?1",
+    )?;
+    Ok(stmt.query_row([id], conversation_row).optional()?)
+}
+
+fn turn_rows_in(conn: &Connection, conversation_id: &str) -> Result<Vec<TurnRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT records.body, t.origin FROM visible_turns t JOIN records ON records.id=t.id
+         WHERE t.conversation_id = ?1 ORDER BY t.completed_at_ms, t.id",
+    )?;
+    let mut rows = stmt.query([conversation_id])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        out.push(TurnRow {
+            turn: serde_json::from_str(&r.get::<_, String>(0)?)?,
+            origin: r.get(1)?,
+        });
+    }
+    Ok(out)
 }
 
 fn turn_ids_in(conn: &Connection, conversation_id: &str) -> Result<Vec<String>> {
