@@ -41,5 +41,8 @@
       "platform": "linux/amd64",
       "dockerfile": "arch.Dockerfile"
     }
+  },
+  "cargo_environment": {
+    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only"
   }
 }

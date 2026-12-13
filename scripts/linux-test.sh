@@ -174,6 +174,11 @@ run_container() {
     if [ "$live" = 1 ]; then
         args+=(--privileged -v "${docker_volume}:${docker_data}")
     fi
+    # Full debug info would not fit a Docker Desktop disk; line tables keep backtraces readable.
+    local pair
+    while IFS= read -r pair; do
+        args+=(-e "$pair")
+    done < <(jq -r '.cargo_environment | to_entries[] | "\(.key)=\(.value)"' "$CONFIG")
     args+=(
         -e "EVY_HOST_UID=${host_uid}"
         -e "EVY_HOST_GID=${host_gid}"
