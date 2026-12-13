@@ -662,7 +662,7 @@ fn container(host: &Host) -> String {
 }
 
 fn kill_container(name: &str) {
-    let docker = Docker::locate().expect("docker");
+    let docker = Docker::locate(live_settings().docker()).expect("docker");
     let out = std::process::Command::new(docker.binary())
         .args(["kill", name])
         .output()
@@ -677,7 +677,7 @@ fn kill_container(name: &str) {
 
 /// `pid: cmdline` of every process in the container (the slim Hermes image has no `ps`).
 fn container_processes(name: &str) -> String {
-    let docker = Docker::locate().expect("docker");
+    let docker = Docker::locate(live_settings().docker()).expect("docker");
     let out = std::process::Command::new(docker.binary())
         .args([
             "exec",
@@ -694,7 +694,7 @@ fn container_processes(name: &str) -> String {
 /// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps
 /// running the turn). The pattern is split so the shell's own command line does not match it.
 fn kill_hermes_acp(name: &str) {
-    let docker = Docker::locate().expect("docker");
+    let docker = Docker::locate(live_settings().docker()).expect("docker");
     let script = r#"a=acp; n=0
 for p in /proc/[0-9]*; do
   pid=${p#/proc/}; [ "$pid" = "$$" ] && continue

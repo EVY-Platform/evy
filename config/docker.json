@@ -1,7 +1,15 @@
 {
   "gateway": "host.docker.internal",
+  "container": { "workspace": "/workspace" },
   "gateway_policy": {
     "aliases": ["host.docker.internal", "host.containers.internal"],
     "allow_private_addresses": true
-  }
+  },
+  "binary": {
+    "executable": "docker",
+    "home_relative_paths": [".kiri/bin/docker"],
+    "fallback_paths": ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]
+  },
+  "cli_environment": { "DOCKER_CLI_HINTS": "false" },
+  "build_environment": { "BUILDKIT_PROGRESS": "plain" }
 }

@@ -3,7 +3,7 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
+//! | `prepare` | build the [`image::pi`] tag from its Dockerfile template and inputs if missing; render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
 //! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> --mount type=bind,source=<pi-home>,target=/home/node/.pi --mount type=bind,source=<workspace>,target=/workspace <image>` as the ACP child |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
@@ -17,7 +17,6 @@
 //! Stop: `session/cancel` and wait for `stopReason: "cancelled"` before closing stdin (closing
 //! stdin mid-turn leaves an unanswered user message in Pi's file).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -28,27 +27,15 @@ use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
-use crate::config::{DataLayout, HostConfig, ModelSettings};
+use crate::config::{DataLayout, DockerSettings, HostConfig, ModelSettings};
 use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, pi_session, profiles, write_atomic, write_atomic_private,
+    container_name, image, pi_session, profiles, write_atomic, write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
-pub const IMAGE_TAG: &str = "evy-runtime-pi:1.8.0-69377cb5";
-pub const PI_VERSION: &str = "1.8.0";
-pub const PI_ACP_COMMIT: &str = "69377cb5";
-/// Container path of the session cwd and workspace mount.
-pub const WORKSPACE: &str = "/workspace";
-/// Container path of the Pi home mount.
-pub const PI_HOME: &str = "/home/node/.pi";
-
-pub const DOCKERFILE: &str = include_str!("../../../../runtimes/pi/Dockerfile");
-
-/// Subdirectory of `agent/sessions/` that holds imported sessions.
-const IMPORT_DIR: &str = "evy";
 /// How long `stop` waits for `docker run --rm` to remove the container by itself.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 const SRC: &str = "pi";
@@ -56,6 +43,7 @@ const SRC: &str = "pi";
 pub struct PiAdapter {
     layout: DataLayout,
     model: ModelSettings,
+    docker: DockerSettings,
     container: String,
     tools: Option<ToolEndpoint>,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
@@ -69,6 +57,7 @@ impl PiAdapter {
         PiAdapter {
             layout: config.layout(),
             model: config.settings.model().clone(),
+            docker: config.settings.docker().clone(),
             container: container_name(host_id, RuntimeKind::Pi),
             tools: None,
             log: Mutex::new(LogSink::discard()),
@@ -89,18 +78,19 @@ impl PiAdapter {
     pub fn import_path(&self, session_id: &str) -> PathBuf {
         self.agent_dir()
             .join("sessions")
-            .join(IMPORT_DIR)
+            .join(&image::pi().container.import_dir)
             .join(format!("{session_id}.jsonl"))
     }
 
     /// The `docker run` arguments of the ACP child.
     pub fn run_spec(&self) -> RunSpec {
+        let image = image::pi();
         RunSpec {
             name: self.container.clone(),
-            image: IMAGE_TAG.to_string(),
+            image: image.tag.clone(),
             mounts: vec![
-                Mount::new(self.layout.pi_home(), PI_HOME),
-                Mount::new(self.layout.pi_workspace(), WORKSPACE),
+                Mount::new(self.layout.pi_home(), &image.container.home),
+                Mount::new(self.layout.pi_workspace(), &image.container.workspace),
             ],
             ..RunSpec::default()
         }
@@ -114,7 +104,9 @@ impl PiAdapter {
     fn write_config(&self) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
-            agent.join("sessions").join(IMPORT_DIR),
+            agent
+                .join("sessions")
+                .join(&image::pi().container.import_dir),
             self.layout.pi_workspace(),
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -207,25 +199,24 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
+        let image = image::pi();
         RuntimeDescription {
             kind: RuntimeKind::Pi,
-            image: IMAGE_TAG.to_string(),
+            image: image.tag.clone(),
             container: self.container.clone(),
-            session_cwd: WORKSPACE.to_string(),
-            versions: BTreeMap::from([
-                ("pi".to_string(), PI_VERSION.to_string()),
-                ("pi-acp".to_string(), PI_ACP_COMMIT.to_string()),
-            ]),
+            session_cwd: image.container.workspace.clone(),
+            versions: image.versions.clone(),
         }
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
-        let docker = Docker::locate()?;
+        let docker = Docker::locate(&self.docker)?;
+        let image = image::pi();
         progress.report("checking the Pi image…");
-        if !docker.image_exists(IMAGE_TAG).await? {
+        if !docker.image_exists(&image.tag).await? {
             progress.report("building the Pi image…");
             docker
-                .build_from_stdin(IMAGE_TAG, DOCKERFILE, progress)
+                .build_from_stdin(&image.tag, &image.dockerfile, &image.build_args, progress)
                 .await?;
         }
         progress.report("writing Pi settings…");
@@ -234,7 +225,7 @@ impl RuntimeAdapter for PiAdapter {
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
         *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log.clone();
-        let docker = Docker::locate()?;
+        let docker = Docker::locate(&self.docker)?;
         docker.rm_force(&self.container).await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         self.write_config()?;
@@ -260,7 +251,13 @@ impl RuntimeAdapter for PiAdapter {
             api: &provider.api,
             model: self.model.id(),
         };
-        let contents = pi_session::render(session_id, WORKSPACE, model, turns, now_ms());
+        let contents = pi_session::render(
+            session_id,
+            &image::pi().container.workspace,
+            model,
+            turns,
+            now_ms(),
+        );
         tokio::task::spawn_blocking(move || {
             if path.exists() {
                 bail!(
@@ -313,7 +310,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn stop(&self) -> Result<()> {
-        let docker = Docker::locate()?;
+        let docker = Docker::locate(&self.docker)?;
         // The client has exited (or was killed); `--rm` normally removes the container shortly.
         if self.wait_gone(&docker, STOP_WAIT).await? {
             return Ok(());
@@ -335,7 +332,9 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn cleanup(&self) -> Result<()> {
-        Docker::locate()?.rm_force(&self.container).await
+        Docker::locate(&self.docker)?
+            .rm_force(&self.container)
+            .await
     }
 }
 
@@ -349,30 +348,31 @@ mod tests {
 
     #[test]
     fn names_and_description() {
+        let want = &image::expected_images()["pi"];
         let a = adapter();
         let d = a.describe();
         assert_eq!(d.kind, RuntimeKind::Pi);
-        assert_eq!(d.image, "evy-runtime-pi:1.8.0-69377cb5");
+        assert_eq!(d.image, want["tag"]);
         assert_eq!(d.container, "evy-1a2b3c4d-pi");
-        assert_eq!(d.session_cwd, "/workspace");
-        assert_eq!(d.versions["pi"], "1.8.0");
-        assert_eq!(d.versions["pi-acp"], "69377cb5");
+        assert_eq!(d.session_cwd, want["workspace"]);
+        assert_eq!(serde_json::to_value(&d.versions).unwrap(), want["versions"]);
         assert_eq!(a.kind(), RuntimeKind::Pi);
-        // The Dockerfile pins the same versions as the tag.
-        assert!(DOCKERFILE.contains("ARG PI_VERSION=1.8.0"));
-        assert!(DOCKERFILE.contains("ARG PI_ACP_COMMIT=69377cb5"));
     }
 
     #[test]
     fn run_spec_mounts_home_and_workspace() {
+        let want = &image::expected_images()["pi"];
         let spec = adapter().run_spec();
         assert_eq!(spec.name, "evy-1a2b3c4d-pi");
-        assert_eq!(spec.image, IMAGE_TAG);
+        assert_eq!(spec.image, want["tag"]);
         assert_eq!(
             spec.mounts,
             vec![
-                Mount::new("/d/runtimes/pi/home", "/home/node/.pi"),
-                Mount::new("/d/runtimes/pi/workspace", "/workspace"),
+                Mount::new("/d/runtimes/pi/home", want["home"].as_str().unwrap()),
+                Mount::new(
+                    "/d/runtimes/pi/workspace",
+                    want["workspace"].as_str().unwrap()
+                ),
             ]
         );
         assert!(spec.entrypoint.is_none() && spec.args.is_empty() && spec.user.is_none());

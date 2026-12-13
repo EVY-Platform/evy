@@ -3,7 +3,7 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
+//! | `prepare` | build the [`image::hermes`] tag from its Dockerfile template and inputs if missing; render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
 //! | `start` | `docker stop -t 10 <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name> --mount type=bind,source=<hermes-data>,target=/data --mount type=bind,source=<workspace>,target=/workspace <image>` (if that fails, `stop` again); then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
 //! | `import_history` | write JSON to `<hermes-data>/evy-import/<session_id>.json`; `docker exec -i -e HERMES_HOME=/data/profiles/evy -e PYTHONPATH=/opt/hermes -e IMPORT_FILE=/data/evy-import/<session_id>.json <name> /opt/hermes/.venv/bin/python -` with [`IMPORT_SCRIPT`] on stdin; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
@@ -16,7 +16,6 @@
 //! and wait, close stdin, then `docker stop`. Do not use `docker run -i <image> acp` (startup text
 //! pollutes stdout). Capabilities: `loadSession`, `sessionCapabilities: {fork, list, resume}`.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,25 +26,14 @@ use sha2::{Digest, Sha256};
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
-use crate::config::{DataLayout, HostConfig, ModelSettings};
+use crate::config::{DataLayout, DockerSettings, HostConfig, ModelSettings};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, profiles, write_atomic, write_atomic_private,
+    container_name, image, profiles, write_atomic, write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
-pub const IMAGE_TAG: &str = "evy-runtime-hermes:1.0.0-2e0157dd-mcp";
-pub const HERMES_VERSION: &str = "1.0.0";
-pub const HERMES_COMMIT: &str = "2e0157dd";
-/// Container path of the session cwd and workspace mount.
-pub const WORKSPACE: &str = "/workspace";
-/// Container path of the Hermes data mount (`HERMES_HOME` of the gateway).
-pub const DATA: &str = "/data";
-/// The Hermes profile EVY uses.
-pub const PROFILE: &str = "evy";
-
-pub const DOCKERFILE: &str = include_str!("../../../../runtimes/hermes/Dockerfile");
 pub const IMPORT_SCRIPT: &str = include_str!("../../../../runtimes/hermes/import_session.py");
 
 /// How long `start` keeps retrying until ACP answers `initialize` and `session/list`.
@@ -58,14 +46,13 @@ const PROBE_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 const STOP_TIMEOUT_SECS: u32 = 10;
 /// Upper bound for one history import (the script talks to the gateway over its socket).
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
-/// Directory under the data dir (and `/data`) where import files are dropped.
-const IMPORT_DIR: &str = "evy-import";
 
 const SRC: &str = "hermes";
 
 pub struct HermesAdapter {
     layout: DataLayout,
     model: ModelSettings,
+    docker: DockerSettings,
     container: String,
     tools: Option<ToolEndpoint>,
 }
@@ -77,6 +64,7 @@ impl HermesAdapter {
         HermesAdapter {
             layout: config.layout(),
             model: config.settings.model().clone(),
+            docker: config.settings.docker().clone(),
             container: container_name(host_id, RuntimeKind::Hermes),
             tools: None,
         }
@@ -126,7 +114,7 @@ impl HermesAdapter {
 
     /// `docker stop -t 10` (graceful), then `docker rm -f`. Both tolerate a missing container.
     async fn stop_container(&self) -> Result<()> {
-        self.stop_with(&Docker::locate()?).await
+        self.stop_with(&Docker::locate(&self.docker)?).await
     }
 
     /// [`HermesAdapter::stop_container`] with a given `docker`.
@@ -164,25 +152,24 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
+        let image = image::hermes();
         RuntimeDescription {
             kind: RuntimeKind::Hermes,
-            image: IMAGE_TAG.to_string(),
+            image: image.tag.clone(),
             container: self.container.clone(),
-            session_cwd: WORKSPACE.to_string(),
-            versions: BTreeMap::from([
-                ("hermes".to_string(), HERMES_VERSION.to_string()),
-                ("commit".to_string(), HERMES_COMMIT.to_string()),
-            ]),
+            session_cwd: image.container.workspace.clone(),
+            versions: image.versions.clone(),
         }
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         progress.report("checking Docker…");
-        let docker = Docker::locate()?;
-        if !docker.image_exists(IMAGE_TAG).await? {
+        let docker = Docker::locate(&self.docker)?;
+        let image = image::hermes();
+        if !docker.image_exists(&image.tag).await? {
             progress.report("building the Hermes image…");
             docker
-                .build_from_stdin(IMAGE_TAG, DOCKERFILE, progress)
+                .build_from_stdin(&image.tag, &image.dockerfile, &image.build_args, progress)
                 .await?;
         }
         progress.report("writing Hermes config…");
@@ -190,7 +177,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
-        let docker = Docker::locate()?;
+        let docker = Docker::locate(&self.docker)?;
         // `prepare` normally wrote these already; make sure the mounts exist either way.
         self.write_files()?;
         // A supervised restart can find the gateway still running a turn (only the ACP process
@@ -242,7 +229,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
-        self.import_with(&Docker::locate()?, session_id, turns)
+        self.import_with(&Docker::locate(&self.docker)?, session_id, turns)
             .await
     }
 
@@ -290,17 +277,18 @@ impl HermesAdapter {
     fn import_file(&self, session_id: &str) -> PathBuf {
         self.layout
             .hermes_data()
-            .join(IMPORT_DIR)
+            .join(&image::hermes().container.import_dir)
             .join(format!("{session_id}.json"))
     }
 
     fn run_spec(&self) -> RunSpec {
+        let image = image::hermes();
         RunSpec {
             name: self.container.clone(),
-            image: IMAGE_TAG.to_string(),
+            image: image.tag.clone(),
             mounts: vec![
-                Mount::new(self.layout.hermes_data(), DATA),
-                Mount::new(self.layout.hermes_workspace(), WORKSPACE),
+                Mount::new(self.layout.hermes_data(), &image.container.data),
+                Mount::new(self.layout.hermes_workspace(), &image.container.workspace),
             ],
             // The image's entrypoint runs the gateway; the slim image already runs as `hermes`.
             ..RunSpec::default()
@@ -318,35 +306,41 @@ impl Drop for RemoveOnDrop {
 }
 
 fn profile_dir(hermes_data: &Path) -> PathBuf {
-    hermes_data.join("profiles").join(PROFILE)
+    hermes_data
+        .join("profiles")
+        .join(&image::hermes().container.profile)
 }
 
 /// `docker exec -i -w /workspace <name> hermes -p evy acp`.
 fn acp_exec_spec() -> ExecSpec {
     ExecSpec {
         interactive: true,
-        workdir: Some(WORKSPACE.to_string()),
-        args: ["hermes", "-p", PROFILE, "acp"].map(String::from).to_vec(),
+        workdir: Some(image::hermes().container.workspace.clone()),
+        args: ["hermes", "-p", &image::hermes().container.profile, "acp"]
+            .map(String::from)
+            .to_vec(),
         ..ExecSpec::default()
     }
 }
 
 /// The import script run with `python -` (script on stdin) against the profile.
 fn import_exec_spec(session_id: &str) -> ExecSpec {
+    let container = &image::hermes().container;
+    let data = &container.data;
+    let profile = &container.profile;
+    let import_dir = &container.import_dir;
     ExecSpec {
         interactive: true,
         env: vec![
-            ("HERMES_HOME".into(), format!("{DATA}/profiles/{PROFILE}")),
-            ("PYTHONPATH".into(), "/opt/hermes".into()),
+            ("HERMES_HOME".into(), format!("{data}/profiles/{profile}")),
+            ("PYTHONPATH".into(), container.python_path.clone()),
             (
                 "IMPORT_FILE".into(),
-                format!("{DATA}/{IMPORT_DIR}/{session_id}.json"),
+                format!("{data}/{import_dir}/{session_id}.json"),
             ),
         ],
         timeout: Some(IMPORT_TIMEOUT),
-        args: ["/opt/hermes/.venv/bin/python", "-"]
-            .map(String::from)
-            .to_vec(),
+        args: vec![container.python.clone(), "-".to_string()],
         ..ExecSpec::default()
     }
 }
@@ -389,7 +383,7 @@ pub fn import_spec(session_id: &str, turns: &[HistoryTurn]) -> Value {
         .collect();
     json!({
         "session_id": session_id,
-        "cwd": WORKSPACE,
+        "cwd": image::hermes().container.workspace,
         "source": "acp",
         "turns": messages,
     })
@@ -423,13 +417,13 @@ mod tests {
     fn names_and_description() {
         let a = adapter(Path::new("/d"));
         assert_eq!(a.container(), "evy-1a2b3c4d-hermes");
+        let want = &image::expected_images()["hermes"];
         let d = a.describe();
         assert_eq!(d.kind, RuntimeKind::Hermes);
-        assert_eq!(d.image, "evy-runtime-hermes:1.0.0-2e0157dd-mcp");
+        assert_eq!(d.image, want["tag"]);
         assert_eq!(d.container, "evy-1a2b3c4d-hermes");
-        assert_eq!(d.session_cwd, "/workspace");
-        assert_eq!(d.versions["hermes"], "1.0.0");
-        assert_eq!(d.versions["commit"], "2e0157dd");
+        assert_eq!(d.session_cwd, want["workspace"]);
+        assert_eq!(serde_json::to_value(&d.versions).unwrap(), want["versions"]);
         assert_eq!(
             a.config_path(),
             Path::new("/d/runtimes/hermes/data/profiles/evy/config.yaml")
@@ -582,7 +576,7 @@ mod tests {
         let a = adapter(Path::new("/d"));
         let spec = a.run_spec();
         assert_eq!(spec.name, "evy-1a2b3c4d-hermes");
-        assert_eq!(spec.image, IMAGE_TAG);
+        assert_eq!(spec.image, image::expected_images()["hermes"]["tag"]);
         assert_eq!(
             spec.mounts,
             vec![

@@ -45,7 +45,12 @@ impl Harness {
             .with_settings(Settings::resolve(&Environment::from_process()).unwrap());
         let adapter = PiAdapter::new(&config, &host_id);
         let container = adapter.describe().container;
-        let docker = Docker::locate().expect("docker");
+        let docker = Docker::locate(
+            Settings::resolve(&Environment::from_process())
+                .expect("settings")
+                .docker(),
+        )
+        .expect("docker");
         adapter.cleanup().await.unwrap();
         Harness {
             adapter,

@@ -1,0 +1,38 @@
+{
+  "repository": "evy-runtime-pi",
+  "tag": "{PI_VERSION}-{PI_ACP_COMMIT|short}",
+  "abbreviation": 8,
+  "digest_abbreviation": 12,
+  "baseline_digest": "eb9e26ee5b9243a993ee42fd7cd9421c4f9351ae02689f2dd6ae7bd3b60a02e6",
+  "inputs": {
+    "NODE_IMAGE": "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8",
+    "PI_ACP_REPOSITORY": "https://github.com/svkozak/pi-acp.git",
+    "PI_ACP_COMMIT": "69377cb5f21f0564624fc7925d5f6c098ce27017",
+    "PI_ACP_SOURCE": "/src/pi-acp",
+    "PI_ACP_PREFIX": "/opt/pi-acp",
+    "PI_ACP_BIN": "/usr/local/bin/pi-acp",
+    "PI_PACKAGE": "@earendil-works/pi-coding-agent",
+    "PI_VERSION": "1.8.0",
+    "PI_USER": "node",
+    "PI_USER_HOME": "/home/node",
+    "PI_HOME": "{PI_USER_HOME}/.pi",
+    "PI_AGENT_DIR": "{PI_HOME}/agent",
+    "PI_OFFLINE": "1",
+    "PI_SKIP_VERSION_CHECK": "1",
+    "NPM_CONFIG_OFFLINE": "true",
+    "NODE_ENV": "production",
+    "WORKSPACE": "{docker.workspace}",
+    "IMAGE_TITLE": "evy-spike-pi"
+  },
+  "entrypoint": ["/usr/bin/tini", "--", "{PI_ACP_BIN}"],
+  "command": [],
+  "versions": {
+    "pi": "{PI_VERSION}",
+    "pi-acp": "{PI_ACP_COMMIT|short}"
+  },
+  "container": {
+    "home": "{PI_HOME}",
+    "workspace": "{WORKSPACE}",
+    "import_dir": "evy"
+  }
+}

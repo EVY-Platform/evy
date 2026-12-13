@@ -7,6 +7,7 @@
 pub mod docker;
 pub mod fake;
 pub mod hermes;
+pub mod image;
 pub mod pi;
 pub mod pi_session;
 pub mod profiles;

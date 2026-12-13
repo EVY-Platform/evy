@@ -146,7 +146,31 @@ pub(crate) struct OllamaBinaryResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DockerResource {
     pub gateway: String,
+    /// Container paths every runtime image shares.
+    pub container: SharedContainerResource,
     pub gateway_policy: GatewayPolicyResource,
+    pub binary: DockerBinaryResource,
+    /// Set on every `docker` invocation.
+    pub cli_environment: std::collections::BTreeMap<String, String>,
+    /// Added for `docker build`.
+    pub build_environment: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SharedContainerResource {
+    /// Mount target of a runtime's workspace and the session cwd.
+    pub workspace: String,
+}
+
+/// Where to look for `docker` after `EVY_DOCKER` and `PATH`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DockerBinaryResource {
+    pub executable: String,
+    /// Below `HOME`, in order.
+    pub home_relative_paths: Vec<String>,
+    pub fallback_paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

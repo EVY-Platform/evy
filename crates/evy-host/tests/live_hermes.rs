@@ -42,7 +42,12 @@ impl Harness {
         let harness = Harness {
             adapter,
             container,
-            docker: Docker::locate().expect("docker"),
+            docker: Docker::locate(
+                Settings::resolve(&Environment::from_process())
+                    .expect("settings")
+                    .docker(),
+            )
+            .expect("docker"),
             dir,
         };
         let started = Instant::now();

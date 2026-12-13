@@ -1,0 +1,17 @@
+{
+  "binary": {
+    "environment": { "EVY_DOCKER": "/custom/docker", "PATH": "/a/bin::/b/bin", "HOME": "/Users/me" },
+    "candidates": [
+      "/custom/docker",
+      "/a/bin/docker",
+      "/b/bin/docker",
+      "/Users/me/.kiri/bin/docker",
+      "/usr/local/bin/docker",
+      "/opt/homebrew/bin/docker"
+    ],
+    "default_candidates": ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"],
+    "home_relative": ".kiri/bin/docker"
+  },
+  "cli_environment": { "DOCKER_CLI_HINTS": "false" },
+  "build_environment": { "BUILDKIT_PROGRESS": "plain" }
+}

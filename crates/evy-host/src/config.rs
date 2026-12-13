@@ -280,6 +280,17 @@ impl ModelSettings {
 pub struct DockerSettings {
     gateway: Gateway,
     binary_override: Option<PathBuf>,
+    binary_candidates: Vec<PathBuf>,
+    cli: DockerCli,
+}
+
+/// How EVY runs the `docker` CLI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DockerCli {
+    /// Set on every invocation.
+    pub environment: Vec<(String, String)>,
+    /// Added for `docker build`.
+    pub build_environment: Vec<(String, String)>,
 }
 
 impl DockerSettings {
@@ -291,6 +302,16 @@ impl DockerSettings {
     /// `EVY_DOCKER`.
     pub fn binary_override(&self) -> Option<&Path> {
         self.binary_override.as_deref()
+    }
+
+    /// `EVY_DOCKER`, every `PATH` entry, the packaged locations below `HOME`, then the packaged
+    /// install locations; the first executable file wins.
+    pub fn binary_candidates(&self) -> &[PathBuf] {
+        &self.binary_candidates
+    }
+
+    pub fn cli(&self) -> &DockerCli {
+        &self.cli
     }
 }
 
@@ -337,9 +358,36 @@ impl Settings {
         let (gateway, warning) =
             endpoints::parse_gateway(gateway_name, &gateway_value, allow_custom)?;
         warnings.extend(warning);
+        let binary_override = env.path(EnvTarget::DockerBinary)?;
+        let docker_binary = &defaults::DOCKER.binary;
+        let mut docker_candidates: Vec<PathBuf> = binary_override.iter().cloned().collect();
+        docker_candidates.extend(
+            search_path
+                .iter()
+                .map(|dir| dir.join(&docker_binary.executable)),
+        );
+        if let Some(home) = &host.home {
+            docker_candidates.extend(
+                docker_binary
+                    .home_relative_paths
+                    .iter()
+                    .map(|rel| home.join(rel)),
+            );
+        }
+        docker_candidates.extend(docker_binary.fallback_paths.iter().map(PathBuf::from));
+        let pairs = |map: &std::collections::BTreeMap<String, String>| {
+            map.iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Vec<_>>()
+        };
         let docker = DockerSettings {
             gateway,
-            binary_override: env.path(EnvTarget::DockerBinary)?,
+            binary_override,
+            binary_candidates: docker_candidates,
+            cli: DockerCli {
+                environment: pairs(&defaults::DOCKER.cli_environment),
+                build_environment: pairs(&defaults::DOCKER.build_environment),
+            },
         };
 
         let ollama = match env.text(EnvTarget::OllamaUrl)? {

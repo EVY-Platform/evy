@@ -17,7 +17,7 @@
 //! - Killing a `docker exec` or `docker run -i` *client* does not stop what runs in the container.
 //!   Always name containers and `rm_force` them before start and on shutdown.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -28,6 +28,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
+use crate::config::{DockerCli, DockerSettings};
 use crate::runtime::ProgressSink;
 
 /// Lines of build output kept for the error message of a failed build.
@@ -141,31 +142,32 @@ impl ExecOutput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Docker {
     bin: PathBuf,
+    cli: DockerCli,
 }
 
 impl Docker {
-    /// First existing of: `EVY_DOCKER`, every `PATH` entry, `~/.kiri/bin/docker`,
-    /// `/usr/local/bin/docker`, `/opt/homebrew/bin/docker`. Error if none (the runtime then shows
-    /// `Failed`; the app still opens).
-    pub fn locate() -> Result<Docker> {
-        let candidates = candidates(
-            std::env::var_os("EVY_DOCKER"),
-            std::env::var_os("PATH"),
-            std::env::var_os("HOME").map(PathBuf::from),
-        );
-        pick_executable(&candidates)
-            .map(Docker::with_binary)
+    /// The first executable of [`DockerSettings::binary_candidates`]. Error if none (the runtime
+    /// then shows `Failed`; the app still opens).
+    pub fn locate(settings: &DockerSettings) -> Result<Docker> {
+        let candidates = settings.binary_candidates();
+        pick_executable(candidates)
+            .map(|bin| Docker::with_binary(bin, settings))
             .ok_or_else(|| {
+                let looked: Vec<String> =
+                    candidates.iter().map(|p| p.display().to_string()).collect();
                 anyhow!(
-                    "Docker is not installed (looked at EVY_DOCKER, PATH, ~/.kiri/bin/docker, \
-                     /usr/local/bin/docker and /opt/homebrew/bin/docker)"
+                    "Docker is not installed (looked at {}; set EVY_DOCKER to its path)",
+                    looked.join(", ")
                 )
             })
     }
 
-    /// Use a specific binary (tests).
-    pub fn with_binary(bin: impl Into<PathBuf>) -> Docker {
-        Docker { bin: bin.into() }
+    /// Use a specific binary.
+    pub fn with_binary(bin: impl Into<PathBuf>, settings: &DockerSettings) -> Docker {
+        Docker {
+            bin: bin.into(),
+            cli: settings.cli().clone(),
+        }
     }
 
     pub fn binary(&self) -> &Path {
@@ -198,7 +200,8 @@ impl Docker {
         }
     }
 
-    /// `docker build -t <tag> -` with `dockerfile` on stdin (no build context). Build output lines
+    /// `docker build -t <tag> --build-arg K=V… -` with `dockerfile` on stdin (no build context).
+    /// Build output lines
     /// are reported to `progress`; the error carries the tail of the output. After a successful
     /// build the image must be in the local image store (a buildx builder without `default-load`
     /// would leave it only in the build cache; that is reported as an error).
@@ -208,13 +211,14 @@ impl Docker {
         &self,
         tag: &str,
         dockerfile: &str,
+        build_inputs: &BTreeMap<String, String>,
         progress: &ProgressSink,
     ) -> Result<()> {
-        let args = build_args(tag);
-        let mut child = self
-            .command(&args)
-            // Line-per-step output from BuildKit; the legacy builder ignores it.
-            .env("BUILDKIT_PROGRESS", "plain")
+        let args = build_args(tag, build_inputs);
+        let mut command = self.command(&args);
+        // e.g. line-per-step output from BuildKit.
+        command.envs(self.cli.build_environment.iter().map(|(k, v)| (k, v)));
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -353,7 +357,8 @@ impl Docker {
 
     fn command(&self, args: &[OsString]) -> Command {
         let mut cmd = Command::new(&self.bin);
-        cmd.args(args).env("DOCKER_CLI_HINTS", "false");
+        cmd.args(args)
+            .envs(self.cli.environment.iter().map(|(k, v)| (k, v)));
         cmd
     }
 
@@ -439,8 +444,14 @@ fn os_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<OsString> {
     args.into_iter().map(OsString::from).collect()
 }
 
-fn build_args(tag: &str) -> Vec<OsString> {
-    os_args(["build", "-t", tag, "-"])
+fn build_args(tag: &str, inputs: &BTreeMap<String, String>) -> Vec<OsString> {
+    let mut args = os_args(["build", "-t", tag]);
+    for (name, value) in inputs {
+        args.push("--build-arg".into());
+        args.push(format!("{name}={value}").into());
+    }
+    args.push("-".into());
+    args
 }
 
 fn run_args(spec: &RunSpec, mode: RunMode) -> Vec<OsString> {
@@ -561,31 +572,6 @@ fn describe(args: &[OsString]) -> String {
 // Binary lookup
 // ---------------------------------------------------------------------------------------------
 
-/// Candidate paths in lookup order.
-fn candidates(
-    evy_docker: Option<OsString>,
-    path: Option<OsString>,
-    home: Option<PathBuf>,
-) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(explicit) = evy_docker.filter(|v| !v.is_empty()) {
-        out.push(PathBuf::from(explicit));
-    }
-    if let Some(path) = path {
-        out.extend(
-            std::env::split_paths(&path)
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .map(|dir| dir.join("docker")),
-        );
-    }
-    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
-        out.push(home.join(".kiri/bin/docker"));
-    }
-    out.push(PathBuf::from("/usr/local/bin/docker"));
-    out.push(PathBuf::from("/opt/homebrew/bin/docker"));
-    out
-}
-
 fn pick_executable(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|p| is_executable(p)).cloned()
 }
@@ -629,6 +615,13 @@ async fn forward_lines(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::config::Settings;
+    use crate::config::environment::Environment;
+
+    /// `Docker` with the packaged CLI settings.
+    pub(crate) fn docker_at(bin: impl Into<PathBuf>) -> Docker {
+        Docker::with_binary(bin, Settings::defaults().docker())
+    }
 
     fn strings(args: &[OsString]) -> Vec<String> {
         args.iter()
@@ -739,7 +732,7 @@ pub(crate) mod tests {
 
     #[test]
     fn run_interactive_command_argv() {
-        let docker = Docker::with_binary("/opt/bin/docker");
+        let docker = docker_at("/opt/bin/docker");
         let spec = RunSpec {
             name: "evy-1a2b3c4d-pi".into(),
             image: "evy-runtime-pi:1.8.0-69377cb5".into(),
@@ -774,7 +767,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exec_command_argv() {
-        let docker = Docker::with_binary("docker");
+        let docker = docker_at("docker");
         // The Hermes ACP process.
         let acp = ExecSpec {
             interactive: true,
@@ -837,9 +830,29 @@ pub(crate) mod tests {
 
     #[test]
     fn build_argv() {
+        let inputs = BTreeMap::from([
+            ("B_PIN".to_string(), "2".to_string()),
+            ("A_PATH".to_string(), "/x y".to_string()),
+        ]);
         assert_eq!(
-            strings(&build_args("evy-runtime-pi:1.8.0-69377cb5")),
-            v(&["build", "-t", "evy-runtime-pi:1.8.0-69377cb5", "-"])
+            strings(&build_args("evy-runtime-x:1", &inputs)),
+            v(&[
+                "build",
+                "-t",
+                "evy-runtime-x:1",
+                "--build-arg",
+                "A_PATH=/x y",
+                "--build-arg",
+                "B_PIN=2",
+                "-",
+            ])
+        );
+        // The packaged images pass every input, in name order.
+        let pi = crate::runtime::image::pi();
+        let args = strings(&build_args(&pi.tag, &pi.build_args));
+        assert_eq!(
+            args.iter().filter(|a| *a == "--build-arg").count(),
+            pi.build_args.len()
         );
     }
 
@@ -854,32 +867,61 @@ pub(crate) mod tests {
 
     // ---- binary lookup ----
 
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../../config/fixtures/host/docker.json")).unwrap()
+    }
+
+    fn paths(v: &serde_json::Value) -> Vec<PathBuf> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| PathBuf::from(p.as_str().unwrap()))
+            .collect()
+    }
+
+    fn env_of(v: &serde_json::Value) -> Environment {
+        Environment::from_pairs(
+            v.as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())),
+        )
+    }
+
+    fn docker_settings(env: Environment) -> DockerSettings {
+        Settings::resolve(&env).unwrap().docker().clone()
+    }
+
     #[test]
     fn candidate_order() {
-        let found = candidates(
-            Some("/custom/docker".into()),
-            Some("/a/bin::/b/bin".into()),
-            Some("/Users/me".into()),
-        );
+        let want = fixture();
+        let settings = docker_settings(env_of(&want["binary"]["environment"]));
         assert_eq!(
-            found,
-            vec![
-                PathBuf::from("/custom/docker"),
-                PathBuf::from("/a/bin/docker"),
-                PathBuf::from("/b/bin/docker"),
-                PathBuf::from("/Users/me/.kiri/bin/docker"),
-                PathBuf::from("/usr/local/bin/docker"),
-                PathBuf::from("/opt/homebrew/bin/docker"),
-            ]
+            settings.binary_candidates(),
+            paths(&want["binary"]["candidates"])
         );
-        // Unset or empty EVY_DOCKER / HOME / PATH are skipped.
+        // Unset HOME and PATH are skipped.
         assert_eq!(
-            candidates(Some("".into()), None, None),
-            vec![
-                PathBuf::from("/usr/local/bin/docker"),
-                PathBuf::from("/opt/homebrew/bin/docker"),
-            ]
+            docker_settings(Environment::empty()).binary_candidates(),
+            paths(&want["binary"]["default_candidates"])
         );
+        // An empty EVY_DOCKER is refused rather than silently ignored.
+        assert!(Settings::resolve(&Environment::from_pairs([("EVY_DOCKER", "")])).is_err());
+    }
+
+    #[test]
+    fn cli_environment_comes_from_the_settings() {
+        let want = fixture();
+        let cli = Settings::defaults().docker().cli().clone();
+        let pairs = |v: &serde_json::Value| -> Vec<(String, String)> {
+            v.as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+                .collect()
+        };
+        assert_eq!(cli.environment, pairs(&want["cli_environment"]));
+        assert_eq!(cli.build_environment, pairs(&want["build_environment"]));
     }
 
     #[test]
@@ -893,36 +935,62 @@ pub(crate) mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
             p
         };
+        let home_relative = fixture()["binary"]["home_relative"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let explicit = make("explicit/docker", 0o755);
         make("path1/docker", 0o644); // not executable
         let on_path = make("path2/docker", 0o755);
-        let kiri = make("home/.kiri/bin/docker", 0o755);
+        let kiri = make(&format!("home/{home_relative}"), 0o755);
         let path = std::env::join_paths([
             dir.path().join("missing"),
             dir.path().join("path1"),
             dir.path().join("path2"),
         ])
         .unwrap();
-        let home = Some(dir.path().join("home"));
+        let home = dir.path().join("home");
 
-        let pick = |evy: Option<OsString>, path: Option<OsString>| {
-            pick_executable(&candidates(evy, path, home.clone()))
+        let pick = |evy: Option<PathBuf>, path: Option<OsString>| {
+            let mut env = Environment::empty().with("HOME", home.clone());
+            if let Some(evy) = evy {
+                env = env.with("EVY_DOCKER", evy);
+            }
+            if let Some(path) = path {
+                env = env.with("PATH", path);
+            }
+            Docker::locate(&docker_settings(env))
+                .ok()
+                .map(|d| d.binary().to_path_buf())
         };
         // EVY_DOCKER wins over PATH.
         assert_eq!(
-            pick(Some(explicit.clone().into()), Some(path.clone())),
+            pick(Some(explicit.clone()), Some(path.clone())),
             Some(explicit)
         );
         // A missing EVY_DOCKER falls through to PATH, skipping a non-executable entry.
         assert_eq!(
-            pick(
-                Some(dir.path().join("nope").into_os_string()),
-                Some(path.clone())
-            ),
+            pick(Some(dir.path().join("nope")), Some(path.clone())),
             Some(on_path)
         );
-        // Nothing on PATH: the Kiri location.
+        // Nothing on PATH: the location below HOME.
         assert_eq!(pick(None, None), Some(kiri));
+    }
+
+    #[test]
+    fn locate_names_every_place_it_looked() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Environment::empty()
+            .with("EVY_DOCKER", dir.path().join("none"))
+            .with("PATH", dir.path().join("bin"));
+        let settings = docker_settings(env);
+        if pick_executable(settings.binary_candidates()).is_some() {
+            return; // a real Docker in a packaged location
+        }
+        let err = Docker::locate(&settings).unwrap_err().to_string();
+        for candidate in settings.binary_candidates() {
+            assert!(err.contains(&candidate.display().to_string()), "{err}");
+        }
     }
 
     // ---- behaviour against a fake `docker` script ----
@@ -939,7 +1007,7 @@ pub(crate) mod tests {
         );
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (dir, Docker::with_binary(script))
+        (dir, docker_at(script))
     }
 
     pub(crate) fn calls(dir: &tempfile::TempDir) -> Vec<String> {
@@ -983,7 +1051,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn missing_binary_is_an_error() {
-        let docker = Docker::with_binary("/definitely/not/here/docker");
+        let docker = docker_at("/definitely/not/here/docker");
         let err = docker.version().await.unwrap_err().to_string();
         assert!(err.contains("/definitely/not/here/docker"), "{err}");
     }
@@ -1204,7 +1272,7 @@ fi"##,
         );
         let (sink, mut rx) = ProgressSink::channel();
         let err = docker
-            .build_from_stdin("evy-runtime-x:1", "FROM scratch\n", &sink)
+            .build_from_stdin("evy-runtime-x:1", "FROM scratch\n", &BTreeMap::new(), &sink)
             .await
             .unwrap_err()
             .to_string();
@@ -1214,7 +1282,9 @@ fi"##,
             lines.push(line);
         }
         assert_eq!(lines.len(), 101, "every line reaches the progress sink");
-        assert!(lines.contains(&"BUILDKIT_PROGRESS=plain".to_string()));
+        for (k, val) in &Settings::defaults().docker().cli().build_environment {
+            assert!(lines.contains(&format!("{k}={val}")), "{k}");
+        }
         assert!(lines.contains(&"#1 step 1".to_string()));
 
         assert!(
@@ -1241,7 +1311,12 @@ fi"##,
 esac"#,
         );
         let err = docker
-            .build_from_stdin("t:1", "FROM scratch\n", &ProgressSink::discard())
+            .build_from_stdin(
+                "t:1",
+                "FROM scratch\n",
+                &BTreeMap::new(),
+                &ProgressSink::discard(),
+            )
             .await
             .unwrap_err()
             .to_string();
@@ -1249,12 +1324,33 @@ esac"#,
 
         std::fs::write(_dir.path().join("loaded"), "").unwrap();
         docker
-            .build_from_stdin("t:1", "FROM scratch\n", &ProgressSink::discard())
+            .build_from_stdin(
+                "t:1",
+                "FROM scratch\n",
+                &BTreeMap::new(),
+                &ProgressSink::discard(),
+            )
             .await
             .unwrap();
     }
 
     // ---- live ----
+
+    /// Removes the tagged images when dropped (after the containers using them).
+    struct RemoveImagesOnDrop {
+        docker: Docker,
+        tags: Vec<String>,
+    }
+
+    impl Drop for RemoveImagesOnDrop {
+        fn drop(&mut self) {
+            for tag in &self.tags {
+                let _ = std::process::Command::new(self.docker.binary())
+                    .args(["image", "rm", tag])
+                    .output();
+            }
+        }
+    }
 
     /// Removes the named containers when dropped, even if the test panics.
     struct RemoveOnDrop {
@@ -1272,27 +1368,46 @@ esac"#,
         }
     }
 
-    /// Builds both runtime images (keeps them) and exercises every helper against a throwaway
-    /// container. Run with: `cargo test -p evy-host --lib docker -- --ignored --nocapture`.
+    /// Builds both runtime images from the packaged resources under isolated test tags, checks
+    /// their versions and mount paths, and exercises every helper against a throwaway container.
+    /// The test tags are removed afterwards; the layers stay in the build cache.
+    /// Run with: `cargo test -p evy-host --lib docker -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "needs Docker; builds the Pi and Hermes runtime images"]
     async fn live_build_run_exec_stop() {
-        use crate::runtime::{hermes, pi};
+        use crate::runtime::image;
         use std::time::Instant;
 
-        let docker = Docker::locate().expect("docker binary");
+        let settings = Settings::resolve(&Environment::from_process()).expect("settings");
+        let docker = Docker::locate(settings.docker()).expect("docker binary");
         let version = docker.version().await.expect("docker daemon");
         eprintln!("docker {} (server {version})", docker.binary().display());
 
+        let test_tag = format!(
+            "test-{}-{}",
+            std::process::id(),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        let pi_tag = format!("{}-{test_tag}", image::pi().tag);
+        let hermes_tag = format!("{}-{test_tag}", image::hermes().tag);
+        let _images = RemoveImagesOnDrop {
+            docker: docker.clone(),
+            tags: vec![pi_tag.clone(), hermes_tag.clone()],
+        };
+
         // Build both images through the same path the adapters use.
-        for (tag, dockerfile) in [
-            (pi::IMAGE_TAG, pi::DOCKERFILE),
-            (hermes::IMAGE_TAG, hermes::DOCKERFILE),
+        for (tag, dockerfile, inputs) in [
+            (&pi_tag, &image::pi().dockerfile, &image::pi().build_args),
+            (
+                &hermes_tag,
+                &image::hermes().dockerfile,
+                &image::hermes().build_args,
+            ),
         ] {
             let (sink, mut rx) = ProgressSink::channel();
             let started = Instant::now();
             docker
-                .build_from_stdin(tag, dockerfile, &sink)
+                .build_from_stdin(tag, dockerfile, inputs, &sink)
                 .await
                 .unwrap_or_else(|e| panic!("{e:#}"));
             drop(sink);
@@ -1308,6 +1423,42 @@ esac"#,
             assert!(docker.image_exists(tag).await.unwrap());
         }
         assert!(!docker.image_exists("evy-test-missing:none").await.unwrap());
+
+        // The images declare the paths the adapters mount and report the pinned versions.
+        let inspect = |tag: &str, format: &str| {
+            let out = std::process::Command::new(docker.binary())
+                .args(["image", "inspect", "--format", format, tag])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let volumes = inspect(&pi_tag, "{{json .Config.Volumes}}");
+        assert!(volumes.contains(&image::pi().container.home), "{volumes}");
+        assert!(
+            volumes.contains(&image::pi().container.workspace),
+            "{volumes}"
+        );
+        assert_eq!(
+            inspect(&hermes_tag, "{{.Config.WorkingDir}}"),
+            image::hermes().container.data
+        );
+        let pi_label = inspect(&pi_tag, "{{json .Config.Labels}}");
+        assert!(pi_label.contains(&image::pi().versions["pi"]), "{pi_label}");
+        let hermes_version = std::process::Command::new(docker.binary())
+            .args(["run", "--rm", &hermes_tag, "--version"])
+            .output()
+            .unwrap();
+        let hermes_version = String::from_utf8_lossy(&hermes_version.stdout);
+        eprintln!("hermes --version: {}", hermes_version.trim());
+        assert!(
+            hermes_version.contains(&image::hermes().versions["hermes"]),
+            "{hermes_version}"
+        );
 
         let unique = format!(
             "{}-{}",
@@ -1327,7 +1478,7 @@ esac"#,
         docker.rm_force(&name).await.unwrap();
         let spec = RunSpec {
             name: name.clone(),
-            image: pi::IMAGE_TAG.into(),
+            image: pi_tag.clone(),
             mounts: vec![Mount::new(mount_dir.path(), "/mnt/evy")],
             env: vec![("EVY_GREETING".into(), "hi there".into())],
             workdir: Some("/mnt/evy".into()),
@@ -1419,7 +1570,7 @@ esac"#,
         // Interactive run: stdio plumbing through `docker run -i --rm` with `cat` as entrypoint.
         let cat = RunSpec {
             name: cat_name.clone(),
-            image: hermes::IMAGE_TAG.into(),
+            image: hermes_tag.clone(),
             entrypoint: Some("cat".into()),
             ..RunSpec::default()
         };

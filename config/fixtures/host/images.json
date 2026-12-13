@@ -1,0 +1,56 @@
+{
+  "pi": {
+    "tag": "evy-runtime-pi:1.8.0-69377cb5",
+    "versions": { "pi": "1.8.0", "pi-acp": "69377cb5" },
+    "home": "/home/node/.pi",
+    "workspace": "/workspace",
+    "import_dir": "evy",
+    "entrypoint": ["/usr/bin/tini", "--", "/usr/local/bin/pi-acp"],
+    "build_args": {
+      "PI_HOME": "/home/node/.pi",
+      "PI_AGENT_DIR": "/home/node/.pi/agent",
+      "PI_VERSION": "1.8.0"
+    },
+    "commits": ["PI_ACP_COMMIT"],
+    "checksums": ["NODE_IMAGE"],
+    "verifications": ["git fetch -q --depth 1 \"${PI_ACP_REPOSITORY}\" \"${PI_ACP_COMMIT}\""]
+  },
+  "hermes": {
+    "tag": "evy-runtime-hermes:1.0.0-2e0157dd-mcp",
+    "versions": { "hermes": "1.0.0", "commit": "2e0157dd" },
+    "data": "/data",
+    "workspace": "/workspace",
+    "python": "/opt/hermes/.venv/bin/python",
+    "python_path": "/opt/hermes",
+    "profile": "evy",
+    "import_dir": "evy-import",
+    "entrypoint": ["/usr/bin/tini", "--", "hermes"],
+    "command": ["gateway", "run"],
+    "build_args": {
+      "HERMES_REF": "v1.0.0",
+      "HERMES_EXTRAS": "acp mcp",
+      "HERMES_VENV_BIN": "/opt/hermes/.venv/bin",
+      "SQLITE_URL": "https://sqlite.org/2026/sqlite-autoconf-3530400.tar.gz",
+      "SQLITE_CFLAGS": "-O2 -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_UNLOCK_NOTIFY -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_SECURE_DELETE -DSQLITE_THREADSAFE=1 -DSQLITE_MAX_VARIABLE_NUMBER=250000"
+    },
+    "install_stamp": {
+      "schemaVersion": 2,
+      "commit": "2e0157dd930767521e3f9ed1a7f61a7b59a0576d",
+      "branch": "main",
+      "dirty": false,
+      "source": "ci",
+      "distribution": "docker",
+      "updateMechanism": "external",
+      "baseVersion": "1.0.0",
+      "displayVersion": "1.0.0",
+      "distance": 0,
+      "tag": null
+    },
+    "commits": ["HERMES_COMMIT"],
+    "checksums": ["SQLITE_SHA256"],
+    "verifications": [
+      "sha256sum -c -",
+      "test \"$(git -C \"${HERMES_INSTALL}\" rev-parse HEAD)\" = \"${HERMES_COMMIT}\""
+    ]
+  }
+}

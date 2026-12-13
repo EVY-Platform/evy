@@ -60,7 +60,7 @@ impl ContainerGuard {
 
     /// (g) None of this test's containers is left.
     pub async fn assert_none_left(&self) {
-        let docker = Docker::locate().expect("docker");
+        let docker = Docker::locate(live_settings().docker()).expect("docker");
         // `docker run --rm` (Pi) may still be removing a container for a moment.
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -87,7 +87,7 @@ impl ContainerGuard {
 
 impl Drop for ContainerGuard {
     fn drop(&mut self) {
-        let Ok(docker) = Docker::locate() else {
+        let Ok(docker) = Docker::locate(live_settings().docker()) else {
             return;
         };
         for name in &self.names {

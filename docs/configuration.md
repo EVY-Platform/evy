@@ -119,12 +119,12 @@ evy: invalid configuration: Pi's context of 131072 tokens exceeds the 65536 toke
 | --- | --- |
 | `config/host.json` | Host name, data directory and its layout, runtime fallback, tool server bind address. |
 | `config/model.json` | Ollama origin, model id and label, context budgets, model manager timings, Ollama executable search. |
-| `config/docker.json` | Default gateway and the gateway policy. |
+| `config/docker.json` | Default gateway and the gateway policy, Docker executable search and the environment of `docker` invocations. |
 | `config/tools.json` | Tool server request limits and queue depth. |
 | `config/sync.json` | Sync settings, such as the address a fixed `--sync-port` binds. |
 | `config/env.json` | The allowlisted environment variables, their types and the setting each one overrides. |
 | `config/contracts/` | Fixed protocol and storage values that must never vary per machine: MCP route and names, Ollama API paths, session identity metadata. |
-| `config/runtimes/{pi,hermes}/` | Native Pi and Hermes profile templates and Pi's system prompt. They hold no value the settings own: EVY adds the model, URLs, context and tool server when it renders them. |
+| `config/runtimes/{pi,hermes}/` | Native Pi and Hermes profile templates and Pi's system prompt. They hold no value the settings own: EVY adds the model, URLs, context and tool server when it renders them. `image.json` holds each runtime image's pinned versions, commits, digests, download locations, paths and entrypoint. |
 | `config/fixtures/` | Independent expected values for tests. |
 
 The Rust entry point is `crates/evy-host/src/config.rs`. Its `defaults`, `environment` and `endpoints` modules load the resources, read the allowlisted environment and validate and derive URLs. `runtime/profiles.rs` renders the runtime profiles. The resources are embedded at compile time, so a packaged binary never reads them from the working directory.
@@ -144,6 +144,25 @@ The Rust entry point is `crates/evy-host/src/config.rs`. Its `defaults`, `enviro
 5. Add the expected value to the relevant fixture under `config/fixtures/`.
 
 Never make a protocol identifier, file mode, wire limit or SQL value an environment setting.
+
+## Runtime images
+
+Each runtime image is built from `runtimes/<kind>/Dockerfile`, a build template, and the inputs in `config/runtimes/<kind>/image.json`. Both are embedded in the host binary: EVY sends the Dockerfile to `docker build` on stdin with no build context, and passes every input as a `--build-arg`.
+
+- Every `ARG` in the Dockerfile must have a value in `inputs`, and every input must be declared as an `ARG`. An `ARG` with a default is refused. The tests check both.
+- An input may refer to another as `{NAME}`, or `{NAME|short}` for its first `abbreviation` characters. A list is joined with spaces and an object is passed as compact JSON, for example the Hermes install stamp.
+- `tag`, `versions`, `entrypoint`, `command` and `container` use the same references. The adapters read their mount paths, the debug panel versions and the image tag from them, so a path or version is written once.
+- The exec-form `ENTRYPOINT` and `CMD` cannot expand build arguments. The Dockerfile writes `{{entrypoint}}` and `{{command}}` instead and EVY fills them in from the resource.
+
+The build digest is SHA-256 over the Dockerfile, without comments and blank lines, and the sorted build arguments. When it equals `baseline_digest` the image keeps its descriptive tag, for example `evy-runtime-pi:1.8.0-69377cb5`. Otherwise EVY appends the first `digest_abbreviation` digest characters to the tag, so a changed input always builds a new image instead of reusing an old one.
+
+To change an image, change its inputs and the descriptor in `tag` together, for example a new version or commit. Then print the new digest, record it as `baseline_digest` and update `config/fixtures/host/images.json`:
+
+```sh
+cargo test -p evy-host --lib runtime::image::tests::print_digests -- --ignored --nocapture
+```
+
+Never record a new baseline under an unchanged tag: machines that already built that tag would keep the old image. Build both images under throwaway tags with `cargo test -p evy-host --lib docker -- --ignored --nocapture`.
 
 ## Updating a default deliberately
 

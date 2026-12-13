@@ -861,7 +861,11 @@ mod live {
 
     impl Containers {
         fn left(&self) -> Vec<String> {
-            let Ok(docker) = Docker::locate() else {
+            let Ok(docker) = Docker::locate(
+                evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())
+                    .expect("settings")
+                    .docker(),
+            ) else {
                 return Vec::new();
             };
             let out = std::process::Command::new(docker.binary())
@@ -878,7 +882,11 @@ mod live {
 
     impl Drop for Containers {
         fn drop(&mut self) {
-            let Ok(docker) = Docker::locate() else {
+            let Ok(docker) = Docker::locate(
+                evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())
+                    .expect("settings")
+                    .docker(),
+            ) else {
                 return;
             };
             for name in self.left() {
