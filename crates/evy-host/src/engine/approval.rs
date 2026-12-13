@@ -592,22 +592,33 @@ impl Core {
             return;
         };
         let workspace = self.adapter(runtime).describe().session_cwd;
-        let derived = facts::derive(runtime, &request, &workspace);
+        let Derived {
+            facts,
+            shell,
+            shown,
+            fingerprints,
+        } = facts::derive(runtime, &request, &workspace);
+        let op = match Operation::new(new_id(), context, facts, request.arguments) {
+            Ok(op) => op,
+            Err(e) => {
+                self.log.warn(
+                    Component::Engine,
+                    format!("{} from {runtime} refused: {e:#}", request.tool),
+                );
+                let _ = reply.send(PrepareReply::Deny {
+                    reason: reasons.unknown_operation.clone(),
+                });
+                return;
+            }
+        };
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let approvals = &mut turn.approvals;
 
-        // A retry of the same call with the same arguments is the same operation.
-        let retry = approvals.ops.iter_mut().rev().find(|existing| {
-            existing.tool_call_id == request.tool_call_id
-                && Operation::new(
-                    existing.op.id(),
-                    context.clone(),
-                    derived.facts.clone(),
-                    request.arguments.clone(),
-                )
-                .is_ok_and(|same| same.digest() == existing.op.digest())
+        // A retry of the same call with the same arguments is the same operation: the digest
+        // leaves out the id and the turn.
+        let retry = (turn.approvals.ops.iter_mut().rev()).find(|existing| {
+            existing.tool_call_id == request.tool_call_id && existing.op.digest() == op.digest()
         });
         if let Some(existing) = retry {
             match &mut existing.state {
@@ -632,25 +643,6 @@ impl Core {
             return;
         }
 
-        let Derived {
-            facts,
-            shell,
-            shown,
-            fingerprints,
-        } = derived;
-        let op = match Operation::new(new_id(), context, facts, request.arguments) {
-            Ok(op) => op,
-            Err(e) => {
-                self.log.warn(
-                    Component::Engine,
-                    format!("{} from {runtime} refused: {e:#}", request.tool),
-                );
-                let _ = reply.send(PrepareReply::Deny {
-                    reason: reasons.unknown_operation.clone(),
-                });
-                return;
-            }
-        };
         let assessment = policy::assess(&op);
         let id = op.id().to_owned();
         self.log.info(
@@ -910,7 +902,6 @@ impl Core {
                 reply: answer.clone(),
             },
         );
-        let op = gate.op.clone();
         match previous {
             OpState::Held { reply } | OpState::Asking { reply, .. } => {
                 let _ = reply.send(answer);
@@ -926,8 +917,10 @@ impl Core {
             }
             _ => {}
         }
-        if let Some(audit) = audit {
-            self.audit(&op, audit);
+        if let Some(audit) = audit
+            && let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
+        {
+            self.audit(&gate.op, audit);
         }
         self.answer_natives(id, false);
         self.drop_questions_of(id);
@@ -939,11 +932,14 @@ impl Core {
         let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return;
         };
-        let (op, category) = (gate.op.clone(), gate.assessment.category.clone());
         let begun = match self.store() {
-            Some(store) if store_ok => {
-                Some(store.begin(&op, &category, &authority, store.policy_version(), now_ms()))
-            }
+            Some(store) if store_ok => Some(store.begin(
+                &gate.op,
+                &gate.assessment.category,
+                &authority,
+                store.policy_version(),
+                now_ms(),
+            )),
             _ => None,
         };
         let memory_only = match begun {
@@ -1043,10 +1039,9 @@ impl Core {
         }
         let key = ApprovalKey(new_id());
         let view = self.gate_view(turn, gate, &check, key.clone());
-        let op = gate.op.clone();
         let deadline = Instant::now() + self.approval_timeout();
         self.audit(
-            &op,
+            &gate.op,
             Audit {
                 kind: Some(check.kind),
                 category: check.category.clone(),
@@ -1575,7 +1570,6 @@ impl Core {
         let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return;
         };
-        let op = gate.op.clone();
         if decision == OwnerDecision::Decline {
             self.close_operation(
                 id,
@@ -1591,6 +1585,7 @@ impl Core {
             return;
         }
         if decision == OwnerDecision::Remember && check.remember {
+            let op = &gate.op;
             let new = NewGrant {
                 owner: self.owner(),
                 host: self.host_id.clone(),
