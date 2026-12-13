@@ -128,14 +128,19 @@ pub struct Settings {
     warnings: Vec<String>,
 }
 
-/// Limits of the MCP tool server.
+/// Limits of the MCP tool server and of the private permission route beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolSettings {
     pub limits: limits::ToolLimits,
     /// How long a request body may take to arrive.
     pub body_wait: Duration,
-    /// How long a call waits for the engine.
+    /// How long a call waits for the engine: an MCP tool call, and a gate's `claim` or
+    /// `complete`.
     pub tool_wait: Duration,
+    /// How long a gate's `prepare` may stay open for the decision. The owner may be answering a
+    /// question, so it is the approval timeout plus the grace: the engine's own expiry always
+    /// answers first.
+    pub prepare_wait: Duration,
 }
 
 /// Host defaults that do not depend on the model or Docker.
@@ -630,6 +635,7 @@ fn tool_settings(o: &Operational) -> ToolSettings {
         limits: o.limits.tools,
         body_wait: o.timing.bounded_wait,
         tool_wait: o.timing.operation_timeout,
+        prepare_wait: o.timing.approval_timeout.saturating_add(o.timing.grace),
     }
 }
 

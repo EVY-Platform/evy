@@ -96,6 +96,11 @@ pub struct ToolLimits {
     pub max_request_bytes: usize,
     /// Calls waiting for the engine before new ones are refused.
     pub pending_requests: usize,
+    /// Largest body accepted on the private permission route. It carries a native tool's whole
+    /// arguments (a file's new content), so it is larger than an MCP request.
+    pub max_permission_bytes: usize,
+    /// Permission calls waiting for the engine before new ones are refused.
+    pub pending_permissions: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -164,6 +169,8 @@ impl Limits {
             ("sync page size", self.sync.page),
             ("tool server request limit", self.tools.max_request_bytes),
             ("tool server queue", self.tools.pending_requests),
+            ("permission request limit", self.tools.max_permission_bytes),
+            ("permission queue", self.tools.pending_permissions),
             ("pending approval limit", self.approvals.max_pending),
             ("approval preview budget", self.approvals.preview_bytes),
             ("intent request limit", self.intent.max_request_bytes),

@@ -21,7 +21,7 @@ use evy_host::api::{
 };
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
-use evy_host::contracts::{MCP, RPC, fill};
+use evy_host::contracts::{MCP, PREFLIGHT, RPC, fill};
 use evy_host::engine::{Engine, EngineHooks, EngineParts};
 use evy_host::host_rank::{Connectivity, HostRank};
 use evy_host::model::{ModelManager, NoopModelManager};
@@ -453,6 +453,8 @@ struct Host {
     done: Option<oneshot::Receiver<()>>,
     /// The tool server's URL and each runtime's `Authorization` header.
     tool_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
+    /// The private permission route's URL and each runtime's gate `Authorization` header.
+    permission_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
 }
 
 impl Host {
@@ -467,9 +469,11 @@ impl Host {
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         parts.hooks = opts.hooks;
         let tool_endpoints = parts.hooks.tool_endpoints.clone();
+        let permission_endpoints = parts.hooks.permission_endpoints.clone();
         let handle = Engine::start_with(config, parts).expect("engine start");
         Host {
             tool_endpoints,
+            permission_endpoints,
             commands: Some(handle.commands),
             events: handle.events,
             seen: Vec::new(),
@@ -720,6 +724,28 @@ impl Host {
         } else {
             Ok(serde_json::from_str(text).expect("tool results are JSON"))
         }
+    }
+
+    /// Sends `body` on the private permission route with `runtime`'s gate credential, as its
+    /// EVY-owned gate does. Returns the status and the JSON answer (`Null` when there is none).
+    async fn ask_gate(&self, runtime: RuntimeKind, body: &Value) -> (u16, Value) {
+        let (url, authorization) =
+            &self.permission_endpoints.get().expect("engine started")[&runtime];
+        let response = reqwest::Client::new()
+            .post(url)
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .json(body)
+            .send()
+            .await
+            .expect("permission route reachable");
+        let status = response.status().as_u16();
+        let text = response.text().await.expect("permission answer");
+        let answer = if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).expect("permission answers are JSON")
+        };
+        (status, answer)
     }
 
     fn row(&self, conversation_id: &str, kind: RuntimeKind) -> evy_host::store::RuntimeSession {
@@ -2821,6 +2847,62 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
     assert_eq!(schedule.status, ScheduleStatus::Removed);
     assert_eq!(schedule.prompt, data.daily["prompt"].as_str().unwrap());
     assert_eq!(schedule.revision, data.removed_revision);
+    host.shutdown().await;
+}
+
+/// `config/fixtures/host/tools.json`: the bodies a runtime's gate sends on the permission route.
+static GATE: LazyLock<Value> = LazyLock::new(|| {
+    let tools: Value =
+        serde_json::from_str(include_str!("../../../config/fixtures/host/tools.json")).unwrap();
+    tools["permissions"].clone()
+});
+
+#[tokio::test]
+async fn native_tools_stay_refused_until_the_approval_state_decides_them() {
+    let fixture = HostFixture::new();
+    fixture
+        .fakes
+        .pi
+        .set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
+    let mut host = fixture.ready().await;
+    let pi = RuntimeKind::Pi;
+    let deny = |reason: &str| json!({"decision": "deny", "reason": reason});
+    let refuse = |reason: &str| json!({"ok": false, "reason": reason});
+
+    // Outside a turn the route refuses before the engine hears anything.
+    let outside = &PREFLIGHT.reasons.no_active_turn;
+    assert_eq!(
+        host.ask_gate(pi, &GATE["prepare"]).await,
+        (200, deny(outside))
+    );
+    assert_eq!(
+        host.ask_gate(pi, &GATE["claim"]).await,
+        (200, refuse(outside))
+    );
+
+    // In a turn the engine answers, and nothing is permitted yet.
+    let chat = host.begin(None, &FX.prompts.long).await;
+    host.wait_chunk(&chat).await;
+    let unavailable = &PREFLIGHT.reasons.unavailable;
+    for kind in RuntimeKind::ALL {
+        assert_eq!(
+            host.ask_gate(kind, &GATE["prepare"]).await,
+            (200, deny(unavailable))
+        );
+        assert_eq!(
+            host.ask_gate(kind, &GATE["claim"]).await,
+            (200, refuse(unavailable))
+        );
+        // An outcome the engine did not record is an error, never an empty success.
+        let (status, _) = host.ask_gate(kind, &GATE["complete"]).await;
+        assert_ne!(status, 200);
+    }
+    // The MCP tools still answer in the same turn.
+    let time = host.call_tool(pi, &FX.tools.time, json!({})).await;
+    assert!(time.is_ok());
+
+    host.send(Command::CancelTurn);
+    assert!(host.finish(&chat).await.cancelled);
     host.shutdown().await;
 }
 

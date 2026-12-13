@@ -42,6 +42,8 @@ pub static RPC: LazyLock<RpcContract> = LazyLock::new(|| load(resource!("rpc.jso
 pub static ACP: LazyLock<AcpContract> = LazyLock::new(|| load(resource!("acp.json"), valid));
 pub static MCP: LazyLock<McpContract> =
     LazyLock::new(|| load(resource!("mcp.json"), McpContract::validate));
+pub static PREFLIGHT: LazyLock<PreflightContract> =
+    LazyLock::new(|| load(resource!("preflight.json"), PreflightContract::validate));
 pub static OLLAMA: LazyLock<OllamaContract> =
     LazyLock::new(|| load(resource!("ollama.json"), valid));
 pub static SESSIONS: LazyLock<SessionsContract> =
@@ -444,6 +446,83 @@ impl McpContract {
         }
         Ok(())
     }
+}
+
+/// `config/contracts/preflight.json`: the private route a managed adapter's gate calls before a
+/// native tool runs (`tools/permissions.rs`). It shares the MCP listener and nothing else: its own
+/// route, its own credentials and no entry in the MCP tool list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightContract {
+    /// The protocol version every request states. Any other version is refused.
+    pub version: u32,
+    pub scheme: String,
+    pub route: String,
+    pub authorization_scheme: String,
+    pub envelope: PreflightEnvelope,
+    /// What a gate may ask, in order: before a tool runs, immediately before its effect and
+    /// after it.
+    pub verbs: Vec<String>,
+    /// What a gate reports about an effect it was allowed to attempt.
+    pub outcomes: Vec<String>,
+    /// How a browser came to load a page.
+    pub navigations: Vec<String>,
+    pub reasons: PreflightReasons,
+}
+
+/// The fields beside a request's own that every request carries.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightEnvelope {
+    pub version: String,
+    pub verb: String,
+}
+
+/// Why the route itself refuses a call before the engine decided anything.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightReasons {
+    /// No turn is streaming, so the call belongs to nothing the owner asked for.
+    pub no_active_turn: String,
+    /// The engine cannot take the call: its queue is full or it is shutting down.
+    pub unavailable: String,
+    /// The engine took the call and did not answer in time.
+    pub no_answer: String,
+}
+
+impl PreflightContract {
+    fn validate(&self) -> Result<()> {
+        use crate::tools::permissions::{Navigation, Outcome, Verb};
+        ensure!(
+            self.route.starts_with('/') && self.route != MCP.route,
+            "the preflight route must be a path of its own"
+        );
+        ensure!(
+            self.envelope.version != self.envelope.verb,
+            "the envelope fields must differ"
+        );
+        every_name("verbs", &self.verbs, Verb::ALL)?;
+        every_name("outcomes", &self.outcomes, Outcome::ALL)?;
+        every_name("navigations", &self.navigations, Navigation::ALL)?;
+        let reasons = [
+            &self.reasons.no_active_turn,
+            &self.reasons.unavailable,
+            &self.reasons.no_answer,
+        ];
+        ensure!(
+            reasons.iter().all(|reason| !reason.is_empty())
+                && reasons.iter().collect::<BTreeSet<_>>().len() == reasons.len(),
+            "the refusal reasons must be distinct words"
+        );
+        Ok(())
+    }
+}
+
+/// A contract's list of words is exactly the wire names of `all`, in order.
+fn every_name<T: Serialize, const N: usize>(what: &str, got: &[String], all: [T; N]) -> Result<()> {
+    let want: Vec<String> = all.iter().map(wire_name).collect();
+    ensure!(got == want, "{what} must list every wire name in order");
+    Ok(())
 }
 
 /// `config/contracts/ollama.json`: the parts of Ollama's native API EVY uses.
@@ -931,6 +1010,7 @@ mod tests {
         LazyLock::force(&RPC);
         LazyLock::force(&ACP);
         LazyLock::force(&MCP);
+        LazyLock::force(&PREFLIGHT);
         LazyLock::force(&OLLAMA);
         LazyLock::force(&SESSIONS);
         LazyLock::force(&RECORDS);

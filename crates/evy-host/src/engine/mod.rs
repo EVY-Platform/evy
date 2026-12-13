@@ -74,6 +74,7 @@ use crate::runtime::{
 };
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
+use crate::tools::permissions::{ExecutorRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
 
 use scheduler::Scheduler;
@@ -132,6 +133,9 @@ pub struct EngineHooks {
     /// Filled at start with the tool server's loopback URL and each runtime's `Authorization`
     /// header, so a test can call tools the way a runtime does.
     pub tool_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
+    /// Filled at start with the private permission route's loopback URL and each runtime's
+    /// adapter `Authorization` header, so a test can ask the way a runtime's gate does.
+    pub permission_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
 }
 
 pub struct Engine;
@@ -197,7 +201,7 @@ fn start_inner(
     let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);
     let secret_key = layout.load_or_create_secret_key()?;
     let host_id = host_id_of(&secret_key);
-    let (tool_server, tool_requests) =
+    let (tool_server, tool_requests, permission_requests) =
         ToolServer::start(&config.settings).context("starting the host tool server")?;
     let parts = make_parts(&config, &host_id, &tool_server);
     let _ = parts.hooks.tool_endpoints.set(
@@ -205,6 +209,15 @@ fn start_inner(
             .into_iter()
             .map(|kind| {
                 let local = tool_server.local_endpoint(kind);
+                (kind, (local.url().to_owned(), local.authorization()))
+            })
+            .collect(),
+    );
+    let _ = parts.hooks.permission_endpoints.set(
+        RuntimeKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let local = tool_server.local_permission_endpoint(kind);
                 (kind, (local.url().to_owned(), local.authorization()))
             })
             .collect(),
@@ -323,6 +336,7 @@ fn start_inner(
         scheduler,
         tool_server,
         tool_requests,
+        permission_requests,
     };
     rt.spawn(core.run(done_tx));
 
@@ -419,6 +433,8 @@ enum Input {
     Command(Option<Command>),
     Task(TaskMsg),
     Tool(ToolRequest),
+    /// From a runtime's gate, before a native tool runs.
+    Permission(ExecutorRequest),
     /// From the active turn's stream (`None` if it closed without `Done`).
     Turn(Option<TurnEvent>),
     ConnClosed {
@@ -492,6 +508,7 @@ pub(crate) struct Core {
     scheduler: Scheduler,
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
+    permission_requests: PermissionReceiver,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -619,6 +636,7 @@ impl Core {
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
             Some(request) = self.tool_requests.recv() => Input::Tool(request),
+            Some(request) = self.permission_requests.recv() => Input::Permission(request),
             (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
             _ = self.store_feed.recv() => Input::StoreChanged,
             Some(line) = self.log_rx.recv() => Input::Log(line),
@@ -635,6 +653,9 @@ impl Core {
             Input::Task(msg) => self.on_task(msg),
             Input::Turn(event) => return self.on_turn_event(event),
             Input::Tool(request) => self.on_tool_request(request),
+            // No native tool is enabled yet, so nothing is permitted: the approval state
+            // (engine/approval.rs) decides these.
+            Input::Permission(request) => request.refuse(),
             Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, reason),
             Input::StoreChanged => {
                 self.store_changed = true;

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "scheme": "http",
+  "route": "/permissions",
+  "authorization_scheme": "Bearer",
+  "envelope": {
+    "version": "version",
+    "verb": "verb"
+  },
+  "verbs": ["prepare", "claim", "complete"],
+  "outcomes": ["completed", "failed", "unknown"],
+  "navigations": ["direct", "redirect", "popup"],
+  "reasons": {
+    "no_active_turn": "no_active_turn",
+    "unavailable": "unavailable",
+    "no_answer": "no_answer"
+  }
+}

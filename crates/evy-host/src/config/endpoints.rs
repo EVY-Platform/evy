@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 use url::{Host, Url};
 
 use super::defaults::{DOCKER, MODEL};
-use crate::contracts::MCP;
+use crate::contracts::{MCP, PREFLIGHT};
 
 /// A host name or address a container uses to reach this machine.
 pub type Gateway = Host<String>;
@@ -258,22 +258,36 @@ fn set_gateway(url: &mut Url, gateway: &Gateway) {
 
 /// The MCP endpoint on `host` at `port`, built from the route contract shared with the router.
 pub fn mcp_url(host: &Gateway, port: u16) -> Url {
-    let mut url = Url::parse(&format!("{}://{}", MCP.scheme, borrow_display(host)))
-        .expect("the MCP contract scheme and a validated host form a URL");
-    url.set_port(Some(port)).expect("http URLs take a port");
-    url.set_path(&MCP.route);
-    url
-}
-
-fn borrow_display(host: &Gateway) -> String {
-    host.to_string()
+    route_url(&MCP.scheme, host, port, &MCP.route)
 }
 
 /// The MCP endpoint at a bound socket address (the local caller's view).
 pub fn mcp_local_url(addr: std::net::SocketAddr) -> Url {
-    let host = match addr.ip() {
+    mcp_url(&host_of(addr), addr.port())
+}
+
+/// The private permission endpoint on `host` at `port`: the same listener as MCP, on the route
+/// of the preflight contract.
+pub fn permission_url(host: &Gateway, port: u16) -> Url {
+    route_url(&PREFLIGHT.scheme, host, port, &PREFLIGHT.route)
+}
+
+/// The private permission endpoint at a bound socket address (the local caller's view).
+pub fn permission_local_url(addr: std::net::SocketAddr) -> Url {
+    permission_url(&host_of(addr), addr.port())
+}
+
+fn route_url(scheme: &str, host: &Gateway, port: u16, route: &str) -> Url {
+    let mut url = Url::parse(&format!("{scheme}://{host}"))
+        .expect("a contract scheme and a validated host form a URL");
+    url.set_port(Some(port)).expect("http URLs take a port");
+    url.set_path(route);
+    url
+}
+
+fn host_of(addr: std::net::SocketAddr) -> Gateway {
+    match addr.ip() {
         IpAddr::V4(ip) => Host::Ipv4(ip),
         IpAddr::V6(ip) => Host::Ipv6(ip),
-    };
-    mcp_url(&host, addr.port())
+    }
 }

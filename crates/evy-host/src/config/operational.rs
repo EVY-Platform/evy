@@ -427,6 +427,10 @@ mod tests {
         assert_eq!(sync.shutdown_grace, timing.cleanup_retry);
         assert_eq!(settings.tools().body_wait, timing.bounded_wait);
         assert_eq!(settings.tools().tool_wait, timing.operation_timeout);
+        assert_eq!(
+            settings.tools().prepare_wait,
+            timing.approval_timeout + timing.grace
+        );
 
         let model = settings.model().timing();
         assert_eq!(model.request_timeout, timing.request_timeout);
