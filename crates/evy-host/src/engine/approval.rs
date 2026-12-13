@@ -293,13 +293,12 @@ struct Question {
     view: ApprovalView,
     deadline: Instant,
     asks: Asks,
-    /// Gate operations that wait on a native question for the same effect.
-    linked: Vec<String>,
 }
 
 struct Native {
     request: PermissionRequest,
-    /// The gate operation for the same effect, when there is one.
+    /// The gate operation for the same effect, when there is one. For a native request asked
+    /// about on its own, the gate operation that waits on the owner's answer to it.
     op: Option<String>,
 }
 
@@ -712,7 +711,7 @@ impl Core {
             .filter(|(kind, _)| met.contains(&(*kind, Basis::Request)))
             .map(|(_, at)| *at)
             .collect();
-        let mut authority: Vec<(Kind, Authority)> = (met.into_iter())
+        let authority: Vec<(Kind, Authority)> = (met.into_iter())
             .map(|(kind, basis)| match basis {
                 Basis::Request => (kind, Authority::OwnerRequest),
                 Basis::Grant(at) => (kind, Authority::Grant(ids[at].clone())),
@@ -758,84 +757,73 @@ impl Core {
                 Refuse::Pause(TOOL_FACTS.reasons.store_unavailable.clone()),
                 None,
             ),
-            Decision::Ask(checks) => {
-                // The owner already approved this effect through the runtime's own question.
-                let now = now_ms();
-                let expires_at_ms = now + self.approval_timeout().as_millis() as i64;
-                let preapproved = self.turn.as_mut().and_then(|turn| {
-                    let gate = turn.approvals.op(id)?;
-                    let at = turn.approvals.native_grants.iter().position(|g| {
-                        g.expires_at_ms > now
-                            && g.session == gate.op.session()
-                            && (g.tool_call_id == gate.tool_call_id
-                                || names(
-                                    &g.shown.iter().map(String::as_str).collect::<Vec<_>>(),
-                                    &gate.fingerprints,
-                                ))
-                    })?;
-                    Some(turn.approvals.native_grants.remove(at))
-                });
-                if preapproved.is_some() {
-                    authority.extend(
-                        (checks.iter())
-                            .map(|c| (c.kind, Authority::PromptResponse { expires_at_ms })),
-                    );
-                    self.begin_operation(id, authority, store_ok);
-                    return;
-                }
-                // A native question for the same effect already waits: answer both at once.
-                let waiting = self.turn.as_ref().and_then(|turn| {
-                    let gate = turn.approvals.op(id)?;
-                    turn.approvals.questions.iter().find_map(|q| match &q.asks {
-                        Asks::Native { key } => (turn.approvals.natives.iter())
-                            .any(|n| {
-                                &n.request.key == key
-                                    && n.op.is_none()
-                                    && concerns(&n.request, gate)
-                            })
-                            .then(|| (q.key.clone(), key.clone())),
-                        Asks::Check { .. } => None,
-                    })
-                });
-                let Some(turn) = self.turn.as_mut() else {
-                    return;
-                };
-                let Some(gate) = turn.approvals.op_mut(id) else {
-                    return;
-                };
-                let OpState::Held { reply } = std::mem::replace(
-                    &mut gate.state,
-                    OpState::Closed {
-                        reply: PrepareReply::Deny {
-                            reason: TOOL_FACTS.reasons.cancelled.clone(),
-                        },
-                    },
-                ) else {
-                    return;
-                };
-                let linked = waiting.is_some();
-                gate.state = OpState::Asking {
-                    reply,
-                    pending: checks.into(),
-                    authority,
-                };
-                if let Some((question, native)) = waiting {
-                    let approvals = &mut turn.approvals;
-                    if let Some(q) = approvals.questions.iter_mut().find(|q| q.key == question) {
-                        q.linked.push(id.to_owned());
-                    }
-                    if let Some(n) = approvals
-                        .natives
-                        .iter_mut()
-                        .find(|n| n.request.key == native)
-                    {
-                        n.op = Some(id.to_owned());
-                    }
-                }
-                if !linked {
-                    self.ask_next(id);
-                }
-            }
+            Decision::Ask(checks) => self.ask_operation(id, checks, authority),
+        }
+    }
+
+    /// Hold gate operation `id` until the owner answers `checks`; `authority` covers the rest.
+    fn ask_operation(
+        &mut self,
+        id: &str,
+        checks: Vec<Check>,
+        mut authority: Vec<(Kind, Authority)>,
+    ) {
+        // The owner already approved this effect through the runtime's own question.
+        let now = now_ms();
+        let expires_at_ms = now + self.approval_timeout().as_millis() as i64;
+        let preapproved = self.turn.as_mut().and_then(|turn| {
+            let gate = turn.approvals.op(id)?;
+            let at = turn.approvals.native_grants.iter().position(|g| {
+                g.expires_at_ms > now
+                    && g.session == gate.op.session()
+                    && (g.tool_call_id == gate.tool_call_id
+                        || names(
+                            &g.shown.iter().map(String::as_str).collect::<Vec<_>>(),
+                            &gate.fingerprints,
+                        ))
+            })?;
+            Some(turn.approvals.native_grants.remove(at))
+        });
+        if preapproved.is_some() {
+            authority.extend(
+                (checks.iter()).map(|c| (c.kind, Authority::PromptResponse { expires_at_ms })),
+            );
+            self.begin_operation(id, authority, true);
+            return;
+        }
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let approvals = &mut turn.approvals;
+        let Some(gate) = approvals.ops.iter_mut().find(|g| g.op.id() == id) else {
+            return;
+        };
+        let OpState::Held { reply } = std::mem::replace(
+            &mut gate.state,
+            OpState::Closed {
+                reply: PrepareReply::Deny {
+                    reason: TOOL_FACTS.reasons.cancelled.clone(),
+                },
+            },
+        ) else {
+            return;
+        };
+        gate.state = OpState::Asking {
+            reply,
+            pending: checks.into(),
+            authority,
+        };
+        // A native question for the same effect already waits: its answer is this one's too.
+        let questions = &approvals.questions;
+        let waiting = approvals.natives.iter_mut().find(|n| {
+            n.op.is_none()
+                && concerns(&n.request, gate)
+                && (questions.iter())
+                    .any(|q| matches!(&q.asks, Asks::Native { key } if *key == n.request.key))
+        });
+        match waiting {
+            Some(native) => native.op = Some(id.to_owned()),
+            None => self.ask_next(id),
         }
     }
 
@@ -1013,7 +1001,6 @@ impl Core {
                 op: id.to_owned(),
                 check,
             },
-            linked: Vec::new(),
         });
     }
 
@@ -1462,7 +1449,6 @@ impl Core {
             asks: Asks::Native {
                 key: request.key.clone(),
             },
-            linked: Vec::new(),
         });
         turn.approvals.natives.push(Native { request, op: None });
     }
@@ -1473,15 +1459,17 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        approvals.natives.retain(|n| n.request.key != key);
+        let linked = (approvals.natives.iter())
+            .position(|n| n.request.key == key)
+            .and_then(|at| approvals.natives.remove(at).op);
         let Some(at) = (approvals.questions.iter())
             .position(|q| matches!(&q.asks, Asks::Native { key: k } if *k == key))
         else {
             return;
         };
-        // Gate operations that waited on this question are asked about on their own.
-        let linked = approvals.questions.remove(at).linked;
-        for id in linked {
+        approvals.questions.remove(at);
+        // A gate operation that waited on this question is asked about on its own.
+        if let Some(id) = linked {
             self.ask_next(&id);
         }
     }
@@ -1511,9 +1499,7 @@ impl Core {
         let expires_at_ms = now_ms() + self.approval_timeout().as_millis() as i64;
         match question.asks {
             Asks::Check { op, check } => self.answer_check(&op, check, decision, expires_at_ms),
-            Asks::Native { key } => {
-                self.answer_native(key, question.linked, decision, expires_at_ms)
-            }
+            Asks::Native { key } => self.answer_native(key, decision, expires_at_ms),
         }
     }
 
@@ -1584,59 +1570,41 @@ impl Core {
         }
     }
 
-    fn answer_native(
-        &mut self,
-        key: RequestKey,
-        linked: Vec<String>,
-        decision: OwnerDecision,
-        expires: i64,
-    ) {
+    fn answer_native(&mut self, key: RequestKey, decision: OwnerDecision, expires: i64) {
         let reasons = &TOOL_FACTS.reasons;
         let conn = self.running().map(|r| r.conn.clone());
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         let approve = decision == OwnerDecision::Approve;
-        let native = (turn.approvals.natives.iter())
+        let Some(native) = (turn.approvals.natives.iter())
             .position(|n| n.request.key == key)
-            .map(|at| turn.approvals.natives.remove(at));
-        if let Some(native) = &native {
-            let reply = match allow_once(&native.request) {
-                Some(option) if approve => PermissionReply::Selected(option),
-                _ => refusal(&native.request),
-            };
-            if let Some(conn) = &conn {
-                let _ = conn.resolve_permission(&key, reply);
-            }
+            .map(|at| turn.approvals.natives.remove(at))
+        else {
+            return;
+        };
+        let reply = match allow_once(&native.request) {
+            Some(option) if approve => PermissionReply::Selected(option),
+            _ => refusal(&native.request),
+        };
+        if let Some(conn) = &conn {
+            let _ = conn.resolve_permission(&key, reply);
         }
-        if let Some(native) = native.filter(|_| approve && linked.is_empty()) {
-            turn.approvals.native_grants.push(NativeGrant {
-                session: native.request.session_id.clone(),
-                tool_call_id: native.request.tool_call_id.clone(),
-                shown: [
-                    Some(native.request.preview.clone()),
-                    native.request.title.clone(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-                expires_at_ms: expires,
-            });
-        }
-        for id in linked {
+        if let Some(id) = native.op {
+            // The gate operation that waited on this question gets the same answer.
             if !approve {
                 self.close_operation(&id, Refuse::Deny(reasons.declined.clone()), None);
-                continue;
+                return;
             }
             let authority = {
                 let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id)) else {
-                    continue;
+                    return;
                 };
                 let OpState::Asking {
                     pending, authority, ..
                 } = &mut gate.state
                 else {
-                    continue;
+                    return;
                 };
                 let mut all = std::mem::take(authority);
                 all.extend(pending.drain(..).map(|c| {
@@ -1650,6 +1618,19 @@ impl Core {
                 all
             };
             self.begin_operation(&id, authority, self.store().is_some());
+        } else if approve {
+            turn.approvals.native_grants.push(NativeGrant {
+                session: native.request.session_id.clone(),
+                tool_call_id: native.request.tool_call_id.clone(),
+                shown: [
+                    Some(native.request.preview.clone()),
+                    native.request.title.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                expires_at_ms: expires,
+            });
         }
     }
 
