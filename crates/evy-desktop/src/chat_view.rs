@@ -989,11 +989,11 @@ impl ChatView {
             }))
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .id("chat-header")
             .test_support()
-            .titlebar_strip()
+            .titlebar_strip(window, cx)
             .h(px(HEADER_HEIGHT))
             .flex_none()
             .px_4()
@@ -1002,7 +1002,6 @@ impl ChatView {
             .border_color(c(palette::BORDER))
             .child(
                 v_flex()
-                    .block_mouse_except_scroll()
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
@@ -1104,7 +1103,7 @@ impl ChatView {
         h_flex()
             .id("composer-pad")
             .test_support()
-            .blank_fullscreen()
+            .fit_on_double_click()
             .w_full()
             .flex_none()
             .justify_center()
@@ -1225,13 +1224,13 @@ fn reply_tag(
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
         let empty = self.rows.is_empty();
         let messages = div()
             .id("chat-canvas")
             .test_support()
-            .blank_fullscreen()
+            .fit_on_double_click()
             .flex_1()
             .min_h_0()
             .when(empty && self.open.is_none(), |el| {
@@ -1264,7 +1263,7 @@ impl Render for ChatView {
             .min_w_0()
             .h_full()
             .bg(c(palette::BG))
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .children(self.render_missed_schedule())
             .child(messages)
             .child(self.render_composer(cx))

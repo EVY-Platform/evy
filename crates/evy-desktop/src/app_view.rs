@@ -26,12 +26,13 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::Enter;
 
 use crate::chat_view::{ChatEvent, ChatView};
+use crate::chrome::ScreenFit;
 use crate::debug_panel::{DEBUG_PANEL_WIDTH, DebugPanel};
 use crate::sidebar::{
     SIDEBAR_DIVIDER_WIDTH, SIDEBAR_WIDTH, Sidebar, SidebarEvent, clamp_sidebar_width,
 };
 use crate::theme::{c, palette};
-use crate::{NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
+use crate::{FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
 
 /// Longest the app waits for the engine to finish shutting down before it quits anyway.
 pub const SHUTDOWN_CAP: Duration = Duration::from_secs(20);
@@ -53,6 +54,7 @@ pub struct AppView {
     debug_open: bool,
     sidebar_width: Pixels,
     sidebar_drag: Option<SidebarDrag>,
+    screen_fit: ScreenFit,
     shutdown: ShutdownState,
     done: Option<oneshot::Receiver<()>>,
     focus_handle: FocusHandle,
@@ -129,6 +131,7 @@ impl AppView {
             debug_open: false,
             sidebar_width: px(SIDEBAR_WIDTH),
             sidebar_drag: None,
+            screen_fit: ScreenFit::default(),
             shutdown: ShutdownState::Running,
             done: Some(done),
             focus_handle: cx.focus_handle(),
@@ -287,6 +290,10 @@ impl AppView {
         self.chat.update(cx, |chat, cx| chat.open(None, window, cx));
     }
 
+    fn on_fit_screen(&mut self, _: &FitScreen, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen_fit.toggle(window, cx);
+    }
+
     fn effective_sidebar_width(&self, window: &Window) -> Pixels {
         let debug_width = if self.debug_open {
             DEBUG_PANEL_WIDTH
@@ -384,6 +391,7 @@ impl Render for AppView {
             .on_action(cx.listener(Self::on_toggle_debug))
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_toggle_fullscreen))
+            .on_action(cx.listener(Self::on_fit_screen))
             .on_action(cx.listener(Self::on_new_chat))
             // Inputs submit on Enter by emitting `PressEnter` and propagating the action. Stop it
             // here, or the window falls back to typing "\n" into the input (visible when sending

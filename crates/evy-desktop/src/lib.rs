@@ -37,6 +37,8 @@ gpui::actions!(
         Quit,
         /// Native macOS full screen (ctrl-cmd-F).
         ToggleFullscreen,
+        /// Fill the usable area of the current display or restore the previous frame.
+        FitScreen,
         /// Start a new chat (cmd-N).
         NewChat,
     ]
@@ -101,6 +103,7 @@ pub fn window_options(name: &str, fullscreen: bool, cx: &App) -> WindowOptions {
             appears_transparent: true,
             traffic_light_position: Some(point(px(18.), px(19.))),
         }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
         window_min_size: Some(size(px(720.), px(480.))),
         ..Default::default()
     }

@@ -2348,6 +2348,9 @@ dependencies = [
  "evy-host",
  "gpui-kit",
  "gpui-pre",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "tempfile",
  "tokio",
 ]

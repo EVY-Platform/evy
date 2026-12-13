@@ -26,7 +26,7 @@ cargo run -p evy-desktop -- --name A --data-dir target/dev-hosts/a
 
 Without `--data-dir`, the data lives in `~/Library/Application Support/EVY/default`. The window opens straight away and shows progress while the runtime starts. I can send once the header says "Ready · qwen3.5:2b-mlx".
 
-Double-click blank space to toggle native full screen. Drag the divider beside the chat list to resize it.
+Double-click the chat header or blank space to fit the window between the menu bar and Dock. Double-click again to restore the previous size. Drag the divider beside the chat list to resize it.
 
 | Flag | What it does |
 | --- | --- |

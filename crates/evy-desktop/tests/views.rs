@@ -1,9 +1,12 @@
 //! `#[gpui::test]` view tests. The root view gets fabricated `EngineHandle` parts (channels, a
 //! snapshot watch, a `done` oneshot) and a real temp `Store`; there is no engine.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use evy_desktop::FitScreen;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
 use evy_desktop::sidebar::{
@@ -17,7 +20,11 @@ use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
+    px,
+};
 use gpui_kit::component::Root;
 use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -77,6 +84,29 @@ fn open_app(
     cx: &mut TestAppContext,
     snapshot: HostSnapshot,
 ) -> (Entity<AppView>, &mut VisualTestContext, Fixture) {
+    open_app_with_fit_probe(cx, snapshot, None)
+}
+
+struct FitProbe {
+    view: Entity<AppView>,
+    requests: Rc<Cell<usize>>,
+}
+
+impl Render for FitProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let requests = self.requests.clone();
+        div()
+            .size_full()
+            .capture_action(move |_: &FitScreen, _, _| requests.set(requests.get() + 1))
+            .child(self.view.clone())
+    }
+}
+
+fn open_app_with_fit_probe(
+    cx: &mut TestAppContext,
+    snapshot: HostSnapshot,
+    fit_requests: Option<Rc<Cell<usize>>>,
+) -> (Entity<AppView>, &mut VisualTestContext, Fixture) {
     cx.update(evy_desktop::init);
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(&dir.path().join("evy.db")).unwrap());
@@ -95,7 +125,11 @@ fn open_app(
     let (_root, vcx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| AppView::new(handle, window, cx));
         app = Some(view.clone());
-        Root::new(view, window, cx)
+        let child: AnyView = match fit_requests {
+            Some(requests) => cx.new(|_| FitProbe { view, requests }).into(),
+            None => view.into(),
+        };
+        Root::new(child, window, cx)
     });
     vcx.run_until_parked();
     let fixture = Fixture {
@@ -1334,47 +1368,43 @@ fn element_width(cx: &mut VisualTestContext, id: &str) -> f32 {
 }
 
 #[gpui::test]
-fn double_click_on_blank_sidebar_toggles_fullscreen(cx: &mut TestAppContext) {
-    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+fn double_click_on_blank_sidebar_requests_fit(cx: &mut TestAppContext) {
+    let fit = Rc::new(Cell::new(0));
+    let (_app, cx, _fx) = open_app_with_fit_probe(cx, ready_snapshot(), Some(fit.clone()));
     let height = cx.update(|window, cx| {
         window.render_frame(cx);
         window.find("sidebar").bounds().size.height
     });
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
     double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
-    cx.update(|window, _| assert!(window.is_fullscreen()));
-    double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
+    assert_eq!(fit.get(), 1);
     cx.update(|window, _| assert!(!window.is_fullscreen()));
 }
 
 #[gpui::test]
-fn double_click_on_blank_titlebar_toggles_fullscreen_and_controls_do_not(cx: &mut TestAppContext) {
-    let (app, cx, fx) = open_app(cx, ready_snapshot());
+fn double_click_including_new_chat_title_requests_fit_but_controls_do_not(cx: &mut TestAppContext) {
+    let fit = Rc::new(Cell::new(0));
+    let (app, cx, fx) = open_app_with_fit_probe(cx, ready_snapshot(), Some(fit.clone()));
     add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
 
     cx.update(|window, cx| window.double_click("new-chat", cx));
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
     cx.update(|window, cx| window.double_click("sidebar-host", cx));
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
     cx.update(|window, cx| window.double_click("runtime-hermes", cx));
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
     cx.update(|window, cx| window.double_click("empty-title", cx));
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
     cx.update(|window, cx| window.double_click("composer", cx));
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    assert_eq!(fit.get(), 0);
+
     double_click_at(cx, "sidebar-titlebar", point(px(20.), px(16.)));
-    cx.update(|window, _| assert!(window.is_fullscreen()));
-    double_click_at(cx, "sidebar-titlebar", point(px(20.), px(16.)));
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
-    double_click_at(cx, "chat-header", point(px(8.), px(8.)));
-    cx.update(|window, _| assert!(window.is_fullscreen()));
-    double_click_at(cx, "chat-header", point(px(8.), px(8.)));
+    assert_eq!(fit.get(), 1);
+    double_click_at(cx, "chat-header", point(px(26.), px(15.)));
+    double_click_at(cx, "chat-header", point(px(320.), px(26.)));
+    assert_eq!(fit.get(), 3);
+
     cx.update(|window, _| assert!(!window.is_fullscreen()));
     cx.update(|window, cx| window.double_click("conversation-c1", cx));
     cx.run_until_parked();
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    assert_eq!(fit.get(), 3);
     assert_eq!(
         app.read_with(cx, |a, cx| a
             .sidebar()
@@ -1452,13 +1482,11 @@ fn sidebar_width_comes_back_after_the_debug_panel_closes(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn double_click_on_blank_transcript_toggles_fullscreen(cx: &mut TestAppContext) {
-    let (_app, cx, fx) = open_app(cx, ready_snapshot());
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
+fn double_click_on_blank_transcript_requests_fit(cx: &mut TestAppContext) {
+    let fit = Rc::new(Cell::new(0));
+    let (_app, cx, fx) = open_app_with_fit_probe(cx, ready_snapshot(), Some(fit.clone()));
     double_click_at(cx, "chat-canvas", point(px(12.), px(24.)));
-    cx.update(|window, _| assert!(window.is_fullscreen()));
-    double_click_at(cx, "chat-canvas", point(px(12.), px(24.)));
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    assert_eq!(fit.get(), 1);
 
     add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
     add_turn(
@@ -1476,14 +1504,12 @@ fn double_click_on_blank_transcript_toggles_fullscreen(cx: &mut TestAppContext) 
     click(cx, "conversation-c1");
 
     double_click_at(cx, "chat-canvas", point(px(12.), px(36.)));
-    cx.update(|window, _| assert!(window.is_fullscreen()));
+    assert_eq!(fit.get(), 2);
     cx.update(|window, cx| window.double_click("transcript-1", cx));
-    cx.update(|window, _| {
-        assert!(
-            window.is_fullscreen(),
-            "double-clicking the reply keeps fullscreen"
-        )
-    });
-    double_click_at(cx, "chat-canvas", point(px(12.), px(36.)));
+    assert_eq!(
+        fit.get(),
+        2,
+        "double-clicking the reply preserves the frame"
+    );
     cx.update(|window, _| assert!(!window.is_fullscreen()));
 }

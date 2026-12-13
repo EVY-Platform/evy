@@ -13,7 +13,12 @@ clap.workspace = true
 evy-host.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
+raw-window-handle = "0.6.2"
 tokio.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSScreen", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSGeometry"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

@@ -1,5 +1,5 @@
 //! Sidebar: "New chat" and the conversation list (title, relative time), reloaded from the
-//! store on `StoreChanged`. The root view sets the width; empty space toggles fullscreen.
+//! store on `StoreChanged`. The root view sets the width.
 
 use std::sync::Arc;
 
@@ -151,7 +151,7 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
         let new_chat = h_flex()
             .id("new-chat")
@@ -237,7 +237,7 @@ impl Render for Sidebar {
         v_flex()
             .id("sidebar")
             .test_support()
-            .blank_fullscreen()
+            .fit_on_double_click()
             .w_full()
             .h_full()
             .bg(c(palette::PANEL))
@@ -246,7 +246,7 @@ impl Render for Sidebar {
                 h_flex()
                     .id("sidebar-titlebar")
                     .test_support()
-                    .titlebar_strip()
+                    .titlebar_strip(window, cx)
                     .h(px(HEADER_HEIGHT))
                     .flex_none()
                     .pl(px(84.))

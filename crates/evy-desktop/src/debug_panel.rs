@@ -543,7 +543,7 @@ impl DebugPanel {
 }
 
 impl Render for DebugPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
         v_flex()
             .id("debug-panel")
@@ -558,7 +558,7 @@ impl Render for DebugPanel {
                 h_flex()
                     .id("debug-titlebar")
                     .test_support()
-                    .titlebar_strip()
+                    .titlebar_strip(window, cx)
                     .h(px(HEADER_HEIGHT))
                     .flex_none()
                     .px_4()
