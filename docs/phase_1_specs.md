@@ -454,7 +454,7 @@ EVY applies the same checks before Pi or Hermes acts, even when the runtime woul
 - **Access control.** Ask when a task needs new sensitive access. The owner can decline, allow it once or let EVY remember it for that account on this host. Saved access survives runtime switches until revoked.
 - **Action validation.** Confirm each consequential action against its final details. If the recipient, content or amount changes, ask again.
 
-Code enforces both checks using a decision table. For ambiguous cases, evaluate a local classifier and an optional lightweight LLM. Only the owner can grant access or confirm an action.
+The host enforces both checks using a decision table. For ambiguous operations, use local machine learning to flag sensitive reads or consequential actions. It cannot waive a required check. Only the owner can grant access or confirm an action.
 
 ## GUI
 

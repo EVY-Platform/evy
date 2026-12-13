@@ -86,9 +86,7 @@ Treat [Xybrid device benchmarks](https://www.xybrid.ai/leaderboard?platform=mobi
 
 ### Permission decisions
 
-In the [paired comparison with Grok 4.7 High](../benchmarks/permissions/README.md), rules left 25 operations ambiguous. Grok matched both expected decisions on 23 and local Qwen3.5 2B on 9. GPT-6.3 Astra reviewed every anonymous pair and flagged one redirect where the expected effect was debatable.
-
-The [permission benchmark](../benchmarks/permissions/LOCAL_RESULTS.md) compares rules, a decision tree and local Qwen3.5 2B on 60 held-out synthetic operations. GPT-6.3-Astra judged each operation independently and reviewed the anonymous answers. The tree matched both labels most often but missed three required checks. Rules missed none and abstained unnecessarily on 14 decisions. These results concern sensitive reads and consequential actions, separate from model routing.
+Use local machine learning to flag risks when an operation is ambiguous. The host enforces the [permission rules](phase_1_specs.md#permissions). In tests on 60 synthetic operations, the most accurate local approach still missed three sensitive reads and one consequential action.
 
 ### Running models locally
 
