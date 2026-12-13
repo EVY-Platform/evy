@@ -36,3 +36,18 @@ training/permissions/artifacts/venv/bin/python training/permissions/train.py \
 training/permissions/artifacts/venv/bin/python training/permissions/calibrate.py \
   --run training/permissions/artifacts/candidate
 ```
+
+Export a verified bundle from a trained run. Golden vectors cover the train and validation rows and the shared feature fixtures. The sealed test split stays out of the bundle.
+
+```sh
+training/permissions/artifacts/venv/bin/python training/permissions/export.py \
+  --run training/permissions/artifacts/candidate
+```
+
+Score validation against the authored labels. The markdown report is written under `training/permissions/reports/` and the JSON result under `training/permissions/artifacts/results/`. `--split test` is refused unless `--unseal` is passed, and that sealed run is recorded once in `reports/SEALED.md`.
+
+```sh
+training/permissions/artifacts/venv/bin/python training/permissions/evaluate.py \
+  --bundle training/permissions/artifacts/candidate/bundle \
+  --split validation
+```
