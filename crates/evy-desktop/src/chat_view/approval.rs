@@ -56,14 +56,17 @@ use super::{ChatView, content_max_width};
 use crate::format::{countdown, escape_controls, relative_time, short_date};
 use crate::settings::ThemeSettings;
 
+/// An answer I gave, and whether it reached EVY.
+struct Answer {
+    decision: OwnerDecision,
+    delivered: bool,
+}
+
 /// What the chat keeps between snapshots about the questions and the permissions panel.
 #[derive(Default)]
 pub(super) struct Approvals {
-    /// Questions I answered, with my answer. Their buttons stay disabled until a snapshot no
-    /// longer lists them.
-    sent: HashMap<ApprovalKey, OwnerDecision>,
-    /// Questions whose answer did not reach EVY.
-    undelivered: HashSet<ApprovalKey>,
+    /// Questions I answered. Their buttons stay disabled until a snapshot no longer lists them.
+    answers: HashMap<ApprovalKey, Answer>,
     /// Questions whose details I opened.
     details_open: HashSet<ApprovalKey>,
     /// The question on screen, and whether its buttons take clicks yet.
@@ -227,6 +230,7 @@ impl ChatView {
     pub fn approval_prompt(&self) -> Option<ApprovalPrompt> {
         let view = self.shown_question()?;
         let key = &view.request;
+        let answer = self.approvals.answers.get(key);
         let more = self.snapshot.pending_approvals.len().saturating_sub(1);
         let ms_left = view.expires_at_ms.saturating_sub(now_ms());
         Some(ApprovalPrompt {
@@ -248,8 +252,8 @@ impl ChatView {
             details: (!view.details.is_empty()).then(|| escape_controls(&view.details)),
             details_open: self.approvals.details_open.contains(key),
             clipped: view.details_clipped,
-            answered: self.approvals.sent.get(key).copied(),
-            undelivered: self.approvals.undelivered.contains(key),
+            answered: answer.map(|given| given.decision),
+            undelivered: answer.is_some_and(|given| !given.delivered),
         })
     }
 
@@ -300,8 +304,7 @@ impl ChatView {
             HashSet::new()
         };
         let a = &mut self.approvals;
-        a.sent.retain(|key, _| pending.contains(key));
-        a.undelivered.retain(|key| pending.contains(key));
+        a.answers.retain(|key, _| pending.contains(key));
         a.details_open.retain(|key| pending.contains(key));
         let grants: HashSet<&str> = self.snapshot.grants.iter().map(|g| g.id.as_str()).collect();
         a.revoking.retain(|id| grants.contains(id.as_str()));
@@ -354,7 +357,7 @@ impl ChatView {
         };
         if view.request != *request
             || !self.approvals.armed
-            || self.approvals.sent.contains_key(request)
+            || self.approvals.answers.contains_key(request)
             || view.expires_at_ms <= now_ms()
             || !offered(view).iter().any(|(d, _)| *d == decision)
         {
@@ -367,10 +370,13 @@ impl ChatView {
                 decision,
             })
             .is_ok();
-        self.approvals.sent.insert(request.clone(), decision);
-        if !delivered {
-            self.approvals.undelivered.insert(request.clone());
-        }
+        self.approvals.answers.insert(
+            request.clone(),
+            Answer {
+                decision,
+                delivered,
+            },
+        );
         cx.notify();
     }
 

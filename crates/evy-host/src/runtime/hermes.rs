@@ -45,7 +45,7 @@ use crate::config::{
 };
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
-use crate::runtime::policy::{Activation, GateConfig, GateEndpoint, ToolGroup};
+use crate::runtime::policy::{Activation, GateEndpoint, ToolGroup};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
     container_name, image, policy, profiles, valid_session_id, write_atomic, write_atomic_private,
@@ -103,37 +103,21 @@ impl HermesAdapter {
     /// toolsets and launches the gateway; otherwise the plain gateway runs with EVY's tools alone
     /// and `log` says why.
     pub fn launch(&self, log: &LogSink) -> Result<RunSpec> {
-        let image = image::hermes();
         let activation = policy::activate(
             &self.layout,
             RuntimeKind::Hermes,
             &self.groups,
             self.gate.as_ref(),
-            |gate| {
-                GateConfig::new(
-                    RuntimeKind::Hermes,
-                    gate,
-                    &self.groups,
-                    self.timing,
-                    &image.container.workspace,
-                    image.entrypoint.last().map(String::as_str),
-                )
-            },
-        )
-        .unwrap_or_else(|e| {
-            log.warn(
-                RuntimeKind::Hermes.as_str(),
-                format!("native tools stay off: {e:#}"),
-            );
-            None
-        });
+            self.timing,
+            log,
+        );
         self.write_files(activation.as_ref())?;
         let mut spec = self.run_spec();
         if let Some(activation) = &activation {
-            spec.mounts.push(activation.mount());
-            spec.env.push(activation.env());
+            activation.apply_to(&mut spec);
             // `<init> -- <python> <gate> <command>`: the gate wraps the dispatch, then runs
             // Hermes' own entry point. Without the gate there is no gated gateway.
+            let image = image::hermes();
             let (init, rest) = image
                 .entrypoint
                 .split_first()

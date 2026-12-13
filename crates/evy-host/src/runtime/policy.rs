@@ -40,9 +40,11 @@ use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::api::LogSink;
 use crate::config::{DataLayout, ToolSettings};
 use crate::contracts::{MCP, PREFLIGHT};
-use crate::runtime::docker::Mount;
+use crate::runtime::docker::{Mount, RunSpec};
+use crate::runtime::image;
 use crate::runtime::{RuntimeKind, write_atomic_private};
 use crate::tools::permissions::{Outcome, PermissionEndpoint, Verb};
 
@@ -551,36 +553,56 @@ pub struct Activation {
 }
 
 impl Activation {
-    /// The read-only policy mount.
-    pub fn mount(&self) -> Mount {
-        self.policy.mount()
-    }
-
-    /// The variable telling the gate where its file is.
-    pub fn env(&self) -> (String, String) {
-        self.policy.env()
+    /// Mounts the gate read-only and names its file.
+    pub fn apply_to(&self, spec: &mut RunSpec) {
+        spec.mounts.push(self.policy.mount());
+        spec.env.push(self.policy.env());
     }
 }
 
-/// The gate for one launch of `kind`, or `Ok(None)` when no group is on or no endpoint is set.
-/// An `Err` means a group is on but the staged gate is missing or not the packaged one: the
-/// caller launches without native tools.
+/// What `kind`'s gate is told: the workspace its file tools may reach, and Hermes' executable.
+fn launch_config(
+    kind: RuntimeKind,
+    endpoint: &GateEndpoint,
+    groups: &[ToolGroup],
+    timing: ToolSettings,
+) -> GateConfig {
+    let (workspace, program) = match kind {
+        RuntimeKind::Pi => (image::pi().container.workspace.as_str(), None),
+        RuntimeKind::Hermes => {
+            let image = image::hermes();
+            (
+                image.container.workspace.as_str(),
+                image.entrypoint.last().map(String::as_str),
+            )
+        }
+    };
+    GateConfig::new(kind, endpoint, groups, timing, workspace, program)
+}
+
+/// The gate for one launch of `kind`, or `None` when native tools stay off.
+/// No group or no endpoint activates nothing. A group that is on, but whose staged gate is
+/// missing or not the packaged one, is logged on `log` and the launch continues without it.
 pub fn activate(
     layout: &DataLayout,
     kind: RuntimeKind,
     groups: &[ToolGroup],
     endpoint: Option<&GateEndpoint>,
-    launch: impl FnOnce(&GateEndpoint) -> GateConfig,
-) -> Result<Option<Activation>> {
-    let Some(endpoint) = endpoint.filter(|_| !groups.is_empty()) else {
-        return Ok(None);
-    };
+    timing: ToolSettings,
+    log: &LogSink,
+) -> Option<Activation> {
+    let endpoint = endpoint.filter(|_| !groups.is_empty())?;
     let policy = staged(layout, kind);
-    policy.write_credential(&launch(endpoint))?;
-    Ok(Some(Activation {
-        policy,
-        groups: groups.to_vec(),
-    }))
+    match policy.write_credential(&launch_config(kind, endpoint, groups, timing)) {
+        Ok(()) => Some(Activation {
+            policy,
+            groups: groups.to_vec(),
+        }),
+        Err(error) => {
+            log.warn(kind.as_str(), format!("native tools stay off: {error:#}"));
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -600,20 +622,20 @@ mod tests {
         GateEndpoint::from(PermissionEndpoint::fixture())
     }
 
-    fn launch(kind: RuntimeKind) -> impl FnOnce(&GateEndpoint) -> GateConfig {
-        move |endpoint| {
-            GateConfig::new(
-                kind,
-                endpoint,
-                &[ToolGroup::Files],
-                Settings::defaults().tools(),
-                &crate::runtime::image::pi().container.workspace,
-                crate::runtime::image::hermes()
-                    .entrypoint
-                    .last()
-                    .map(String::as_str),
-            )
-        }
+    fn activate_with(
+        layout: &DataLayout,
+        kind: RuntimeKind,
+        groups: &[ToolGroup],
+        endpoint: Option<&GateEndpoint>,
+    ) -> Option<Activation> {
+        activate(
+            layout,
+            kind,
+            groups,
+            endpoint,
+            Settings::defaults().tools(),
+            &LogSink::discard(),
+        )
     }
 
     #[test]
@@ -723,14 +745,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let (_dir, layout) = layout();
         let policy = stage(&layout, RuntimeKind::Pi).unwrap();
-        let activation = activate(
+        let activation = activate_with(
             &layout,
             RuntimeKind::Pi,
             &[ToolGroup::Files],
             Some(&endpoint()),
-            launch(RuntimeKind::Pi),
         )
-        .unwrap()
         .unwrap();
         let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
         let files = &crate::contracts::FILES;
@@ -739,10 +759,13 @@ mod tests {
         for entry in std::fs::read_dir(policy.dir()).unwrap() {
             assert_eq!(mode(&entry.unwrap().path()), files.private_mode);
         }
-        let mount = activation.mount();
+        let mut spec = RunSpec::default();
+        activation.apply_to(&mut spec);
+        let mount = &spec.mounts[0];
         assert!(mount.read_only);
         assert_eq!(mount.container, container_dir());
         assert_eq!(mount.host, policy.dir());
+        assert_eq!(spec.env, vec![policy.env()]);
     }
 
     /// A modified, extended, replaced or missing gate is never activated, and staging again
@@ -751,28 +774,19 @@ mod tests {
     fn a_tampered_or_missing_gate_is_not_activated() {
         let (_dir, layout) = layout();
         let kind = RuntimeKind::Hermes;
-        let go = || {
-            activate(
-                &layout,
-                kind,
-                &[ToolGroup::Files],
-                Some(&endpoint()),
-                launch(kind),
-            )
-            .map(|a| a.is_some())
-        };
-        assert!(go().is_err(), "nothing staged yet");
+        let go = || activate_with(&layout, kind, &[ToolGroup::Files], Some(&endpoint())).is_some();
+        assert!(!go(), "nothing staged yet");
         let policy = stage(&layout, kind).unwrap();
-        assert!(go().unwrap());
+        assert!(go());
         let source_path = policy.dir().join(&CATALOG.staging.sources[&kind]);
 
         std::fs::write(&source_path, format!("{}\n#", source(kind))).unwrap();
-        assert!(go().is_err(), "modified");
+        assert!(!go(), "modified");
         stage(&layout, kind).unwrap();
-        assert!(go().unwrap());
+        assert!(go());
 
         std::fs::write(policy.dir().join("extra.py"), "").unwrap();
-        assert!(go().is_err(), "extra file");
+        assert!(!go(), "extra file");
         stage(&layout, kind).unwrap();
 
         #[cfg(unix)]
@@ -781,13 +795,13 @@ mod tests {
             std::fs::write(&elsewhere, source(kind)).unwrap();
             std::fs::remove_file(&source_path).unwrap();
             std::os::unix::fs::symlink(&elsewhere, &source_path).unwrap();
-            assert!(go().is_err(), "a link to an intact copy");
+            assert!(!go(), "a link to an intact copy");
             std::fs::remove_file(&elsewhere).unwrap();
             stage(&layout, kind).unwrap();
         }
 
         std::fs::remove_dir_all(policy.dir()).unwrap();
-        assert!(go().is_err(), "missing");
+        assert!(!go(), "missing");
     }
 
     /// No group or no endpoint: nothing is staged, mounted or written.
@@ -795,16 +809,8 @@ mod tests {
     fn nothing_is_activated_without_a_group_and_an_endpoint() {
         let (_dir, layout) = layout();
         let kind = RuntimeKind::Pi;
-        assert!(
-            activate(&layout, kind, &[], Some(&endpoint()), launch(kind))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            activate(&layout, kind, &[ToolGroup::Files], None, launch(kind))
-                .unwrap()
-                .is_none()
-        );
+        assert!(activate_with(&layout, kind, &[], Some(&endpoint())).is_none());
+        assert!(activate_with(&layout, kind, &[ToolGroup::Files], None).is_none());
         assert!(!layout.policies_dir().exists());
     }
 
@@ -812,7 +818,13 @@ mod tests {
     #[test]
     fn the_gate_file_speaks_the_routes_protocol() {
         for kind in RuntimeKind::ALL {
-            let config = serde_json::to_value(launch(kind)(&endpoint())).unwrap();
+            let config = serde_json::to_value(launch_config(
+                kind,
+                &endpoint(),
+                &[ToolGroup::Files],
+                Settings::defaults().tools(),
+            ))
+            .unwrap();
             let p = &config["protocol"];
             assert_eq!(p["version"], PREFLIGHT.version);
             for verb in &PREFLIGHT.verbs {

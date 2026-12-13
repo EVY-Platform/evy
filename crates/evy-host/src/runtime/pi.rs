@@ -39,7 +39,7 @@ use crate::config::{
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
-use crate::runtime::policy::{Activation, GateConfig, GateEndpoint, ToolGroup};
+use crate::runtime::policy::{Activation, GateEndpoint, ToolGroup};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
     container_name, image, pi_session, policy, profiles, valid_session_id, write_atomic,
@@ -98,35 +98,18 @@ impl PiAdapter {
     /// tool group on, verifies the staged gate first: only an intact gate is mounted and named
     /// in the profile; otherwise Pi starts with EVY's tools alone and `log` says why.
     pub fn launch(&self, log: &LogSink) -> Result<RunSpec> {
-        let workspace = &image::pi().container.workspace;
         let activation = policy::activate(
             &self.layout,
             RuntimeKind::Pi,
             &self.groups,
             self.gate.as_ref(),
-            |gate| {
-                GateConfig::new(
-                    RuntimeKind::Pi,
-                    gate,
-                    &self.groups,
-                    self.timing,
-                    workspace,
-                    None,
-                )
-            },
-        )
-        .unwrap_or_else(|e| {
-            log.warn(
-                RuntimeKind::Pi.as_str(),
-                format!("native tools stay off: {e:#}"),
-            );
-            None
-        });
+            self.timing,
+            log,
+        );
         self.write_config(activation.as_ref())?;
         let mut spec = self.run_spec();
         if let Some(activation) = &activation {
-            spec.mounts.push(activation.mount());
-            spec.env.push(activation.env());
+            activation.apply_to(&mut spec);
         }
         Ok(spec)
     }
