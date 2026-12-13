@@ -195,66 +195,59 @@ async fn measure(
     usage: Option<f32>,
     system: Option<&mut System>,
 ) -> HostRankSample {
-    let power_command = match &settings.power_probe {
-        PowerProbe::Command { program, args, .. } => Some((program.as_str(), args.as_slice())),
-        PowerProbe::PowerSupply { .. } => None,
-    };
-    let memory_command = match &settings.memory_probe {
-        MemoryProbe::Command { program, args, .. } => Some((program.as_str(), args.as_slice())),
-        MemoryProbe::System {} => None,
-    };
     // Command probes stay concurrent, as they were when both were always commands.
-    let (power_out, memory_out) = tokio::join!(
-        async {
-            match power_command {
-                Some((program, args)) => probe(program, args, settings.probe_timeout).await,
-                None => None,
-            }
-        },
-        async {
-            match memory_command {
-                Some((program, args)) => probe(program, args, settings.probe_timeout).await,
-                None => None,
-            }
-        }
+    let (power, available) = tokio::join!(
+        settings.power_probe.read(settings.probe_timeout),
+        settings.memory_probe.read(settings.probe_timeout, system),
     );
-    let (plugged_in, power_known) = match &settings.power_probe {
-        PowerProbe::Command {
-            plugged_in_marker, ..
-        } => {
-            let power_known = power_out.is_some();
-            let plugged_in =
-                power_out.is_some_and(|line| line.contains(plugged_in_marker.as_str()));
-            (plugged_in, power_known)
-        }
-        PowerProbe::PowerSupply { root } => {
-            let reading = read_power_supply(Path::new(root));
-            (reading.plugged_in, reading.power_known)
-        }
-    };
-    let available = match &settings.memory_probe {
-        MemoryProbe::Command {
-            page_size_marker,
-            available_labels,
-            ..
-        } => memory_out
-            .as_deref()
-            .and_then(|stats| available_memory(stats, page_size_marker, available_labels)),
-        MemoryProbe::System {} => system.and_then(system_memory),
-    };
     let (connectivity, network_interface) = Connectivity::read(&settings.connectivity_probe);
     HostRankSample {
         network_interface,
         measured_at_ms: now_ms(),
-        power_known,
+        power_known: power.is_some(),
         available_memory_bytes: available,
         cpu_usage_percent: usage.map(|percent| percent.round() as u8),
         rank: HostRank {
             connectivity,
             compute,
-            plugged_in,
+            plugged_in: power.unwrap_or(false),
             enough_memory: enough_memory(settings, available, was_enough),
         },
+    }
+}
+
+impl PowerProbe {
+    /// `None` is an unknown reading. A command that runs and does not show the plugged-in
+    /// marker is unplugged, and known.
+    async fn read(&self, timeout: Duration) -> Option<bool> {
+        match self {
+            PowerProbe::Command {
+                program,
+                args,
+                plugged_in_marker,
+            } => {
+                let line = probe(program, args, timeout).await?;
+                Some(line.contains(plugged_in_marker.as_str()))
+            }
+            PowerProbe::PowerSupply { root } => read_power_supply(Path::new(root)),
+        }
+    }
+}
+
+impl MemoryProbe {
+    async fn read(&self, timeout: Duration, system: Option<&mut System>) -> Option<u64> {
+        match self {
+            MemoryProbe::Command {
+                program,
+                args,
+                page_size_marker,
+                available_labels,
+            } => {
+                let stats = probe(program, args, timeout).await?;
+                available_memory(&stats, page_size_marker, available_labels)
+            }
+            MemoryProbe::System {} => system.and_then(system_memory),
+        }
     }
 }
 
@@ -316,31 +309,23 @@ fn available_memory(
 /// Available bytes from the monitor's [`System`], refreshed in place.
 ///
 /// Zero stays unknown: a `System` starts empty, and a failed refresh leaves that zero.
+/// Available bytes from the monitor's [`System`], refreshed in place.
+///
+/// Zero stays unknown: a `System` starts empty, and a failed refresh leaves that zero.
 fn system_memory(system: &mut System) -> Option<u64> {
     system.refresh_memory();
-    known_memory(system.available_memory())
-}
-
-fn known_memory(bytes: u64) -> Option<u64> {
+    let bytes = system.available_memory();
     (bytes > 0).then_some(bytes)
 }
 
-struct PowerReading {
-    plugged_in: bool,
-    power_known: bool,
-}
-
-/// Mains state from a sysfs `power_supply` class.
+/// Mains state from a sysfs `power_supply` class. `None` is an unreadable root.
 ///
 /// Plugged in when any supply other than a battery is online, or when no supply is a system
 /// battery. A battery whose `scope` is `Device` is a peripheral (a mouse, a keyboard). A class
-/// with no supplies is a desktop: plugged in, and known. An unreadable root is unknown.
-fn read_power_supply(root: &Path) -> PowerReading {
+/// with no supplies is a desktop: plugged in, and known.
+fn read_power_supply(root: &Path) -> Option<bool> {
     let Ok(entries) = std::fs::read_dir(root) else {
-        return PowerReading {
-            plugged_in: false,
-            power_known: false,
-        };
+        return None;
     };
     let mut system_battery = false;
     let mut external_online = false;
@@ -360,10 +345,7 @@ fn read_power_supply(root: &Path) -> PowerReading {
             external_online = true;
         }
     }
-    PowerReading {
-        plugged_in: external_online || !system_battery,
-        power_known: true,
-    }
+    Some(external_online || !system_battery)
 }
 
 fn sysfs_line(path: &Path) -> Option<String> {
@@ -663,8 +645,12 @@ mod tests {
                 }
             }
             let reading = read_power_supply(&path);
-            assert_eq!(reading.plugged_in, case.plugged_in, "{}", case.name);
-            assert_eq!(reading.power_known, case.power_known, "{}", case.name);
+            assert_eq!(
+                reading,
+                case.power_known.then_some(case.plugged_in),
+                "{}",
+                case.name
+            );
         }
     }
 
@@ -689,9 +675,8 @@ mod tests {
     /// refresh that same `System` instead of allocating another.
     #[test]
     fn system_memory_treats_zero_as_unknown_and_reuses_one_system() {
-        assert_eq!(known_memory(FX.memory.unknown_bytes), None);
         let mut system = System::new().unwrap();
-        assert_eq!(known_memory(system.available_memory()), None);
+        assert_eq!(system.available_memory(), FX.memory.unknown_bytes);
         let first = system_memory(&mut system).unwrap();
         let second = system_memory(&mut system).unwrap();
         assert!(first > FX.memory.unknown_bytes);
