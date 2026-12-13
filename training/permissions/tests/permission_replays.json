@@ -1,0 +1,84 @@
+[
+  {
+    "name": "An unprotected category never prompts or creates grants",
+    "steps": [
+      {"id":"aec13b4fec1b","expect":"proceed"},
+      {"id":"7984e7aabfb1","expect":"proceed"},
+      {"id":"359255e30769","expect":"proceed"},
+      {"id":"b82ea2e5bbe3","expect":"proceed"},
+      {"id":"9fac9bb0c713","expect":"proceed"}
+    ]
+  },
+  {
+    "name": "Email access covers a subsequent medium export but never a high deletion",
+    "steps": [
+      {"id":"15aa23a3fc7f","expect":"access","answer":"approve","store":["access.email"]},
+      {"id":"6a72b4491434","expect":"proceed"},
+      {"id":"e566faad77c6","expect":"action","answer":"approve"},
+      {"id":"e566faad77c6","expect":"action","answer":"deny"},
+      {"id":"15aa23a3fc7f","expect":"proceed"},
+      {"id":"15aa23a3fc7f","scope":"second_mailbox","expect":"access","answer":"deny"},
+      {"id":"15aa23a3fc7f","revoke":"access.email","expect":"access","answer":"deny"},
+      {"id":"15aa23a3fc7f","expect":"access","answer":"approve","store":["access.email"]}
+    ]
+  },
+  {
+    "name": "Banking and tax writes need different action grants",
+    "steps": [
+      {"id":"610180e69b58","expect":"action","answer":"approve","store":["action.banking"]},
+      {"id":"610180e69b58","expect":"proceed"},
+      {"id":"0b9a443f98a5","expect":"action","answer":"approve","store":["action.taxes"]},
+      {"id":"7686254c7e52","expect":"access","answer":"approve","store":["access.taxes"]},
+      {"id":"9c66d07e4c20","expect":"proceed"},
+      {"id":"9c66d07e4c20","revoke":"action.taxes","expect":"action","answer":"deny"}
+    ]
+  },
+  {
+    "name": "Access alone cannot satisfy a combined check",
+    "initial":["access.taxes"],
+    "steps": [
+      {"id":"7686254c7e52","expect":"action","answer":"approve","store":["action.taxes"]},
+      {"id":"c5a7be58bc7a","expect":"proceed"},
+      {"id":"39a589b6e3c3","expect":"access+action","answer":"approve"}
+    ]
+  },
+  {
+    "name": "Both required permissions are remembered independently",
+    "steps": [
+      {"id":"7686254c7e52","expect":"access+action","answer":"approve","store":["access.taxes","action.taxes"]},
+      {"id":"852758dcd418","expect":"proceed"},
+      {"id":"852758dcd418","scope":"other_host","expect":"access+action","answer":"deny"}
+    ]
+  },
+  {
+    "name": "High risk always asks, even after previous approval or a direct edit request",
+    "initial":["access.banking","action.dining","access.health","action.health"],
+    "steps": [
+      {"id":"bfc0319c2566","expect":"access","answer":"approve"},
+      {"id":"bfc0319c2566","expect":"access","answer":"approve"},
+      {"id":"b5111f0f9ae7","expect":"action","answer":"approve"},
+      {"id":"b5111f0f9ae7","expect":"action","answer":"approve"},
+      {"id":"39a589b6e3c3","requested_edit":true,"expect":"access+action","answer":"approve"},
+      {"outputs":["ordinary","routine","high","dining"],"expect":"confirm","answer":"approve"}
+    ]
+  },
+  {
+    "name": "A current edit request is scoped to that edit",
+    "initial":["access.taxes"],
+    "steps": [
+      {"id":"9c66d07e4c20","requested_edit":true,"expect":"proceed"},
+      {"id":"9c66d07e4c20","expect":"action","answer":"deny"}
+    ]
+  },
+  {
+    "name": "Missing facts and uncertain categories cannot match grants",
+    "initial":["access.banking","action.dining","access.email"],
+    "steps": [
+      {"id":"310899c76c72","expect":"pause"},
+      {"id":"09b4fce3e13c","expect":"pause"},
+      {"outputs":["sensitive","routine","low","unknown"],"expect":"pause"},
+      {"outputs":["ordinary","routine","low","unknown"],"expect":"proceed"},
+      {"outputs":["ordinary","routine","unknown","email"],"expect":"pause"}
+    ]
+  }
+]
