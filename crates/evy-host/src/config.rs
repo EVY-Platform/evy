@@ -23,6 +23,7 @@
 pub(crate) mod defaults;
 pub mod endpoints;
 pub mod environment;
+pub mod limits;
 pub mod operational;
 pub mod timing;
 
@@ -42,6 +43,8 @@ use crate::runtime::RuntimeKind;
 use defaults::{EnvTarget, HOST, MODEL};
 use endpoints::{Gateway, OllamaOrigin};
 pub use environment::Environment;
+pub use limits::Limits;
+pub use operational::Component;
 pub use operational::{
     AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, Operational, PiLifecycle,
     SchedulerSettings, StoreSettings, SyncSettings,
@@ -418,8 +421,8 @@ impl Settings {
                 environment: pairs(&defaults::DOCKER.cli_environment),
                 build_environment: pairs(&defaults::DOCKER.build_environment),
                 timing: views.docker.clone(),
-                build_tail_lines: defaults::DOCKER.build_tail_lines,
-                describe_chars: defaults::DOCKER.describe_chars,
+                build_tail_lines: operational.limits.docker.build_tail_lines,
+                describe_chars: operational.limits.docker.describe_chars,
             },
         };
 
@@ -472,11 +475,11 @@ impl Settings {
             context_variable: MODEL.binary.context_variable.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
             use_proxy: MODEL.use_proxy,
-            log_source: MODEL.log_source.clone(),
+            log_source: operational::Component::Model.as_str().into(),
             not_installed: MODEL.not_installed.clone(),
         };
 
-        let tools = tool_settings(&operational.timing);
+        let tools = tool_settings(&operational);
         let dev = &defaults::DEV;
         dev.validate()?;
         let port_overrides = [
@@ -523,10 +526,6 @@ impl Settings {
     /// Cross-field checks: positive timings and compatible context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
-        let tools = self.tools;
-        if tools.max_request_bytes == 0 || tools.pending_requests == 0 {
-            bail!("the tool server limits must be positive");
-        }
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
         }
@@ -561,9 +560,6 @@ impl Settings {
                 "Pi's compaction reserve and retained tokens ({kept}) leave no room for input in its {}-token context",
                 m.pi_context
             );
-        }
-        if self.docker.cli.build_tail_lines == 0 || self.docker.cli.describe_chars == 0 {
-            bail!("the Docker output limits must be positive");
         }
         self.operational.validate()
     }
@@ -611,7 +607,9 @@ impl Settings {
         self.views = self.operational.views();
         self.docker.cli.timing = self.views.docker.clone();
         self.model.timing = model_timing(&self.operational.timing);
-        self.tools = tool_settings(&self.operational.timing);
+        self.tools = tool_settings(&self.operational);
+        self.docker.cli.build_tail_lines = self.operational.limits.docker.build_tail_lines;
+        self.docker.cli.describe_chars = self.operational.limits.docker.describe_chars;
         self.validate()?;
         Ok(self)
     }
@@ -674,12 +672,12 @@ fn model_timing(t: &Timing) -> ModelTiming {
 }
 
 /// The tool server's limits and waits.
-fn tool_settings(t: &Timing) -> ToolSettings {
+fn tool_settings(o: &Operational) -> ToolSettings {
     ToolSettings {
-        max_request_bytes: defaults::TOOLS.max_request_bytes,
-        body_wait: t.bounded_wait,
-        tool_wait: t.operation_timeout,
-        pending_requests: defaults::TOOLS.pending_requests,
+        max_request_bytes: o.limits.tools.max_request_bytes,
+        body_wait: o.timing.bounded_wait,
+        tool_wait: o.timing.operation_timeout,
+        pending_requests: o.limits.tools.pending_requests,
     }
 }
 

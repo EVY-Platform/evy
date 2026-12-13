@@ -726,10 +726,10 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Memory {
+        /// An odd enough level…
         enough_bytes: u64,
+        /// …and the lower level derived from it (half, rounded down).
         low_bytes: u64,
-        between_bytes: u64,
-        below_low_bytes: u64,
     }
 
     #[derive(Deserialize)]
@@ -774,22 +774,24 @@ mod tests {
         assert_eq!(pick(&[]), None);
     }
 
+    /// A host gains its preference at the enough level and keeps it down to the derived lower
+    /// level, so a reading near a single limit cannot flip the rank and restart the election.
     #[test]
     fn a_memory_reading_near_the_limit_does_not_flip_the_rank() {
-        // Deliberately small, distinct levels: the check follows the settings it is given.
-        let mut s = crate::config::Settings::defaults()
-            .engine()
-            .scheduler
-            .clone();
         let m = &FX.memory;
-        s.enough_memory_bytes = m.enough_bytes;
-        s.low_memory_bytes = m.low_bytes;
-        let between = Some(m.between_bytes);
-        assert!(!enough_memory(&s, between, false));
-        assert!(enough_memory(&s, between, true));
-        assert!(enough_memory(&s, Some(m.enough_bytes), false));
-        assert!(!enough_memory(&s, Some(m.below_low_bytes), true));
-        assert!(!enough_memory(&s, None, true));
+        let settings = crate::config::Settings::defaults()
+            .with_operational(|o| o.limits.scheduler.enough_memory_bytes = m.enough_bytes)
+            .unwrap();
+        let s = &settings.engine().scheduler;
+        assert_eq!(s.low_memory_bytes, m.low_bytes);
+        // Gaining the preference: exactly at the enough level, not one byte below.
+        assert!(enough_memory(s, Some(m.enough_bytes), false));
+        assert!(!enough_memory(s, Some(m.enough_bytes - 1), false));
+        // Keeping it: exactly at the lower level, lost one byte below.
+        assert!(enough_memory(s, Some(m.enough_bytes - 1), true));
+        assert!(enough_memory(s, Some(m.low_bytes), true));
+        assert!(!enough_memory(s, Some(m.low_bytes - 1), true));
+        assert!(!enough_memory(s, None, true));
     }
 
     #[test]

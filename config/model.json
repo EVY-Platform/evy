@@ -23,6 +23,5 @@
     "host_variable": "OLLAMA_HOST"
   },
   "use_proxy": false,
-  "log_source": "model",
   "not_installed": "Ollama is not installed"
 }

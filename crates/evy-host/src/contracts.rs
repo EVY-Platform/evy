@@ -627,6 +627,9 @@ pub struct PiSessionContract {
     /// A user message is stamped this far from its turn's completion.
     pub user_offset_ms: i64,
     pub layout: PiLayout,
+    /// Longest session id of a file an earlier version may have written. Such files are still
+    /// found and discarded; new imports use the shared limit in `config/limits.json`.
+    pub legacy_session_id_bytes: usize,
 }
 
 #[derive(Debug, Deserialize)]

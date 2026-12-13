@@ -30,7 +30,5 @@
   },
   "build_environment": {
     "BUILDKIT_PROGRESS": "plain"
-  },
-  "build_tail_lines": 40,
-  "describe_chars": 200
+  }
 }

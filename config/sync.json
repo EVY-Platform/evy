@@ -1,6 +1,0 @@
-{
-  "fixed_port_bind": "0.0.0.0",
-  "log_source": "sync",
-  "mdns_service": "evy-host",
-  "page": 200
-}

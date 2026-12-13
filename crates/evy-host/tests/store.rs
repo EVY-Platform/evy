@@ -945,7 +945,7 @@ fn a_first_launch_with_an_override_invalidates_legacy_sessions() {
 fn configured_subscribe_capacity_bounds_the_feed() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = Settings::defaults()
-        .with_operational(|o| o.engine.store.subscribe_capacity = FX.subscribe_capacity)
+        .with_operational(|o| o.limits.store.subscribe_capacity = FX.subscribe_capacity)
         .unwrap();
     let s = Store::open(&db_path(tmp.path()), &settings.engine().store).unwrap();
     let mut rx = s.subscribe();

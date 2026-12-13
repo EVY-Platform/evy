@@ -14,7 +14,6 @@ pub(crate) const HOST_JSON: &str = include_str!("../../../../config/host.json");
 pub(crate) const MODEL_JSON: &str = include_str!("../../../../config/model.json");
 pub(crate) const DOCKER_JSON: &str = include_str!("../../../../config/docker.json");
 pub(crate) const ENV_JSON: &str = include_str!("../../../../config/env.json");
-pub(crate) const TOOLS_JSON: &str = include_str!("../../../../config/tools.json");
 pub(crate) const DEV_JSON: &str = include_str!("../../../../config/dev.json");
 
 /// Parse one embedded resource. Panics with the resource name: only a broken build can fail.
@@ -30,8 +29,6 @@ pub(crate) static DOCKER: LazyLock<DockerResource> =
     LazyLock::new(|| embedded("config/docker.json", DOCKER_JSON));
 pub(crate) static ENV: LazyLock<EnvResource> =
     LazyLock::new(|| embedded("config/env.json", ENV_JSON));
-pub(crate) static TOOLS: LazyLock<ToolsResource> =
-    LazyLock::new(|| embedded("config/tools.json", TOOLS_JSON));
 pub(crate) static DEV: LazyLock<DevResource> =
     LazyLock::new(|| embedded("config/dev.json", DEV_JSON));
 
@@ -44,6 +41,26 @@ pub(crate) struct HostResource {
     pub runtime_fallback: RuntimeKind,
     pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
+    /// How the scheduler measures this host's power and memory.
+    pub scheduler: ProbesResource,
+    /// How sync binds a fixed port and finds peers.
+    pub sync: DiscoveryResource,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProbesResource {
+    pub power_probe: super::operational::PowerProbe,
+    pub memory_probe: super::operational::MemoryProbe,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DiscoveryResource {
+    /// Address a fixed `--sync-port` binds (all interfaces, so peers can reach it).
+    pub fixed_port_bind: std::net::IpAddr,
+    /// mDNS service name hosts announce and look up.
+    pub mdns_service: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,7 +107,6 @@ pub(crate) struct ModelResource {
     pub context: ContextResource,
     pub binary: OllamaBinaryResource,
     pub use_proxy: bool,
-    pub log_source: String,
     pub not_installed: String,
 }
 
@@ -134,10 +150,6 @@ pub(crate) struct DockerResource {
     pub cli_environment: std::collections::BTreeMap<String, String>,
     /// Added for `docker build`.
     pub build_environment: std::collections::BTreeMap<String, String>,
-    /// Lines of build output kept for the error message of a failed build.
-    pub build_tail_lines: usize,
-    /// A `docker …` command line is shortened to this many bytes in error messages.
-    pub describe_chars: usize,
 }
 
 /// How `runtimes/<kind>/Dockerfile` and `image.json` refer to shared values and to the
@@ -175,15 +187,6 @@ pub(crate) struct GatewayPolicyResource {
     pub aliases: Vec<String>,
     /// Accept private (RFC 1918) and unique-local IPv6 gateway addresses without an opt-in.
     pub allow_private_addresses: bool,
-}
-
-/// `config/tools.json`: limits of the MCP tool server.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ToolsResource {
-    pub max_request_bytes: usize,
-    /// Tool calls waiting for the engine before new ones are refused.
-    pub pending_requests: usize,
 }
 
 /// `config/dev.json`: the two-host development launcher (`scripts/dev-two-hosts.sh` reads the
@@ -337,7 +340,7 @@ mod tests {
         LazyLock::force(&ENV);
         LazyLock::force(&crate::config::operational::PACKAGED);
         LazyLock::force(&crate::config::timing::PACKAGED);
-        LazyLock::force(&TOOLS);
+        LazyLock::force(&crate::config::limits::PACKAGED);
         LazyLock::force(&DEV);
     }
 

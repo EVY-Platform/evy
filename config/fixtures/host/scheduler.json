@@ -1,19 +1,29 @@
 {
   "ranking": {
-    "hosts": ["a", "b", "c"]
+    "hosts": [
+      "a",
+      "b",
+      "c"
+    ]
   },
   "memory": {
-    "enough_bytes": 1000,
-    "low_bytes": 400,
-    "between_bytes": 999,
-    "below_low_bytes": 399
+    "enough_bytes": 1001,
+    "low_bytes": 500
   },
   "unrun": {
     "hour_ms": 3600000,
     "host": "a",
-    "claimed_hours": [0, 1, 4],
+    "claimed_hours": [
+      0,
+      1,
+      4
+    ],
     "horizon_hours": 5,
-    "unrun_hours": [2, 3, 5],
+    "unrun_hours": [
+      2,
+      3,
+      5
+    ],
     "cursor_after_hours": 1
   }
 }

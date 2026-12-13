@@ -386,8 +386,8 @@ fn sorted_keys(n: usize) -> Vec<SecretKey> {
 async fn a_one_record_page_still_converges() {
     let mut a = Host::new("A");
     let mut b = Host::new("B");
-    a.adjust(|o| o.sync.page = FX.one_record_page.page);
-    b.adjust(|o| o.sync.page = FX.one_record_page.page);
+    a.adjust(|o| o.limits.sync.page = FX.one_record_page.page);
+    b.adjust(|o| o.limits.sync.page = FX.one_record_page.page);
     let c = a.new_conversation("paged");
     for _ in 0..5 {
         a.append_turn(&c.id, FX.bodies.medium);

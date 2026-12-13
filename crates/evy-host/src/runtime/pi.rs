@@ -78,6 +78,26 @@ impl PiAdapter {
     }
 
     /// Where `import_history` writes `session_id`.
+    /// Finds the files of a session to discard: the imported file, or else the native file whose
+    /// header names it. A file an earlier version wrote may have an id up to the legacy length,
+    /// longer than a new import may use; any other id finds nothing (`None`).
+    fn session_lookup(&self, session_id: &str) -> Option<impl FnOnce() -> Vec<PathBuf> + use<>> {
+        check_session_id(session_id, self.lifecycle.legacy_session_id_bytes).ok()?;
+        let sessions = self.agent_dir().join(&PI_SESSION.layout.sessions_dir);
+        let import = self.import_path(session_id);
+        let id = session_id.to_owned();
+        Some(move || {
+            let mut files = Vec::new();
+            if import.exists() {
+                files.push(import);
+            } else {
+                // A native session (from `session/new`) lives in Pi's own layout.
+                find_session_files(&sessions, &id, &mut files);
+            }
+            files
+        })
+    }
+
     pub fn import_path(&self, session_id: &str) -> PathBuf {
         self.agent_dir()
             .join(&PI_SESSION.layout.sessions_dir)
@@ -299,21 +319,11 @@ impl RuntimeAdapter for PiAdapter {
                 format!("closing session {session_id} failed: {e:#}"),
             );
         }
-        if check_session_id(session_id, self.lifecycle.session_id_bytes).is_err() {
+        let Some(lookup) = self.session_lookup(session_id) else {
             return;
-        }
-        let sessions = self.agent_dir().join(&PI_SESSION.layout.sessions_dir);
-        let import = self.import_path(session_id);
-        let id = session_id.to_owned();
+        };
         let removed = tokio::task::spawn_blocking(move || {
-            let mut files = Vec::new();
-            if import.exists() {
-                files.push(import);
-            } else {
-                // A native session (from `session/new`) lives in Pi's own layout.
-                find_session_files(&sessions, &id, &mut files);
-            }
-            files
+            lookup()
                 .into_iter()
                 .map(|f| std::fs::remove_file(&f).map(|()| f))
                 .collect::<Vec<_>>()
@@ -683,6 +693,34 @@ mod tests {
         assert!(!a.wait_gone(&listed, w.listed_limit_ms).await.unwrap());
         let (_dir, empty) = fake_docker(&w.empty_script);
         assert!(a.wait_gone(&empty, w.empty_limit_ms).await.unwrap());
+    }
+
+    /// New imports take ids up to the shared limit; files an earlier version wrote with ids up to
+    /// the legacy length are still found and discarded; longer ids find nothing. Pi itself
+    /// reopens a session by the id in its file header, so reopening checks no length.
+    #[tokio::test]
+    async fn session_id_lengths_for_import_and_discard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = adapter_in(tmp.path());
+        let id = |len: usize| FX.session_ids.filler.repeat(len);
+        let new = a.lifecycle.session_id_bytes;
+        let legacy = a.lifecycle.legacy_session_id_bytes;
+        assert!(new < legacy);
+        a.import_history(&id(new), &[]).await.unwrap();
+        assert!(a.import_history(&id(new + 1), &[]).await.is_err());
+        // Files an earlier version wrote, up to the legacy length and one byte past it.
+        for len in [new + 1, legacy, legacy + 1] {
+            std::fs::write(a.import_path(&id(len)), b"").unwrap();
+        }
+        for len in [new, new + 1, legacy] {
+            let lookup = a.session_lookup(&id(len)).expect("a findable id");
+            assert_eq!(lookup(), vec![a.import_path(&id(len))], "{len} bytes");
+        }
+        assert!(a.session_lookup(&id(legacy + 1)).is_none());
+        // Nothing was deleted or rewritten by looking.
+        for len in [new + 1, legacy, legacy + 1] {
+            assert!(a.import_path(&id(len)).exists(), "{len} bytes");
+        }
     }
 
     #[test]

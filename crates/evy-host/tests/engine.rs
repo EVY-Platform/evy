@@ -357,7 +357,7 @@ impl HostTuning {
     fn settings(&self) -> evy_host::config::Settings {
         evy_host::config::Settings::defaults()
             .with_operational(|o| {
-                o.engine.title_chars = self.title_chars;
+                o.limits.engine.title_chars = self.title_chars;
                 o.timing.tick = self.tick;
                 o.timing.backoff_multiplier = self.backoff_multiplier;
                 o.timing.restart_attempts = self.restart_attempts;

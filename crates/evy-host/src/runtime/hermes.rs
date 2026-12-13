@@ -9,7 +9,8 @@
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | `docker stop -t <stop timeout> <name>`, then `docker rm -f` |
 //!
-//! Paths, versions and timings come from `config/runtimes/hermes/{image,lifecycle}.json`.
+//! Paths and versions come from `config/runtimes/hermes/image.json`, timings from
+//! `config/timing.json`.
 //!
 //! Facts: the gateway (not `hermes acp`) owns `state.db` and runs turns, so closing the ACP
 //! process's stdin does **not** cancel a turn. Re-importing an existing session id fails with

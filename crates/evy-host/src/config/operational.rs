@@ -1,33 +1,22 @@
-//! Operational settings: the shared timing (`config/timing.json`) and the limits, capacities and
-//! probes of the engine, scheduler, ACP, store, sync and the runtime adapters (`config/engine.json`,
-//! `config/sync.json`, `config/runtimes/<kind>/lifecycle.json`). Each component receives a small
+//! Operational settings: the shared timing (`config/timing.json`) and limits (`config/limits.json`),
+//! with the host's probes and discovery names (`config/host.json`). Each component receives a small
 //! read-only view of its own section, derived from these inputs whenever they change.
 
 use std::net::IpAddr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
-use serde::{Deserialize, Deserializer};
+use anyhow::Result;
+use serde::{Deserialize, Deserializer, Serialize};
 
+pub use super::limits::Limits;
 pub use super::timing::Timing;
-
-const ENGINE_JSON: &str = include_str!("../../../../config/engine.json");
-const SYNC_JSON: &str = include_str!("../../../../config/sync.json");
-const PI_LIFECYCLE_JSON: &str = include_str!("../../../../config/runtimes/pi/lifecycle.json");
-const HERMES_LIFECYCLE_JSON: &str =
-    include_str!("../../../../config/runtimes/hermes/lifecycle.json");
+use crate::runtime::RuntimeKind;
 
 /// The packaged operational inputs.
 pub(crate) static PACKAGED: LazyLock<Operational> = LazyLock::new(|| Operational {
     timing: super::timing::PACKAGED.clone(),
-    engine: super::defaults::embedded("config/engine.json", ENGINE_JSON),
-    sync: super::defaults::embedded("config/sync.json", SYNC_JSON),
-    pi: super::defaults::embedded("config/runtimes/pi/lifecycle.json", PI_LIFECYCLE_JSON),
-    hermes: super::defaults::embedded(
-        "config/runtimes/hermes/lifecycle.json",
-        HERMES_LIFECYCLE_JSON,
-    ),
+    limits: super::limits::PACKAGED.clone(),
 });
 
 /// Every operational input. Adjust a copy with [`super::Settings::with_operational`]; the
@@ -35,10 +24,43 @@ pub(crate) static PACKAGED: LazyLock<Operational> = LazyLock::new(|| Operational
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operational {
     pub timing: Timing,
-    pub engine: EngineResource,
-    pub sync: SyncResource,
-    pub pi: PiResource,
-    pub hermes: HermesResource,
+    pub limits: Limits,
+}
+
+/// A component that writes to the host log, named by its stable identifier. The runtimes log
+/// under their own [`RuntimeKind`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Component {
+    Engine,
+    Scheduler,
+    Acp,
+    /// A runtime agent's own stderr, kept apart from EVY's ACP messages.
+    Agent,
+    Model,
+    Sync,
+}
+
+impl Component {
+    pub const ALL: [Component; 6] = [
+        Component::Engine,
+        Component::Scheduler,
+        Component::Acp,
+        Component::Agent,
+        Component::Model,
+        Component::Sync,
+    ];
+
+    /// The log source shown for this component.
+    pub fn as_str(self) -> &'static str {
+        static NAMES: LazyLock<[(Component, &'static str); 6]> =
+            LazyLock::new(|| crate::contracts::wire_names(Component::ALL));
+        NAMES
+            .iter()
+            .find(|(c, _)| *c == self)
+            .map(|(_, name)| *name)
+            .unwrap_or_default()
+    }
 }
 
 /// Deserializes a whole number of milliseconds (fields named `*_ms`). Public so test fixtures
@@ -50,89 +72,6 @@ pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
 /// Deserializes a list of whole milliseconds.
 pub fn millis_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Duration>, D::Error> {
     Vec::<u64>::deserialize(d).map(|v| v.into_iter().map(Duration::from_millis).collect())
-}
-
-/// `config/engine.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EngineResource {
-    pub log_source: String,
-    /// Tool activities kept on one turn.
-    pub max_tool_activities: usize,
-    /// Characters of a conversation title derived from its first prompt.
-    pub title_chars: usize,
-    pub scheduler: SchedulerResource,
-    pub acp: AcpResource,
-    pub store: StoreResource,
-}
-
-/// The `scheduler` section of `config/engine.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SchedulerResource {
-    pub log_source: String,
-    /// The most missed occurrences one question lists. The answer covers any beyond it too.
-    pub missed_listed: usize,
-    /// Available memory that makes a host preferred for scheduled runs…
-    pub enough_memory_bytes: u64,
-    /// …and the level it must fall below before it loses that preference.
-    pub low_memory_bytes: u64,
-    pub power_probe: PowerProbe,
-    pub memory_probe: MemoryProbe,
-}
-
-/// The `acp` section of `config/engine.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AcpResource {
-    pub log_source: String,
-    /// Log source of the agent's stderr.
-    pub agent_log_source: String,
-    /// Most `session/list` pages read.
-    pub list_pages: usize,
-    /// Larger tool inputs and outputs are replaced by a note in the history.
-    pub tool_payload_bytes: usize,
-    /// Wire text longer than this is shortened in messages and logs.
-    pub clip_bytes: usize,
-}
-
-/// The `store` section of `config/engine.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StoreResource {
-    /// Commits a slow subscriber may lag before it must re-read.
-    pub subscribe_capacity: usize,
-}
-
-/// `config/sync.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SyncResource {
-    /// Address a fixed `--sync-port` binds (all interfaces, so peers can reach it).
-    pub fixed_port_bind: IpAddr,
-    pub log_source: String,
-    /// mDNS service name hosts announce and look up.
-    pub mdns_service: String,
-    /// Records sent per catch-up page.
-    pub page: usize,
-}
-
-/// `config/runtimes/pi/lifecycle.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PiResource {
-    pub log_source: String,
-    /// Longest session id accepted (it becomes a file name).
-    pub session_id_bytes: usize,
-}
-
-/// `config/runtimes/hermes/lifecycle.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HermesResource {
-    pub log_source: String,
-    /// Longest session id accepted (it becomes a file and variable value).
-    pub session_id_bytes: usize,
 }
 
 /// Reads whether the host runs on mains power.
@@ -195,7 +134,7 @@ pub struct SchedulerSettings {
     pub missed_listed: usize,
     /// Available memory that makes a host preferred for scheduled runs…
     pub enough_memory_bytes: u64,
-    /// …and the level it must fall below before it loses that preference.
+    /// …and the level it must fall below before it loses that preference (half the first).
     pub low_memory_bytes: u64,
     pub probe_timeout: Duration,
     pub power_probe: PowerProbe,
@@ -267,8 +206,11 @@ pub struct PiLifecycle {
     /// How long `stop` waits for `docker run --rm` to remove the container by itself.
     pub stop_wait: Duration,
     pub stop_poll: Duration,
-    /// Longest session id accepted (it becomes a file name).
+    /// Longest session id accepted for a new import (it becomes a file name).
     pub session_id_bytes: usize,
+    /// Longest id of a session file an earlier version may have written, still found and
+    /// discarded.
+    pub legacy_session_id_bytes: usize,
 }
 
 /// What the Hermes adapter reads.
@@ -302,53 +244,52 @@ impl Operational {
     /// The component views of these inputs.
     pub(crate) fn views(&self) -> Views {
         let t = &self.timing;
-        let e = &self.engine;
-        let s = &e.scheduler;
-        let a = &e.acp;
-        let y = &self.sync;
+        let l = &self.limits;
+        let host = &super::defaults::HOST;
+        let probes = &host.scheduler;
         Views {
             engine: EngineSettings {
-                log_source: e.log_source.clone(),
+                log_source: Component::Engine.as_str().into(),
                 restart_backoff: t.restart_delays().unwrap_or_default(),
                 stop_grace: t.grace,
                 shutdown_turn_wait: t.grace,
                 refresh_interval: t.refresh_interval,
-                max_tool_activities: e.max_tool_activities,
-                title_chars: e.title_chars,
+                max_tool_activities: l.engine.max_tool_activities,
+                title_chars: l.engine.title_chars,
                 scheduler: SchedulerSettings {
-                    log_source: s.log_source.clone(),
+                    log_source: Component::Scheduler.as_str().into(),
                     tick: t.tick,
                     peer_startup_grace: t.grace,
                     setup_retry: t.cleanup_retry,
                     offline_gap: t.offline_gap,
                     rank_refresh: t.rank_refresh,
-                    missed_listed: s.missed_listed,
-                    enough_memory_bytes: s.enough_memory_bytes,
-                    low_memory_bytes: s.low_memory_bytes,
+                    missed_listed: l.scheduler.missed_listed,
+                    enough_memory_bytes: l.scheduler.enough_memory_bytes,
+                    low_memory_bytes: l.low_memory_bytes(),
                     probe_timeout: t.connect_timeout,
-                    power_probe: s.power_probe.clone(),
-                    memory_probe: s.memory_probe.clone(),
+                    power_probe: probes.power_probe.clone(),
+                    memory_probe: probes.memory_probe.clone(),
                 },
                 acp: AcpSettings {
-                    log_source: a.log_source.clone(),
-                    agent_log_source: a.agent_log_source.clone(),
+                    log_source: Component::Acp.as_str().into(),
+                    agent_log_source: Component::Agent.as_str().into(),
                     initialize_timeout: t.operation_timeout,
                     drain_after_exit: t.cleanup_retry,
                     kill_wait: t.grace,
-                    list_pages: a.list_pages,
-                    tool_payload_bytes: a.tool_payload_bytes,
-                    clip_bytes: a.clip_bytes,
+                    list_pages: l.acp.list_pages,
+                    tool_payload_bytes: l.acp.tool_payload_bytes,
+                    clip_bytes: l.acp.clip_bytes,
                 },
                 store: StoreSettings {
-                    subscribe_capacity: e.store.subscribe_capacity,
+                    subscribe_capacity: l.store.subscribe_capacity,
                     busy_timeout: t.request_timeout,
                 },
             },
             sync: SyncSettings {
-                fixed_port_bind: y.fixed_port_bind,
-                log_source: y.log_source.clone(),
-                mdns_service: y.mdns_service.clone(),
-                page: y.page,
+                fixed_port_bind: host.sync.fixed_port_bind,
+                log_source: Component::Sync.as_str().into(),
+                mdns_service: host.sync.mdns_service.clone(),
+                page: l.sync.page,
                 dial_timeout: t.connect_timeout,
                 backoff_min: t.poll,
                 backoff_max: t.background_refresh,
@@ -363,50 +304,28 @@ impl Operational {
                 stop_margin: t.command_timeout,
             },
             pi: PiLifecycle {
-                log_source: self.pi.log_source.clone(),
+                log_source: RuntimeKind::Pi.as_str().into(),
                 stop_wait: t.grace,
                 stop_poll: t.poll,
-                session_id_bytes: self.pi.session_id_bytes,
+                session_id_bytes: l.session_id_bytes,
+                legacy_session_id_bytes: crate::contracts::PI_SESSION.legacy_session_id_bytes,
             },
             hermes: HermesLifecycle {
-                log_source: self.hermes.log_source.clone(),
+                log_source: RuntimeKind::Hermes.as_str().into(),
                 ready_timeout: t.startup_timeout,
                 ready_retry: t.poll,
                 probe_shutdown_grace: t.cleanup_retry,
                 stop_timeout_secs: t.bounded_wait_secs(),
                 import_timeout: t.long_operation_timeout,
-                session_id_bytes: self.hermes.session_id_bytes,
+                session_id_bytes: l.session_id_bytes,
             },
         }
     }
 
-    /// Valid timing, positive capacities and ordered memory thresholds.
+    /// Valid timing and limits.
     pub(crate) fn validate(&self) -> Result<()> {
         self.timing.validate()?;
-        let e = &self.engine;
-        let s = &e.scheduler;
-        let a = &e.acp;
-        let counts = [
-            ("engine tool activity limit", e.max_tool_activities),
-            ("conversation title length", e.title_chars),
-            ("missed run listing limit", s.missed_listed),
-            ("ACP list page limit", a.list_pages),
-            ("ACP tool payload limit", a.tool_payload_bytes),
-            ("ACP clip length", a.clip_bytes),
-            ("store subscriber capacity", e.store.subscribe_capacity),
-            ("sync page size", self.sync.page),
-            ("Pi session id length", self.pi.session_id_bytes),
-            ("Hermes session id length", self.hermes.session_id_bytes),
-        ];
-        for (what, value) in counts {
-            if value == 0 {
-                bail!("the {what} must be positive");
-            }
-        }
-        if s.low_memory_bytes == 0 || s.low_memory_bytes >= s.enough_memory_bytes {
-            bail!("the scheduler's low memory level must be positive and below the enough level");
-        }
-        Ok(())
+        self.limits.validate()
     }
 }
 
@@ -429,6 +348,9 @@ mod tests {
         /// How far past a bound an invalid value is set.
         #[serde(rename = "overshoot_ms", deserialize_with = "millis")]
         overshoot: Duration,
+        odd_memory: OddMemory,
+        /// Enough levels whose half leaves no lower level.
+        memory_without_lower_level: Vec<u64>,
         /// A bounded wait Docker cannot take (not whole seconds).
         #[serde(rename = "fractional_bounded_wait_ms", deserialize_with = "millis")]
         fractional_bounded_wait: Duration,
@@ -439,9 +361,16 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Accepted {
         enough_memory_bytes: u64,
-        low_memory_bytes: u64,
         subscribe_capacity: usize,
         sync_page: usize,
+    }
+
+    /// An odd enough level and the lower level derived from it.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OddMemory {
+        enough_memory_bytes: u64,
+        low_memory_bytes: u64,
     }
 
     static CASES: LazyLock<Cases> = LazyLock::new(|| {
@@ -649,7 +578,33 @@ mod tests {
             s.engine().scheduler.peer_startup_grace,
             ms("peer_startup_grace_ms")
         );
+        // Log sources keep the names existing log filters match.
+        let source = |key: &str| want["log_sources"][key].as_str().unwrap().to_owned();
+        let e = s.engine();
+        assert_eq!(e.log_source, source("engine"));
+        assert_eq!(e.scheduler.log_source, source("scheduler"));
+        assert_eq!(e.acp.log_source, source("acp"));
+        assert_eq!(e.acp.agent_log_source, source("agent"));
+        assert_eq!(s.model().log_source(), source("model"));
+        assert_eq!(s.sync().log_source, source("sync"));
+        assert_eq!(s.pi().log_source, source("pi"));
+        assert_eq!(s.hermes().log_source, source("hermes"));
         let count = |key: &str| want[key].as_u64().unwrap() as usize;
+        let scheduler = &s.engine().scheduler;
+        assert_eq!(
+            scheduler.enough_memory_bytes as usize,
+            count("enough_memory_bytes")
+        );
+        assert_eq!(
+            scheduler.low_memory_bytes as usize,
+            count("low_memory_bytes")
+        );
+        assert_eq!(s.pi().session_id_bytes, count("session_id_bytes"));
+        assert_eq!(s.hermes().session_id_bytes, count("session_id_bytes"));
+        assert_eq!(
+            s.pi().legacy_session_id_bytes,
+            count("legacy_pi_session_id_bytes")
+        );
         assert_eq!(s.engine().scheduler.missed_listed, count("missed_listed"));
         assert_eq!(s.engine().title_chars, count("title_chars"));
         assert_eq!(
@@ -695,14 +650,28 @@ mod tests {
     fn small_distinct_limits_are_accepted() {
         let a = &CASES.accepted;
         let s = adjusted(|o| {
-            o.engine.scheduler.enough_memory_bytes = a.enough_memory_bytes;
-            o.engine.scheduler.low_memory_bytes = a.low_memory_bytes;
-            o.engine.store.subscribe_capacity = a.subscribe_capacity;
-            o.sync.page = a.sync_page;
+            o.limits.scheduler.enough_memory_bytes = a.enough_memory_bytes;
+            o.limits.store.subscribe_capacity = a.subscribe_capacity;
+            o.limits.sync.page = a.sync_page;
         })
         .unwrap();
         assert_eq!(s.engine().store.subscribe_capacity, a.subscribe_capacity);
         assert_eq!(s.sync().page, a.sync_page);
+    }
+
+    /// The lower memory level is half the enough level, rounded down, and must stay positive.
+    #[test]
+    fn the_low_memory_level_is_half_the_enough_level() {
+        let odd = &CASES.odd_memory;
+        let s =
+            adjusted(|o| o.limits.scheduler.enough_memory_bytes = odd.enough_memory_bytes).unwrap();
+        assert_eq!(s.engine().scheduler.low_memory_bytes, odd.low_memory_bytes);
+        for &enough in &CASES.memory_without_lower_level {
+            let err = adjusted(|o| o.limits.scheduler.enough_memory_bytes = enough)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("enough memory level"), "{enough}: {err}");
+        }
     }
 
     type Adjust = Box<dyn FnOnce(&mut Operational)>;
@@ -727,9 +696,13 @@ mod tests {
             ),
             (
                 "store subscriber capacity",
-                Box::new(|o| o.engine.store.subscribe_capacity = 0),
+                Box::new(|o| o.limits.store.subscribe_capacity = 0),
             ),
-            ("sync page size", Box::new(|o| o.sync.page = 0)),
+            ("sync page size", Box::new(|o| o.limits.sync.page = 0)),
+            (
+                "session id length",
+                Box::new(|o| o.limits.session_id_bytes = 0),
+            ),
             (
                 "restart attempts",
                 Box::new(|o| o.timing.restart_attempts = 0),
@@ -741,12 +714,6 @@ mod tests {
             (
                 "restart delays overflow",
                 Box::new(|o| o.timing.restart_attempts = CASES.overflowing_restart_attempts),
-            ),
-            (
-                "low memory",
-                Box::new(|o| {
-                    o.engine.scheduler.low_memory_bytes = o.engine.scheduler.enough_memory_bytes
-                }),
             ),
             (
                 "offline gap",
@@ -777,12 +744,16 @@ mod tests {
 
     #[test]
     fn resources_reject_unknown_fields() {
-        let mut engine: serde_json::Value = serde_json::from_str(ENGINE_JSON).unwrap();
-        engine["scheduler"]["surprise"] = serde_json::json!(1);
-        assert!(serde_json::from_value::<EngineResource>(engine).is_err());
-        let mut sync: serde_json::Value = serde_json::from_str(SYNC_JSON).unwrap();
-        sync.as_object_mut().unwrap().remove("page");
-        assert!(serde_json::from_value::<SyncResource>(sync).is_err());
+        let mut limits: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../config/limits.json")).unwrap();
+        limits["scheduler"]["surprise"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<Limits>(limits.clone()).is_err());
+        limits["scheduler"]
+            .as_object_mut()
+            .unwrap()
+            .remove("surprise");
+        limits["sync"].as_object_mut().unwrap().remove("page");
+        assert!(serde_json::from_value::<Limits>(limits).is_err());
         let mut timing: serde_json::Value =
             serde_json::from_str(include_str!("../../../../config/timing.json")).unwrap();
         timing["surprise_ms"] = serde_json::json!(1);

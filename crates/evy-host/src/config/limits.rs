@@ -1,0 +1,136 @@
+//! Shared limits: `config/limits.json`, grouped by the component that enforces them. Units are in
+//! the field names (bytes, characters, records, lines).
+
+use std::sync::LazyLock;
+
+use anyhow::{Result, bail};
+use serde::Deserialize;
+
+const LIMITS_JSON: &str = include_str!("../../../../config/limits.json");
+
+/// The packaged limits.
+pub(crate) static PACKAGED: LazyLock<Limits> =
+    LazyLock::new(|| super::defaults::embedded("config/limits.json", LIMITS_JSON));
+
+/// `config/limits.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub engine: EngineLimits,
+    pub scheduler: SchedulerLimits,
+    pub acp: AcpLimits,
+    pub store: StoreLimits,
+    pub sync: SyncLimits,
+    pub tools: ToolLimits,
+    pub docker: DockerLimits,
+    /// Longest session id either runtime adapter accepts for a new import (it becomes a file
+    /// name and, for Hermes, a variable value).
+    pub session_id_bytes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineLimits {
+    /// Tool activities kept on one turn.
+    pub max_tool_activities: usize,
+    /// Characters of a conversation title derived from its first prompt.
+    pub title_chars: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulerLimits {
+    /// The most missed occurrences one question lists. The answer covers any beyond it too.
+    pub missed_listed: usize,
+    /// Available memory that makes a host preferred for scheduled runs. It keeps that
+    /// preference until memory falls below half this level.
+    pub enough_memory_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcpLimits {
+    /// Most `session/list` pages read.
+    pub list_pages: usize,
+    /// Larger tool inputs and outputs are replaced by a note in the history.
+    pub tool_payload_bytes: usize,
+    /// Wire text longer than this is shortened in messages and logs.
+    pub clip_bytes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreLimits {
+    /// Commits a slow subscriber may lag before it must re-read.
+    pub subscribe_capacity: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncLimits {
+    /// Records sent per catch-up page.
+    pub page: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolLimits {
+    /// Largest MCP request body accepted.
+    pub max_request_bytes: usize,
+    /// Calls waiting for the engine before new ones are refused.
+    pub pending_requests: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerLimits {
+    /// Lines of build output kept for the error message of a failed build.
+    pub build_tail_lines: usize,
+    /// A `docker …` command line is shortened to this many bytes in error messages.
+    pub describe_chars: usize,
+}
+
+impl Limits {
+    /// The level available memory must fall below before a preferred host loses its preference:
+    /// half the enough level, rounded down.
+    pub fn low_memory_bytes(&self) -> u64 {
+        self.scheduler.enough_memory_bytes / 2
+    }
+
+    /// Positive limits and a positive low memory level strictly below the enough level.
+    pub(crate) fn validate(&self) -> Result<()> {
+        let counts = [
+            (
+                "engine tool activity limit",
+                self.engine.max_tool_activities,
+            ),
+            ("conversation title length", self.engine.title_chars),
+            ("missed run listing limit", self.scheduler.missed_listed),
+            ("ACP list page limit", self.acp.list_pages),
+            ("ACP tool payload limit", self.acp.tool_payload_bytes),
+            ("ACP clip length", self.acp.clip_bytes),
+            ("store subscriber capacity", self.store.subscribe_capacity),
+            ("sync page size", self.sync.page),
+            ("tool server request limit", self.tools.max_request_bytes),
+            ("tool server queue", self.tools.pending_requests),
+            ("Docker build tail", self.docker.build_tail_lines),
+            (
+                "Docker command description length",
+                self.docker.describe_chars,
+            ),
+            ("session id length", self.session_id_bytes),
+        ];
+        for (what, value) in counts {
+            if value == 0 {
+                bail!("the {what} must be positive");
+            }
+        }
+        let low = self.low_memory_bytes();
+        if low == 0 || low >= self.scheduler.enough_memory_bytes {
+            bail!(
+                "the scheduler's enough memory level leaves no lower level to fall back to (half of it must be positive)"
+            );
+        }
+        Ok(())
+    }
+}

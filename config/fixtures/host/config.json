@@ -90,12 +90,19 @@
     },
     "accepted": {
       "enough_memory_bytes": 13,
-      "low_memory_bytes": 5,
       "subscribe_capacity": 1,
       "sync_page": 1
     },
     "overshoot_ms": 1,
     "fractional_bounded_wait_ms": 1500,
-    "overflowing_restart_attempts": 200
+    "overflowing_restart_attempts": 200,
+    "odd_memory": {
+      "enough_memory_bytes": 7,
+      "low_memory_bytes": 3
+    },
+    "memory_without_lower_level": [
+      0,
+      1
+    ]
   }
 }
