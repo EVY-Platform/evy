@@ -1,8 +1,7 @@
 //! EVY's local streamable HTTP MCP server, used by both runtime profiles.
 
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::body::to_bytes;
@@ -14,13 +13,12 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use crate::config::defaults::MCP;
+use crate::config::endpoints::{Gateway, mcp_local_url, mcp_url};
+use crate::config::{Settings, ToolSettings};
 use crate::runtime::RuntimeKind;
 use crate::schedule::ScheduleStatus;
 
-pub(crate) const SERVER_NAME: &str = "evy-schedule";
-const MAX_REQUEST_BYTES: usize = 64 * 1024;
-const BODY_WAIT: Duration = Duration::from_secs(10);
-const TOOL_WAIT: Duration = Duration::from_secs(30);
 const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.
@@ -62,20 +60,46 @@ impl ToolEndpoint {
     }
 
     pub(crate) fn authorization(&self) -> String {
-        format!("Bearer {}", self.token)
+        format!("{} {}", MCP.authorization_scheme, self.token)
+    }
+
+    /// The server's name in the runtime profiles.
+    pub(crate) fn server_name(&self) -> &str {
+        &MCP.server_name
+    }
+
+    /// The endpoint in `config/fixtures/host/tools.json` (profile tests).
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self::from_fixture("current")
+    }
+
+    /// The same endpoint after a restart rotated its credential.
+    #[cfg(test)]
+    pub(crate) fn rotated_fixture() -> Self {
+        Self::from_fixture("rotated")
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture() -> Self {
+    fn from_fixture(which: &str) -> Self {
+        let f: serde_json::Value =
+            serde_json::from_str(include_str!("../../../config/fixtures/host/tools.json"))
+                .expect("tools fixture");
         Self {
-            url: "http://host.docker.internal:4321/mcp".into(),
-            token: "secret".into(),
+            url: f["url"].as_str().expect("fixture url").to_owned(),
+            token: f["tokens"][which]
+                .as_str()
+                .expect("fixture token")
+                .to_owned(),
         }
     }
 }
 
 pub(crate) struct ToolServer {
-    port: u16,
+    /// The bound listener (loopback, port assigned by the OS unless configured).
+    local: SocketAddr,
+    /// How a container reaches this machine.
+    gateway: Gateway,
     tokens: Tokens,
     active_turn: ActiveGeneration,
     _shutdown: oneshot::Sender<()>,
@@ -85,25 +109,36 @@ pub(crate) struct ToolServer {
 type ActiveGeneration = Arc<Mutex<Option<u64>>>;
 
 impl ToolServer {
-    /// Bind before the runtime profiles start. Docker Desktop forwards host.docker.internal to
-    /// the host's loopback. The endpoint requires separate credentials for Pi and Hermes.
-    pub(crate) fn start() -> Result<(Self, mpsc::Receiver<ToolRequest>)> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .context("binding the EVY tool server on loopback")?;
-        let port = listener.local_addr()?.port();
+    /// Bind `bind` (loopback only) before the runtime profiles start. The gateway forwards to
+    /// the host's loopback (Docker Desktop's host.docker.internal by default). The endpoint
+    /// requires separate credentials for Pi and Hermes.
+    pub(crate) fn start(settings: &Settings) -> Result<(Self, mpsc::Receiver<ToolRequest>)> {
+        let bind = settings.host().tool_bind();
+        let gateway = settings.docker().gateway().clone();
+        let limits = settings.tools();
+        anyhow::ensure!(
+            bind.ip().is_loopback(),
+            "the EVY tool server must bind a loopback address"
+        );
+        let listener =
+            TcpListener::bind(bind).context("binding the EVY tool server on loopback")?;
+        let local = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let tokens = Tokens {
             pi: Uuid::new_v4().simple().to_string(),
             hermes: Uuid::new_v4().simple().to_string(),
         };
-        let (requests, receiver) = mpsc::channel(16);
+        let (requests, receiver) = mpsc::channel(limits.pending_requests);
         let active_turn = ActiveGeneration::default();
-        let router = Router::new().route("/mcp", post(rpc)).with_state(RpcState {
-            tokens: tokens.clone(),
-            requests,
-            active_turn: active_turn.clone(),
-        });
+        let router = Router::new()
+            .route(&MCP.route, post(rpc))
+            .with_state(RpcState {
+                limits,
+                tokens: tokens.clone(),
+                requests,
+                active_turn: active_turn.clone(),
+            });
         let (shutdown, closed) = oneshot::channel();
         tokio::spawn(async move {
             let _ = axum::serve(listener, router)
@@ -114,7 +149,8 @@ impl ToolServer {
         });
         Ok((
             Self {
-                port,
+                local,
+                gateway,
                 tokens,
                 active_turn,
                 _shutdown: shutdown,
@@ -123,19 +159,18 @@ impl ToolServer {
         ))
     }
 
-    /// The endpoint as a runtime container reaches it.
+    /// The endpoint as a runtime container reaches it: the gateway on the listener's port.
     pub(crate) fn endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
-        self.endpoint_at("host.docker.internal", runtime)
-    }
-
-    /// The endpoint as a process on this machine reaches it.
-    pub(crate) fn local_endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
-        self.endpoint_at("127.0.0.1", runtime)
-    }
-
-    fn endpoint_at(&self, host: &str, runtime: RuntimeKind) -> ToolEndpoint {
         ToolEndpoint {
-            url: format!("http://{host}:{}/mcp", self.port),
+            url: mcp_url(&self.gateway, self.local.port()).into(),
+            token: self.tokens.get(runtime).to_owned(),
+        }
+    }
+
+    /// The endpoint as a process on this machine reaches it: the listener itself.
+    pub(crate) fn local_endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
+        ToolEndpoint {
+            url: mcp_local_url(self.local).into(),
             token: self.tokens.get(runtime).to_owned(),
         }
     }
@@ -166,7 +201,8 @@ impl Tokens {
             .get(header::AUTHORIZATION)?
             .to_str()
             .ok()?
-            .strip_prefix("Bearer ")?;
+            .strip_prefix(MCP.authorization_scheme.as_str())?
+            .strip_prefix(' ')?;
         RuntimeKind::ALL.into_iter().find(|kind| {
             let expected = self.get(*kind);
             candidate.len() == expected.len()
@@ -181,6 +217,7 @@ impl Tokens {
 
 #[derive(Clone)]
 struct RpcState {
+    limits: ToolSettings,
     tokens: Tokens,
     requests: mpsc::Sender<ToolRequest>,
     active_turn: ActiveGeneration,
@@ -195,14 +232,16 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let active_turn = *state.active_turn.lock().expect("tool turn lock");
-    let body =
-        match tokio::time::timeout(BODY_WAIT, to_bytes(request.into_body(), MAX_REQUEST_BYTES))
-            .await
-        {
-            Ok(Ok(body)) => body,
-            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-        };
+    let body = match tokio::time::timeout(
+        state.limits.body_wait,
+        to_bytes(request.into_body(), state.limits.max_request_bytes),
+    )
+    .await
+    {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return rpc_error(Value::Null, -32700, "Invalid JSON");
     };
@@ -230,7 +269,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
                 .unwrap_or(PROTOCOLS[0]);
             json!({
                 "protocolVersion": version,
-                "serverInfo": {"name": SERVER_NAME, "version": crate::APP_VERSION},
+                "serverInfo": {"name": MCP.server_name, "version": crate::APP_VERSION},
                 "capabilities": {"tools": {}},
             })
         }
@@ -282,7 +321,7 @@ async fn call_tool(
         arguments,
         reply,
     }) {
-        Ok(()) => match tokio::time::timeout(TOOL_WAIT, response).await {
+        Ok(()) => match tokio::time::timeout(state.limits.tool_wait, response).await {
             Ok(Ok(result)) => result,
             _ => Err("EVY did not respond to the tool call".into()),
         },
@@ -394,9 +433,10 @@ mod tests {
     // Routing a call to the engine during a turn is covered by the engine tests.
     #[tokio::test]
     async fn lists_tools_only_for_an_authenticated_native_client() {
-        let (server, _requests) = ToolServer::start().unwrap();
+        let settings = crate::config::Settings::defaults();
+        let (server, _requests) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
-        let url = format!("http://127.0.0.1:{}/mcp", server.port);
+        let url = server.local_endpoint(RuntimeKind::Pi).url().to_owned();
         let list = json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1});
         let post = || client.post(&url).bearer_auth(&server.tokens.pi);
         let unauthorized = client.post(&url).json(&list).send().await.unwrap();

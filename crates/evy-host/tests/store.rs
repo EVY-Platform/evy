@@ -781,3 +781,90 @@ fn records_round_trip_json() {
         json!("conversation")
     );
 }
+
+/// A missing identity is the legacy one: recording it keeps cached sessions; any other identity
+/// marks only that runtime's sessions dirty, once, in the same write that records it.
+#[test]
+fn a_new_runtime_identity_invalidates_only_that_runtimes_sessions() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../config/fixtures/host/store.json")).unwrap();
+    let f = &fixture["identity"];
+    let (key, legacy, current) = (
+        f["key"].as_str().unwrap(),
+        f["legacy"].as_str().unwrap(),
+        f["current"].as_str().unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    store
+        .put_runtime_session(&RuntimeSession {
+            dirty: false,
+            ..session("c1", RuntimeKind::Pi, "s1")
+        })
+        .unwrap();
+    store
+        .put_runtime_session(&RuntimeSession {
+            dirty: false,
+            ..session("c1", RuntimeKind::Hermes, "h1")
+        })
+        .unwrap();
+    let dirty = |kind| store.runtime_session("c1", kind).unwrap().unwrap().dirty;
+
+    // First launch on the historical identity: nothing to invalidate.
+    assert!(
+        !store
+            .reconcile_runtime_identity(RuntimeKind::Pi, key, legacy, legacy)
+            .unwrap()
+    );
+    assert!(!dirty(RuntimeKind::Pi));
+    assert_eq!(store.get_setting(key).unwrap().as_deref(), Some(legacy));
+
+    // A different model: Pi's sessions are stale, Hermes' untouched.
+    assert!(
+        store
+            .reconcile_runtime_identity(RuntimeKind::Pi, key, current, legacy)
+            .unwrap()
+    );
+    assert!(dirty(RuntimeKind::Pi));
+    assert!(!dirty(RuntimeKind::Hermes));
+    assert_eq!(store.get_setting(key).unwrap().as_deref(), Some(current));
+    // Unchanged on the next start.
+    assert!(
+        !store
+            .reconcile_runtime_identity(RuntimeKind::Pi, key, current, legacy)
+            .unwrap()
+    );
+}
+
+/// A first launch with an override invalidates sessions cached before identities were recorded.
+#[test]
+fn a_first_launch_with_an_override_invalidates_legacy_sessions() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../config/fixtures/host/store.json")).unwrap();
+    let f = &fixture["identity"];
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    store
+        .put_runtime_session(&RuntimeSession {
+            dirty: false,
+            ..session("c1", RuntimeKind::Pi, "s1")
+        })
+        .unwrap();
+    assert!(
+        store
+            .reconcile_runtime_identity(
+                RuntimeKind::Pi,
+                f["key"].as_str().unwrap(),
+                f["current"].as_str().unwrap(),
+                f["legacy"].as_str().unwrap(),
+            )
+            .unwrap()
+    );
+    assert!(
+        store
+            .runtime_session("c1", RuntimeKind::Pi)
+            .unwrap()
+            .unwrap()
+            .dirty
+    );
+}

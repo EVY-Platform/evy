@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::acp::AgentInfo;
-use crate::model::{MODEL_NAME, OLLAMA_ENDPOINT};
+use crate::config::Settings;
 use crate::record::now_ms;
 use crate::runtime::{RuntimeDescription, RuntimeKind};
 use crate::schedule::Occurrence;
@@ -316,7 +316,13 @@ impl HostSnapshot {
 
 impl Default for HostSnapshot {
     fn default() -> Self {
-        HostSnapshot::new("", "EVY", PathBuf::new(), RuntimeKind::default())
+        let settings = Settings::defaults();
+        HostSnapshot::new(
+            "",
+            settings.host().name(),
+            PathBuf::new(),
+            settings.host().runtime_fallback(),
+        )
     }
 }
 
@@ -360,7 +366,7 @@ impl RuntimeStatus {
 
 impl Default for RuntimeStatus {
     fn default() -> Self {
-        RuntimeStatus::new(RuntimeKind::default())
+        RuntimeStatus::new(Settings::defaults().host().runtime_fallback())
     }
 }
 
@@ -403,18 +409,32 @@ pub struct ModelStatus {
     pub context_length: Option<u64>,
 }
 
-impl Default for ModelStatus {
-    fn default() -> Self {
+impl ModelStatus {
+    /// Checking `model` at `endpoint`; nothing known yet.
+    pub fn new(endpoint: impl Into<String>, model: impl Into<String>) -> Self {
         ModelStatus {
-            endpoint: OLLAMA_ENDPOINT.to_string(),
+            endpoint: endpoint.into(),
             state: ModelState::Checking,
             managed: false,
             version: None,
-            model: MODEL_NAME.to_string(),
+            model: model.into(),
             loaded: false,
             runner: None,
             context_length: None,
         }
+    }
+
+    /// The status a host on `settings` starts with.
+    pub fn for_settings(settings: &Settings) -> Self {
+        let model = settings.model();
+        ModelStatus::new(model.ollama().base(), model.id())
+    }
+}
+
+impl Default for ModelStatus {
+    /// Packaged defaults.
+    fn default() -> Self {
+        ModelStatus::for_settings(&Settings::defaults())
     }
 }
 
@@ -567,7 +587,7 @@ mod tests {
         let s = HostSnapshot::new("abc", "A", "/tmp/a", RuntimeKind::Hermes);
         assert_eq!(s.runtime.kind, RuntimeKind::Hermes);
         assert_eq!(s.runtime.state, RuntimeState::Stopped);
-        assert_eq!(s.model.model, MODEL_NAME);
+        assert_eq!(s.model.model, Settings::defaults().model().id());
         assert_eq!(s.model.state, ModelState::Checking);
         assert!(!s.can_send());
         assert_eq!(s.app_version, crate::APP_VERSION);

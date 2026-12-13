@@ -23,10 +23,14 @@ use sha2::{Digest, Sha256};
 use crate::record::format_utc_ms;
 use crate::runtime::HistoryTurn;
 
-/// Pi provider name configured in `runtimes/pi/models.json`.
-pub const PROVIDER: &str = "ollama";
-/// The `api` of that provider (`models.json`), recorded on every assistant message.
-pub const API: &str = "openai-completions";
+/// The model a session file records: Pi's provider key and `api` (from
+/// `config/runtimes/pi/models.json`) and the model id from the settings.
+#[derive(Clone, Copy, Debug)]
+pub struct SessionModel<'a> {
+    pub provider: &'a str,
+    pub api: &'a str,
+    pub model: &'a str,
+}
 
 #[derive(Serialize)]
 struct Header<'a> {
@@ -46,7 +50,7 @@ struct ModelChange<'a> {
     id: String,
     parent_id: Option<String>,
     timestamp: String,
-    provider: &'static str,
+    provider: &'a str,
     model_id: &'a str,
 }
 
@@ -67,9 +71,9 @@ struct Message<'a> {
     role: &'static str,
     content: [TextBlock<'a>; 1],
     #[serde(skip_serializing_if = "Option::is_none")]
-    api: Option<&'static str>,
+    api: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<&'static str>,
+    provider: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,7 +138,7 @@ impl EntryIds<'_> {
 pub fn render(
     session_id: &str,
     cwd: &str,
-    model: &str,
+    model: SessionModel<'_>,
     turns: &[HistoryTurn],
     created_at_ms: i64,
 ) -> String {
@@ -162,8 +166,8 @@ pub fn render(
             id: root.clone(),
             parent_id: None,
             timestamp: format_utc_ms(created_at_ms),
-            provider: PROVIDER,
-            model_id: model,
+            provider: model.provider,
+            model_id: model.model,
         },
     );
 
@@ -208,9 +212,9 @@ pub fn render(
                         kind: "text",
                         text: &turn.assistant_text,
                     }],
-                    api: Some(API),
-                    provider: Some(PROVIDER),
-                    model: Some(model),
+                    api: Some(model.api),
+                    provider: Some(model.provider),
+                    model: Some(model.model),
                     usage: Some(Usage::default()),
                     stop_reason: Some("stop"),
                     timestamp: assistant_ms,
@@ -231,6 +235,14 @@ fn push(out: &mut String, entry: &impl Serialize) {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    fn model(id: &str) -> SessionModel<'_> {
+        SessionModel {
+            provider: "ollama",
+            api: "openai-completions",
+            model: id,
+        }
+    }
 
     fn turns() -> Vec<HistoryTurn> {
         vec![
@@ -274,7 +286,7 @@ mod tests {
         let out = render(
             SID,
             "/workspace",
-            "qwen3.5:2b-mlx",
+            model("qwen3.5:2b-mlx"),
             &turns(),
             1_796_995_800_000,
         );
@@ -285,7 +297,7 @@ mod tests {
             render(
                 SID,
                 "/workspace",
-                "qwen3.5:2b-mlx",
+                model("qwen3.5:2b-mlx"),
                 &turns(),
                 1_796_995_800_000
             )
@@ -294,13 +306,13 @@ mod tests {
 
     #[test]
     fn ids_depend_on_the_session() {
-        let out = render(SID, "/workspace", "m", &[], 0);
+        let out = render(SID, "/workspace", model("m"), &[], 0);
         let mc: Value = serde_json::from_str(out.lines().nth(1).unwrap()).unwrap();
         let id = mc["id"].as_str().unwrap();
         assert_eq!(id.len(), 8);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
         // Another session gets other ids.
-        let other = render("evy-other", "/workspace", "m", &[], 0);
+        let other = render("evy-other", "/workspace", model("m"), &[], 0);
         let mc2: Value = serde_json::from_str(other.lines().nth(1).unwrap()).unwrap();
         assert_ne!(mc2["id"], mc["id"]);
     }
@@ -315,7 +327,7 @@ mod tests {
                 completed_at_ms: 1_000_000 + i * 1000,
             })
             .collect();
-        let out = render("evy-x", "/workspace", "m", &many, 5);
+        let out = render("evy-x", "/workspace", model("m"), &many, 5);
         let lines: Vec<Value> = out
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -345,7 +357,7 @@ mod tests {
 
     #[test]
     fn empty_history_is_header_and_model_change() {
-        let out = render("evy-e", "/workspace", "m", &[], 0);
+        let out = render("evy-e", "/workspace", model("m"), &[], 0);
         assert_eq!(out.lines().count(), 2);
         assert!(out.ends_with('\n'));
     }

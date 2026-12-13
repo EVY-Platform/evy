@@ -1,0 +1,18 @@
+# Template for <data>/profiles/evy/config.yaml (HERMES_HOME of profile evy = /data/profiles/evy in
+# the slim image). EVY renders the final file on every start: it adds the model id, the container
+# base URL and the context (model.default, model.base_url, model.context_length,
+# model.ollama_num_ctx) from its settings, and the EVY tool server when one is running.
+# No .env / API key needed: the custom provider sends "Bearer no-key-required".
+model:
+  provider: custom
+agent:
+  reasoning_effort: none     # Qwen3.5 thinks by default (1-6k thought tokens per reply); 'none' disables it via Ollama
+  disabled_toolsets: [mobile_device, cronjob]
+platform_toolsets:
+  acp: []
+tools:
+  tool_search:
+    enabled: "off"  # the small local model receives the EVY tool schemas directly
+auxiliary:
+  title_generation:
+    model_upgrade_enabled: false   # keep the derived title; skip the extra LLM call on new sessions

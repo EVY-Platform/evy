@@ -1,0 +1,425 @@
+//! The managed runtime profiles, rendered from the native templates under `config/runtimes/`
+//! plus the shared settings (model id and label, container base URL, context) and this
+//! launch's tool endpoint. Templates never hold a value the settings own; rendering is
+//! structured (JSON and YAML trees, never text substitution), so any model name round-trips.
+//!
+//! Lifecycle and file permissions stay with the adapters.
+
+use std::sync::LazyLock;
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Map, Value, json};
+
+use crate::config::ModelSettings;
+use crate::config::defaults::SESSIONS;
+use crate::runtime::RuntimeKind;
+use crate::tools::ToolEndpoint;
+
+pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
+pub(crate) const PI_SETTINGS_JSON: &str =
+    include_str!("../../../../config/runtimes/pi/settings.json");
+pub(crate) const PI_MCP_JSON: &str = include_str!("../../../../config/runtimes/pi/mcp.json");
+pub const PI_SYSTEM_MD: &str = include_str!("../../../../config/runtimes/pi/SYSTEM.md");
+pub(crate) const HERMES_CONFIG_YAML: &str =
+    include_str!("../../../../config/runtimes/hermes/config.yaml");
+
+/// A template parsed and checked once; a malformed template is a build defect (tested).
+struct Templates {
+    pi_models: Value,
+    pi_settings: Value,
+    pi_mcp: Value,
+    pi_provider: String,
+    pi_budget: PiBudget,
+    hermes: Value,
+    hermes_provider: String,
+}
+
+static TEMPLATES: LazyLock<Templates> =
+    LazyLock::new(|| Templates::load().unwrap_or_else(|e| panic!("{e:#}")));
+
+impl Templates {
+    fn load() -> Result<Templates> {
+        let pi_models: Value = serde_json::from_str(PI_MODELS_JSON)
+            .context("parsing config/runtimes/pi/models.json")?;
+        let pi_settings: Value = serde_json::from_str(PI_SETTINGS_JSON)
+            .context("parsing config/runtimes/pi/settings.json")?;
+        let pi_mcp: Value =
+            serde_json::from_str(PI_MCP_JSON).context("parsing config/runtimes/pi/mcp.json")?;
+        let hermes: Value = serde_saphyr::from_str(HERMES_CONFIG_YAML)
+            .context("parsing config/runtimes/hermes/config.yaml")?;
+
+        let Some(providers) = pi_models["providers"].as_object() else {
+            bail!("pi/models.json: providers must be an object");
+        };
+        let [(pi_provider, provider)] = providers.iter().collect::<Vec<_>>()[..] else {
+            bail!("pi/models.json must declare exactly one provider");
+        };
+        reject_owned(provider, &["baseUrl"], "pi/models.json provider")?;
+        let Some([model]) = provider["models"].as_array().map(Vec::as_slice) else {
+            bail!("pi/models.json must declare exactly one model");
+        };
+        reject_owned(
+            model,
+            &["id", "name", "contextWindow"],
+            "pi/models.json model",
+        )?;
+        if !provider["api"].is_string() {
+            bail!("pi/models.json: the provider needs an api");
+        }
+        reject_owned(
+            &pi_settings,
+            &["defaultProvider", "defaultModel"],
+            "pi/settings.json",
+        )?;
+        let number = |v: &Value, what: &str| {
+            v.as_u64()
+                .with_context(|| format!("{what} must be a token count"))
+        };
+        let pi_budget = PiBudget {
+            max_output: number(&model["maxTokens"], "pi/models.json maxTokens")?,
+            reserve: number(
+                &pi_settings["compaction"]["reserveTokens"],
+                "pi/settings.json compaction.reserveTokens",
+            )?,
+            keep_recent: number(
+                &pi_settings["compaction"]["keepRecentTokens"],
+                "pi/settings.json compaction.keepRecentTokens",
+            )?,
+        };
+        if !pi_mcp.is_object() {
+            bail!("pi/mcp.json must be an object (one server's fixed fields)");
+        }
+
+        let Some(hermes_model) = hermes["model"].as_object() else {
+            bail!("hermes/config.yaml: model must be a mapping");
+        };
+        let Some(hermes_provider) = hermes_model.get("provider").and_then(Value::as_str) else {
+            bail!("hermes/config.yaml: model.provider is required");
+        };
+        reject_owned(
+            &hermes["model"],
+            &["default", "base_url", "context_length", "ollama_num_ctx"],
+            "hermes/config.yaml model",
+        )?;
+        if !hermes["platform_toolsets"]["acp"].is_array() {
+            bail!("hermes/config.yaml: platform_toolsets.acp must be a list");
+        }
+        if hermes.get("mcp_servers").is_some() {
+            bail!("hermes/config.yaml: mcp_servers is written by EVY");
+        }
+        Ok(Templates {
+            pi_provider: pi_provider.clone(),
+            hermes_provider: hermes_provider.to_owned(),
+            pi_models,
+            pi_settings,
+            pi_mcp,
+            pi_budget,
+            hermes,
+        })
+    }
+}
+
+/// Fields the shared settings own must not be in a template.
+fn reject_owned(value: &Value, owned: &[&str], what: &str) -> Result<()> {
+    for key in owned {
+        if value.get(key).is_some() {
+            bail!("{what} must not set {key}: EVY's settings own it");
+        }
+    }
+    Ok(())
+}
+
+/// Pi's own token budgets (from its templates), checked against the shared context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PiBudget {
+    pub max_output: u64,
+    pub reserve: u64,
+    pub keep_recent: u64,
+}
+
+pub fn pi_budget() -> PiBudget {
+    TEMPLATES.pi_budget
+}
+
+/// Pi's provider: the key in `models.json` and its `api`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PiProvider {
+    pub name: String,
+    pub api: String,
+}
+
+pub fn pi_provider() -> PiProvider {
+    let t = &*TEMPLATES;
+    PiProvider {
+        name: t.pi_provider.clone(),
+        api: t.pi_models["providers"][&t.pi_provider]["api"]
+            .as_str()
+            .expect("checked at load")
+            .to_owned(),
+    }
+}
+
+/// What a runtime's cached sessions were produced by. Ports and tokens are not part of it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RuntimeIdentity {
+    pub model: String,
+    pub provider: String,
+}
+
+impl RuntimeIdentity {
+    /// What the store records: a digest of the versioned identity, never the identity itself.
+    pub fn digest(&self, kind: RuntimeKind) -> String {
+        use sha2::{Digest as _, Sha256};
+        let versioned = json!({
+            "version": SESSIONS.identity_version,
+            "runtime": kind,
+            "model": self.model,
+            "provider": self.provider,
+        });
+        hex::encode(Sha256::digest(versioned.to_string().as_bytes()))
+    }
+}
+
+/// The identity a runtime had before identities were recorded (`config/contracts/sessions.json`).
+pub fn legacy_identity(kind: RuntimeKind) -> RuntimeIdentity {
+    let legacy = &SESSIONS.legacy_identity[&kind];
+    RuntimeIdentity {
+        model: legacy.model.clone(),
+        provider: legacy.provider.clone(),
+    }
+}
+
+/// The local settings key holding a runtime's identity digest.
+pub fn identity_key(kind: RuntimeKind) -> String {
+    format!("{}{}", SESSIONS.identity_setting_prefix, kind.as_str())
+}
+
+pub fn identity(kind: RuntimeKind, model: &ModelSettings) -> RuntimeIdentity {
+    let provider = match kind {
+        RuntimeKind::Pi => TEMPLATES.pi_provider.clone(),
+        RuntimeKind::Hermes => TEMPLATES.hermes_provider.clone(),
+    };
+    RuntimeIdentity {
+        model: model.id().to_owned(),
+        provider,
+    }
+}
+
+/// The four files of Pi's `agent/` directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PiProfile {
+    pub models_json: String,
+    pub settings_json: String,
+    /// Holds this launch's credential: written owner-only.
+    pub mcp_json: String,
+    pub system_md: &'static str,
+}
+
+pub(crate) fn render_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<PiProfile> {
+    let t = &*TEMPLATES;
+    let mut models = t.pi_models.clone();
+    let provider = &mut models["providers"][&t.pi_provider];
+    provider["baseUrl"] = json!(model.container_base().as_str());
+    let entry = &mut provider["models"][0];
+    entry["id"] = json!(model.id());
+    entry["name"] = json!(model.label());
+    entry["contextWindow"] = json!(model.pi_context());
+
+    let mut settings = t.pi_settings.clone();
+    settings["defaultProvider"] = json!(t.pi_provider);
+    settings["defaultModel"] = json!(model.id());
+
+    let servers: Map<String, Value> = tools
+        .map(|tools| {
+            let mut server = t.pi_mcp.clone();
+            server["url"] = json!(tools.url());
+            server["headers"] = json!({"Authorization": tools.authorization()});
+            (tools.server_name().to_owned(), server)
+        })
+        .into_iter()
+        .collect();
+
+    Ok(PiProfile {
+        models_json: serde_json::to_string_pretty(&models)?,
+        settings_json: serde_json::to_string_pretty(&settings)?,
+        mcp_json: serde_json::to_string_pretty(&json!({"mcpServers": servers}))?,
+        system_md: PI_SYSTEM_MD,
+    })
+}
+
+/// Hermes' `profiles/<profile>/config.yaml`.
+pub(crate) fn render_hermes(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<String> {
+    let mut config = TEMPLATES.hermes.clone();
+    let m = &mut config["model"];
+    m["default"] = json!(model.id());
+    m["base_url"] = json!(model.container_base().as_str());
+    m["context_length"] = json!(model.ollama_context());
+    m["ollama_num_ctx"] = json!(model.ollama_context());
+    if let Some(tools) = tools {
+        let name = tools.server_name();
+        // The ACP toolset must name the server, or Hermes hides its tools from the model.
+        config["platform_toolsets"]["acp"]
+            .as_array_mut()
+            .expect("checked at load")
+            .push(json!(name));
+        // The gateway multiplexes the profile, which cannot inherit a token from its launch
+        // environment: the file is written owner-only.
+        config["mcp_servers"] = json!({name: {
+            "url": tools.url(),
+            "headers": {"Authorization": tools.authorization()},
+        }});
+    }
+    serde_saphyr::to_string(&config).context("writing the Hermes profile")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Environment, Settings};
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        env: std::collections::BTreeMap<String, String>,
+        pi_models: Value,
+        pi_settings: Value,
+        hermes: Value,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct ToolCase {
+        pi: Value,
+        hermes_acp: Value,
+        hermes_mcp_servers: Value,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        default: Case,
+        overridden: Case,
+        punctuated_models: Vec<String>,
+        tool_server: ToolCase,
+    }
+
+    fn fixture() -> Fixture {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/profiles.json"
+        ))
+        .unwrap()
+    }
+
+    fn settings(env: &std::collections::BTreeMap<String, String>) -> Settings {
+        Settings::resolve(&Environment::from_pairs(env)).unwrap()
+    }
+
+    fn parse_yaml(text: &str) -> Value {
+        serde_saphyr::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn templates_load_and_own_no_shared_fields() {
+        Templates::load().unwrap();
+        assert!(pi_budget().max_output > 0);
+        assert!(!pi_provider().api.is_empty());
+    }
+
+    #[test]
+    fn renders_the_default_and_overridden_profiles() {
+        let f = fixture();
+        for case in [f.default, f.overridden] {
+            let settings = settings(&case.env);
+            let pi = render_pi(settings.model(), None).unwrap();
+            let models: Value = serde_json::from_str(&pi.models_json).unwrap();
+            let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
+            assert_eq!(models, case.pi_models, "{:?}", case.env);
+            assert_eq!(pi_settings, case.pi_settings, "{:?}", case.env);
+            let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
+            assert_eq!(mcp, json!({"mcpServers": {}}));
+            let hermes = render_hermes(settings.model(), None).unwrap();
+            assert_eq!(parse_yaml(&hermes), case.hermes, "{:?}", case.env);
+        }
+    }
+
+    /// Repeated renders are identical, so a restart rewrites the same bytes.
+    #[test]
+    fn rendering_is_deterministic() {
+        let settings = Settings::defaults();
+        let tools = ToolEndpoint::fixture();
+        assert_eq!(
+            render_pi(settings.model(), Some(&tools)).unwrap(),
+            render_pi(settings.model(), Some(&tools)).unwrap()
+        );
+        assert_eq!(
+            render_hermes(settings.model(), Some(&tools)).unwrap(),
+            render_hermes(settings.model(), Some(&tools)).unwrap()
+        );
+    }
+
+    #[test]
+    fn model_names_with_punctuation_round_trip() {
+        for id in fixture().punctuated_models {
+            let settings = Settings::resolve(&Environment::from_pairs([(
+                crate::config::environment::name(crate::config::defaults::EnvTarget::Model),
+                id.as_str(),
+            )]))
+            .unwrap();
+            let pi = render_pi(settings.model(), None).unwrap();
+            let models: Value = serde_json::from_str(&pi.models_json).unwrap();
+            let entry = &models["providers"][&pi_provider().name]["models"][0];
+            assert_eq!(entry["id"], json!(id));
+            // A custom model is never shown under the packaged model's label.
+            assert_eq!(entry["name"], json!(id));
+            let hermes = parse_yaml(&render_hermes(settings.model(), None).unwrap());
+            assert_eq!(hermes["model"]["default"], json!(id), "{id}");
+        }
+    }
+
+    /// PyYAML reads YAML 1.1, where a bare `off` is false: string values must stay quoted.
+    #[test]
+    fn hermes_strings_stay_strings_for_yaml_1_1_readers() {
+        let text = render_hermes(Settings::defaults().model(), None).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.trim_start().starts_with("enabled:"))
+            .unwrap();
+        assert!(line.contains('"') || line.contains('\''), "{line}");
+    }
+
+    #[test]
+    fn writes_the_tool_server_into_both_profiles() {
+        let f = fixture().tool_server;
+        let tools = ToolEndpoint::fixture();
+        let settings = Settings::defaults();
+        let pi = render_pi(settings.model(), Some(&tools)).unwrap();
+        let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
+        assert_eq!(mcp, f.pi);
+        let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools)).unwrap());
+        assert_eq!(hermes["platform_toolsets"]["acp"], f.hermes_acp);
+        assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
+    }
+
+    /// On packaged defaults the identity is the legacy one, so upgrading keeps every cached
+    /// session; any other model changes the digest.
+    #[test]
+    fn the_packaged_identity_is_the_legacy_one() {
+        let defaults = Settings::defaults();
+        for kind in RuntimeKind::ALL {
+            let current = identity(kind, defaults.model());
+            assert_eq!(current.digest(kind), legacy_identity(kind).digest(kind));
+        }
+        let other = Settings::resolve(&Environment::from_pairs([("EVY_MODEL", "x:1b")])).unwrap();
+        let pi = identity(RuntimeKind::Pi, other.model());
+        assert_ne!(
+            pi.digest(RuntimeKind::Pi),
+            legacy_identity(RuntimeKind::Pi).digest(RuntimeKind::Pi)
+        );
+    }
+
+    #[test]
+    fn identities_follow_the_model_and_provider() {
+        let defaults = Settings::defaults();
+        let pi = identity(RuntimeKind::Pi, defaults.model());
+        let hermes = identity(RuntimeKind::Hermes, defaults.model());
+        assert_eq!(pi.model, hermes.model);
+        assert_ne!(pi.provider, hermes.provider);
+    }
+}

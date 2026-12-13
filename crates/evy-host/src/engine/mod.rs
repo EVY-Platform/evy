@@ -2,8 +2,10 @@
 //!
 //! - **Startup:** take the lock → open the store → load or create the secret key → start sync →
 //!   `cleanup()` both adapters → start the model manager → `prepare` + `start` the saved runtime
-//!   (`settings.selected_runtime`, overridden by `HostConfig::runtime`, default Pi). Sending is
-//!   refused until the runtime is `Ready`.
+//!   (`settings.selected_runtime`, overridden by `HostConfig::runtime`, else the configured
+//!   fallback). Sending is refused until the runtime is `Ready`. The configuration is validated
+//!   before anything is created, and a model identity change marks each runtime's cached
+//!   sessions dirty before any can be reused.
 //! - **One turn at a time per host.** A prompt sent while `Busy` is rejected with `TurnFailed`.
 //! - **One loop owns all state** ([`Core`]): commands, the active turn's stream, the current
 //!   connection's `closed()`, store commits (→ `Event::StoreChanged`), sync/model status, log lines
@@ -24,7 +26,7 @@
 //! - **Sync:** writes `SyncService::bound_addrs` to `<data-dir>/sync.addr`; `AddPeer`/`RemovePeer`
 //!   update `settings.peers` and call the service.
 //! - **Model:** mirrors `ModelManager::status` into the snapshot; logs a warning when the served
-//!   context is below `model::CONTEXT_LENGTH` while Hermes is selected.
+//!   context is below the configured context while Hermes is selected.
 //! - **Shutdown:** cancel the active turn and wait up to 5 s → shut down the ACP connection →
 //!   `stop()` both adapters, the current one first (a rollback whose stop failed can leave the
 //!   other running) → close sync → release the lock → resolve `done`. Ollama keeps running.
@@ -56,10 +58,10 @@ use tokio::time::Instant;
 use crate::acp::{AcpConnection, TurnEvent};
 use crate::api::{ActiveTurn, Command, Event, HostSnapshot, LogLine, LogSink, RuntimeState};
 use crate::config::{HostConfig, HostLock, host_id as host_id_of, short_id};
-use crate::model::{CONTEXT_LENGTH, ModelManager, OllamaConfig, OllamaManager};
+use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::{Record, now_ms};
 use crate::runtime::{
-    HermesAdapter, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
+    HermesAdapter, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime, profiles,
 };
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
@@ -143,7 +145,7 @@ pub struct Engine;
 impl Engine {
     /// Start with the real parts: `PiAdapter::new(&config, &host_id)`,
     /// `HermesAdapter::new(&config, &host_id)`, `OllamaManager::new(OllamaConfig::for_host(..))`,
-    /// `SyncConfig::from_host_config(&config)`.
+    /// `SyncConfig::from_host_config(&config)`, all on `config.settings`.
     ///
     /// Synchronous setup errors (data dir locked, store cannot open, bad key) are returned here;
     /// everything after that is reported through events and the snapshot. Must be called inside a
@@ -167,7 +169,10 @@ impl Engine {
             ]);
             EngineParts::new(
                 adapters,
-                Arc::new(OllamaManager::new(OllamaConfig::for_host(&config.layout()))),
+                Arc::new(OllamaManager::new(OllamaConfig::for_host(
+                    &config.settings,
+                    &config.layout(),
+                ))),
                 SyncConfig::from_host_config(config),
             )
         })
@@ -185,6 +190,9 @@ fn start_inner(
 ) -> Result<EngineHandle> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
+    // Reject an invalid configuration before creating directories, opening the database,
+    // binding listeners or launching anything.
+    config.validate()?;
     // Docker bind mounts need absolute host paths (a relative one is read as a volume name), and
     // the snapshot should show where the data really is.
     config.data_dir = std::path::absolute(&config.data_dir)
@@ -196,7 +204,7 @@ fn start_inner(
     let secret_key = layout.load_or_create_secret_key()?;
     let host_id = host_id_of(&secret_key);
     let (tool_server, tool_requests) =
-        ToolServer::start().context("starting the host tool server")?;
+        ToolServer::start(&config.settings).context("starting the host tool server")?;
     let parts = make_parts(&config, &host_id, &tool_server);
     let _ = parts.hooks.tool_endpoints.set(
         RuntimeKind::ALL
@@ -216,9 +224,35 @@ fn start_inner(
     let saved = store
         .get_setting(settings_keys::SELECTED_RUNTIME)?
         .and_then(|s| s.parse::<RuntimeKind>().ok());
-    let selected = config.runtime.or(saved).unwrap_or_default();
+    let selected = config
+        .runtime
+        .or(saved)
+        .unwrap_or(config.settings.host().runtime_fallback());
 
     let (log, log_rx) = LogSink::channel();
+    for warning in config.settings.warnings() {
+        log.warn(SRC, warning);
+    }
+    for kind in RuntimeKind::ALL {
+        let current = profiles::identity(kind, config.settings.model());
+        let invalidated = store
+            .reconcile_runtime_identity(
+                kind,
+                &profiles::identity_key(kind),
+                &current.digest(kind),
+                &profiles::legacy_identity(kind).digest(kind),
+            )
+            .with_context(|| format!("recording the {kind} model identity"))?;
+        if invalidated {
+            log.info(
+                SRC,
+                format!(
+                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
+                    current.model, current.provider
+                ),
+            );
+        }
+    }
     if let Some(kind) = config.runtime
         && saved != Some(kind)
         && let Err(e) = store.set_setting(settings_keys::SELECTED_RUNTIME, kind.as_str())
@@ -227,6 +261,7 @@ fn start_inner(
     }
 
     let mut snap = HostSnapshot::new(&host_id, &config.name, &config.data_dir, selected);
+    snap.model = crate::api::ModelStatus::for_settings(&config.settings);
     snap.runtime.description = Some(parts.adapters[&selected].describe());
     snap.counts = store.counts().unwrap_or_default();
     snap.cursors = store.cursors().unwrap_or_default();
@@ -1094,15 +1129,16 @@ impl Core {
         if self.selected != RuntimeKind::Hermes {
             return;
         }
+        let expected = self.config.settings.model().ollama_context();
         if let Some(len) = self.snap.model.context_length
-            && len < CONTEXT_LENGTH
+            && len < expected
             && self.context_warned != Some(len)
         {
             self.context_warned = Some(len);
             self.log.warn(
                 SRC,
                 format!(
-                    "the model serves a {len}-token context but Hermes expects {CONTEXT_LENGTH}; \
+                    "the model serves a {len}-token context but Hermes expects {expected}; \
                      long chats may be cut short"
                 ),
             );

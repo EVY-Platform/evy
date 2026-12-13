@@ -1,0 +1,6 @@
+{
+  "max_request_bytes": 65536,
+  "body_wait_ms": 10000,
+  "tool_wait_ms": 30000,
+  "pending_requests": 16
+}

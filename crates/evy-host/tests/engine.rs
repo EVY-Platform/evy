@@ -89,6 +89,8 @@ struct Opts {
     peers: Vec<String>,
     /// `--peer-addr`.
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
+    /// Resolved configuration (packaged defaults when `None`).
+    settings: Option<evy_host::config::Settings>,
 }
 
 impl Default for Opts {
@@ -101,6 +103,7 @@ impl Default for Opts {
             model: Arc::new(NoopModelManager::new()),
             peers: Vec::new(),
             peer_addrs: BTreeMap::new(),
+            settings: None,
         }
     }
 }
@@ -124,6 +127,9 @@ struct Host {
 impl Host {
     fn start(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
         let mut config = HostConfig::new(opts.name, dir);
+        if let Some(settings) = opts.settings {
+            config = config.with_settings(settings);
+        }
         config.runtime = opts.runtime;
         config.peers = opts.peers;
         config.peer_addrs = opts.peer_addrs;
@@ -146,7 +152,11 @@ impl Host {
 
     /// Start and wait until `kind` is ready.
     async fn ready(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
-        let kind = opts.runtime.unwrap_or_default();
+        let kind = opts.runtime.unwrap_or(
+            evy_host::config::Settings::defaults()
+                .host()
+                .runtime_fallback(),
+        );
         let mut host = Host::start(dir, fakes, opts);
         host.wait_ready(kind).await;
         host
@@ -1566,6 +1576,68 @@ async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() 
     assert_eq!(reply.ok(), "Your code is ZX-4471.");
     assert!(fakes.pi.imports().is_empty());
     assert_eq!(host.turn_ids(&conv).len(), 2);
+    host.shutdown().await;
+}
+
+/// A restart under another model keeps the canonical history but never reuses a native session
+/// cached for the old model: the next turn re-imports it, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../config/fixtures/host/engine.json")).unwrap();
+    let case = &fixture["model_change"];
+    let text = |k: &str| case[k].as_str().unwrap().to_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join("host");
+    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let first = host.prompt(None, &text("plant")).await;
+    let conv = first.conversation_id.clone();
+    let before = host.store.turns(&conv).unwrap();
+    host.shutdown().await;
+    drop(host);
+    lock_released(&dir, "first run released the lock").await;
+
+    let other =
+        evy_host::config::Settings::resolve(&evy_host::config::Environment::from_pairs([(
+            "EVY_MODEL",
+            text("model"),
+        )]))
+        .unwrap();
+    let opts = || Opts {
+        model: Arc::new(NoopModelManager::for_settings(&other)),
+        settings: Some(other.clone()),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&dir, &fakes, opts()).await;
+    assert_eq!(
+        host.store.turns(&conv).unwrap(),
+        before,
+        "history unchanged"
+    );
+    let row = host
+        .store
+        .runtime_session(&conv, RuntimeKind::Pi)
+        .unwrap()
+        .unwrap();
+    assert!(row.dirty, "the cached session is stale");
+    let reply = host.prompt(Some(&conv), &text("recall")).await;
+    assert_eq!(reply.ok(), text("recalled"));
+    let imports = fakes.pi.imports();
+    assert_eq!(imports.len(), 1);
+    assert_ne!(imports[0].session_id, row.session_id);
+    assert_eq!(imports[0].turns.len(), before.len());
+    let turns = host.store.turns(&conv).unwrap();
+    assert_eq!(turns[..before.len()], before[..]);
+    assert_eq!(turns.last().unwrap().model, text("model"));
+    host.shutdown().await;
+    drop(host);
+    lock_released(&dir, "second run released the lock").await;
+
+    // Same model again: the new session is reused, nothing more is imported.
+    let mut host = Host::ready(&dir, &fakes, opts()).await;
+    host.prompt(Some(&conv), &text("recall")).await.ok();
+    assert_eq!(fakes.pi.imports().len(), 1);
     host.shutdown().await;
 }
 

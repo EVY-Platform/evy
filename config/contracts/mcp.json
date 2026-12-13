@@ -1,0 +1,6 @@
+{
+  "server_name": "evy-schedule",
+  "scheme": "http",
+  "route": "/mcp",
+  "authorization_scheme": "Bearer"
+}

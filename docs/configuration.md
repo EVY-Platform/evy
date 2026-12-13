@@ -1,0 +1,154 @@
+# EVY configuration
+
+EVY works with no configuration at all. Every setting has a packaged default in `config/`. A few machine-dependent settings can be overridden with environment variables. This page lists those variables, explains how EVY resolves them and how to add a new setting.
+
+## How EVY resolves its configuration
+
+The desktop app reads its environment once, at launch, and builds one immutable configuration snapshot:
+
+1. A command-line flag wins, for example `--data-dir`.
+2. Otherwise an environment variable from the table below.
+3. Otherwise the packaged default.
+
+EVY checks the whole snapshot before it creates a directory, opens the database, binds a listener or starts a process. An invalid value stops EVY with a message that names the variable and the expected shape. The message never repeats the value, which could hold a password.
+
+EVY only reads the variables listed below. It never loads a `.env` file. [`.env.example`](../.env.example) shows every variable with its default; it is generated from `config/env.json`. To use a variable, export it in the shell that starts EVY, then restart EVY. A change takes effect on the next start. Unset the variable and restart to go back to the default.
+
+Both runtime profiles, the debug panel, the tool URLs and the model requests all come from the same snapshot. EVY regenerates the Pi and Hermes profiles on every start, so you never edit them by hand.
+
+## Environment variables
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `EVY_DOCKER_HOSTNAME` | `host.docker.internal` | Host name or IP address a runtime container uses to reach this Mac. Used for the MCP tool server and for the container's Ollama URL. Independent of Docker's own `DOCKER_HOST`. |
+| `EVY_OLLAMA_URL` | `http://127.0.0.1:11434` | Origin of the Ollama service EVY talks to: scheme, host and port, no path. |
+| `EVY_DOCKER_OLLAMA_URL` | derived | Complete base URL, ending in `/v1`, that both runtime containers use for the model. Overrides the derived URL for the profiles only. |
+| `EVY_ALLOW_CUSTOM_GATEWAY` | `false` | Set to `1` to trust an `EVY_DOCKER_HOSTNAME` outside the packaged aliases and private addresses. |
+| `EVY_MODEL` | `qwen3.5:2b-mlx` | Ollama model used by the model manager, both runtimes, the debug panel and imported history. |
+| `EVY_OLLAMA_CONTEXT_LENGTH` | `65536` | Context a managed Ollama serves and Hermes is configured with. Hermes needs at least 64,000 tokens. |
+| `EVY_PI_CONTEXT_LENGTH` | `32768` | Context window Pi plans for. It must fit within `EVY_OLLAMA_CONTEXT_LENGTH` and leave room for Pi's output and compaction budgets. |
+| `EVY_DATA_DIR` | `~/Library/Application Support/EVY/default` | Host data directory. `--data-dir` wins. |
+| `EVY_DOCKER` | none | Docker executable, tried before `PATH` and the usual install locations. |
+| `EVY_OLLAMA` | none | Ollama executable, tried before `PATH` and the usual install locations. |
+| `HOME` | system | Locates the default data directory and a user-local Docker. |
+| `PATH` | system | Searched for the Docker and Ollama executables. |
+
+The development launcher `scripts/dev-two-hosts.sh` also reads `EVY_A_SYNC_PORT` and `EVY_B_SYNC_PORT`, and the screenshot harness reads `EVY_LIVE`.
+
+### How the container URL is derived
+
+Without `EVY_DOCKER_OLLAMA_URL`, EVY derives the URL both runtimes use from `EVY_OLLAMA_URL`:
+
+- A loopback origin (`127.0.0.1`, `localhost` or `[::1]`) is reached through `EVY_DOCKER_HOSTNAME`, on the same scheme and port, plus `/v1`.
+- Any other origin is used as it is, plus `/v1`.
+
+The MCP tool server always binds loopback on a port the system assigns. Containers reach it through `EVY_DOCKER_HOSTNAME` on that port. Its port and token change on every start and cannot be configured.
+
+### Which Ollama EVY manages
+
+EVY only manages a local Ollama: a loopback origin over `http`. For that origin, EVY starts `ollama serve` when nothing answers and downloads a missing model.
+
+Any other origin is managed by someone else. EVY never starts it, never downloads into it and never follows a redirect to another origin. When it is unreachable or lacks the model, the debug panel shows why. A remote origin must use `https`.
+
+### Trusted gateways
+
+By default `EVY_DOCKER_HOSTNAME` accepts the Docker Desktop and Podman aliases `host.docker.internal` and `host.containers.internal`, private IPv4 addresses (for example `192.168.65.254`) and unique-local IPv6 addresses. Wildcard addresses and loopback addresses are refused: inside a container, loopback is the container itself.
+
+Any other host name needs `EVY_ALLOW_CUSTOM_GATEWAY=1`. EVY then logs a warning, because each runtime sends its MCP bearer token to that gateway over plain HTTP. Only use a gateway you trust.
+
+An explicit `EVY_DOCKER_OLLAMA_URL` may use `http` only towards a trusted gateway. Otherwise it must use `https`.
+
+## Examples
+
+Use the defaults:
+
+```sh
+cargo run -p evy-desktop
+```
+
+Use Podman's gateway alias:
+
+```sh
+export EVY_DOCKER_HOSTNAME=host.containers.internal
+cargo run -p evy-desktop
+```
+
+Run Ollama on another local port:
+
+```sh
+OLLAMA_HOST=127.0.0.1:21434 OLLAMA_CONTEXT_LENGTH=65536 ollama serve
+export EVY_OLLAMA_URL=http://127.0.0.1:21434
+cargo run -p evy-desktop
+```
+
+Both profiles then use `http://host.docker.internal:21434/v1`. With `EVY_DOCKER_HOSTNAME=host.containers.internal` as well, they use `http://host.containers.internal:21434/v1` and the tools use `http://host.containers.internal:<port>/mcp`.
+
+Give the containers an explicit model URL, leaving the tool server alone:
+
+```sh
+export EVY_DOCKER_OLLAMA_URL=http://host.docker.internal:21434/v1
+```
+
+Point `EVY_OLLAMA_URL` at the same Ollama. EVY cannot tell from two different URLs whether they reach the same service.
+
+Choose another local model:
+
+```sh
+ollama pull llama3.2:3b
+export EVY_MODEL=llama3.2:3b
+```
+
+EVY downloads a missing model itself when it manages Ollama. After a model change, each chat's cached runtime session is discarded and the chat is imported again from EVY's own history on its next turn. The history itself never changes.
+
+### Failures
+
+```text
+$ EVY_OLLAMA_URL=http://0.0.0.0:11434 cargo run -p evy-desktop
+evy: invalid configuration: EVY_OLLAMA_URL must name a reachable host, not a wildcard address (an origin such as http://127.0.0.1:11434)
+
+$ EVY_DOCKER_HOSTNAME=gateway.lan cargo run -p evy-desktop
+evy: invalid configuration: EVY_DOCKER_HOSTNAME is outside the trusted Docker and Podman gateways; set EVY_ALLOW_CUSTOM_GATEWAY to trust it
+
+$ EVY_PI_CONTEXT_LENGTH=131072 cargo run -p evy-desktop
+evy: invalid configuration: Pi's context of 131072 tokens exceeds the 65536 tokens Ollama serves (check EVY_OLLAMA_CONTEXT_LENGTH and EVY_PI_CONTEXT_LENGTH)
+```
+
+## Where each value lives
+
+| Resource | Owns |
+| --- | --- |
+| `config/host.json` | Host name, data directory and its layout, runtime fallback, tool server bind address. |
+| `config/model.json` | Ollama origin, model id and label, context budgets, model manager timings, Ollama executable search. |
+| `config/docker.json` | Default gateway and the gateway policy. |
+| `config/tools.json` | Tool server request limits and queue depth. |
+| `config/sync.json` | Sync settings, such as the address a fixed `--sync-port` binds. |
+| `config/env.json` | The allowlisted environment variables, their types and the setting each one overrides. |
+| `config/contracts/` | Fixed protocol and storage values that must never vary per machine: MCP route and names, Ollama API paths, session identity metadata. |
+| `config/runtimes/{pi,hermes}/` | Native Pi and Hermes profile templates and Pi's system prompt. They hold no value the settings own: EVY adds the model, URLs, context and tool server when it renders them. |
+| `config/fixtures/` | Independent expected values for tests. |
+
+The Rust entry point is `crates/evy-host/src/config.rs`. Its `defaults`, `environment` and `endpoints` modules load the resources, read the allowlisted environment and validate and derive URLs. `runtime/profiles.rs` renders the runtime profiles. The resources are embedded at compile time, so a packaged binary never reads them from the working directory.
+
+## Adding a setting
+
+1. Put the default in the resource that owns its meaning. A value shared by several components lives once and is derived elsewhere.
+2. Add a typed field to that resource's struct in `config/defaults.rs`. Unknown and missing fields are rejected, so a typo fails the build's tests.
+3. Expose it through `Settings` and pass only that value to the component that uses it. Components never read the environment or the resources themselves.
+4. If the setting depends on the machine, add an entry to `config/env.json` and a target in `EnvTarget`, then regenerate `.env.example`:
+
+   ```sh
+   cargo test -p evy-host --test configuration -- --ignored write_env_example
+   ```
+
+   Document the variable in the table above. A test fails if either step is missed.
+5. Add the expected value to the relevant fixture under `config/fixtures/`.
+
+Never make a protocol identifier, file mode, wire limit or SQL value an environment setting.
+
+## Updating a default deliberately
+
+Fixtures under `config/fixtures/` are written independently of the resources so that an accidental change fails a test. When you change a default on purpose, update the matching fixture in the same commit and say why in the commit message. A model or provider change also changes the runtime identity digest, which re-imports cached sessions once on upgrade.
+
+## Restoring the packaged behaviour
+
+Unset every `EVY_*` variable and restart. Before rolling back to an older EVY after a model change, start the current version once on the default model, so the cached sessions are invalidated again for the old model. Older versions ignore the identity keys this version adds. EVY regenerates both runtime profiles on every start.

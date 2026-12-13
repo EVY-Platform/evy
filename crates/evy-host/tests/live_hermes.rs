@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::LogSink;
-use evy_host::config::HostConfig;
+use evy_host::config::{Environment, HostConfig, Settings};
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{
     HermesAdapter, HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
@@ -34,7 +34,9 @@ impl Harness {
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
         let host_id = uuid::Uuid::new_v4().simple().to_string();
-        let adapter = HermesAdapter::new(&HostConfig::new("live", dir.path()), &host_id);
+        let config = HostConfig::new("live", dir.path())
+            .with_settings(Settings::resolve(&Environment::from_process()).unwrap());
+        let adapter = HermesAdapter::new(&config, &host_id);
         let container = adapter.describe().container;
         assert!(container.starts_with("evy-") && container.ends_with("-hermes"));
         let harness = Harness {
@@ -366,7 +368,8 @@ async fn ready_when_start_returns() {
     assert_eq!(h.adapter.kind(), RuntimeKind::Hermes);
 
     let config = std::fs::read_to_string(h.adapter.config_path()).unwrap();
-    assert!(config.contains(evy_host::model::MODEL_NAME), "{config}");
+    let settings = Settings::resolve(&Environment::from_process()).unwrap();
+    assert!(config.contains(settings.model().id()), "{config}");
     assert!(
         h.adapter
             .config_path()

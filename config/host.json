@@ -1,0 +1,25 @@
+{
+  "name": "EVY",
+  "data_dir": {
+    "home_fallback": ".",
+    "relative_to_home": "Library/Application Support/EVY/default"
+  },
+  "runtime_fallback": "pi",
+  "layout": {
+    "lock": "host.lock",
+    "secret_key": "secret.key",
+    "db": "evy.db",
+    "sync_addr": "sync.addr",
+    "logs": "logs",
+    "host_log": "host.log",
+    "ollama_log": "ollama.log",
+    "runtimes": "runtimes",
+    "pi_home": "home",
+    "hermes_data": "data",
+    "workspace": "workspace"
+  },
+  "tool_server": {
+    "bind": "127.0.0.1",
+    "port": 0
+  }
+}

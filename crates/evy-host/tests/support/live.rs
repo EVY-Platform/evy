@@ -3,9 +3,19 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use evy_host::config::{DataLayout, host_id};
+use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{RuntimeKind, container_name};
+
+/// Live tests run on the real environment, like the app: `EVY_*` overrides apply.
+pub fn live_settings() -> Settings {
+    Settings::resolve(&Environment::from_process()).expect("the EVY_* environment is invalid")
+}
+
+/// A host config on [`live_settings`].
+pub fn live_config(name: &str, path: &std::path::Path) -> HostConfig {
+    HostConfig::new(name, path).with_settings(live_settings())
+}
 
 /// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
 /// host ID and container names before the engine starts).

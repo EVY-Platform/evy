@@ -1,0 +1,7 @@
+{
+  "identity": {
+    "key": "test_identity.pi",
+    "legacy": "digest-legacy",
+    "current": "digest-current"
+  }
+}

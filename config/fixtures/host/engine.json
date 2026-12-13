@@ -1,0 +1,8 @@
+{
+  "model_change": {
+    "model": "evy-test/other:1b",
+    "plant": "my code is ZX-4471",
+    "recall": "recall code",
+    "recalled": "Your code is ZX-4471."
+  }
+}

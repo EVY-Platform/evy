@@ -1,0 +1,8 @@
+{
+  "url": "http://host.docker.internal:4321/mcp",
+  "tokens": {
+    "current": "fixture-token",
+    "rotated": "rotated-fixture-token"
+  },
+  "foreign_origin": "https://example.test"
+}

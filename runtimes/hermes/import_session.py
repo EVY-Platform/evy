@@ -8,7 +8,7 @@ Run INSIDE the slim container (default user ``hermes``), script on stdin, input 
 
 Input (JSON file named by env IMPORT_FILE; a file, not an env var, because long chats exceed
 the per-argument size limit):
-  {"session_id": str, "cwd": str, "source": str (optional, default "acp"),
+  {"session_id": str, "cwd": str, "source": str,
    "turns": [{"role": "user"|"assistant", "content": str, "message_uid": str, "timestamp": float}, ...]}
 
 The host always chooses a fresh ``session_id``: re-importing an existing ID fails with
@@ -32,7 +32,7 @@ with open(os.environ["IMPORT_FILE"], encoding="utf-8") as f:
 session_id = spec["session_id"]
 row = {
     "id": session_id,
-    "source": spec.get("source", "acp"),
+    "source": spec["source"],
     "cwd": spec.get("cwd"),
     "messages": spec["turns"],
 }

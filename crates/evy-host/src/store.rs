@@ -470,6 +470,46 @@ impl Store {
         put_session_in(&self.lock(), s)
     }
 
+    /// Record the model identity `digest` that `runtime`'s cached sessions are for. When it
+    /// differs from the recorded one (a missing key counts as `legacy`, the identity before
+    /// identities were recorded), every session of that runtime is marked dirty in the same
+    /// transaction, so none is reused for another model. Local only: settings never sync.
+    /// Returns whether any cached session was invalidated.
+    pub fn reconcile_runtime_identity(
+        &self,
+        runtime: RuntimeKind,
+        key: &str,
+        digest: &str,
+        legacy: &str,
+    ) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let recorded: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let previous = recorded.as_deref().unwrap_or(legacy);
+        let invalidated = if previous == digest {
+            0
+        } else {
+            tx.execute(
+                "UPDATE runtime_sessions SET dirty = 1 WHERE runtime = ?1 AND dirty = 0",
+                params![runtime.as_str()],
+            )?
+        };
+        if recorded.as_deref() != Some(digest) {
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, digest],
+            )
+            .with_context(|| format!("saving setting {key}"))?;
+        }
+        tx.commit().context("committing")?;
+        Ok(invalidated > 0)
+    }
+
     /// Set `dirty` on an existing row; a no-op if there is none.
     pub fn mark_runtime_session_dirty(
         &self,

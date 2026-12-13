@@ -1,17 +1,22 @@
 //! Local model manager: the shared Ollama service (owner: Task 3).
 //!
 //! - Ollama is **one shared local service that EVY never stops**: two hosts on one Mac share it.
-//! - On start: `GET /api/version`. If Ollama is not running, find the binary
-//!   ([`OllamaConfig::binary_candidates`]) and spawn `ollama serve` **detached** (own session via
-//!   `setsid`, output appended to `logs/ollama.log`) with `OLLAMA_CONTEXT_LENGTH=65536` and
-//!   `OLLAMA_HOST` set to the endpoint. If two hosts race, the loser's `serve` fails to bind and
-//!   exits; both then find the winner through the retried version check (poll up to
-//!   [`OllamaConfig::start_timeout`]). `ModelStatus::managed` records whether this host started it.
-//! - If [`MODEL_NAME`] is missing from `/api/tags`, `POST /api/pull` (streams NDJSON progress) and
-//!   report `ModelState::Pulling`.
-//! - Poll `/api/ps` every [`OllamaConfig::poll_interval`] for loaded state, runner and context
-//!   length. (The engine, which knows the selected runtime, logs the warning when the served
-//!   context is below [`CONTEXT_LENGTH`] while Hermes is selected.)
+//! - The origin, model, context and timings come from [`crate::config::Settings`]
+//!   (`config/model.json`, overridable with `EVY_OLLAMA_URL`, `EVY_MODEL` and
+//!   `EVY_OLLAMA_CONTEXT_LENGTH`).
+//! - On start: `GET /api/version`. If a **local** Ollama (loopback, http) is not running, find
+//!   the binary ([`OllamaConfig::binary_candidates`]) and spawn `ollama serve` **detached** (own
+//!   session via `setsid`, output appended to `logs/ollama.log`) with the configured context and
+//!   listen address. If two hosts race, the loser's `serve` fails to bind and exits; both then
+//!   find the winner through the retried version check. `ModelStatus::managed` records whether
+//!   this host started it.
+//! - If the model is missing from `/api/tags`, a local Ollama gets `POST /api/pull` (streams NDJSON
+//!   progress, reported as `ModelState::Pulling`).
+//! - Any other origin is **externally managed**: probed only. EVY never spawns, pulls into or
+//!   follows a redirect away from it; an unreachable service or a missing model is reported.
+//! - Poll `/api/ps` every poll interval for loaded state, runner and context length. (The engine,
+//!   which knows the selected runtime, logs the warning when the served context is below the
+//!   configured one while Hermes is selected.)
 //! - If Ollama stops answering, the status leaves `Ready` and the manager goes back to the start
 //!   (spawning `ollama serve` again if it can) after one poll interval.
 //! - Ollama missing entirely → `ModelState::Failed("Ollama is not installed")`; the app still opens.
@@ -34,7 +39,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -46,25 +50,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::api::{LogSink, ModelState, ModelStatus};
-use crate::config::DataLayout;
-
-/// Ollama's default local endpoint (OpenAI-compatible API under `/v1`).
-pub const OLLAMA_ENDPOINT: &str = "http://127.0.0.1:11434";
-/// The one model both runtimes use.
-pub const MODEL_NAME: &str = "qwen3.5:2b-mlx";
-/// Context length EVY asks Ollama to serve (Hermes refuses windows below 64K).
-pub const CONTEXT_LENGTH: u64 = 65_536;
-
-/// `ModelState::Failed` text when there is neither a running Ollama nor a binary to start.
-pub const NOT_INSTALLED: &str = "Ollama is not installed";
-
-const LOG_SOURCE: &str = "model";
-/// Short calls (`/api/version`, `/api/tags`, `/api/ps`).
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// Default [`OllamaConfig::pull_idle_timeout`].
-const PULL_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-/// Gap between version checks while waiting for a spawned `ollama serve`.
-const START_POLL: Duration = Duration::from_millis(200);
+use crate::config::defaults::OLLAMA;
+use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
+use crate::config::{DataLayout, ModelTiming, Settings};
 
 /// The engine's view of the model service. Real: [`OllamaManager`]; tests: [`NoopModelManager`].
 #[async_trait]
@@ -81,54 +69,56 @@ pub trait ModelManager: Send + Sync {
     async fn shutdown(&self);
 }
 
-/// Settings for [`OllamaManager`]. Tests point `endpoint` at an in-test HTTP server and clear
+/// Settings for [`OllamaManager`]. Tests point `origin` at an in-test HTTP server and clear
 /// `binary_candidates` so no real Ollama is ever spawned.
 #[derive(Clone, Debug)]
 pub struct OllamaConfig {
-    /// Base URL without trailing slash, e.g. [`OLLAMA_ENDPOINT`].
-    pub endpoint: String,
-    /// Sent as `OLLAMA_CONTEXT_LENGTH` when this host spawns `ollama serve`.
+    /// Where EVY's own requests go, and whether EVY may start and pull into it.
+    pub origin: OllamaOrigin,
+    /// The model both runtimes use.
+    pub model: String,
+    /// Sent to a spawned `ollama serve` (as [`OllamaConfig::context_variable`]).
     pub context_length: u64,
-    /// Tried in order when Ollama is not running; the first existing file wins.
+    /// Tried in order when a local Ollama is not running; the first existing file wins.
     pub binary_candidates: Vec<PathBuf>,
     /// stdout/stderr of a spawned `ollama serve`.
     pub log_path: PathBuf,
-    pub poll_interval: Duration,
-    /// How long to wait for `/api/version` after spawning `ollama serve`.
-    pub start_timeout: Duration,
-    /// A pull that receives nothing (response headers included) for this long is treated as
-    /// stalled. It is the HTTP client's read timeout, so it bounds every request; the short calls
-    /// also have their own, tighter total timeout.
-    pub pull_idle_timeout: Duration,
+    /// `timing.pull_idle_timeout` is the HTTP client's read timeout: a pull that receives nothing
+    /// (response headers included) for that long is stalled. The short calls also have their
+    /// own, tighter total timeout.
+    pub timing: ModelTiming,
+    pub serve_args: Vec<String>,
+    pub context_variable: String,
+    pub host_variable: String,
+    pub use_proxy: bool,
+    pub log_source: String,
+    pub not_installed: String,
 }
 
 impl OllamaConfig {
     /// Production settings for a host data dir.
-    pub fn for_host(layout: &DataLayout) -> Self {
+    pub fn for_host(settings: &Settings, layout: &DataLayout) -> Self {
+        let m = settings.model();
         OllamaConfig {
-            endpoint: OLLAMA_ENDPOINT.to_string(),
-            context_length: CONTEXT_LENGTH,
-            binary_candidates: default_binary_candidates(),
+            origin: m.ollama().clone(),
+            model: m.id().to_owned(),
+            context_length: m.ollama_context(),
+            binary_candidates: m.binary_candidates().to_vec(),
             log_path: layout.ollama_log(),
-            poll_interval: Duration::from_secs(5),
-            start_timeout: Duration::from_secs(15),
-            pull_idle_timeout: PULL_IDLE_TIMEOUT,
+            timing: m.timing(),
+            serve_args: m.serve_args().to_vec(),
+            context_variable: m.context_variable().to_owned(),
+            host_variable: m.host_variable().to_owned(),
+            use_proxy: m.use_proxy(),
+            log_source: m.log_source().to_owned(),
+            not_installed: m.not_installed().to_owned(),
         }
     }
-}
 
-/// `EVY_OLLAMA`, then every `PATH` entry, then `/opt/homebrew/bin/ollama`, `/usr/local/bin/ollama`.
-pub fn default_binary_candidates() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(p) = std::env::var_os("EVY_OLLAMA") {
-        out.push(PathBuf::from(p));
+    /// The origin EVY reports in the snapshot.
+    pub fn endpoint(&self) -> String {
+        self.origin.base()
     }
-    if let Some(path) = std::env::var_os("PATH") {
-        out.extend(std::env::split_paths(&path).map(|d| d.join("ollama")));
-    }
-    out.push(PathBuf::from("/opt/homebrew/bin/ollama"));
-    out.push(PathBuf::from("/usr/local/bin/ollama"));
-    out
 }
 
 /// The first candidate that is an existing file.
@@ -145,10 +135,7 @@ pub struct OllamaManager {
 
 impl OllamaManager {
     pub fn new(config: OllamaConfig) -> Self {
-        let status = ModelStatus {
-            endpoint: config.endpoint.clone(),
-            ..ModelStatus::default()
-        };
+        let status = ModelStatus::new(config.endpoint(), config.model.clone());
         OllamaManager {
             config,
             tx: watch::Sender::new(status),
@@ -162,14 +149,14 @@ impl ModelManager for OllamaManager {
     fn start(&self, log: LogSink) {
         let mut task = self.task.lock().unwrap();
         if task.is_some() {
-            log.warn(LOG_SOURCE, "model manager already started");
+            log.warn(&self.config.log_source, "model manager already started");
             return;
         }
         let worker = Worker {
             config: self.config.clone(),
             tx: self.tx.clone(),
             log,
-            http: http_client(self.config.pull_idle_timeout),
+            http: http_client(&self.config),
             tag_runner: None,
             last_error: None,
             pull_failed: false,
@@ -192,15 +179,30 @@ impl ModelManager for OllamaManager {
     }
 }
 
-/// `read_timeout` applies from the start of a request until its headers arrive, then between body
-/// chunks (it restarts whenever data arrives).
-fn http_client(read_timeout: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(2))
-        .read_timeout(read_timeout)
-        .build()
-        .expect("reqwest client")
+/// The read timeout (`pull_idle_timeout`) applies from the start of a request until its headers
+/// arrive, then between body chunks (it restarts whenever data arrives). Redirects are followed
+/// only within the same origin.
+fn http_client(config: &OllamaConfig) -> reqwest::Client {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(config.timing.connect_timeout)
+        .read_timeout(config.timing.pull_idle_timeout)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let same_origin = attempt
+                .previous()
+                .last()
+                .is_some_and(|previous| previous.origin() == attempt.url().origin());
+            if same_origin {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }));
+    let builder = if config.use_proxy {
+        builder
+    } else {
+        builder.no_proxy()
+    };
+    builder.build().expect("reqwest client")
 }
 
 /// The background task: bring Ollama up, then poll it until it goes away, then start over.
@@ -235,7 +237,7 @@ impl Worker {
                 }
                 Err(message) => {
                     if self.last_error.as_ref() != Some(&message) {
-                        self.log.error(LOG_SOURCE, &message);
+                        self.log.error(&self.config.log_source, &message);
                     }
                     self.last_error = Some(message.clone());
                     self.update(|s| {
@@ -246,7 +248,7 @@ impl Worker {
                 }
             }
             first = false;
-            tokio::time::sleep(self.config.poll_interval).await;
+            tokio::time::sleep(self.config.timing.poll_interval).await;
         }
     }
 
@@ -259,7 +261,11 @@ impl Worker {
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.config.endpoint)
+        format!("{}{path}", self.config.endpoint())
+    }
+
+    fn external(&self) -> bool {
+        self.config.origin.management() == OllamaManagement::External
     }
 
     /// Whether the `ollama serve` this host started is still running; forgets it once it exited.
@@ -271,7 +277,7 @@ impl Worker {
             return true;
         };
         self.log.info(
-            LOG_SOURCE,
+            &self.config.log_source,
             format!("the ollama serve this host started exited ({status})"),
         );
         self.child = None;
@@ -292,8 +298,8 @@ impl Worker {
             Ok(version) => {
                 if first {
                     self.log.info(
-                        LOG_SOURCE,
-                        format!("Ollama {version} is running at {}", self.config.endpoint),
+                        &self.config.log_source,
+                        format!("Ollama {version} is running at {}", self.config.endpoint()),
                     );
                 }
                 let managed = self.owns_ollama();
@@ -303,11 +309,18 @@ impl Worker {
                 });
             }
             Err(err) => {
+                if self.external() {
+                    // Never start or reconfigure a service EVY does not manage.
+                    return Err(format!(
+                        "Ollama at {} is unavailable: {err:#}",
+                        self.config.endpoint()
+                    ));
+                }
                 let Some(binary) = locate_binary(&self.config.binary_candidates) else {
-                    return Err(NOT_INSTALLED.to_string());
+                    return Err(self.config.not_installed.clone());
                 };
                 self.log.info(
-                    LOG_SOURCE,
+                    &self.config.log_source,
                     format!(
                         "Ollama is not answering ({err:#}); starting {} serve",
                         binary.display()
@@ -321,7 +334,7 @@ impl Worker {
                 let ours = matches!(child.try_wait(), Ok(None));
                 if ours {
                     self.log.info(
-                        LOG_SOURCE,
+                        &self.config.log_source,
                         format!(
                             "started Ollama {version} (pid {}, context {}, log {})",
                             child.id().unwrap_or_default(),
@@ -332,7 +345,7 @@ impl Worker {
                     self.child = Some(child);
                 } else {
                     self.log.info(
-                        LOG_SOURCE,
+                        &self.config.log_source,
                         format!("using Ollama {version} started by someone else"),
                     );
                 }
@@ -355,7 +368,7 @@ impl Worker {
     }
 
     async fn version(&self) -> Result<String> {
-        let v: VersionResponse = self.get_json("/api/version").await?;
+        let v: VersionResponse = self.get_json(&OLLAMA.paths.version).await?;
         Ok(v.version)
     }
 
@@ -363,7 +376,7 @@ impl Worker {
         let resp = self
             .http
             .get(self.url(path))
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(self.config.timing.request_timeout)
             .send()
             .await
             .with_context(|| format!("GET {path}"))?
@@ -377,7 +390,7 @@ impl Worker {
     /// Poll `/api/version` until it answers or `start_timeout` passes. Our own `serve` exiting is
     /// not an error: another host may have won the start race and is about to answer.
     async fn wait_for_version(&self, child: &mut Child) -> Result<String, String> {
-        let deadline = Instant::now() + self.config.start_timeout;
+        let deadline = Instant::now() + self.config.timing.start_timeout;
         let mut exit_logged = false;
         loop {
             if let Ok(version) = self.version().await {
@@ -386,7 +399,7 @@ impl Worker {
             if !exit_logged && let Ok(Some(status)) = child.try_wait() {
                 exit_logged = true;
                 self.log.info(
-                    LOG_SOURCE,
+                    &self.config.log_source,
                     format!(
                         "ollama serve exited ({status}); waiting in case another host started Ollama"
                     ),
@@ -395,58 +408,68 @@ impl Worker {
             if Instant::now() >= deadline {
                 return Err(format!(
                     "Ollama did not start within {} s (see {})",
-                    self.config.start_timeout.as_secs(),
+                    self.config.timing.start_timeout.as_secs(),
                     self.config.log_path.display()
                 ));
             }
-            tokio::time::sleep(START_POLL).await;
+            tokio::time::sleep(self.config.timing.start_poll).await;
         }
     }
 
     async fn ensure_model(&mut self) -> Result<(), String> {
+        let model = self.config.model.clone();
         let tags: TagsResponse = self
-            .get_json("/api/tags")
+            .get_json(&OLLAMA.paths.tags)
             .await
             .map_err(|e| format!("Could not list Ollama models: {e:#}"))?;
-        if let Some(found) = tags.find(MODEL_NAME) {
+        if let Some(found) = tags.find(&model) {
             self.tag_runner = found.details.as_ref().and_then(|d| d.runner.clone());
             return Ok(());
+        }
+        if self.external() {
+            return Err(format!(
+                "{model} is not available at {}; EVY only downloads models into a local Ollama",
+                self.config.endpoint()
+            ));
         }
         let quiet = self.pull_failed;
         if !quiet {
             self.log.info(
-                LOG_SOURCE,
-                format!("{MODEL_NAME} is missing; downloading it"),
+                &self.config.log_source,
+                format!("{model} is missing; downloading it"),
             );
         }
         let pulled = self.pull(quiet).await;
         self.pull_failed = pulled.is_err();
-        pulled.map_err(|e| format!("Could not download {MODEL_NAME}: {e:#}"))?;
+        pulled.map_err(|e| format!("Could not download {model}: {e:#}"))?;
         let tags: TagsResponse = self
-            .get_json("/api/tags")
+            .get_json(&OLLAMA.paths.tags)
             .await
             .map_err(|e| format!("Could not list Ollama models: {e:#}"))?;
         let found = tags
-            .find(MODEL_NAME)
-            .ok_or_else(|| format!("Could not download {MODEL_NAME}: missing after the pull"))?;
+            .find(&model)
+            .ok_or_else(|| format!("Could not download {model}: missing after the pull"))?;
         self.tag_runner = found.details.as_ref().and_then(|d| d.runner.clone());
-        self.log
-            .info(LOG_SOURCE, format!("{MODEL_NAME} downloaded"));
+        self.log.info(
+            &self.config.log_source,
+            format!("{} downloaded", self.config.model),
+        );
         Ok(())
     }
 
     /// `POST /api/pull`, publishing every progress line as `ModelState::Pulling`. `quiet` (a retry
     /// during the same outage) leaves status changes out of the log.
     async fn pull(&self, quiet: bool) -> Result<()> {
+        let path = &OLLAMA.paths.pull;
         let resp = self
             .http
-            .post(self.url("/api/pull"))
-            .json(&serde_json::json!({ "model": MODEL_NAME, "stream": true }))
+            .post(self.url(path))
+            .json(&serde_json::json!({ "model": self.config.model, "stream": OLLAMA.pull_stream }))
             .send()
             .await
-            .map_err(|e| self.pull_error(e, "POST /api/pull"))?
+            .map_err(|e| self.pull_error(e, &format!("POST {path}")))?
             .error_for_status()
-            .context("POST /api/pull")?;
+            .with_context(|| format!("POST {path}"))?;
         let mut body = resp.bytes_stream();
         let mut buf: Vec<u8> = Vec::new();
         let mut last_status = String::new();
@@ -470,7 +493,7 @@ impl Worker {
     /// `pull_idle_timeout` (a connect timeout is reported as is).
     fn pull_error(&self, e: reqwest::Error, what: &str) -> anyhow::Error {
         if e.is_timeout() && !e.is_connect() {
-            let idle = self.config.pull_idle_timeout.as_secs();
+            let idle = self.config.timing.pull_idle_timeout.as_secs();
             anyhow!("no progress for {idle} s")
         } else {
             anyhow::Error::new(e).context(what.to_owned())
@@ -488,12 +511,13 @@ impl Worker {
             return Err(anyhow!(error));
         }
         let status = p.status.unwrap_or_default();
-        if status == "success" {
+        if status == OLLAMA.pull_success {
             return Ok(true);
         }
         if status != *last_status {
             if !quiet {
-                self.log.info(LOG_SOURCE, format!("pull: {status}"));
+                self.log
+                    .info(&self.config.log_source, format!("pull: {status}"));
             }
             last_status.clone_from(&status);
         }
@@ -509,18 +533,18 @@ impl Worker {
 
     /// Poll `/api/ps` until Ollama stops answering.
     async fn poll(&mut self) {
-        let mut ticker = tokio::time::interval(self.config.poll_interval);
+        let mut ticker = tokio::time::interval(self.config.timing.poll_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
             if self.child.is_some() && !self.owns_ollama() {
                 self.update(|s| s.managed = false);
             }
-            let ps: PsResponse = match self.get_json("/api/ps").await {
+            let ps: PsResponse = match self.get_json(&OLLAMA.paths.ps).await {
                 Ok(ps) => ps,
                 Err(err) => {
                     let message = format!("Ollama stopped answering: {err:#}");
-                    self.log.warn(LOG_SOURCE, &message);
+                    self.log.warn(&self.config.log_source, &message);
                     self.update(|s| {
                         s.state = ModelState::Failed("Ollama stopped answering".to_string());
                         s.loaded = false;
@@ -529,20 +553,22 @@ impl Worker {
                     return;
                 }
             };
-            let seen = ps.status_of(MODEL_NAME);
+            let model = self.config.model.clone();
+            let seen = ps.status_of(&model);
             let before = self.tx.borrow().clone();
             if seen.loaded && (!before.loaded || before.context_length != seen.context_length) {
                 self.log.info(
-                    LOG_SOURCE,
+                    &self.config.log_source,
                     format!(
-                        "{MODEL_NAME} loaded on {} with context {}",
+                        "{model} loaded on {} with context {}",
                         seen.runner.as_deref().unwrap_or("an unknown runner"),
                         seen.context_length
                             .map_or_else(|| "unknown".to_string(), |c| c.to_string())
                     ),
                 );
             } else if !seen.loaded && before.loaded {
-                self.log.info(LOG_SOURCE, format!("{MODEL_NAME} unloaded"));
+                self.log
+                    .info(&self.config.log_source, format!("{model} unloaded"));
             }
             let tag_runner = self.tag_runner.clone();
             self.update(|s| {
@@ -564,10 +590,14 @@ fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
         .append(true)
         .open(&config.log_path)
         .with_context(|| format!("opening {}", config.log_path.display()))?;
+    let host_port = config
+        .origin
+        .host_port()
+        .context("only a local Ollama is started by EVY")?;
     let mut cmd = tokio::process::Command::new(binary);
-    cmd.arg("serve")
-        .env("OLLAMA_CONTEXT_LENGTH", config.context_length.to_string())
-        .env("OLLAMA_HOST", host_port(&config.endpoint))
+    cmd.args(&config.serve_args)
+        .env(&config.context_variable, config.context_length.to_string())
+        .env(&config.host_variable, host_port)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log))
@@ -585,15 +615,6 @@ fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
         .with_context(|| format!("spawning {} serve", binary.display()))
 }
 
-/// `http://127.0.0.1:11434/` → `127.0.0.1:11434` (the form `OLLAMA_HOST` takes).
-fn host_port(endpoint: &str) -> &str {
-    let rest = endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("https://"))
-        .unwrap_or(endpoint);
-    rest.split('/').next().unwrap_or(rest)
-}
-
 /// `qwen3.5` and `qwen3.5:latest` name the same model; tags compare exactly otherwise.
 fn same_model(a: &str, b: &str) -> bool {
     fn norm(s: &str) -> String {
@@ -601,7 +622,7 @@ fn same_model(a: &str, b: &str) -> bool {
         if last.contains(':') {
             s.to_string()
         } else {
-            format!("{s}:latest")
+            format!("{s}:{}", OLLAMA.implicit_tag)
         }
     }
     norm(a) == norm(b)
@@ -694,17 +715,23 @@ struct PullProgress {
     error: Option<String>,
 }
 
-/// A manager that touches nothing and reports `Ready` with [`MODEL_NAME`] (engine tests).
+/// A manager that touches nothing and reports `Ready` with the packaged model (engine tests).
 pub struct NoopModelManager {
     tx: watch::Sender<ModelStatus>,
 }
 
 impl NoopModelManager {
     pub fn new() -> Self {
+        NoopModelManager::for_settings(&Settings::defaults())
+    }
+
+    /// Ready with the model and origin of `settings`.
+    pub fn for_settings(settings: &Settings) -> Self {
+        let model = settings.model();
         let status = ModelStatus {
             state: ModelState::Ready,
             loaded: true,
-            ..ModelStatus::default()
+            ..ModelStatus::new(model.ollama().base(), model.id().to_owned())
         };
         NoopModelManager {
             tx: watch::Sender::new(status),
@@ -743,7 +770,24 @@ mod tests {
     use axum::routing::{get, post};
     use serde_json::{Value, json};
 
+    use std::time::Duration;
+
     use super::*;
+    use crate::config::Environment;
+    use crate::config::endpoints::parse_ollama_origin;
+
+    fn defaults() -> Settings {
+        Settings::defaults()
+    }
+
+    /// The packaged model (what the fake Ollama serves unless a test says otherwise).
+    fn model_name() -> String {
+        defaults().model().id().to_owned()
+    }
+
+    fn origin(url: &str) -> OllamaOrigin {
+        parse_ollama_origin("test origin", url).unwrap()
+    }
 
     /// `/api/ps` exactly as Ollama 0.40.21 printed it with the model loaded on MLX.
     const REAL_PS: &str = r#"{"models":[{"name":"qwen3.5:2b-mlx","model":"qwen3.5:2b-mlx","size":3140599648,"digest":"9dd89c688f18f01cb3636d01f9512d8daae2a531b3e726f59d68cf7b91c8358e","details":{"parent_model":"","format":"safetensors","family":"","families":null,"parameter_size":"","quantization_level":"mxfp8"},"expires_at":"2026-12-11T01:54:50.820453+11:00","size_vram":3140599648,"context_length":32768,"runner":"mlx"}]}"#;
@@ -759,7 +803,7 @@ mod tests {
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
-        http_client(PULL_IDLE_TIMEOUT);
+        http_client(&OllamaConfig::for_host(&defaults(), &DataLayout::new("/d")));
     }
 
     #[tokio::test]
@@ -768,27 +812,37 @@ mod tests {
         m.start(LogSink::discard());
         let s = m.status().borrow().clone();
         assert_eq!(s.state, ModelState::Ready);
-        assert_eq!(s.model, MODEL_NAME);
+        assert_eq!(s.model, model_name());
         m.shutdown().await;
     }
 
     #[test]
-    fn host_config_points_at_the_data_dir() {
-        let c = OllamaConfig::for_host(&DataLayout::new("/d"));
-        assert_eq!(c.endpoint, OLLAMA_ENDPOINT);
-        assert_eq!(c.context_length, CONTEXT_LENGTH);
+    fn host_config_follows_the_settings() {
+        let settings = defaults();
+        let c = OllamaConfig::for_host(&settings, &DataLayout::new("/d"));
+        assert_eq!(&c.origin, settings.model().ollama());
+        assert_eq!(c.context_length, settings.model().ollama_context());
         assert_eq!(c.log_path, std::path::Path::new("/d/logs/ollama.log"));
-        assert!(
-            c.binary_candidates
-                .contains(&PathBuf::from("/opt/homebrew/bin/ollama"))
-        );
+        assert_eq!(c.binary_candidates, settings.model().binary_candidates());
+    }
+
+    /// `EVY_OLLAMA` comes first, then `PATH`, then the packaged locations.
+    #[test]
+    fn binary_candidates_follow_the_environment() {
+        let env = Environment::from_pairs([("EVY_OLLAMA", "/custom/ollama"), ("PATH", "/p1:/p2")]);
+        let settings = Settings::resolve(&env).unwrap();
+        let c = settings.model().binary_candidates();
+        assert_eq!(c[0], PathBuf::from("/custom/ollama"));
+        assert_eq!(c[1], PathBuf::from("/p1/ollama"));
+        assert_eq!(c[2], PathBuf::from("/p2/ollama"));
+        assert_eq!(&c[3..], defaults().model().binary_candidates());
     }
 
     #[test]
     fn parses_real_ps_output() {
         let ps: PsResponse = serde_json::from_str(REAL_PS).unwrap();
         assert_eq!(
-            ps.status_of(MODEL_NAME),
+            ps.status_of(&model_name()),
             PsStatus {
                 loaded: true,
                 runner: Some("mlx".into()),
@@ -798,13 +852,13 @@ mod tests {
         // Another model loaded, or nothing loaded: ours is not.
         assert_eq!(ps.status_of("llama3:8b"), PsStatus::default());
         let empty: PsResponse = serde_json::from_str(r#"{"models":[]}"#).unwrap();
-        assert_eq!(empty.status_of(MODEL_NAME), PsStatus::default());
+        assert_eq!(empty.status_of(&model_name()), PsStatus::default());
     }
 
     #[test]
     fn parses_real_tags_output() {
         let tags: TagsResponse = serde_json::from_str(REAL_TAGS).unwrap();
-        let m = tags.find(MODEL_NAME).unwrap();
+        let m = tags.find(&model_name()).unwrap();
         assert_eq!(m.details.as_ref().unwrap().runner.as_deref(), Some("mlx"));
         assert!(tags.find("qwen3.5:9b").is_none());
     }
@@ -814,8 +868,15 @@ mod tests {
         assert!(same_model("qwen3.5", "qwen3.5:latest"));
         assert!(same_model("qwen3.5:2b-mlx", "qwen3.5:2b-mlx"));
         assert!(!same_model("qwen3.5:2b-mlx", "qwen3.5:2b"));
-        assert_eq!(host_port("http://127.0.0.1:11434"), "127.0.0.1:11434");
-        assert_eq!(host_port("http://127.0.0.1:9/"), "127.0.0.1:9");
+        assert_eq!(
+            origin("http://127.0.0.1:11434").host_port().as_deref(),
+            Some("127.0.0.1:11434")
+        );
+        assert_eq!(
+            origin("http://127.0.0.1:9/").host_port().as_deref(),
+            Some("127.0.0.1:9")
+        );
+        assert_eq!(origin("https://ollama.example.test").host_port(), None);
     }
 
     #[test]
@@ -858,7 +919,8 @@ mod tests {
     }
 
     fn loaded_ps(ctx: u64) -> Value {
-        json!({"models":[{"name":MODEL_NAME,"model":MODEL_NAME,"size":1,"context_length":ctx,"runner":"mlx",
+        let model = model_name();
+        json!({"models":[{"name":model,"model":model,"size":1,"context_length":ctx,"runner":"mlx",
                           "details":{"format":"safetensors","quantization_level":"mxfp8"}}]})
     }
 
@@ -946,14 +1008,19 @@ mod tests {
     }
 
     fn test_config(endpoint: String, dir: &Path) -> OllamaConfig {
+        let settings = defaults();
+        let base = OllamaConfig::for_host(&settings, &DataLayout::new(dir));
         OllamaConfig {
-            endpoint,
-            context_length: CONTEXT_LENGTH,
+            origin: origin(&endpoint),
             binary_candidates: Vec::new(),
             log_path: dir.join("logs/ollama.log"),
-            poll_interval: Duration::from_millis(100),
-            start_timeout: Duration::from_secs(3),
-            pull_idle_timeout: Duration::from_secs(1),
+            timing: ModelTiming {
+                poll_interval: Duration::from_millis(100),
+                start_timeout: Duration::from_secs(3),
+                pull_idle_timeout: Duration::from_secs(1),
+                ..base.timing
+            },
+            ..base
         }
     }
 
@@ -992,7 +1059,7 @@ mod tests {
     fn fake_with_model() -> Fake {
         let f = Fake::default();
         f.up.store(true, Ordering::SeqCst);
-        *f.tags.lock().unwrap() = vec![MODEL_NAME.to_string()];
+        *f.tags.lock().unwrap() = vec![model_name()];
         *f.ps.lock().unwrap() = json!({"models":[]});
         f
     }
@@ -1009,7 +1076,7 @@ mod tests {
         assert_eq!(s.version.as_deref(), Some("0.40.21"));
         assert!(!s.managed, "this host did not start Ollama");
         assert_eq!(s.endpoint, endpoint);
-        assert_eq!(s.model, MODEL_NAME);
+        assert_eq!(s.model, model_name());
         assert_eq!(s.runner.as_deref(), Some("mlx"), "runner from /api/tags");
         assert!(fake.pull_bodies.lock().unwrap().is_empty(), "no pull");
 
@@ -1053,7 +1120,7 @@ mod tests {
         let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
         assert_eq!(s.runner.as_deref(), Some("mlx"));
         let bodies = fake.pull_bodies.lock().unwrap().clone();
-        assert_eq!(bodies, vec![json!({"model": MODEL_NAME, "stream": true})]);
+        assert_eq!(bodies, vec![json!({"model": model_name(), "stream": true})]);
 
         let states = states.lock().unwrap().clone();
         assert!(
@@ -1153,7 +1220,7 @@ mod tests {
             let endpoint = serve(fake.clone()).await;
             let tmp = tempfile::tempdir().unwrap();
             let config = test_config(endpoint, tmp.path());
-            assert_eq!(config.pull_idle_timeout, Duration::from_secs(1));
+            assert_eq!(config.timing.pull_idle_timeout, Duration::from_secs(1));
             let m = OllamaManager::new(config);
             let started = Instant::now();
             m.start(LogSink::discard());
@@ -1163,7 +1230,7 @@ mod tests {
             };
             assert_eq!(
                 msg,
-                format!("Could not download {MODEL_NAME}: no progress for 1 s"),
+                format!("Could not download {}: no progress for 1 s", model_name()),
                 "stall after {stall_after} lines"
             );
             assert!(started.elapsed() < Duration::from_secs(5));
@@ -1186,8 +1253,96 @@ mod tests {
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
-        assert_eq!(s.state, ModelState::Failed(NOT_INSTALLED.into()));
+        assert_eq!(
+            s.state,
+            ModelState::Failed(defaults().model().not_installed().into())
+        );
         assert!(!s.managed);
+        m.shutdown().await;
+    }
+
+    /// A configured model other than the packaged one, on a non-default port, is what every
+    /// version, tags, pull and running-model request names.
+    #[tokio::test]
+    async fn a_configured_model_is_checked_pulled_and_polled_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = "evy-test/other:1b";
+        let fake = Fake {
+            pull_lines: vec![
+                json!({"status": "pulling manifest"}),
+                json!({"status": "success"}),
+            ],
+            ..Fake::default()
+        };
+        fake.up.store(true, Ordering::SeqCst);
+        *fake.ps.lock().unwrap() = json!({"models": [
+            {"name": other, "model": other, "context_length": 4096, "runner": "llama"}
+        ]});
+        let fake = Arc::new(fake);
+        let endpoint = serve(fake.clone()).await;
+        let mut config = test_config(endpoint.clone(), tmp.path());
+        config.model = other.to_owned();
+        let m = OllamaManager::new(config);
+        assert_eq!(m.status().borrow().model, other);
+        assert_eq!(m.status().borrow().endpoint, endpoint);
+        m.start(LogSink::discard());
+        let s = wait_for(&m, "loaded", |s| s.loaded).await;
+        assert_eq!(s.state, ModelState::Ready);
+        assert_eq!(s.context_length, Some(4096));
+        assert_eq!(
+            *fake.pull_bodies.lock().unwrap(),
+            vec![json!({"model": other, "stream": true})]
+        );
+        assert_eq!(*fake.tags.lock().unwrap(), vec![other.to_owned()]);
+        m.shutdown().await;
+    }
+
+    /// An externally managed origin that does not answer is reported; EVY never spawns a serve
+    /// for it, even with a binary at hand.
+    #[tokio::test]
+    async fn an_unreachable_external_origin_is_never_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = fake_binary(tmp.path(), "sleep 5");
+        let dead = dead_endpoint().replacen("http://", "https://", 1);
+        let mut config = test_config(dead, tmp.path());
+        assert_eq!(config.origin.management(), OllamaManagement::External);
+        config.binary_candidates = vec![bin];
+        let m = OllamaManager::new(config);
+        m.start(LogSink::discard());
+        let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
+        let ModelState::Failed(message) = s.state else {
+            unreachable!()
+        };
+        assert!(message.contains("unavailable"), "{message}");
+        assert!(!s.managed);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!tmp.path().join("spawned").exists(), "spawned a serve");
+        m.shutdown().await;
+    }
+
+    /// An externally managed origin missing the model is reported, never pulled into.
+    #[tokio::test]
+    async fn an_external_origin_without_the_model_is_never_pulled_into() {
+        let fake = Fake {
+            pull_lines: vec![json!({"status": "success"})],
+            ..Fake::default()
+        };
+        fake.up.store(true, Ordering::SeqCst);
+        *fake.ps.lock().unwrap() = json!({"models": []});
+        let fake = Arc::new(fake);
+        let endpoint = serve(fake.clone()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = test_config(endpoint, tmp.path());
+        // The same listener, treated as a service EVY does not manage.
+        config.origin = OllamaOrigin::external_for_tests(config.origin.url().clone());
+        let m = OllamaManager::new(config);
+        m.start(LogSink::discard());
+        let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
+        let ModelState::Failed(message) = s.state else {
+            unreachable!()
+        };
+        assert!(message.contains("not available"), "{message}");
+        assert!(fake.pull_bodies.lock().unwrap().is_empty());
         m.shutdown().await;
     }
 
@@ -1240,8 +1395,11 @@ mod tests {
                 .to_string()
         };
         assert_eq!(field("args"), "serve");
-        assert_eq!(field("ctx"), "65536");
-        assert_eq!(field("host"), host_port(&endpoint));
+        assert_eq!(
+            field("ctx"),
+            defaults().model().ollama_context().to_string()
+        );
+        assert_eq!(Some(field("host")), origin(&endpoint).host_port());
         assert_eq!(field("pid"), field("pgid"), "own session and process group");
         let log = std::fs::read_to_string(tmp.path().join("logs/ollama.log")).unwrap();
         assert!(log.contains("fake ollama serve"), "{log}");
@@ -1321,7 +1479,7 @@ mod tests {
         let endpoint = serve(Arc::new(fake)).await;
         let mut config = test_config(endpoint, tmp.path());
         config.binary_candidates = vec![bin];
-        config.start_timeout = Duration::from_millis(500);
+        config.timing.start_timeout = Duration::from_millis(500);
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
 
@@ -1379,7 +1537,7 @@ mod tests {
         let bin = fake_binary(tmp.path(), "exit 1");
         let mut config = test_config(dead_endpoint(), tmp.path());
         config.binary_candidates = vec![bin];
-        config.start_timeout = Duration::from_millis(500);
+        config.timing.start_timeout = Duration::from_millis(500);
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
@@ -1448,10 +1606,15 @@ mod tests {
             println!("stopping ollama serve pid {pid}");
             let _ = std::process::Command::new("kill").arg(pid).status();
         }
-        let http = http_client(PULL_IDLE_TIMEOUT);
+        let settings = Settings::resolve(&Environment::from_process()).unwrap();
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/live-ollama");
+        let config = OllamaConfig::for_host(&settings, &DataLayout::new(&log_dir));
+        let http = http_client(&config);
+        let endpoint = config.endpoint();
+        let model = config.model.clone();
         let gone = async {
             while http
-                .get(format!("{OLLAMA_ENDPOINT}/api/version"))
+                .get(format!("{endpoint}/api/version"))
                 .send()
                 .await
                 .is_ok()
@@ -1463,8 +1626,6 @@ mod tests {
             .await
             .expect("old ollama serve did not stop");
 
-        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/live-ollama");
-        let config = OllamaConfig::for_host(&DataLayout::new(&log_dir));
         let m = OllamaManager::new(config);
         let (log, mut log_rx) = LogSink::channel();
         m.start(log);
@@ -1484,9 +1645,9 @@ mod tests {
         println!("ready: {s:?}");
 
         let reply: Value = http
-            .post(format!("{OLLAMA_ENDPOINT}/v1/chat/completions"))
+            .post(format!("{endpoint}/v1/chat/completions"))
             .json(&json!({
-                "model": MODEL_NAME,
+                "model": model,
                 "reasoning_effort": "none",
                 "max_tokens": 16,
                 "messages": [{"role": "user", "content": "Reply with exactly: pong"}],
@@ -1505,7 +1666,7 @@ mod tests {
             .unwrap()
             .clone();
         let ps: Value = http
-            .get(format!("{OLLAMA_ENDPOINT}/api/ps"))
+            .get(format!("{endpoint}/api/ps"))
             .send()
             .await
             .unwrap()
@@ -1522,7 +1683,7 @@ mod tests {
         m.shutdown().await;
         assert_eq!(
             s.context_length,
-            Some(CONTEXT_LENGTH),
+            Some(settings.model().ollama_context()),
             "OLLAMA_CONTEXT_LENGTH did not reach the MLX runner"
         );
     }

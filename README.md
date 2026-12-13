@@ -16,10 +16,12 @@ The macOS app lets you chat with a local model, switch between Pi and Hermes mid
 
 - A Mac with Apple silicon.
 - Rust via `rustup`. The repository pins the toolchain.
-- Docker running with access to macOS loopback through `host.docker.internal`.
+- Docker running with access to macOS loopback through `host.docker.internal` (or another gateway, see [configuration](docs/configuration.md)).
 - Ollama (`brew install ollama`).
 
 EVY starts Ollama, downloads `qwen3.5:2b-mlx` and builds the runtime images as needed. If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve` for Hermes.
+
+No configuration is needed. To use another Docker gateway, Ollama port or model, set an environment variable and restart: see [configuration](docs/configuration.md) and [`.env.example`](.env.example).
 
 ### Start the app
 
@@ -29,7 +31,7 @@ cargo run -p evy-desktop
 
 Wait for **Ready** before sending a message. Press ⌘D to inspect the runtime, model, peers and logs.
 
-EVY stores data in `~/Library/Application Support/EVY/default`. Use `--data-dir` to change it. Run `cargo run -p evy-desktop -- --help` for all options.
+EVY stores data in `~/Library/Application Support/EVY/default`. Use `--data-dir` or `EVY_DATA_DIR` to change it. Run `cargo run -p evy-desktop -- --help` for all options.
 
 ### Try syncing two hosts
 
@@ -55,4 +57,5 @@ cargo clippy --workspace --all-targets -- -D warnings
 - [Phase 1 user experience](docs/phase_1.md) walks through installation, device pairing and everyday requests.
 - [Phase 1 technical design](docs/phase_1_specs.md) describes how devices run tasks and keep conversations in sync.
 - [Desktop architecture](docs/architecture.html) explains how the macOS app works and how to run the live tests.
+- [Configuration](docs/configuration.md) lists the environment overrides and where every default lives.
 - [Tools and protocols](docs/tools.md) records the options under consideration and the questions still open.

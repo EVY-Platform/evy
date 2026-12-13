@@ -1,0 +1,231 @@
+{
+  "default": {
+    "env": {},
+    "pi_models": {
+      "$schema": "https://pi.dev/schemas/models.schema.json",
+      "providers": {
+        "ollama": {
+          "name": "Ollama (host)",
+          "baseUrl": "http://host.docker.internal:11434/v1",
+          "api": "openai-completions",
+          "apiKey": "ollama",
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": false,
+            "supportsStore": false,
+            "maxTokensField": "max_tokens"
+          },
+          "models": [
+            {
+              "id": "qwen3.5:2b-mlx",
+              "name": "Qwen3.5 2B (local)",
+              "reasoning": false,
+              "input": [
+                "text"
+              ],
+              "contextWindow": 32768,
+              "maxTokens": 2048,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0
+              },
+              "samplingParams": {
+                "reasoning_effort": "none"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "pi_settings": {
+      "$schema": "https://pi.dev/schemas/settings.schema.json",
+      "defaultProvider": "ollama",
+      "defaultModel": "qwen3.5:2b-mlx",
+      "defaultThinkingLevel": "off",
+      "defaultTools": [],
+      "extensions": [
+        "-builtin:llama.cpp",
+        "-builtin:codemode",
+        "-builtin:tool-search"
+      ],
+      "enableSkillCommands": false,
+      "quietStartup": true,
+      "cacheWarming": "off",
+      "compaction": {
+        "enabled": true,
+        "reserveTokens": 4096,
+        "keepRecentTokens": 8000
+      },
+      "retry": {
+        "enabled": true,
+        "maxRetries": 1,
+        "baseDelayMs": 1000
+      }
+    },
+    "hermes": {
+      "model": {
+        "provider": "custom",
+        "default": "qwen3.5:2b-mlx",
+        "base_url": "http://host.docker.internal:11434/v1",
+        "context_length": 65536,
+        "ollama_num_ctx": 65536
+      },
+      "agent": {
+        "reasoning_effort": "none",
+        "disabled_toolsets": [
+          "mobile_device",
+          "cronjob"
+        ]
+      },
+      "platform_toolsets": {
+        "acp": []
+      },
+      "tools": {
+        "tool_search": {
+          "enabled": "off"
+        }
+      },
+      "auxiliary": {
+        "title_generation": {
+          "model_upgrade_enabled": false
+        }
+      }
+    }
+  },
+  "overridden": {
+    "env": {
+      "EVY_DOCKER_HOSTNAME": "host.containers.internal",
+      "EVY_OLLAMA_URL": "http://127.0.0.1:21434",
+      "EVY_MODEL": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
+      "EVY_OLLAMA_CONTEXT_LENGTH": "98304",
+      "EVY_PI_CONTEXT_LENGTH": "24576"
+    },
+    "pi_models": {
+      "$schema": "https://pi.dev/schemas/models.schema.json",
+      "providers": {
+        "ollama": {
+          "name": "Ollama (host)",
+          "baseUrl": "http://host.containers.internal:21434/v1",
+          "api": "openai-completions",
+          "apiKey": "ollama",
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": false,
+            "supportsStore": false,
+            "maxTokensField": "max_tokens"
+          },
+          "models": [
+            {
+              "id": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
+              "name": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
+              "reasoning": false,
+              "input": [
+                "text"
+              ],
+              "contextWindow": 24576,
+              "maxTokens": 2048,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0
+              },
+              "samplingParams": {
+                "reasoning_effort": "none"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "pi_settings": {
+      "$schema": "https://pi.dev/schemas/settings.schema.json",
+      "defaultProvider": "ollama",
+      "defaultModel": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
+      "defaultThinkingLevel": "off",
+      "defaultTools": [],
+      "extensions": [
+        "-builtin:llama.cpp",
+        "-builtin:codemode",
+        "-builtin:tool-search"
+      ],
+      "enableSkillCommands": false,
+      "quietStartup": true,
+      "cacheWarming": "off",
+      "compaction": {
+        "enabled": true,
+        "reserveTokens": 4096,
+        "keepRecentTokens": 8000
+      },
+      "retry": {
+        "enabled": true,
+        "maxRetries": 1,
+        "baseDelayMs": 1000
+      }
+    },
+    "hermes": {
+      "model": {
+        "provider": "custom",
+        "default": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
+        "base_url": "http://host.containers.internal:21434/v1",
+        "context_length": 98304,
+        "ollama_num_ctx": 98304
+      },
+      "agent": {
+        "reasoning_effort": "none",
+        "disabled_toolsets": [
+          "mobile_device",
+          "cronjob"
+        ]
+      },
+      "platform_toolsets": {
+        "acp": []
+      },
+      "tools": {
+        "tool_search": {
+          "enabled": "off"
+        }
+      },
+      "auxiliary": {
+        "title_generation": {
+          "model_upgrade_enabled": false
+        }
+      }
+    }
+  },
+  "punctuated_models": [
+    "evy/model:\"q\"#1&*",
+    "off",
+    "null",
+    "yes:no",
+    "{x}",
+    "[a]",
+    "a'b"
+  ],
+  "tool_server": {
+    "pi": {
+      "mcpServers": {
+        "evy-schedule": {
+          "url": "http://host.docker.internal:4321/mcp",
+          "exposure": "direct",
+          "headers": {
+            "Authorization": "Bearer fixture-token"
+          }
+        }
+      }
+    },
+    "hermes_acp": [
+      "evy-schedule"
+    ],
+    "hermes_mcp_servers": {
+      "evy-schedule": {
+        "url": "http://host.docker.internal:4321/mcp",
+        "headers": {
+          "Authorization": "Bearer fixture-token"
+        }
+      }
+    }
+  }
+}

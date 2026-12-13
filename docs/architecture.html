@@ -306,8 +306,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><code>src/sidebar.rs</code></td><td>“New chat”, chat list and sidebar width limits.</td><td class="n">270</td></tr>
         <tr><td><code>src/debug_panel.rs</code></td><td>Runtime and model status, peers, store counts and logs.</td><td class="n">675</td></tr>
         <tr><td colspan="3"><strong>Outside the crates</strong></td></tr>
-        <tr><td><code>runtimes/pi/</code></td><td>Dockerfile, <code>models.json</code>, <code>settings.json</code>, <code>SYSTEM.md</code>. Compiled into the binary with <code>include_str!</code>.</td><td class="n">114</td></tr>
-        <tr><td><code>runtimes/hermes/</code></td><td>Dockerfile, <code>config.yaml</code>, <code>import_session.py</code>. Also compiled in.</td><td class="n">109</td></tr>
+        <tr><td><code>runtimes/pi/</code></td><td>Dockerfile. Compiled into the binary with <code>include_str!</code>. The profile templates (<code>models.json</code>, <code>settings.json</code>, <code>mcp.json</code>, <code>SYSTEM.md</code>) live in <code>config/runtimes/pi/</code>.</td><td class="n">114</td></tr>
+        <tr><td><code>runtimes/hermes/</code></td><td>Dockerfile, <code>import_session.py</code>. Also compiled in. The profile template <code>config.yaml</code> lives in <code>config/runtimes/hermes/</code>.</td><td class="n">109</td></tr>
         <tr><td><code>scripts/dev-two-hosts.sh</code></td><td>Starts hosts A and B on one Mac as mutual peers.</td><td class="n">56</td></tr>
         <tr><td><a href="../README.md#run-evy"><code>README.md</code></a></td><td>How to run and test the desktop app.</td><td class="n">58</td></tr>
       </tbody>
@@ -327,10 +327,10 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k">Engine ↔ runtime</td><td>ACP v1: JSON-RPC, one JSON object per line, over the stdio of <code>docker run -i</code> (Pi) or <code>docker exec -i</code> (Hermes)</td><td><code>initialize</code>, <code>session/new</code>, <code>session/load</code>, <code>session/prompt</code>, <code>session/cancel</code>, <code>session/close</code>, and <code>session/update</code> notifications back.</td><td><code>acp.rs</code></td></tr>
         <tr><td class="k">Adapter → Docker</td><td>The <code>docker</code> command line</td><td>build, run, exec, stop, rm, ps. Each has a client-side deadline.</td><td><code>runtime/docker.rs</code></td></tr>
         <tr><td class="k">Adapter → runtime files</td><td>Bind-mounted folders under the data folder</td><td>Config written at prepare. History written at import: a JSONL file for Pi, a JSON file plus a script for Hermes.</td><td><code>pi.rs</code>, <code>hermes.rs</code></td></tr>
-        <tr><td class="k">Runtime → tool server</td><td>MCP over HTTP POST to <code>host.docker.internal:&lt;port&gt;/mcp</code></td><td>JSON-RPC with a separate bearer token for each runtime. Docker must reach macOS loopback.</td><td><code>tools.rs</code></td></tr>
+        <tr><td class="k">Runtime → tool server</td><td>MCP over HTTP POST to <code>&lt;gateway&gt;:&lt;port&gt;/mcp</code>, by default <code>host.docker.internal</code></td><td>JSON-RPC with a separate bearer token for each runtime. Docker must reach macOS loopback.</td><td><code>tools.rs</code></td></tr>
         <tr><td class="k">Tool server → engine</td><td>Bounded tokio <code>mpsc</code> and a <code>oneshot</code> reply</td><td><code>ToolRequest</code> carries the runtime, turn generation, tool and arguments.</td><td><code>tools.rs</code>, <code>engine/scheduler.rs</code></td></tr>
-        <tr><td class="k">Runtime → model</td><td>HTTP from inside the container to <code>host.docker.internal:11434/v1</code></td><td>OpenAI-style chat completions, streamed. Thinking is turned off with <code>reasoning_effort: none</code>.</td><td><code>runtimes/*/</code> config</td></tr>
-        <tr><td class="k">Model manager → Ollama</td><td>HTTP to <code>127.0.0.1:11434</code></td><td><code>/api/version</code>, <code>/api/tags</code>, <code>/api/ps</code>, <code>/api/pull</code>.</td><td><code>model.rs</code></td></tr>
+        <tr><td class="k">Runtime → model</td><td>HTTP from inside the container to the container Ollama URL, by default <code>host.docker.internal:11434/v1</code> (see <a href="configuration.md">configuration</a>)</td><td>OpenAI-style chat completions, streamed. Thinking is turned off with <code>reasoning_effort: none</code>.</td><td><code>runtimes/*/</code> config</td></tr>
+        <tr><td class="k">Model manager → Ollama</td><td>HTTP to <code>EVY_OLLAMA_URL</code>, by default <code>127.0.0.1:11434</code></td><td><code>/api/version</code>, <code>/api/tags</code>, <code>/api/ps</code>, <code>/api/pull</code>.</td><td><code>model.rs</code></td></tr>
         <tr><td class="k">Host ↔ host</td><td>Iroh QUIC, ALPN <code>evy-sync/0</code>, frames of 4-byte length + JSON</td><td><code>Hello { host, name, cursors, scheduler }</code>, then <code>Record</code> and <code>Scheduler</code> frames both ways.</td><td><code>sync.rs</code></td></tr>
       </tbody>
     </table>
@@ -803,7 +803,7 @@ stateDiagram-v2
         <tr><td><code>evy-host/tests/sync.rs</code></td><td>Two hosts exchange backlog and live records, reconnect, check the allowlist and deliver offers after records.</td><td>Loopback network</td></tr>
         <tr><td><code>evy-host/tests/live_pi.rs</code>, <code>live_hermes.rs</code></td><td>The real adapters: start, prompt, import, reload, stop.</td><td>Docker, Ollama</td></tr>
         <tr><td><code>evy-host/tests/live_engine.rs</code></td><td>The whole engine on real runtimes, including switches and two hosts.</td><td>Docker, Ollama</td></tr>
-        <tr><td><code>evy-host/tests/live_tools.rs</code></td><td>Pi creates a schedule. Hermes runs it after a switch, with read-only tools and a reply in the same chat.</td><td>Docker and port 11434 free for the scripted model</td></tr>
+        <tr><td><code>evy-host/tests/live_tools.rs</code></td><td>Pi creates a schedule. Hermes runs it after a switch, with read-only tools and a reply in the same chat.</td><td>Docker</td></tr>
         <tr><td><code>evy-desktop/tests/views.rs</code></td><td>View events and snapshots, double-click targets and sidebar resizing.</td><td>Nothing</td></tr>
         <tr><td><code>evy-desktop/tests/screenshots.rs</code></td><td>Offscreen renders to <code>target/screenshots/</code>, including scheduling and a wide sidebar. With <code>EVY_LIVE=1</code>, the real app flow too.</td><td>Docker and Ollama for the live scenes</td></tr>
       </tbody>
@@ -814,7 +814,7 @@ stateDiagram-v2
   <div class="scroll">
     <pre class="tree"><code>cargo test -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1</code></pre>
   </div>
-  <p>The tools test uses a scripted model on port 11434. Quit EVY and stop Ollama to free the port. Leave Docker running.</p>
+  <p>The tools test serves a scripted model on a free loopback port and points EVY at it through <code>EVY_OLLAMA_URL</code>. A running Ollama is left alone. Leave Docker running.</p>
   <div class="scroll">
     <pre class="tree"><code>cargo test -p evy-host --test live_tools -- --ignored --test-threads=1</code></pre>
   </div>

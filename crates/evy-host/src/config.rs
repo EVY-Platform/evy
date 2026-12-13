@@ -1,5 +1,10 @@
 //! Host configuration, data-directory layout, the single-process lock and the secret key.
 //!
+//! [`Settings`] is the resolved, immutable configuration snapshot: packaged defaults from
+//! `config/*.json` ([`defaults`]), overridden by the allowlisted environment variables
+//! ([`environment`]), validated and derived into URLs ([`endpoints`]) once, at the application
+//! boundary. [`HostConfig`] carries it; each component receives only the part it uses.
+//!
 //! ```text
 //! host.lock                     single-process lock
 //! secret.key                    Iroh secret key, 32 raw bytes hex-encoded, mode 0600
@@ -12,24 +17,36 @@
 //! runtimes/hermes/data/         → /data   (profile at profiles/evy/)
 //! runtimes/hermes/workspace/    → /workspace
 //! ```
+//!
+//! The names above come from `config/host.json`.
+
+pub(crate) mod defaults;
+pub mod endpoints;
+pub mod environment;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::SecretKey;
+use url::Url;
 
 use crate::runtime::RuntimeKind;
+use defaults::{EnvTarget, HOST, MODEL};
+use endpoints::{Gateway, OllamaOrigin};
+pub use environment::Environment;
 
 /// Everything a host needs to start. Built by the desktop CLI (or tests).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostConfig {
     /// Display name (`--name`), shown in the window title and sent to peers.
     pub name: String,
-    /// `--data-dir` / `EVY_DATA_DIR`; see [`HostConfig::default_data_dir`].
+    /// `--data-dir`, else `EVY_DATA_DIR`, else [`Settings::default_data_dir`].
     pub data_dir: PathBuf,
     /// Peer host IDs from `--peer` (merged with `settings.peers` by the engine).
     pub peers: Vec<String>,
@@ -42,9 +59,13 @@ pub struct HostConfig {
     /// `--sync-port`: bind the sync endpoint to this fixed socket address (so a peer on the same
     /// Mac can be given it up front with `--peer-addr`). `None` binds an ephemeral port.
     pub sync_bind: Option<SocketAddr>,
+    /// The resolved configuration snapshot (packaged defaults unless set with
+    /// [`HostConfig::with_settings`]).
+    pub settings: Arc<Settings>,
 }
 
 impl HostConfig {
+    /// A host on packaged defaults: no environment overrides.
     pub fn new(name: impl Into<String>, data_dir: impl Into<PathBuf>) -> Self {
         HostConfig {
             name: name.into(),
@@ -54,19 +75,471 @@ impl HostConfig {
             runtime: None,
             no_relay: false,
             sync_bind: None,
+            settings: Arc::new(Settings::defaults()),
         }
     }
 
-    /// `~/Library/Application Support/EVY/default`.
-    pub fn default_data_dir() -> PathBuf {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        home.join("Library/Application Support/EVY/default")
+    /// Use a resolved snapshot (from [`Settings::resolve`]).
+    pub fn with_settings(mut self, settings: Settings) -> Self {
+        self.settings = Arc::new(settings);
+        self
     }
 
     pub fn layout(&self) -> DataLayout {
         DataLayout::new(&self.data_dir)
+    }
+
+    /// Checks made before the engine creates any state.
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            bail!("the host name must not be empty");
+        }
+        if self.data_dir.as_os_str().is_empty() {
+            bail!("the data directory must not be empty");
+        }
+        self.settings.validate()
+    }
+}
+
+/// The resolved configuration: packaged defaults with environment overrides applied, validated.
+/// Immutable; built once by [`Settings::resolve`]. Changes take effect on restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    host: HostSettings,
+    model: ModelSettings,
+    docker: DockerSettings,
+    tools: ToolSettings,
+    warnings: Vec<String>,
+}
+
+/// Limits of the MCP tool server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolSettings {
+    pub max_request_bytes: usize,
+    /// How long a request body may take to arrive.
+    pub body_wait: Duration,
+    /// How long a call waits for the engine.
+    pub tool_wait: Duration,
+    /// Calls waiting for the engine before new ones are refused.
+    pub pending_requests: usize,
+}
+
+/// Host defaults that do not depend on the model or Docker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostSettings {
+    name: String,
+    data_dir: PathBuf,
+    runtime_fallback: RuntimeKind,
+    tool_bind: SocketAddr,
+    home: Option<PathBuf>,
+    search_path: Vec<PathBuf>,
+}
+
+impl HostSettings {
+    /// The host name when `--name` is not given.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// `EVY_DATA_DIR`, else `$HOME/<packaged relative path>`.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The runtime used when neither `--runtime` nor a saved selection says otherwise.
+    pub fn runtime_fallback(&self) -> RuntimeKind {
+        self.runtime_fallback
+    }
+
+    /// Where the MCP tool server listens (loopback; port zero lets the OS pick).
+    pub fn tool_bind(&self) -> SocketAddr {
+        self.tool_bind
+    }
+
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    /// `PATH`, in order.
+    pub fn search_path(&self) -> &[PathBuf] {
+        &self.search_path
+    }
+}
+
+/// Everything about the model and the Ollama service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelSettings {
+    id: String,
+    label: String,
+    ollama: OllamaOrigin,
+    container_base: Url,
+    ollama_context: u64,
+    pi_context: u64,
+    hermes_minimum: u64,
+    timing: ModelTiming,
+    binary_candidates: Vec<PathBuf>,
+    serve_args: Vec<String>,
+    context_variable: String,
+    host_variable: String,
+    use_proxy: bool,
+    log_source: String,
+    not_installed: String,
+}
+
+/// Timings of the model manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelTiming {
+    /// Bound for short calls (`/api/version`, `/api/tags`, `/api/ps`).
+    pub request_timeout: Duration,
+    pub connect_timeout: Duration,
+    /// A pull that receives nothing for this long is stalled (the client's read timeout).
+    pub pull_idle_timeout: Duration,
+    /// Gap between version checks while waiting for a spawned `ollama serve`.
+    pub start_poll: Duration,
+    /// `/api/ps` poll and retry interval.
+    pub poll_interval: Duration,
+    /// How long to wait for `/api/version` after spawning `ollama serve`.
+    pub start_timeout: Duration,
+}
+
+impl ModelSettings {
+    /// The Ollama model both runtimes use.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Display name: the packaged label for the packaged model, the id for any other.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The origin EVY's own requests use.
+    pub fn ollama(&self) -> &OllamaOrigin {
+        &self.ollama
+    }
+
+    /// The OpenAI-compatible base both runtime profiles use.
+    pub fn container_base(&self) -> &Url {
+        &self.container_base
+    }
+
+    /// Context a managed Ollama serves and Hermes is configured with.
+    pub fn ollama_context(&self) -> u64 {
+        self.ollama_context
+    }
+
+    /// Context window Pi plans for.
+    pub fn pi_context(&self) -> u64 {
+        self.pi_context
+    }
+
+    /// Hermes refuses a smaller window.
+    pub fn hermes_minimum(&self) -> u64 {
+        self.hermes_minimum
+    }
+
+    pub fn timing(&self) -> ModelTiming {
+        self.timing
+    }
+
+    /// `EVY_OLLAMA`, every `PATH` entry, then the packaged install locations; first file wins.
+    pub fn binary_candidates(&self) -> &[PathBuf] {
+        &self.binary_candidates
+    }
+
+    pub fn serve_args(&self) -> &[String] {
+        &self.serve_args
+    }
+
+    /// Child variable carrying [`ModelSettings::ollama_context`] to a spawned `ollama serve`.
+    pub fn context_variable(&self) -> &str {
+        &self.context_variable
+    }
+
+    /// Child variable carrying the listen address to a spawned `ollama serve`.
+    pub fn host_variable(&self) -> &str {
+        &self.host_variable
+    }
+
+    pub fn use_proxy(&self) -> bool {
+        self.use_proxy
+    }
+
+    pub fn log_source(&self) -> &str {
+        &self.log_source
+    }
+
+    /// `ModelState::Failed` text when there is neither a running Ollama nor a binary to start.
+    pub fn not_installed(&self) -> &str {
+        &self.not_installed
+    }
+}
+
+/// Container networking and the Docker executable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DockerSettings {
+    gateway: Gateway,
+    binary_override: Option<PathBuf>,
+}
+
+impl DockerSettings {
+    /// How a container reaches this machine (MCP and the derived Ollama URL).
+    pub fn gateway(&self) -> &Gateway {
+        &self.gateway
+    }
+
+    /// `EVY_DOCKER`.
+    pub fn binary_override(&self) -> Option<&Path> {
+        self.binary_override.as_deref()
+    }
+}
+
+impl Settings {
+    /// Packaged defaults with no environment at all. Unit tests and programmatic hosts.
+    pub fn defaults() -> Settings {
+        Settings::resolve(&Environment::empty()).expect("packaged defaults are valid")
+    }
+
+    /// Packaged defaults overridden by `env`. Fails, naming the variable, on any invalid
+    /// override, before anything is created.
+    pub fn resolve(env: &Environment) -> Result<Settings> {
+        use environment::{flag, model, name, tokens};
+        environment::check_mapping()?;
+        let mut warnings = Vec::new();
+
+        let home = env.system_path(EnvTarget::Home);
+        let search_path = env.search_path(EnvTarget::SearchPath);
+        let data_dir = match env.path(EnvTarget::DataDir)? {
+            Some(dir) => dir,
+            None => home
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(&HOST.data_dir.home_fallback))
+                .join(&HOST.data_dir.relative_to_home),
+        };
+        let tool_bind = SocketAddr::new(HOST.tool_server.bind, HOST.tool_server.port);
+        let host = HostSettings {
+            name: HOST.name.clone(),
+            data_dir,
+            runtime_fallback: HOST.runtime_fallback,
+            tool_bind,
+            home,
+            search_path: search_path.clone(),
+        };
+
+        let allow_custom = flag(env, EnvTarget::AllowCustomGateway)?.unwrap_or(false);
+        let (gateway_name, gateway_value) = match env.text(EnvTarget::DockerGateway)? {
+            Some((n, v)) => (n, v),
+            None => (
+                "config/docker.json gateway",
+                defaults::DOCKER.gateway.clone(),
+            ),
+        };
+        let (gateway, warning) =
+            endpoints::parse_gateway(gateway_name, &gateway_value, allow_custom)?;
+        warnings.extend(warning);
+        let docker = DockerSettings {
+            gateway,
+            binary_override: env.path(EnvTarget::DockerBinary)?,
+        };
+
+        let ollama = match env.text(EnvTarget::OllamaUrl)? {
+            Some((n, v)) => endpoints::parse_ollama_origin(n, &v)?,
+            None => {
+                endpoints::parse_ollama_origin("config/model.json ollama_url", &MODEL.ollama_url)?
+            }
+        };
+        let container_base = match env.text(EnvTarget::DockerOllamaUrl)? {
+            Some((n, v)) => {
+                endpoints::parse_container_base(n, &v, &MODEL.container_api_path, allow_custom)?
+            }
+            None => endpoints::derive_container_base(
+                &ollama,
+                &docker.gateway,
+                &MODEL.container_api_path,
+            ),
+        };
+        let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.id.clone());
+        let label = if id == MODEL.model.id {
+            MODEL.model.label.clone()
+        } else {
+            id.clone()
+        };
+        let ollama_context =
+            tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
+        let pi_context =
+            tokens(env, EnvTarget::PiContextLength)?.unwrap_or(MODEL.context.pi_tokens);
+        let ms = Duration::from_millis;
+        let t = &MODEL.timing;
+        let timing = ModelTiming {
+            request_timeout: ms(t.request_timeout_ms),
+            connect_timeout: ms(t.connect_timeout_ms),
+            pull_idle_timeout: ms(t.pull_idle_timeout_ms),
+            start_poll: ms(t.start_poll_ms),
+            poll_interval: ms(t.poll_interval_ms),
+            start_timeout: ms(t.start_timeout_ms),
+        };
+        let mut binary_candidates: Vec<PathBuf> =
+            env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
+        binary_candidates.extend(
+            search_path
+                .iter()
+                .map(|dir| dir.join(&MODEL.binary.executable)),
+        );
+        binary_candidates.extend(MODEL.binary.fallback_paths.iter().map(PathBuf::from));
+        let model = ModelSettings {
+            id,
+            label,
+            ollama,
+            container_base,
+            ollama_context,
+            pi_context,
+            hermes_minimum: MODEL.context.hermes_minimum_tokens,
+            timing,
+            binary_candidates,
+            serve_args: MODEL.binary.serve_args.clone(),
+            context_variable: MODEL.binary.context_variable.clone(),
+            host_variable: MODEL.binary.host_variable.clone(),
+            use_proxy: MODEL.use_proxy,
+            log_source: MODEL.log_source.clone(),
+            not_installed: MODEL.not_installed.clone(),
+        };
+
+        let tools = ToolSettings {
+            max_request_bytes: defaults::TOOLS.max_request_bytes,
+            body_wait: ms(defaults::TOOLS.body_wait_ms),
+            tool_wait: ms(defaults::TOOLS.tool_wait_ms),
+            pending_requests: defaults::TOOLS.pending_requests,
+        };
+        let settings = Settings {
+            host,
+            model,
+            docker,
+            tools,
+            warnings,
+        };
+        settings.validate().map_err(|e| {
+            // Name the variables that feed the failed check.
+            anyhow!(
+                "{e:#} (check {} and {})",
+                name(EnvTarget::OllamaContextLength),
+                name(EnvTarget::PiContextLength)
+            )
+        })?;
+        Ok(settings)
+    }
+
+    /// Cross-field checks: positive timings and compatible context budgets.
+    pub fn validate(&self) -> Result<()> {
+        let m = &self.model;
+        let t = m.timing;
+        for (what, d) in [
+            ("request timeout", t.request_timeout),
+            ("connect timeout", t.connect_timeout),
+            ("pull idle timeout", t.pull_idle_timeout),
+            ("start poll", t.start_poll),
+            ("poll interval", t.poll_interval),
+            ("start timeout", t.start_timeout),
+        ] {
+            if d.is_zero() {
+                bail!("the model {what} must be positive");
+            }
+        }
+        let tools = self.tools;
+        if tools.max_request_bytes == 0
+            || tools.pending_requests == 0
+            || tools.body_wait.is_zero()
+            || tools.tool_wait.is_zero()
+        {
+            bail!("the tool server limits must be positive");
+        }
+        if !self.host.tool_bind.ip().is_loopback() {
+            bail!("the tool server must bind a loopback address");
+        }
+        if t.start_poll > t.start_timeout {
+            bail!("the model start poll must not exceed the start timeout");
+        }
+        if m.ollama_context < m.hermes_minimum {
+            bail!(
+                "the Ollama context of {} tokens is below the {} tokens Hermes requires",
+                m.ollama_context,
+                m.hermes_minimum
+            );
+        }
+        if m.pi_context > m.ollama_context {
+            bail!(
+                "Pi's context of {} tokens exceeds the {} tokens Ollama serves",
+                m.pi_context,
+                m.ollama_context
+            );
+        }
+        let budget = crate::runtime::profiles::pi_budget();
+        if budget.max_output >= m.pi_context {
+            bail!(
+                "Pi's output limit of {} tokens does not fit its {}-token context",
+                budget.max_output,
+                m.pi_context
+            );
+        }
+        let kept = budget
+            .reserve
+            .checked_add(budget.keep_recent)
+            .ok_or_else(|| anyhow!("Pi's compaction budgets overflow"))?;
+        if kept >= m.pi_context {
+            bail!(
+                "Pi's compaction reserve and retained tokens ({kept}) leave no room for input in its {}-token context",
+                m.pi_context
+            );
+        }
+        Ok(())
+    }
+
+    pub fn host(&self) -> &HostSettings {
+        &self.host
+    }
+
+    pub fn model(&self) -> &ModelSettings {
+        &self.model
+    }
+
+    pub fn docker(&self) -> &DockerSettings {
+        &self.docker
+    }
+
+    pub fn tools(&self) -> ToolSettings {
+        self.tools
+    }
+
+    /// Accepted but noteworthy choices (a custom gateway), for the host log.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// The sync socket for a fixed `--sync-port`.
+    pub fn fixed_sync_bind(&self, port: u16) -> SocketAddr {
+        SocketAddr::new(defaults::SYNC.fixed_port_bind, port)
+    }
+
+    /// The data directory when `--data-dir` is not given.
+    pub fn default_data_dir(&self) -> &Path {
+        &self.host.data_dir
+    }
+
+    /// The value `.env.example` shows for a variable (`None`: no packaged value).
+    pub(crate) fn example_default(&self, target: EnvTarget) -> Option<String> {
+        match target {
+            EnvTarget::DockerGateway => Some(self.docker.gateway.to_string()),
+            EnvTarget::OllamaUrl => Some(self.model.ollama.base()),
+            EnvTarget::DockerOllamaUrl => Some(self.model.container_base.to_string()),
+            EnvTarget::AllowCustomGateway => Some(false.to_string()),
+            EnvTarget::Model => Some(self.model.id.clone()),
+            EnvTarget::OllamaContextLength => Some(self.model.ollama_context.to_string()),
+            EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
+            EnvTarget::DataDir
+            | EnvTarget::DockerBinary
+            | EnvTarget::OllamaBinary
+            | EnvTarget::Home
+            | EnvTarget::SearchPath => None,
+        }
     }
 }
 
@@ -98,54 +571,57 @@ impl DataLayout {
     }
 
     pub fn lock_file(&self) -> PathBuf {
-        self.root.join("host.lock")
+        self.root.join(&HOST.layout.lock)
     }
 
     pub fn secret_key(&self) -> PathBuf {
-        self.root.join("secret.key")
+        self.root.join(&HOST.layout.secret_key)
     }
 
     pub fn db(&self) -> PathBuf {
-        self.root.join("evy.db")
+        self.root.join(&HOST.layout.db)
     }
 
     pub fn sync_addr(&self) -> PathBuf {
-        self.root.join("sync.addr")
+        self.root.join(&HOST.layout.sync_addr)
     }
 
     pub fn logs_dir(&self) -> PathBuf {
-        self.root.join("logs")
+        self.root.join(&HOST.layout.logs)
     }
 
     pub fn host_log(&self) -> PathBuf {
-        self.logs_dir().join("host.log")
+        self.logs_dir().join(&HOST.layout.host_log)
     }
 
     pub fn ollama_log(&self) -> PathBuf {
-        self.logs_dir().join("ollama.log")
+        self.logs_dir().join(&HOST.layout.ollama_log)
     }
 
     /// `runtimes/<kind>/`.
     pub fn runtime_dir(&self, kind: RuntimeKind) -> PathBuf {
-        self.root.join("runtimes").join(kind.as_str())
+        self.root.join(&HOST.layout.runtimes).join(kind.as_str())
     }
 
     /// Mounted at `/home/node/.pi`; Pi's config lives in `agent/` below it.
     pub fn pi_home(&self) -> PathBuf {
-        self.runtime_dir(RuntimeKind::Pi).join("home")
+        self.runtime_dir(RuntimeKind::Pi).join(&HOST.layout.pi_home)
     }
 
     pub fn pi_workspace(&self) -> PathBuf {
-        self.runtime_dir(RuntimeKind::Pi).join("workspace")
+        self.runtime_dir(RuntimeKind::Pi)
+            .join(&HOST.layout.workspace)
     }
 
     /// Mounted at `/data`; the `evy` profile lives in `profiles/evy/`.
     pub fn hermes_data(&self) -> PathBuf {
-        self.runtime_dir(RuntimeKind::Hermes).join("data")
+        self.runtime_dir(RuntimeKind::Hermes)
+            .join(&HOST.layout.hermes_data)
     }
 
     pub fn hermes_workspace(&self) -> PathBuf {
-        self.runtime_dir(RuntimeKind::Hermes).join("workspace")
+        self.runtime_dir(RuntimeKind::Hermes)
+            .join(&HOST.layout.workspace)
     }
 
     /// Create the root, `logs/` and every runtime mount directory.
@@ -304,9 +780,6 @@ mod tests {
             Path::new("/d/runtimes/hermes/workspace")
         );
         assert_eq!(HostConfig::new("A", "/d").layout(), l);
-        assert!(
-            HostConfig::default_data_dir().ends_with("Library/Application Support/EVY/default")
-        );
     }
 
     #[test]

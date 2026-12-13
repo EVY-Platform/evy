@@ -1,0 +1,11 @@
+{
+  "paths": {
+    "version": "/api/version",
+    "tags": "/api/tags",
+    "pull": "/api/pull",
+    "ps": "/api/ps"
+  },
+  "pull_stream": true,
+  "pull_success": "success",
+  "implicit_tag": "latest"
+}

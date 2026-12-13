@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
 use evy_host::api::{LogLevel, LogSink};
-use evy_host::config::HostConfig;
+use evy_host::config::{Environment, HostConfig, Settings};
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{HistoryTurn, PiAdapter, ProgressSink, RuntimeAdapter};
 use tokio::sync::mpsc;
@@ -41,7 +41,9 @@ impl Harness {
             "{}t8livepi",
             &uuid::Uuid::new_v4().simple().to_string()[..8]
         );
-        let adapter = PiAdapter::new(&HostConfig::new("live", dir.path()), &host_id);
+        let config = HostConfig::new("live", dir.path())
+            .with_settings(Settings::resolve(&Environment::from_process()).unwrap());
+        let adapter = PiAdapter::new(&config, &host_id);
         let container = adapter.describe().container;
         let docker = Docker::locate().expect("docker");
         adapter.cleanup().await.unwrap();
@@ -231,8 +233,10 @@ async fn a_start_and_pong() {
     }
     let models = std::fs::read_to_string(agent.join("models.json")).unwrap();
     let settings = std::fs::read_to_string(agent.join("settings.json")).unwrap();
-    assert!(models.contains(evy_host::model::MODEL_NAME), "{models}");
-    assert!(settings.contains(evy_host::model::MODEL_NAME), "{settings}");
+    let model = Settings::resolve(&Environment::from_process()).unwrap();
+    let model = serde_json::Value::from(model.model().id());
+    assert!(models.contains(&model.to_string()), "{models}");
+    assert!(settings.contains(&model.to_string()), "{settings}");
     assert!(
         !std::fs::read_to_string(agent.join("SYSTEM.md"))
             .unwrap()

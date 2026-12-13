@@ -1,7 +1,5 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
-  "defaultProvider": "ollama",
-  "defaultModel": "qwen3.5:2b-mlx",
   "defaultThinkingLevel": "off",
   "defaultTools": [],
   "extensions": [

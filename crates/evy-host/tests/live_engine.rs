@@ -17,9 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use evy_host::api::{Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeState};
-use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, EngineParts};
-use evy_host::model::{MODEL_NAME, OLLAMA_ENDPOINT, OllamaConfig, OllamaManager};
+use evy_host::model::{OllamaConfig, OllamaManager};
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::store::Store;
@@ -30,7 +29,7 @@ use tokio::time::timeout;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
-use support::live::{ContainerGuard, Dir};
+use support::live::{ContainerGuard, Dir, live_config, live_settings};
 
 /// Startup (prepare + start, model load) and switches.
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
@@ -90,7 +89,7 @@ struct Host {
 
 impl Host {
     fn start(name: &'static str, dir: &Dir, runtime: Option<RuntimeKind>, build: Build) -> Host {
-        let mut config = HostConfig::new(name, &dir.path);
+        let mut config = live_config(name, &dir.path);
         config.runtime = runtime;
         config.no_relay = true;
         let handle: EngineHandle = match build {
@@ -107,7 +106,10 @@ impl Host {
                             as Arc<dyn RuntimeAdapter>,
                     ),
                 ]);
-                let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(&config.layout())));
+                let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(
+                    &config.settings,
+                    &config.layout(),
+                )));
                 Engine::start_with(config, EngineParts::new(adapters, model, sync))
                     .expect("engine start")
             }
@@ -341,16 +343,19 @@ impl Host {
 
 /// `/api/ps` entry for the model, if loaded.
 async fn ollama_ps() -> Option<serde_json::Value> {
-    let body: serde_json::Value = reqwest::get(format!("{OLLAMA_ENDPOINT}/api/ps"))
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
+    let settings = live_settings();
+    let model = settings.model().id();
+    let body: serde_json::Value =
+        reqwest::get(format!("{}/api/ps", settings.model().ollama().base()))
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
     body["models"]
         .as_array()?
         .iter()
-        .find(|m| m["name"] == MODEL_NAME || m["model"] == MODEL_NAME)
+        .find(|m| m["name"] == model || m["model"] == model)
         .cloned()
 }
 
@@ -442,7 +447,7 @@ async fn chat_on_pi() {
     let turns = host.store.turns(&reply.conversation_id).unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].assistant_text, reply.text);
-    assert_eq!(turns[0].model, MODEL_NAME);
+    assert_eq!(turns[0].model, live_settings().model().id());
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     let snap = host
         .wait_snap("counts refreshed", Duration::from_secs(5), |s| {

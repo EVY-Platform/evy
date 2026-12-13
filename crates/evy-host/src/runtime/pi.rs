@@ -3,7 +3,7 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` (EVY-managed, overwritten each start); create the workspace |
+//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
 //! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> --mount type=bind,source=<pi-home>,target=/home/node/.pi --mount type=bind,source=<workspace>,target=/workspace <image>` as the ACP child |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
@@ -24,19 +24,18 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
-use crate::config::{DataLayout, HostConfig};
-use crate::model::MODEL_NAME;
+use crate::config::{DataLayout, HostConfig, ModelSettings};
 use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, pi_session, write_atomic, write_atomic_private,
+    container_name, pi_session, profiles, write_atomic, write_atomic_private,
 };
-use crate::tools::{SERVER_NAME, ToolEndpoint};
+use crate::tools::ToolEndpoint;
 
 pub const IMAGE_TAG: &str = "evy-runtime-pi:1.8.0-69377cb5";
 pub const PI_VERSION: &str = "1.8.0";
@@ -47,9 +46,6 @@ pub const WORKSPACE: &str = "/workspace";
 pub const PI_HOME: &str = "/home/node/.pi";
 
 pub const DOCKERFILE: &str = include_str!("../../../../runtimes/pi/Dockerfile");
-pub const MODELS_JSON: &str = include_str!("../../../../runtimes/pi/models.json");
-pub const SETTINGS_JSON: &str = include_str!("../../../../runtimes/pi/settings.json");
-pub const SYSTEM_MD: &str = include_str!("../../../../runtimes/pi/SYSTEM.md");
 
 /// Subdirectory of `agent/sessions/` that holds imported sessions.
 const IMPORT_DIR: &str = "evy";
@@ -59,6 +55,7 @@ const SRC: &str = "pi";
 
 pub struct PiAdapter {
     layout: DataLayout,
+    model: ModelSettings,
     container: String,
     tools: Option<ToolEndpoint>,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
@@ -71,6 +68,7 @@ impl PiAdapter {
     pub fn new(config: &HostConfig, host_id: &str) -> Self {
         PiAdapter {
             layout: config.layout(),
+            model: config.settings.model().clone(),
             container: container_name(host_id, RuntimeKind::Pi),
             tools: None,
             log: Mutex::new(LogSink::discard()),
@@ -121,27 +119,16 @@ impl PiAdapter {
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        write_atomic(&agent.join("models.json"), MODELS_JSON.as_bytes())?;
-        write_atomic(&agent.join("settings.json"), SETTINGS_JSON.as_bytes())?;
+        let profile = profiles::render_pi(&self.model, self.tools.as_ref())?;
+        write_atomic(&agent.join("models.json"), profile.models_json.as_bytes())?;
+        write_atomic(
+            &agent.join("settings.json"),
+            profile.settings_json.as_bytes(),
+        )?;
         // Pi's pinned ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
         // goes in Pi's own profile. The file holds this launch's credential and nothing older.
-        let servers: serde_json::Map<String, Value> = self
-            .tools
-            .iter()
-            .map(|tools| {
-                let server = json!({
-                    "url": tools.url(),
-                    "exposure": "direct",
-                    "headers": {"Authorization": tools.authorization()},
-                });
-                (SERVER_NAME.to_owned(), server)
-            })
-            .collect();
-        write_atomic_private(
-            &agent.join("mcp.json"),
-            &serde_json::to_vec_pretty(&json!({"mcpServers": servers}))?,
-        )?;
-        write_atomic(&agent.join("SYSTEM.md"), SYSTEM_MD.as_bytes())
+        write_atomic_private(&agent.join("mcp.json"), profile.mcp_json.as_bytes())?;
+        write_atomic(&agent.join("SYSTEM.md"), profile.system_md.as_bytes())
     }
 
     /// Polls until the container is gone or `limit` elapsed; true if it is gone. Each `docker ps`
@@ -267,7 +254,13 @@ impl RuntimeAdapter for PiAdapter {
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
         check_session_id(session_id)?;
         let path = self.import_path(session_id);
-        let contents = pi_session::render(session_id, WORKSPACE, MODEL_NAME, turns, now_ms());
+        let provider = profiles::pi_provider();
+        let model = pi_session::SessionModel {
+            provider: &provider.name,
+            api: &provider.api,
+            model: self.model.id(),
+        };
+        let contents = pi_session::render(session_id, WORKSPACE, model, turns, now_ms());
         tokio::task::spawn_blocking(move || {
             if path.exists() {
                 bail!(
@@ -390,32 +383,6 @@ mod tests {
     }
 
     #[test]
-    fn shipped_config_names_the_served_model() {
-        let models: Value = serde_json::from_str(MODELS_JSON).unwrap();
-        let provider = &models["providers"][pi_session::PROVIDER];
-        let [model] = provider["models"].as_array().unwrap().as_slice() else {
-            panic!("models.json must declare exactly one model");
-        };
-        assert_eq!(model["id"], MODEL_NAME);
-        assert_eq!(provider["baseUrl"], "http://host.docker.internal:11434/v1");
-        assert!(
-            provider["apiKey"].as_str().is_some_and(|k| !k.is_empty()),
-            "Pi needs a placeholder apiKey"
-        );
-        assert_eq!(
-            provider["models"][0]["samplingParams"]["reasoning_effort"],
-            "none"
-        );
-
-        let settings: Value = serde_json::from_str(SETTINGS_JSON).unwrap();
-        assert_eq!(settings["defaultModel"], MODEL_NAME);
-        assert_eq!(settings["defaultProvider"], pi_session::PROVIDER);
-        assert_eq!(settings["defaultTools"], serde_json::json!([]));
-        assert_eq!(settings["defaultThinkingLevel"], "off");
-        assert!(SYSTEM_MD.contains("EVY"));
-    }
-
-    #[test]
     fn writes_the_tool_server_into_an_owner_only_mcp_config() {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -428,20 +395,10 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "not json").unwrap();
         a.write_config().unwrap();
-        let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(
-            config,
-            json!({"mcpServers": {"evy-schedule": {
-                "url": endpoint.url(),
-                "exposure": "direct",
-                "headers": {"Authorization": endpoint.authorization()},
-            }}})
-        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        let expected = profiles::render_pi(&a.model, Some(&endpoint)).unwrap();
+        assert_eq!(written, expected.mcp_json);
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-        // Pi's own MCP client stays on: it is what reads this file.
-        let settings: Value = serde_json::from_str(SETTINGS_JSON).unwrap();
-        let extensions = settings["extensions"].as_array().unwrap();
-        assert!(!extensions.iter().any(|e| e == "-builtin:mcp"));
     }
 
     #[test]
@@ -452,21 +409,43 @@ mod tests {
         let agent = tmp.path().join("runtimes/pi/home/agent");
         assert!(agent.join("sessions/evy").is_dir());
         assert!(tmp.path().join("runtimes/pi/workspace").is_dir());
+        let expected = profiles::render_pi(&a.model, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join("SYSTEM.md")).unwrap(),
-            SYSTEM_MD
+            expected.system_md
         );
         // EVY-managed: overwritten on every start.
         std::fs::write(agent.join("settings.json"), "{}").unwrap();
         a.write_config().unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join("settings.json")).unwrap(),
-            SETTINGS_JSON
+            expected.settings_json
         );
         assert_eq!(
             std::fs::read_to_string(agent.join("models.json")).unwrap(),
-            MODELS_JSON
+            expected.models_json
         );
+    }
+
+    /// Imports record the resolved model, not the packaged one.
+    #[tokio::test]
+    async fn import_records_the_configured_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings =
+            crate::config::Settings::resolve(&crate::config::Environment::from_pairs([(
+                "EVY_MODEL",
+                "evy-test/other:1b",
+            )]))
+            .unwrap();
+        let a = PiAdapter::new(
+            &HostConfig::new("A", tmp.path()).with_settings(settings),
+            "abcdef0123",
+        );
+        a.import_history("evy-s2", &[]).await.unwrap();
+        let text = std::fs::read_to_string(a.import_path("evy-s2")).unwrap();
+        let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(change["modelId"], "evy-test/other:1b");
+        assert_eq!(change["provider"], profiles::pi_provider().name.as_str());
     }
 
     #[tokio::test]

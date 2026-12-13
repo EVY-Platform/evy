@@ -3,7 +3,7 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `<hermes-data>/profiles/evy/config.yaml` from [`CONFIG_YAML`]; create the workspace |
+//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
 //! | `start` | `docker stop -t 10 <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name> --mount type=bind,source=<hermes-data>,target=/data --mount type=bind,source=<workspace>,target=/workspace <image>` (if that fails, `stop` again); then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
 //! | `import_history` | write JSON to `<hermes-data>/evy-import/<session_id>.json`; `docker exec -i -e HERMES_HOME=/data/profiles/evy -e PYTHONPATH=/opt/hermes -e IMPORT_FILE=/data/evy-import/<session_id>.json <name> /opt/hermes/.venv/bin/python -` with [`IMPORT_SCRIPT`] on stdin; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
@@ -27,13 +27,13 @@ use sha2::{Digest, Sha256};
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
-use crate::config::{DataLayout, HostConfig};
+use crate::config::{DataLayout, HostConfig, ModelSettings};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, write_atomic, write_atomic_private,
+    container_name, profiles, write_atomic, write_atomic_private,
 };
-use crate::tools::{SERVER_NAME, ToolEndpoint};
+use crate::tools::ToolEndpoint;
 
 pub const IMAGE_TAG: &str = "evy-runtime-hermes:1.0.0-2e0157dd-mcp";
 pub const HERMES_VERSION: &str = "1.0.0";
@@ -46,7 +46,6 @@ pub const DATA: &str = "/data";
 pub const PROFILE: &str = "evy";
 
 pub const DOCKERFILE: &str = include_str!("../../../../runtimes/hermes/Dockerfile");
-pub const CONFIG_YAML: &str = include_str!("../../../../runtimes/hermes/config.yaml");
 pub const IMPORT_SCRIPT: &str = include_str!("../../../../runtimes/hermes/import_session.py");
 
 /// How long `start` keeps retrying until ACP answers `initialize` and `session/list`.
@@ -66,6 +65,7 @@ const SRC: &str = "hermes";
 
 pub struct HermesAdapter {
     layout: DataLayout,
+    model: ModelSettings,
     container: String,
     tools: Option<ToolEndpoint>,
 }
@@ -76,6 +76,7 @@ impl HermesAdapter {
     pub fn new(config: &HostConfig, host_id: &str) -> Self {
         HermesAdapter {
             layout: config.layout(),
+            model: config.settings.model().clone(),
             container: container_name(host_id, RuntimeKind::Hermes),
             tools: None,
         }
@@ -101,19 +102,12 @@ impl HermesAdapter {
         let workspace = self.layout.hermes_workspace();
         std::fs::create_dir_all(&workspace)
             .with_context(|| format!("creating {}", workspace.display()))?;
-        if let Some(tools) = &self.tools {
-            // JSON's inline map syntax is valid YAML and quotes the URL and header value.
-            let servers = json!({SERVER_NAME: {
-                "url": tools.url(),
-                // The gateway multiplexes the EVY profile, which cannot inherit a custom token
-                // from its launch environment. This local-only file is owner-readable.
-                "headers": {"Authorization": tools.authorization()},
-            }});
-            let config = CONFIG_YAML.replace("  acp: []\n", &format!("  acp: [{SERVER_NAME}]\n"));
-            let config = format!("{config}\nmcp_servers: {servers}\n");
+        let config = profiles::render_hermes(&self.model, self.tools.as_ref())?;
+        if self.tools.is_some() {
+            // Holds this launch's tool credential: owner-only.
             write_atomic_private(&self.config_path(), config.as_bytes())
         } else {
-            write_atomic(&self.config_path(), CONFIG_YAML.as_bytes())
+            write_atomic(&self.config_path(), config.as_bytes())
         }
     }
 
@@ -411,7 +405,6 @@ pub fn message_uid(turn_id: &str, role: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CONTEXT_LENGTH, MODEL_NAME};
 
     fn adapter(root: &Path) -> HermesAdapter {
         HermesAdapter::new(&HostConfig::new("A", root), "1a2b3c4d5e6f7a8b")
@@ -444,30 +437,6 @@ mod tests {
     }
 
     #[test]
-    fn config_pins_the_local_model_without_tools_or_thinking() {
-        let yaml = CONFIG_YAML;
-        let line = |key: &str| {
-            yaml.lines()
-                .map(str::trim)
-                .find(|l| l.starts_with(&format!("{key}:")))
-                .map(|l| {
-                    let v = l.split_once(':').unwrap().1;
-                    v.split('#').next().unwrap().trim().to_string()
-                })
-                .unwrap_or_else(|| panic!("{key} missing from config.yaml"))
-        };
-        assert_eq!(line("provider"), "custom");
-        assert_eq!(line("default"), MODEL_NAME);
-        assert_eq!(line("base_url"), "http://host.docker.internal:11434/v1");
-        // Hermes refuses a window below 64,000 tokens.
-        assert_eq!(line("context_length"), CONTEXT_LENGTH.to_string());
-        assert_eq!(line("ollama_num_ctx"), CONTEXT_LENGTH.to_string());
-        assert_eq!(line("reasoning_effort"), "none");
-        assert_eq!(line("acp"), "[]");
-        assert_eq!(line("model_upgrade_enabled"), "false");
-    }
-
-    #[test]
     fn write_files_adds_the_tool_server_to_an_owner_only_config() {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -476,38 +445,32 @@ mod tests {
         let a = adapter(tmp.path()).with_tools(endpoint.clone());
         a.write_files().unwrap();
         let yaml = std::fs::read_to_string(a.config_path()).unwrap();
-        // The ACP toolset must name the server, or Hermes hides its tools from the model.
-        assert!(yaml.contains("\nplatform_toolsets:\n  acp: [evy-schedule]\n"));
-        assert!(!yaml.contains("acp: []"));
-        let servers = yaml.lines().last().unwrap().strip_prefix("mcp_servers: ");
-        let servers: Value = serde_json::from_str(servers.unwrap()).unwrap();
         assert_eq!(
-            servers,
-            json!({"evy-schedule": {
-                "url": endpoint.url(),
-                "headers": {"Authorization": endpoint.authorization()},
-            }})
+            yaml,
+            profiles::render_hermes(&a.model, Some(&endpoint)).unwrap()
         );
         let mode = a.config_path().metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        // A new launch's credential replaces the previous one.
+        let rotated = ToolEndpoint::rotated_fixture();
+        let a = adapter(tmp.path()).with_tools(rotated.clone());
+        a.write_files().unwrap();
+        let yaml = std::fs::read_to_string(a.config_path()).unwrap();
+        assert!(!yaml.contains(&endpoint.authorization()));
+        assert!(yaml.contains(&rotated.authorization()));
     }
 
     #[test]
     fn write_files_creates_mounts_and_overwrites_the_config() {
         let tmp = tempfile::tempdir().unwrap();
         let a = adapter(tmp.path());
+        let expected = profiles::render_hermes(&a.model, None).unwrap();
         a.write_files().unwrap();
         assert!(tmp.path().join("runtimes/hermes/workspace").is_dir());
-        assert_eq!(
-            std::fs::read_to_string(a.config_path()).unwrap(),
-            CONFIG_YAML
-        );
+        assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
         std::fs::write(a.config_path(), "model: {}\n").unwrap();
         a.write_files().unwrap();
-        assert_eq!(
-            std::fs::read_to_string(a.config_path()).unwrap(),
-            CONFIG_YAML
-        );
+        assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
         // No temp file left behind.
         let names: Vec<_> = std::fs::read_dir(a.config_path().parent().unwrap())
             .unwrap()

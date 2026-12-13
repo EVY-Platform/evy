@@ -1,5 +1,6 @@
-//! Packaged Pi/Hermes MCP check with deterministic OpenAI responses on the project's normal
-//! Ollama port. Requires Docker and an unused loopback port 11434. No model or accounts needed.
+//! Packaged Pi/Hermes MCP check with deterministic OpenAI responses from a fixture Ollama on an
+//! ephemeral loopback port, injected through `EVY_OLLAMA_URL` (ambient Ollama and model
+//! overrides are ignored). Requires Docker; no model, accounts or free port needed.
 //! Run with `cargo test -p evy-host --test live_tools -- --ignored --nocapture`.
 
 use std::sync::{Arc, Mutex};
@@ -11,9 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use evy_host::api::{Command, Event, LogLevel, RuntimeState};
-use evy_host::config::HostConfig;
+use evy_host::config::{Environment, HostConfig, Settings};
 use evy_host::engine::{Engine, EngineHandle};
-use evy_host::model::{CONTEXT_LENGTH, MODEL_NAME};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
 use evy_host::schedule::{RunState, ScheduleStatus};
@@ -36,16 +36,29 @@ const READY_TIMEOUT: Duration = Duration::from_secs(240);
 const TURN_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker and a free port 11434 for the deterministic model fixture"]
+#[ignore = "requires Docker"]
 async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     let model = ModelFixture::start().await;
     let dir = Dir::new();
     let containers = ContainerGuard::new(&[&dir]);
-    let mut config = HostConfig::new("Tools proof", &dir.path);
+    let mut config =
+        HostConfig::new("Tools proof", &dir.path).with_settings(model.settings.clone());
     config.runtime = Some(RuntimeKind::Pi);
     config.no_relay = true;
     let mut host = Engine::start(config).unwrap();
+    // The first snapshot already shows the resolved origin and model.
+    let expected = model.settings.model();
+    assert_eq!(
+        host.snapshot.borrow().model.endpoint,
+        expected.ollama().base()
+    );
+    assert_eq!(host.snapshot.borrow().model.model, expected.id());
     wait_ready(&mut host, RuntimeKind::Pi).await;
+    // Both managed profiles point at the fixture through the resolved container URL.
+    let base = expected.container_base().as_str();
+    let pi_models = dir.path.join("runtimes/pi/home/agent/models.json");
+    let pi_models: Value = serde_json::from_slice(&std::fs::read(pi_models).unwrap()).unwrap();
+    assert_eq!(pi_models["providers"]["ollama"]["baseUrl"], base);
 
     prompt(&host, None, CREATE);
     let created = wait_turn(&mut host, false).await;
@@ -57,12 +70,18 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     let schedule = &schedules[0];
     assert_eq!(schedule.conversation_id, created.conversation_id);
     assert_eq!(schedule.prompt, TASK);
-    *model.schedule_id.lock().unwrap() = Some(schedule.id.clone());
+    *model.state.schedule_id.lock().unwrap() = Some(schedule.id.clone());
 
     host.commands
         .send(Command::SwitchRuntime(RuntimeKind::Hermes))
         .unwrap();
     wait_ready(&mut host, RuntimeKind::Hermes).await;
+    let hermes = std::fs::read_to_string(
+        dir.path
+            .join("runtimes/hermes/data/profiles/evy/config.yaml"),
+    )
+    .unwrap();
+    assert!(hermes.contains(base), "{hermes}");
 
     prompt(&host, Some(created.conversation_id.clone()), RUN);
     let queued = wait_turn(&mut host, false).await;
@@ -103,6 +122,15 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         .expect("engine shutdown timed out")
         .expect("engine dropped shutdown notification");
     containers.assert_none_left().await;
+    assert!(
+        model
+            .state
+            .completions
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0,
+        "no request reached the fixture"
+    );
+    model.assert_default_port_untouched();
 }
 
 fn prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
@@ -206,40 +234,115 @@ fn assert_tool(turn: &TurnBody, name: &str) {
     assert!(call.output.is_some(), "{call:?}");
 }
 
+/// What the fixture answers with: the model and context of the settings under test.
+struct FixtureState {
+    schedule_id: Mutex<Option<String>>,
+    model: String,
+    context: u64,
+    completions: std::sync::atomic::AtomicUsize,
+}
+
 struct ModelFixture {
-    schedule_id: Arc<Mutex<Option<String>>>,
+    state: Arc<FixtureState>,
+    /// The host settings, pointing at this fixture.
+    settings: Settings,
+    /// Holds the packaged default Ollama port when it was free, counting connections to it.
+    sentinel: Option<(Arc<std::sync::atomic::AtomicUsize>, JoinHandle<()>)>,
     task: JoinHandle<()>,
 }
 
 impl ModelFixture {
     async fn start() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:11434")
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
-            .expect("live_tools requires an unused local Ollama port (11434)");
-        let schedule_id = Arc::new(Mutex::new(None));
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        // The real environment, minus anything that could point the runtimes elsewhere.
+        let mut env = Environment::from_process();
+        for name in [
+            "EVY_OLLAMA_URL",
+            "EVY_DOCKER_OLLAMA_URL",
+            "EVY_MODEL",
+            "EVY_OLLAMA_CONTEXT_LENGTH",
+            "EVY_PI_CONTEXT_LENGTH",
+        ] {
+            env = env.without(name);
+        }
+        let env = env.with("EVY_OLLAMA_URL", format!("http://{addr}"));
+        let settings = Settings::resolve(&env).expect("fixture settings");
+        let sentinel = Self::hold_default_port().await;
+        let state = Arc::new(FixtureState {
+            schedule_id: Mutex::new(None),
+            model: settings.model().id().to_owned(),
+            context: settings.model().ollama_context(),
+            completions: Default::default(),
+        });
         let router = Router::new()
             .route("/api/version", get(|| async { Json(json!({"version": "0.40.21"})) }))
-            .route("/api/tags", get(|| async { Json(json!({"models": [{"name": MODEL_NAME}]})) }))
-            .route("/api/ps", get(|| async { Json(json!({"models": [{"name": MODEL_NAME, "context_length": CONTEXT_LENGTH}]})) }))
-            .route("/api/show", post(|| async { Json(json!({"model_info": {"general.architecture": "qwen35", "qwen35.context_length": CONTEXT_LENGTH}})) }))
-            .route("/v1/models", get(|| async { Json(json!({"data": [{"id": MODEL_NAME, "object": "model", "created": 0, "owned_by": "fixture"}]})) }))
+            .route("/api/tags", get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"models": [{"name": s.model}]})) }))
+            .route("/api/ps", get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"models": [{"name": s.model, "context_length": s.context}]})) }))
+            .route("/api/show", post(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"model_info": {"general.architecture": "qwen35", "qwen35.context_length": s.context}})) }))
+            .route("/v1/models", get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"data": [{"id": s.model, "object": "model", "created": 0, "owned_by": "fixture"}]})) }))
             .route("/v1/chat/completions", post(completion))
-            .with_state(schedule_id.clone());
+            .with_state(state.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Self { schedule_id, task }
+        Self {
+            state,
+            settings,
+            sentinel,
+            task,
+        }
+    }
+
+    /// Hold the packaged default Ollama port when it is free, so a request that ignored the
+    /// override would be seen. An occupied port belongs to a real service: leave it alone.
+    async fn hold_default_port() -> Option<(Arc<std::sync::atomic::AtomicUsize>, JoinHandle<()>)> {
+        let defaults = Settings::defaults();
+        let url = defaults.model().ollama().url();
+        let port = url.port_or_known_default()?;
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .ok()?;
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let task = tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        Some((hits, task))
+    }
+
+    fn assert_default_port_untouched(&self) {
+        match &self.sentinel {
+            Some((hits, _)) => assert_eq!(
+                hits.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "a request went to the packaged default Ollama port"
+            ),
+            None => eprintln!("the default Ollama port is in use; left it untouched"),
+        }
     }
 }
 
 impl Drop for ModelFixture {
     fn drop(&mut self) {
         self.task.abort();
+        if let Some((_, task)) = &self.sentinel {
+            task.abort();
+        }
     }
 }
 
 async fn completion(
-    State(schedule_id): State<Arc<Mutex<Option<String>>>>,
+    State(state): State<Arc<FixtureState>>,
     Json(request): Json<Value>,
 ) -> Response {
+    state
+        .completions
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let schedule_id = &state.schedule_id;
+    let model = state.model.as_str();
     let Some(messages) = request["messages"].as_array() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -283,6 +386,7 @@ async fn completion(
         // Hermes may send its own background title requests to the configured model.
         return openai_reply(
             &request,
+            model,
             json!({"role":"assistant", "content":"Packaged scheduler test"}),
             "stop",
         );
@@ -290,6 +394,7 @@ async fn completion(
     if done {
         return openai_reply(
             &request,
+            model,
             json!({"role":"assistant", "content":answer}),
             "stop",
         );
@@ -306,6 +411,7 @@ async fn completion(
     };
     openai_reply(
         &request,
+        model,
         json!({
             "role": "assistant",
             "tool_calls": [{"index": 0, "id": format!("call_{tool}"), "type": "function",
@@ -315,18 +421,19 @@ async fn completion(
     )
 }
 
-fn openai_reply(request: &Value, message: Value, finish: &str) -> Response {
+fn openai_reply(request: &Value, model: &str, message: Value, finish: &str) -> Response {
     if request["stream"] != true {
         return Json(json!({
-            "id": "chatcmpl-fixture", "object": "chat.completion", "created": 0, "model": MODEL_NAME,
+            "id": "chatcmpl-fixture", "object": "chat.completion", "created": 0, "model": model,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}],
             "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
-        })).into_response();
+        }))
+        .into_response();
     }
     let mut body = String::new();
     for (delta, reason) in [(message, None), (json!({}), Some(finish))] {
         let event = json!({
-            "id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 0, "model": MODEL_NAME,
+            "id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 0, "model": model,
             "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
         });
         body.push_str(&format!("data: {event}\n\n"));

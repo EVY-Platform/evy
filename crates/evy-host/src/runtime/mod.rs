@@ -9,6 +9,7 @@ pub mod fake;
 pub mod hermes;
 pub mod pi;
 pub mod pi_session;
+pub mod profiles;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -28,12 +29,9 @@ pub use fake::FakeAdapter;
 pub use hermes::HermesAdapter;
 pub use pi::PiAdapter;
 
-#[derive(
-    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuntimeKind {
-    #[default]
     Pi,
     Hermes,
 }
