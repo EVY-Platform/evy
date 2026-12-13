@@ -129,13 +129,45 @@ pub struct Settings {
 /// variables in `config/env.json`). The host itself never uses them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevelopmentSettings {
-    /// Each launched host's sync port on loopback, in `config/dev.json` order.
-    pub sync_ports: Vec<u16>,
+    /// Each launched host, in `config/dev.json` order.
+    pub hosts: Vec<DevelopmentHost>,
     pub loopback: IpAddr,
     /// Whether launched hosts may use relays (`false`: loopback only).
     pub relay: bool,
     /// Render the screenshot scenes that need real engines.
     pub live_scenes: bool,
+}
+
+/// One host the development launcher starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevelopmentHost {
+    pub label: String,
+    pub data_dir: PathBuf,
+    /// `None`: the host's saved runtime.
+    pub runtime: Option<RuntimeKind>,
+    /// Its sync port on loopback: `base_port + index` unless its variable overrides it.
+    pub sync_port: u16,
+}
+
+impl DevelopmentSettings {
+    /// The launcher refuses hosts that would bind the same sync port. A normal desktop launch
+    /// never checks this.
+    pub fn check_launch(&self) -> Result<()> {
+        for (i, a) in self.hosts.iter().enumerate() {
+            if let Some(b) = self.hosts[i + 1..]
+                .iter()
+                .find(|b| b.sync_port == a.sync_port)
+            {
+                bail!(
+                    "hosts {} and {} would both sync on port {}",
+                    a.label,
+                    b.label,
+                    a.sync_port
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Limits of the MCP tool server.
@@ -370,7 +402,7 @@ impl Settings {
                 .unwrap_or_else(|| PathBuf::from(&HOST.data_dir.home_fallback))
                 .join(&HOST.data_dir.relative_to_home),
         };
-        let tool_bind = SocketAddr::new(HOST.tool_server.bind, HOST.tool_server.port);
+        let tool_bind = SocketAddr::new(HOST.loopback, HOST.tool_server.port);
         let host = HostSettings {
             name: HOST.name.clone(),
             data_dir,
@@ -402,12 +434,15 @@ impl Settings {
         if let Some(home) = &host.home {
             docker_candidates.extend(
                 docker_binary
-                    .home_relative_paths
+                    .home_relative_dirs
                     .iter()
-                    .map(|rel| home.join(rel)),
+                    .map(|dir| home.join(dir).join(&docker_binary.executable)),
             );
         }
-        docker_candidates.extend(docker_binary.fallback_paths.iter().map(PathBuf::from));
+        docker_candidates.extend(installed(
+            &docker_binary.install_dirs,
+            &docker_binary.executable,
+        ));
         let pairs = |map: &std::collections::BTreeMap<String, String>| {
             map.iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
@@ -460,7 +495,10 @@ impl Settings {
                 .iter()
                 .map(|dir| dir.join(&MODEL.binary.executable)),
         );
-        binary_candidates.extend(MODEL.binary.fallback_paths.iter().map(PathBuf::from));
+        binary_candidates.extend(installed(
+            &MODEL.binary.install_dirs,
+            &MODEL.binary.executable,
+        ));
         let model = ModelSettings {
             id,
             label,
@@ -492,13 +530,19 @@ impl Settings {
             port_overrides.len()
         );
         let development = DevelopmentSettings {
-            sync_ports: dev
+            hosts: dev
                 .hosts
                 .iter()
+                .enumerate()
                 .zip(port_overrides)
-                .map(|(host, port)| port.unwrap_or(host.sync_port))
+                .map(|((index, host), port)| DevelopmentHost {
+                    label: host.label.clone(),
+                    data_dir: dev.data_dir(host),
+                    runtime: host.runtime.parse().ok(),
+                    sync_port: port.or(dev.port(index)).unwrap_or_default(),
+                })
                 .collect(),
-            loopback: dev.loopback,
+            loopback: HOST.loopback,
             relay: dev.relay,
             live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
         };
@@ -637,6 +681,13 @@ impl Settings {
         &self.host.data_dir
     }
 
+    fn dev_port(&self, index: usize) -> Option<String> {
+        self.development
+            .hosts
+            .get(index)
+            .map(|h| h.sync_port.to_string())
+    }
+
     /// The value `.env.example` shows for a variable (`None`: no packaged value).
     pub(crate) fn example_default(&self, target: EnvTarget) -> Option<String> {
         match target {
@@ -647,8 +698,8 @@ impl Settings {
             EnvTarget::Model => Some(self.model.id.clone()),
             EnvTarget::OllamaContextLength => Some(self.model.ollama_context.to_string()),
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
-            EnvTarget::DevASyncPort => self.development.sync_ports.first().map(u16::to_string),
-            EnvTarget::DevBSyncPort => self.development.sync_ports.get(1).map(u16::to_string),
+            EnvTarget::DevASyncPort => self.dev_port(0),
+            EnvTarget::DevBSyncPort => self.dev_port(1),
             EnvTarget::LiveScenes => Some(false.to_string()),
             EnvTarget::DataDir
             | EnvTarget::DockerBinary
@@ -657,6 +708,15 @@ impl Settings {
             | EnvTarget::SearchPath => None,
         }
     }
+}
+
+/// `executable` in each install directory, in order.
+fn installed<'a>(
+    dirs: &'a [defaults::InstallDir],
+    executable: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    dirs.iter()
+        .map(move |dir| Path::new(HOST.install_dirs.path(*dir)).join(executable))
 }
 
 /// The model manager's timings.

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Launch two EVY hosts on this Mac, wired as mutual peers. Names, data directories, runtimes,
-# the loopback address and sync ports come from config/dev.json; EVY_A_SYNC_PORT and
-# EVY_B_SYNC_PORT override the ports (see .env.example).
+# Launch two EVY hosts on this Mac, wired as mutual peers. Labels, the data root, base port and
+# runtimes come from config/dev.json and the loopback address from config/host.json. Host i
+# syncs on base_port + i; EVY_<LABEL>_SYNC_PORT (EVY_A_SYNC_PORT, EVY_B_SYNC_PORT, see
+# .env.example) overrides one host's port.
 # Each host is given the other's host ID (--peer) and static loopback address (--peer-addr), so
 # they connect without mDNS or relays. Ctrl-C (or SIGTERM) asks both to shut down gracefully and
 # waits until both have exited. Extra arguments are passed to both hosts (e.g. --fullscreen).
-set -euo pipefail
+#
+# Sourcing this file defines `resolve_hosts` without building or launching anything.
 
-cd "$(dirname "$0")/.."
-CONFIG=config/dev.json
+EVY_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+DEV_CONFIG=$EVY_ROOT/config/dev.json
+HOST_CONFIG=$EVY_ROOT/config/host.json
 
-# One value from the config, read by macOS's JSON parser. Nothing read here is ever evaluated.
+# One value from a config file, read by macOS's JSON parser. Nothing read here is ever evaluated.
 config() {
-    plutil -extract "$1" raw -o - "$CONFIG"
+    plutil -extract "$2" raw -o - "$1"
 }
 
 fail() {
@@ -30,70 +33,103 @@ port() {
         fail "$1 must be a port number from 1 to 65535, not '$2'"
 }
 
-PACKAGE=$(config package) && plain package "$PACKAGE"
-BIN=$(config binary) && plain binary "$BIN"
-LOOPBACK=$(config loopback)
-[[ "$LOOPBACK" =~ ^[0-9.]+$|^[0-9a-fA-F:]+$ ]] || fail "loopback must be an IP address, not '$LOOPBACK'"
-RELAY_FLAGS=()
-[ "$(config relay)" = true ] || RELAY_FLAGS=(--no-relay)
-[ "$(config hosts)" = 2 ] || fail "$CONFIG must describe exactly two hosts"
-
-A_NAME=$(config hosts.0.label) && plain "host A label" "$A_NAME"
-B_NAME=$(config hosts.1.label) && plain "host B label" "$B_NAME"
-A_DIR=$(config hosts.0.data_dir) && plain "host A data_dir" "$A_DIR"
-B_DIR=$(config hosts.1.data_dir) && plain "host B data_dir" "$B_DIR"
-A_PORT=${EVY_A_SYNC_PORT:-$(config hosts.0.sync_port)} && port EVY_A_SYNC_PORT "$A_PORT"
-B_PORT=${EVY_B_SYNC_PORT:-$(config hosts.1.sync_port)} && port EVY_B_SYNC_PORT "$B_PORT"
-runtime_flags() {
-    local runtime
-    runtime=$(config "hosts.$1.runtime")
-    [ -z "$runtime" ] && return
-    plain "host runtime" "$runtime"
-    printf '%s\n' --runtime "$runtime"
+# One line per host, tab-separated: label, data directory, runtime (empty: the saved one) and
+# sync port. Fails when two hosts would sync on the same port.
+resolve_hosts() {
+    local count base root i label runtime variable sync_port seen=" "
+    count=$(config "$DEV_CONFIG" hosts)
+    base=$(config "$DEV_CONFIG" base_port) && port base_port "$base"
+    root=$(config "$DEV_CONFIG" data_root) && plain data_root "$root"
+    for ((i = 0; i < count; i++)); do
+        label=$(config "$DEV_CONFIG" "hosts.$i.label")
+        [[ "$label" =~ ^[A-Za-z0-9_-]+$ ]] || fail "host label must be a single plain name, not '$label'"
+        runtime=$(config "$DEV_CONFIG" "hosts.$i.runtime")
+        [ -z "$runtime" ] || plain "host $label runtime" "$runtime"
+        variable="EVY_${label}_SYNC_PORT"
+        if [ -n "${!variable-}" ]; then
+            sync_port=${!variable}
+            port "$variable" "$sync_port"
+            sync_port=$((10#$sync_port))
+        else
+            sync_port=$((10#$base + i))
+            port "base_port + $i" "$sync_port"
+        fi
+        [[ "$seen" != *" $sync_port "* ]] || fail "two hosts would both sync on port $sync_port"
+        seen="$seen$sync_port "
+        printf '%s\t%s\t%s\t%s\n' "$label" "$root/$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')" \
+            "$runtime" "$sync_port"
+    done
 }
-A_RUNTIME=() B_RUNTIME=()
-while IFS= read -r arg; do A_RUNTIME+=("$arg"); done < <(runtime_flags 0)
-while IFS= read -r arg; do B_RUNTIME+=("$arg"); done < <(runtime_flags 1)
 
-cargo build -p "$PACKAGE"
+main() {
+    set -euo pipefail
+    cd "$EVY_ROOT"
 
-A_ID=$("$BIN" --data-dir "$A_DIR" --print-id)
-B_ID=$("$BIN" --data-dir "$B_DIR" --print-id)
-echo "host $A_NAME: $A_ID ($A_DIR, sync $LOOPBACK:$A_PORT)"
-echo "host $B_NAME: $B_ID ($B_DIR, sync $LOOPBACK:$B_PORT)"
+    local package bin loopback hosts
+    package=$(config "$DEV_CONFIG" package) && plain package "$package"
+    bin=$(config "$DEV_CONFIG" binary) && plain binary "$bin"
+    loopback=$(config "$HOST_CONFIG" loopback)
+    [[ "$loopback" =~ ^[0-9.]+$|^[0-9a-fA-F:]+$ ]] || fail "loopback must be an IP address, not '$loopback'"
+    local relay_flags=()
+    [ "$(config "$DEV_CONFIG" relay)" = true ] || relay_flags=(--no-relay)
+    [ "$(config "$DEV_CONFIG" hosts)" = 2 ] || fail "$DEV_CONFIG must describe exactly two hosts"
+    hosts=$(resolve_hosts) || exit 1
 
-# Output is prefixed per host; `$!` is still the evy process (the prefixer runs in a substitution).
-"$BIN" --name "$A_NAME" --data-dir "$A_DIR" ${RELAY_FLAGS[@]+"${RELAY_FLAGS[@]}"} --sync-port "$A_PORT" \
-    ${A_RUNTIME[@]+"${A_RUNTIME[@]}"} \
-    --peer "$B_ID" --peer-addr "$B_ID=$LOOPBACK:$B_PORT" "$@" \
-    > >(sed -u "s/^/[$A_NAME] /") 2>&1 &
-A_PID=$!
-"$BIN" --name "$B_NAME" --data-dir "$B_DIR" ${RELAY_FLAGS[@]+"${RELAY_FLAGS[@]}"} --sync-port "$B_PORT" \
-    ${B_RUNTIME[@]+"${B_RUNTIME[@]}"} \
-    --peer "$A_ID" --peer-addr "$A_ID=$LOOPBACK:$A_PORT" "$@" \
-    > >(sed -u "s/^/[$B_NAME] /") 2>&1 &
-B_PID=$!
+    local names=() dirs=() runtimes=() ports=() label dir runtime sync_port
+    while IFS=$'\t' read -r label dir runtime sync_port; do
+        names+=("$label") dirs+=("$dir") runtimes+=("$runtime") ports+=("$sync_port")
+    done <<<"$hosts"
+
+    cargo build -p "$package"
+
+    local ids=() i
+    for i in 0 1; do
+        ids+=("$("$bin" --data-dir "${dirs[$i]}" --print-id)")
+        echo "host ${names[$i]}: ${ids[$i]} (${dirs[$i]}, sync $loopback:${ports[$i]})"
+    done
+
+    # Output is prefixed per host; `$!` is still the evy process (the prefixer runs in a
+    # substitution).
+    PIDS=()
+    local other runtime_flags
+    for i in 0 1; do
+        other=$((1 - i))
+        runtime_flags=()
+        [ -z "${runtimes[$i]}" ] || runtime_flags=(--runtime "${runtimes[$i]}")
+        "$bin" --name "${names[$i]}" --data-dir "${dirs[$i]}" \
+            ${relay_flags[@]+"${relay_flags[@]}"} --sync-port "${ports[$i]}" \
+            ${runtime_flags[@]+"${runtime_flags[@]}"} \
+            --peer "${ids[$other]}" --peer-addr "${ids[$other]}=$loopback:${ports[$other]}" "$@" \
+            > >(sed -u "s/^/[${names[$i]}] /") 2>&1 &
+        PIDS+=($!)
+    done
+
+    trap stop INT TERM
+
+    local status=0 pid rc
+    for pid in "${PIDS[@]}"; do
+        # `wait` returns early when a trapped signal arrives; keep waiting until the process is
+        # gone, then collect its exit status (bash remembers it).
+        while kill -0 "$pid" 2>/dev/null; do
+            wait "$pid" 2>/dev/null || true
+        done
+        rc=0
+        wait "$pid" 2>/dev/null || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            echo "host with pid $pid exited with status $rc"
+            status=$rc
+        fi
+    done
+    wait # the output prefixers
+    echo "both hosts exited"
+    exit "$status"
+}
 
 stop() {
     echo "stopping both hosts (graceful; this can take a few seconds)…"
-    kill -TERM "$A_PID" "$B_PID" 2>/dev/null || true
+    kill -TERM "${PIDS[@]}" 2>/dev/null || true
 }
-trap stop INT TERM
 
-status=0
-for pid in "$A_PID" "$B_PID"; do
-    # `wait` returns early when a trapped signal arrives; keep waiting until the process is gone,
-    # then collect its exit status (bash remembers it).
-    while kill -0 "$pid" 2>/dev/null; do
-        wait "$pid" 2>/dev/null || true
-    done
-    rc=0
-    wait "$pid" 2>/dev/null || rc=$?
-    if [ "$rc" -ne 0 ]; then
-        echo "host with pid $pid exited with status $rc"
-        status=$rc
-    fi
-done
-wait # the output prefixers
-echo "both hosts exited"
-exit "$status"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

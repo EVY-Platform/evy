@@ -957,6 +957,7 @@ pub(crate) mod tests {
 
     #[test]
     fn candidate_order() {
+        use std::os::unix::ffi::OsStrExt;
         let want = fixture();
         let settings = docker_settings(env_of(&want["binary"]["environment"]));
         assert_eq!(
@@ -968,6 +969,10 @@ pub(crate) mod tests {
             docker_settings(Environment::empty()).binary_candidates(),
             paths(&want["binary"]["default_candidates"])
         );
+        // A path that is not Unicode is kept byte for byte.
+        let raw = std::ffi::OsStr::from_bytes(b"/opt/d\xffcker/docker");
+        let settings = docker_settings(Environment::empty().with("EVY_DOCKER", raw));
+        assert_eq!(settings.binary_candidates()[0].as_os_str(), raw);
         // An empty EVY_DOCKER is refused rather than silently ignored.
         assert!(Settings::resolve(&Environment::from_pairs([("EVY_DOCKER", "")])).is_err());
     }

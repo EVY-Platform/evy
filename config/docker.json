@@ -9,20 +9,19 @@
     "command_marker": "{{command}}"
   },
   "gateway_policy": {
-    "aliases": [
-      "host.docker.internal",
+    "additional_aliases": [
       "host.containers.internal"
     ],
     "allow_private_addresses": true
   },
   "binary": {
     "executable": "docker",
-    "home_relative_paths": [
-      ".kiri/bin/docker"
+    "home_relative_dirs": [
+      ".kiri/bin"
     ],
-    "fallback_paths": [
-      "/usr/local/bin/docker",
-      "/opt/homebrew/bin/docker"
+    "install_dirs": [
+      "local",
+      "homebrew"
     ]
   },
   "cli_environment": {

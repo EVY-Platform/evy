@@ -5,6 +5,11 @@
     "relative_to_home": "Library/Application Support/EVY/default"
   },
   "runtime_fallback": "pi",
+  "loopback": "127.0.0.1",
+  "install_dirs": {
+    "homebrew": "/opt/homebrew/bin",
+    "local": "/usr/local/bin"
+  },
   "layout": {
     "lock": "host.lock",
     "secret_key": "secret.key",
@@ -19,7 +24,6 @@
     "workspace": "workspace"
   },
   "tool_server": {
-    "bind": "127.0.0.1",
     "port": 0
   },
   "scheduler": {

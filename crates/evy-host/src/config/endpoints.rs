@@ -187,11 +187,14 @@ fn borrow(host: &Gateway) -> Host<&str> {
     }
 }
 
-/// The packaged aliases, and private addresses when the policy allows them.
+/// The packaged gateway and its additional aliases, and private addresses when the policy
+/// allows them. An override never trusts itself: it must be one of these or opt in.
 fn allowed_by_policy(host: &Host<&str>) -> bool {
     let policy = &DOCKER.gateway_policy;
     match host {
-        Host::Domain(d) => policy.aliases.iter().any(|a| a.eq_ignore_ascii_case(d)),
+        Host::Domain(d) => std::iter::once(&DOCKER.gateway)
+            .chain(&policy.additional_aliases)
+            .any(|a| a.eq_ignore_ascii_case(d)),
         Host::Ipv4(ip) => policy.allow_private_addresses && ip.is_private(),
         Host::Ipv6(ip) => policy.allow_private_addresses && ip.is_unique_local(),
     }

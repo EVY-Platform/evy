@@ -1066,10 +1066,11 @@ mod tests {
                 .map(|(k, v)| (k.as_str(), v.as_str())),
         );
         let settings = Settings::resolve(&env).unwrap();
-        let c = settings.model().binary_candidates();
-        let (first, packaged) = c.split_at(lookup.expected.len());
-        assert_eq!(first, lookup.expected.as_slice());
-        assert_eq!(packaged, defaults().model().binary_candidates());
+        // Override, then PATH, then Homebrew before /usr/local.
+        assert_eq!(
+            settings.model().binary_candidates(),
+            lookup.expected.as_slice()
+        );
     }
 
     #[test]

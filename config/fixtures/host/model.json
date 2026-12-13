@@ -10,7 +10,9 @@
     "expected": [
       "/custom/ollama",
       "/p1/ollama",
-      "/p2/ollama"
+      "/p2/ollama",
+      "/opt/homebrew/bin/ollama",
+      "/usr/local/bin/ollama"
     ]
   },
   "real": {

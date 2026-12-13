@@ -12,9 +12,9 @@
   },
   "binary": {
     "executable": "ollama",
-    "fallback_paths": [
-      "/opt/homebrew/bin/ollama",
-      "/usr/local/bin/ollama"
+    "install_dirs": [
+      "homebrew",
+      "local"
     ],
     "serve_args": [
       "serve"

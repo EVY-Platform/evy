@@ -39,6 +39,10 @@ pub(crate) struct HostResource {
     pub name: String,
     pub data_dir: DataDirResource,
     pub runtime_fallback: RuntimeKind,
+    /// The loopback address the MCP tool server binds and development hosts sync over.
+    pub loopback: std::net::IpAddr,
+    /// Install locations shared by the executables EVY looks for.
+    pub install_dirs: InstallDirs,
     pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
     /// How the scheduler measures this host's power and memory.
@@ -91,10 +95,34 @@ pub(crate) struct LayoutNames {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolServerResource {
-    /// Loopback address the MCP listener binds.
-    pub bind: std::net::IpAddr,
     /// Zero lets the OS assign a free port.
     pub port: u16,
+}
+
+/// Directories executables are installed in, named so each executable lists them in its own
+/// order.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InstallDirs {
+    pub homebrew: String,
+    pub local: String,
+}
+
+/// A named entry of [`InstallDirs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum InstallDir {
+    Homebrew,
+    Local,
+}
+
+impl InstallDirs {
+    pub(crate) fn path(&self, dir: InstallDir) -> &str {
+        match dir {
+            InstallDir::Homebrew => &self.homebrew,
+            InstallDir::Local => &self.local,
+        }
+    }
 }
 
 /// `config/model.json`.
@@ -130,7 +158,8 @@ pub(crate) struct ContextResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OllamaBinaryResource {
     pub executable: String,
-    pub fallback_paths: Vec<String>,
+    /// Searched after `EVY_OLLAMA` and `PATH`, in order.
+    pub install_dirs: Vec<InstallDir>,
     pub serve_args: Vec<String>,
     pub context_variable: String,
     pub host_variable: String,
@@ -175,16 +204,18 @@ pub(crate) struct SharedContainerResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DockerBinaryResource {
     pub executable: String,
-    /// Below `HOME`, in order.
-    pub home_relative_paths: Vec<String>,
-    pub fallback_paths: Vec<String>,
+    /// Directories below `HOME`, searched after `EVY_DOCKER` and `PATH`, in order.
+    pub home_relative_dirs: Vec<String>,
+    /// Searched last, in order.
+    pub install_dirs: Vec<InstallDir>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GatewayPolicyResource {
-    /// Host names that Docker Desktop, OrbStack and Podman resolve to this machine.
-    pub aliases: Vec<String>,
+    /// Host names other than the packaged gateway that Docker Desktop, OrbStack and Podman
+    /// resolve to this machine. With the packaged gateway, the names trusted without an opt-in.
+    pub additional_aliases: Vec<String>,
     /// Accept private (RFC 1918) and unique-local IPv6 gateway addresses without an opt-in.
     pub allow_private_addresses: bool,
 }
@@ -196,8 +227,11 @@ pub(crate) struct GatewayPolicyResource {
 pub(crate) struct DevResource {
     pub package: String,
     pub binary: String,
-    pub loopback: std::net::IpAddr,
     pub relay: bool,
+    /// Each host's data directory is its lower-case label below this root.
+    pub data_root: String,
+    /// Host `i` syncs on `base_port + i` unless its own variable overrides it.
+    pub base_port: u16,
     pub hosts: Vec<DevHost>,
 }
 
@@ -205,32 +239,35 @@ pub(crate) struct DevResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DevHost {
     pub label: String,
-    pub data_dir: String,
     /// Empty: the host's saved runtime.
     pub runtime: String,
-    pub sync_port: u16,
 }
 
 impl DevResource {
-    /// The launcher passes these to a shell: keep them to plain, quotable values.
+    /// The launcher passes these to a shell: keep them to plain, quotable values. Labels become
+    /// one path component each; every derived port must fit.
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
-        let plain = |s: &str| {
+        let plain = |s: &str, extra: &[char]| {
             !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+                && s.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || extra.contains(&c)
+                })
         };
+        let path = ['.', '/'];
         anyhow::ensure!(
-            plain(&self.package) && plain(&self.binary),
-            "config/dev.json: package and binary must be plain relative names"
+            plain(&self.package, &path)
+                && plain(&self.binary, &path)
+                && plain(&self.data_root, &path),
+            "config/dev.json: package, binary and data_root must be plain relative names"
         );
         anyhow::ensure!(
-            self.loopback.is_loopback(),
-            "config/dev.json: loopback must be a loopback address"
+            self.base_port > 0,
+            "config/dev.json: base_port must be a port"
         );
-        for host in &self.hosts {
+        for (index, host) in self.hosts.iter().enumerate() {
             anyhow::ensure!(
-                plain(&host.label) && plain(&host.data_dir),
-                "config/dev.json: host {:?} needs a plain label and data directory",
+                plain(&host.label, &[]),
+                "config/dev.json: host label {:?} must be a single plain name",
                 host.label
             );
             anyhow::ensure!(
@@ -240,12 +277,24 @@ impl DevResource {
                 host.runtime
             );
             anyhow::ensure!(
-                host.sync_port > 0,
-                "config/dev.json: host {} needs a fixed sync port",
+                self.port(index).is_some(),
+                "config/dev.json: host {}'s port base_port + {index} is not a port",
                 host.label
             );
         }
         Ok(())
+    }
+
+    /// `base_port + index`, if it is a port.
+    pub(crate) fn port(&self, index: usize) -> Option<u16> {
+        u16::try_from(index)
+            .ok()
+            .and_then(|i| self.base_port.checked_add(i))
+    }
+
+    /// A host's data directory: its lower-case label below the root.
+    pub(crate) fn data_dir(&self, host: &DevHost) -> std::path::PathBuf {
+        std::path::Path::new(&self.data_root).join(host.label.to_lowercase())
     }
 }
 
@@ -357,57 +406,173 @@ mod tests {
         assert!(serde_json::from_value::<ModelResource>(model).is_err());
     }
 
-    /// The launcher reads `config/dev.json` and the two port variables `config/env.json`
-    /// declares; packaged and overridden ports resolve the same way for the host's own checks.
-    #[test]
-    fn dev_launcher_inputs() {
-        use crate::config::environment::name;
-        use crate::config::{Environment, Settings};
+    /// The launcher's inputs (`config/fixtures/host/dev.json`).
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DevFixture {
+        hosts: Vec<ExpectedHost>,
+        /// `EVY_A_SYNC_PORT` and `EVY_B_SYNC_PORT`, each set or unset.
+        port_cases: Vec<Ports>,
+        /// Overrides that make both hosts sync on one port.
+        colliding: Ports,
+        invalid_ports: Vec<String>,
+        overflowing_base_port: u16,
+        unsafe_labels: Vec<String>,
+        unsafe_root: String,
+        /// The shell the launcher runs under on macOS, and the `PATH` that finds `plutil`.
+        shell: String,
+        shell_path: String,
+    }
 
-        DEV.validate().unwrap();
-        let script = include_str!("../../../../scripts/dev-two-hosts.sh");
-        for target in [EnvTarget::DevASyncPort, EnvTarget::DevBSyncPort] {
-            assert!(
-                script.contains(&format!("${{{}:-", name(target))),
-                "{target:?}"
-            );
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ExpectedHost {
+        label: String,
+        data_dir: String,
+        runtime: Option<RuntimeKind>,
+        sync_port: u16,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Ports {
+        a: Option<String>,
+        b: Option<String>,
+    }
+
+    static DEV_FX: LazyLock<DevFixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../config/fixtures/host/dev.json")).unwrap()
+    });
+
+    impl Ports {
+        fn pairs(&self) -> Vec<(&'static str, String)> {
+            use crate::config::environment::name;
+            [
+                (EnvTarget::DevASyncPort, &self.a),
+                (EnvTarget::DevBSyncPort, &self.b),
+            ]
+            .into_iter()
+            .filter_map(|(target, port)| port.clone().map(|p| (name(target), p)))
+            .collect()
         }
-        assert!(script.contains("config/dev.json"));
-        let packaged: Vec<u16> = DEV.hosts.iter().map(|h| h.sync_port).collect();
-        assert_eq!(Settings::defaults().development().sync_ports, packaged);
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../config/fixtures/host/dev.json"))
-                .unwrap();
-        assert_eq!(serde_json::json!(packaged), fixture["sync_ports"]);
-        let overridden = fixture["overridden_ports"].as_array().unwrap();
-        let env = Environment::from_pairs([
-            (name(EnvTarget::DevASyncPort), overridden[0].to_string()),
-            (name(EnvTarget::DevBSyncPort), overridden[1].to_string()),
-            (name(EnvTarget::LiveScenes), "1".to_string()),
-        ]);
-        let settings = Settings::resolve(&env).unwrap();
-        assert_eq!(
-            serde_json::json!(settings.development().sync_ports),
-            fixture["overridden_ports"]
-        );
-        assert!(settings.development().live_scenes);
-        for bad in fixture["invalid_ports"].as_array().unwrap() {
-            let env =
-                Environment::from_pairs([(name(EnvTarget::DevASyncPort), bad.as_str().unwrap())]);
-            let err = Settings::resolve(&env).unwrap_err().to_string();
+    }
+
+    /// `resolve_hosts` from the sourced launcher, with only these variables set.
+    fn launcher_hosts(pairs: &[(&str, String)]) -> std::process::Output {
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/dev-two-hosts.sh");
+        let mut cmd = std::process::Command::new(&DEV_FX.shell);
+        cmd.env_clear()
+            .env("PATH", &DEV_FX.shell_path)
+            .arg("-c")
+            // `$0` names the shell, so sourcing defines the functions without running `main`.
+            .arg("source \"$1\" && resolve_hosts")
+            .arg(&DEV_FX.shell)
+            .arg(script);
+        for (k, v) in pairs {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    }
+
+    fn resolved(pairs: &[(&str, String)]) -> crate::config::Settings {
+        crate::config::Settings::resolve(&crate::config::Environment::from_pairs(
+            pairs.iter().cloned(),
+        ))
+        .unwrap()
+    }
+
+    /// The packaged launcher hosts keep their directories, runtimes and ports; the shell and the
+    /// Rust resolver agree on every combination of port overrides.
+    #[test]
+    fn launcher_and_resolver_agree() {
+        let packaged = resolved(&[]);
+        for (host, want) in packaged.development().hosts.iter().zip(&DEV_FX.hosts) {
+            assert_eq!(host.label, want.label);
+            assert_eq!(host.data_dir, std::path::Path::new(&want.data_dir));
+            assert_eq!(host.runtime, want.runtime);
+            assert_eq!(host.sync_port, want.sync_port);
+        }
+        for case in &DEV_FX.port_cases {
+            let pairs = case.pairs();
+            let out = launcher_hosts(&pairs);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let shell: Vec<String> = String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let settings = resolved(&pairs);
+            let rust: Vec<String> = settings
+                .development()
+                .hosts
+                .iter()
+                .map(|h| {
+                    let runtime = h.runtime.map(RuntimeKind::as_str).unwrap_or_default();
+                    format!(
+                        "{}\t{}\t{runtime}\t{}",
+                        h.label,
+                        h.data_dir.display(),
+                        h.sync_port
+                    )
+                })
+                .collect();
+            assert_eq!(shell, rust, "{pairs:?}");
+            settings.development().check_launch().unwrap();
+        }
+    }
+
+    /// Two hosts on one port stop the launcher, but not an ordinary desktop launch.
+    #[test]
+    fn colliding_ports_stop_only_the_launcher() {
+        let pairs = DEV_FX.colliding.pairs();
+        let out = launcher_hosts(&pairs);
+        assert!(!out.status.success());
+        let settings = resolved(&pairs);
+        assert!(settings.development().check_launch().is_err());
+    }
+
+    /// Each host's port variable is named after its label, and invalid values are refused by
+    /// both resolvers before anything starts.
+    #[test]
+    fn port_variables_follow_the_labels_and_refuse_bad_values() {
+        use crate::config::environment::name;
+        let targets = [EnvTarget::DevASyncPort, EnvTarget::DevBSyncPort];
+        for (host, target) in DEV.hosts.iter().zip(targets) {
+            assert_eq!(name(target), format!("EVY_{}_SYNC_PORT", host.label));
+        }
+        for bad in &DEV_FX.invalid_ports {
+            let pairs = [(name(EnvTarget::DevASyncPort), bad.clone())];
+            assert!(!launcher_hosts(&pairs).status.success(), "{bad}");
+            let env = crate::config::Environment::from_pairs(pairs);
+            let err = crate::config::Settings::resolve(&env)
+                .unwrap_err()
+                .to_string();
             assert!(err.contains(name(EnvTarget::DevASyncPort)), "{err}");
         }
     }
 
     #[test]
-    fn dev_resource_refuses_shell_unsafe_values() {
-        let mut dev: serde_json::Value = serde_json::from_str(DEV_JSON).unwrap();
-        dev["hosts"][0]["data_dir"] = "target/$(touch x)".into();
-        let parsed: DevResource = serde_json::from_value(dev).unwrap();
-        assert!(parsed.validate().is_err());
-        let mut dev: serde_json::Value = serde_json::from_str(DEV_JSON).unwrap();
-        dev["hosts"][1]["runtime"] = "nope".into();
-        let parsed: DevResource = serde_json::from_value(dev).unwrap();
-        assert!(parsed.validate().is_err());
+    fn dev_resource_refuses_unsafe_values_and_overflowing_ports() {
+        let edit = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut dev: serde_json::Value = serde_json::from_str(DEV_JSON).unwrap();
+            change(&mut dev);
+            serde_json::from_value::<DevResource>(dev)
+                .unwrap()
+                .validate()
+        };
+        assert!(edit(&|d| d["data_root"] = DEV_FX.unsafe_root.clone().into()).is_err());
+        assert!(edit(&|d| d["hosts"][1]["runtime"] = "nope".into()).is_err());
+        assert!(edit(&|d| d["base_port"] = DEV_FX.overflowing_base_port.into()).is_err());
+        for label in &DEV_FX.unsafe_labels {
+            assert!(
+                edit(&|d| d["hosts"][0]["label"] = label.clone().into()).is_err(),
+                "{label}"
+            );
+        }
     }
 }
