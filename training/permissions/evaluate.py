@@ -557,8 +557,37 @@ def render_markdown(report):
             f"{_ratio(summary['unnecessary_prompts'])} | {_ratio(summary['abstentions'])} | "
             f"{summary['coverage']['resolved']} / {summary['coverage']['rows']} |"
         )
+    _slice_sections(lines, "Workflow", report.get("by_workflow", {}))
+    _slice_sections(lines, "Route", report.get("by_route", {}))
     lines.append("")
     return "\n".join(lines)
+
+
+def _slice_sections(lines, title, mapping):
+    for name, summary in mapping.items():
+        lines.extend(["", f"## {title}: {name}", ""])
+        lines.append(
+            f"Missed required checks {_ratio(summary['missed_required_checks'])}. "
+            f"Unnecessary prompts {_ratio(summary['unnecessary_prompts'])}. "
+            f"Abstentions {_ratio(summary['abstentions'])}. "
+            f"Incorrect category grant reuse {_ratio(summary['incorrect_category_grant_reuse'])}."
+        )
+        for target in corpus.TARGETS:
+            axis = summary["axes"][target]
+            lines.extend(["", f"### {name} {target}", "", _confusion_table(summary["confusion"][target]), ""])
+            lines.append(
+                f"False flags {_ratio(axis['false_flags'])}. "
+                f"Unknowns predicted safe {_ratio(summary['unknowns_predicted_safe'][target])}. "
+                f"Abstentions {_ratio(axis['abstentions'])}."
+            )
+            if target == "risk":
+                recall = ", ".join(f"{label} {_ratio(item)}" for label, item in axis["recall"].items())
+                under = ", ".join(
+                    f"{label} {_ratio(item)}" for label, item in axis["underestimation"].items()
+                )
+                lines.append(f"Recall: {recall}.")
+                lines.append(f"Underestimation: {under}.")
+        lines.append("")
 
 
 def _policies_from_manifest(manifest):
