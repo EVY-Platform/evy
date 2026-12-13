@@ -19,7 +19,7 @@ The macOS app lets you chat with a local model, switch between Pi and Hermes mid
 - Docker running with access to macOS loopback through `host.docker.internal` or [another gateway](#configuration).
 - Ollama (`brew install ollama`).
 
-EVY starts Ollama, downloads `qwen3.5:2b-mlx` and builds the runtime images as needed. If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+EVY starts Ollama, downloads `qwen3.5:9b-mlx` (about 8.9 GB) and builds the runtime images as needed. If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
 
 ### Start the app
 

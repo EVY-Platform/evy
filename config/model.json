@@ -2,7 +2,7 @@
   "ollama_url": "http://127.0.0.1:11434",
   "container_api_path": "/v1",
   "model": {
-    "id": "qwen3.5:2b-mlx",
+    "id": "qwen3.5:9b-mlx",
     "reasoning_effort": "none"
   },
   "context": {

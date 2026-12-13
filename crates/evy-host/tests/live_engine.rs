@@ -1,6 +1,6 @@
 //! Live engine tests: the real engine with the real Pi and Hermes adapters, the real Ollama
 //! manager and (for two hosts) real Iroh sync on loopback. Every test is `#[ignore]` (needs Docker,
-//! the runtime images and Ollama serving `qwen3.5:2b-mlx`) and they must run one at a time:
+//! the runtime images and Ollama serving `qwen3.5:9b-mlx`) and they must run one at a time:
 //!
 //! `cargo test -p evy-host --test live_engine -- --ignored --test-threads=1 --nocapture`
 //!

@@ -1,5 +1,5 @@
 //! Live Pi adapter tests. Every test is `#[ignore]` (needs Docker, the Pi image and Ollama serving
-//! `qwen3.5:2b-mlx`):
+//! `qwen3.5:9b-mlx`):
 //! `cargo test -p evy-host --test live_pi -- --ignored --test-threads=1 --nocapture`.
 //!
 //! Each test uses its own data dir and a unique fake host id, so container names never collide,

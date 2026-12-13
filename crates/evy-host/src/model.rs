@@ -807,6 +807,7 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Real {
+        model: String,
         runner: String,
         context_length: u64,
         other_model: String,
@@ -1078,7 +1079,7 @@ mod tests {
     fn parses_real_ps_output() {
         let ps: PsResponse = serde_json::from_str(REAL_PS).unwrap();
         assert_eq!(
-            ps.status_of(&model_name()),
+            ps.status_of(&FX.real.model),
             PsStatus {
                 loaded: true,
                 runner: Some(FX.real.runner.clone()),
@@ -1088,13 +1089,13 @@ mod tests {
         // Another model loaded, or nothing loaded: ours is not.
         assert_eq!(ps.status_of(&FX.real.other_model), PsStatus::default());
         let empty: PsResponse = serde_json::from_value(FX.real.empty_ps.clone()).unwrap();
-        assert_eq!(empty.status_of(&model_name()), PsStatus::default());
+        assert_eq!(empty.status_of(&FX.real.model), PsStatus::default());
     }
 
     #[test]
     fn parses_real_tags_output() {
         let tags: TagsResponse = serde_json::from_str(REAL_TAGS).unwrap();
-        let m = tags.find(&model_name()).unwrap();
+        let m = tags.find(&FX.real.model).unwrap();
         assert_eq!(
             m.details.as_ref().unwrap().runner.as_deref(),
             Some(FX.real.runner.as_str())

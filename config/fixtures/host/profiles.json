@@ -17,8 +17,8 @@
           },
           "models": [
             {
-              "id": "qwen3.5:2b-mlx",
-              "name": "qwen3.5:2b-mlx",
+              "id": "qwen3.5:9b-mlx",
+              "name": "qwen3.5:9b-mlx",
               "reasoning": false,
               "input": [
                 "text"
@@ -42,7 +42,7 @@
     "pi_settings": {
       "$schema": "https://pi.dev/schemas/settings.schema.json",
       "defaultProvider": "ollama",
-      "defaultModel": "qwen3.5:2b-mlx",
+      "defaultModel": "qwen3.5:9b-mlx",
       "defaultThinkingLevel": "off",
       "defaultTools": [],
       "extensions": [
@@ -67,7 +67,7 @@
     "hermes": {
       "model": {
         "provider": "custom",
-        "default": "qwen3.5:2b-mlx",
+        "default": "qwen3.5:9b-mlx",
         "base_url": "http://host.docker.internal:11434/v1",
         "context_length": 65536,
         "ollama_num_ctx": 65536
@@ -235,6 +235,10 @@
     { "EVY_OLLAMA_CONTEXT_LENGTH": "131072" }
   ],
   "identity_digests": {
+    "pi": "1e42ab5822be7977c194cf49e83c3deafe5be8e4d87fe6a67dd3a0fe47e033f2",
+    "hermes": "93c0c486da3a4cf14a549a08d85c56968f84500780e650407a3cc9349a231f8a"
+  },
+  "legacy_identity_digests": {
     "pi": "24fc45c351ffecadb30bb5f545a123ba64a97713b6d2f5d970bb110e26e683c8",
     "hermes": "c00087db3b90329929364da398c16167e8e155f13e71f6b7a7815b09b4de9deb"
   }

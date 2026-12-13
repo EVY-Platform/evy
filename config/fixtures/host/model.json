@@ -16,6 +16,7 @@
     ]
   },
   "real": {
+    "model": "qwen3.5:2b-mlx",
     "runner": "mlx",
     "context_length": 32768,
     "other_model": "llama3:8b",

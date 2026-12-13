@@ -20,7 +20,7 @@
     "endpoint_bound": "endpoint bound on 127.0.0.1:53201, [::1]:53202",
     "model_running": "ollama 0.40.21 already running at http://127.0.0.1:11434",
     "peer_connected": "peer c41d0e9b connected (direct 127.0.0.1:53214)",
-    "model_present": "qwen3.5:2b-mlx present (runner mlx, context 65536)"
+    "model_present": "qwen3.5:9b-mlx present (runner mlx, context 65536)"
   },
   "live": {
     "loopback": "127.0.0.1",
@@ -28,5 +28,5 @@
       "poll_ms": 20
     }
   },
-  "model": "qwen3.5:2b-mlx"
+  "model": "qwen3.5:9b-mlx"
 }

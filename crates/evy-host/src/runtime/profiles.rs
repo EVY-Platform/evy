@@ -316,6 +316,7 @@ mod tests {
         presentation_only: Vec<std::collections::BTreeMap<String, String>>,
         /// The digest each runtime records for its packaged identity.
         identity_digests: std::collections::BTreeMap<String, String>,
+        legacy_identity_digests: std::collections::BTreeMap<String, String>,
     }
 
     fn fixture() -> Fixture {
@@ -415,25 +416,16 @@ mod tests {
         assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
     }
 
-    /// On packaged defaults the identity is the legacy one, so upgrading keeps every cached
-    /// session; any other model changes the digest.
+    /// Sessions created before identity tracking belong to the original model.
     #[test]
-    fn the_packaged_identity_is_the_legacy_one() {
+    fn legacy_sessions_are_distinct_from_the_packaged_model() {
+        let legacy = fixture().legacy_identity_digests;
         let defaults = Settings::defaults();
         for kind in RuntimeKind::ALL {
-            let current = identity(kind, defaults.model());
-            assert_eq!(current.digest(kind), legacy_identity(kind).digest(kind));
+            let digest = legacy_identity(kind).digest(kind);
+            assert_eq!(digest, legacy[kind.as_str()], "{kind}");
+            assert_ne!(identity(kind, defaults.model()).digest(kind), digest);
         }
-        let other = Settings::resolve(&Environment::from_pairs([(
-            crate::config::environment::name(crate::config::defaults::EnvTarget::Model),
-            fixture().other_model.as_str(),
-        )]))
-        .unwrap();
-        let pi = identity(RuntimeKind::Pi, other.model());
-        assert_ne!(
-            pi.digest(RuntimeKind::Pi),
-            legacy_identity(RuntimeKind::Pi).digest(RuntimeKind::Pi)
-        );
     }
 
     /// Stored identity digests never drift, or every cached session would be discarded.

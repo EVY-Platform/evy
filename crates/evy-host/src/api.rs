@@ -400,7 +400,7 @@ pub struct ModelStatus {
     pub managed: bool,
     /// From `/api/version`.
     pub version: Option<String>,
-    /// e.g. `qwen3.5:2b-mlx`.
+    /// e.g. `qwen3.5:9b-mlx`.
     pub model: String,
     /// Whether the model is loaded (from `/api/ps`).
     pub loaded: bool,
