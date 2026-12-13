@@ -1,8 +1,7 @@
 # Ubuntu image for scripts/linux-test.sh. Package names are the distro's; the
 # values that also live in config/linux-test.json arrive as build args.
-# Paths below match rustup_home and toolchain_cargo_home in that file. The
-# harness mounts a different CARGO_HOME for the test user; this one holds the
-# toolchain, which stays on PATH.
+# RUSTUP_HOME and this CARGO_HOME are the toolchain. The harness mounts a
+# different CARGO_HOME for the test user; this one stays on PATH.
 
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
@@ -68,7 +67,7 @@ RUN curl -fsSL "${OLLAMA_INSTALL_URL}" -o /tmp/ollama-install.sh \
     && command -v ollama
 
 # The engine package creates group docker; groupadd -f covers one that did not.
-# useradd's home is /home/$TEST_USER, which is home_prefix in the config.
+# useradd --create-home writes /home/$TEST_USER; runuser sets HOME from that.
 # Stay root: the inside script chowns volumes and starts dockerd, then drops
 # to this user.
 ARG TEST_USER

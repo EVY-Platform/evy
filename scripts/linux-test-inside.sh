@@ -17,10 +17,12 @@ fail() {
     exit 1
 }
 
-# Required JSON value. Callers `|| fail` outside the substitution: bash 3.2
-# does not exit on a failing assignment.
-take() {
-    jq -er "$1" "$CONFIG"
+# Assign a required JSON value. The error names the path. Do not fold this into
+# `local`: bash 3.2 does not exit on a failing assignment.
+need() {
+    local var=$1 path=$2 value
+    value=$(jq -er "$path" "$CONFIG") || fail "linux-test.json needs ${path#.}"
+    printf -v "$var" '%s' "$value"
 }
 
 seconds() {
@@ -31,53 +33,39 @@ seconds() {
 load_config() {
     command -v jq >/dev/null || fail "jq is required"
     [ -f "$CONFIG" ] || fail "missing $CONFIG"
-    TEST_USER=$(take '.test_user') || fail "linux-test.json needs test_user"
-    LIVE_MODEL=$(take '.live_model') || fail "linux-test.json needs live_model"
-    WINDOW_TITLE=$(take '.window_title') || fail "linux-test.json needs window_title"
-    EVY_BIN=$(take '.evy_bin') || fail "linux-test.json needs evy_bin"
-    SCREENSHOTS_DIR=$(take '.screenshots_dir') || fail "linux-test.json needs screenshots_dir"
-    WINDOW_DATA_DIR=$(take '.window_data_dir') || fail "linux-test.json needs window_data_dir"
-    RUSTUP_HOME=$(take '.rustup_home') || fail "linux-test.json needs rustup_home"
-    TOOLCHAIN_CARGO_HOME=$(take '.toolchain_cargo_home') ||
-        fail "linux-test.json needs toolchain_cargo_home"
-    DOCKERD_WAIT=$(take '.wait.dockerd_seconds') || fail "linux-test.json needs wait.dockerd_seconds"
-    WINDOW_WAIT=$(take '.wait.window_seconds') || fail "linux-test.json needs wait.window_seconds"
-    SHUTDOWN_WAIT=$(take '.wait.shutdown_seconds') || fail "linux-test.json needs wait.shutdown_seconds"
-    POLL=$(take '.wait.poll_seconds') || fail "linux-test.json needs wait.poll_seconds"
-    SRC=$(take '.paths.src') || fail "linux-test.json needs paths.src"
-    OUT=$(take '.paths.out') || fail "linux-test.json needs paths.out"
-    CARGO_HOME=$(take '.paths.cargo_home') || fail "linux-test.json needs paths.cargo_home"
-    TARGET=$(take '.paths.target') || fail "linux-test.json needs paths.target"
-    OLLAMA_MODELS=$(take '.paths.ollama_models') || fail "linux-test.json needs paths.ollama_models"
-    HOME_PREFIX=$(take '.home_prefix') || fail "linux-test.json needs home_prefix"
+    need TEST_USER .test_user
+    need LIVE_MODEL .live_model
+    need WINDOW_TITLE .window_title
+    need EVY_BIN .evy_bin
+    need SCREENSHOTS_DIR .screenshots_dir
+    need WINDOW_DATA_DIR .window_data_dir
+    need DOCKERD_WAIT .wait.dockerd_seconds
+    need WINDOW_WAIT .wait.window_seconds
+    need SHUTDOWN_WAIT .wait.shutdown_seconds
+    need POLL .wait.poll_seconds
+    need SRC .paths.src
+    need OUT .paths.out
+    need CARGO_HOME .paths.cargo_home
+    need TARGET .paths.target
+    need OLLAMA_MODELS .paths.ollama_models
     seconds wait.dockerd_seconds "$DOCKERD_WAIT"
     seconds wait.window_seconds "$WINDOW_WAIT"
     seconds wait.shutdown_seconds "$SHUTDOWN_WAIT"
     seconds wait.poll_seconds "$POLL"
     # The script is on the mounted repository, so its parent is the mount.
     [ "$ROOT" = "$SRC" ] || fail "repository is at $ROOT but paths.src is $SRC"
-    USER_HOME="${HOME_PREFIX}/${TEST_USER}"
-    # The image's CARGO_HOME holds rustup's binaries. The volume is a second
-    # CARGO_HOME the test user can write (registry and git checkouts).
-    export RUSTUP_HOME CARGO_HOME CARGO_TARGET_DIR="$TARGET" OLLAMA_MODELS
-    export PATH="${TOOLCHAIN_CARGO_HOME}/bin:${PATH}"
+    # The image ENV holds the toolchain (RUSTUP_HOME, PATH, its own CARGO_HOME).
+    # This CARGO_HOME is the writable volume.
+    export CARGO_HOME CARGO_TARGET_DIR="$TARGET" OLLAMA_MODELS
 }
 
-# runuser keeps the group list (the test user is in `docker`). Pass the
-# toolchain environment explicitly: without -l, runuser still replaces HOME.
+# Without -l, runuser keeps the environment and sets HOME, SHELL, USER and
+# LOGNAME from passwd (util-linux). ALWAYS_SET_PATH can still replace PATH, and
+# the image's CARGO_HOME is the toolchain rather than the volume, so those are
+# set again after PAM. Cargo profile vars arrive through `docker -e` and stay.
 run_as_user() {
-    # Cargo build overrides come from config/linux-test.json via the outer script.
-    local profile=() name
-    for name in $(compgen -e | grep -E '^CARGO_(PROFILE_|INCREMENTAL)' || true); do
-        profile+=("${name}=${!name}")
-    done
     runuser -u "$TEST_USER" -- env \
-        ${profile[@]+"${profile[@]}"} \
-        HOME="$USER_HOME" \
-        USER="$TEST_USER" \
-        LOGNAME="$TEST_USER" \
         PATH="$PATH" \
-        RUSTUP_HOME="$RUSTUP_HOME" \
         CARGO_HOME="$CARGO_HOME" \
         CARGO_TARGET_DIR="$TARGET" \
         OLLAMA_MODELS="$OLLAMA_MODELS" \
@@ -151,24 +139,16 @@ live_screenshots() {
 # "screenshots". A piped while-loop would be a subshell and could not report
 # that nothing was copied.
 copy_screenshots() {
-    local src="${TARGET}/${SCREENSHOTS_DIR}" found=0 file rel
+    local src="${TARGET}/${SCREENSHOTS_DIR}"
     if [ ! -d "$src" ]; then
         echo "screenshot directory $src does not exist" >&2
         return 1
     fi
-    while IFS= read -r file; do
-        [ -n "$file" ] || continue
-        found=1
-        rel=${file#"$src"/}
-        mkdir -p "${OUT}/$(dirname "$rel")"
-        cp "$file" "${OUT}/${rel}"
-    done <<EOF
-$(find "$src" -name '*.png' | sort)
-EOF
-    if [ "$found" != 1 ]; then
+    find "$src" -name '*.png' -print -quit | grep -q . || {
         echo "no PNGs under $src" >&2
         return 1
-    fi
+    }
+    (cd "$src" && find . -name '*.png' -exec cp --parents -t "$OUT" {} +)
 }
 
 # Group `docker` is the one the engine package creates; the image adds the
@@ -235,8 +215,6 @@ window_capture() {
         fi
         if ! kill -0 "$EVY_PID" 2>/dev/null; then
             echo "evy exited before a window whose title contains ${WINDOW_TITLE} appeared; see ${OUT}/evy.log" >&2
-            stop_pid "$EVY_PID" || true
-            EVY_PID=
             return 1
         fi
         sleep "$POLL"
@@ -244,8 +222,6 @@ window_capture() {
     done
     if [ "$seen" != 1 ]; then
         echo "no window title containing ${WINDOW_TITLE} after ${WINDOW_WAIT}s; see ${OUT}/evy.log" >&2
-        stop_pid "$EVY_PID" || true
-        EVY_PID=
         return 1
     fi
     import -window root "${OUT}/window.png"
@@ -271,13 +247,12 @@ window_smoke() {
 finish() {
     give_back
     printf '%s' "$summary"
+    completed=1
     if [ "$failed" -ne 0 ]; then
         echo "FAIL"
-        completed=1
         exit 1
     fi
     echo "PASS"
-    completed=1
     exit 0
 }
 
@@ -337,7 +312,7 @@ main() {
     load_config
     case "${1-}" in
         --window-capture)
-            # The EXIT trap of this process must not replace window_capture's status.
+            # The EXIT trap stops EVY_PID. It must not replace window_capture's status.
             trap 'status=$?; trap - EXIT; [ -z "${EVY_PID-}" ] || stop_pid "$EVY_PID" || true; exit "$status"' EXIT
             window_capture "${2-}" "${3-}"
             ;;

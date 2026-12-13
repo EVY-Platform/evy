@@ -8,10 +8,7 @@
   "live_model": "qwen3.5:2b",
   "test_user": "evy",
   "test_uid": 4242,
-  "home_prefix": "/home",
   "volume_prefix": "evy-linux-test",
-  "rustup_home": "/usr/local/rustup",
-  "toolchain_cargo_home": "/usr/local/cargo",
   "window_title": "EVY",
   "evy_bin": "debug/evy",
   "screenshots_dir": "screenshots",
@@ -33,7 +30,6 @@
   "distros": {
     "ubuntu": {
       "image": "ubuntu:26.04",
-      "platform": "",
       "dockerfile": "ubuntu.Dockerfile"
     },
     "arch": {

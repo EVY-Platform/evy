@@ -26,15 +26,17 @@ require_tools() {
     docker info >/dev/null 2>&1 || fail "docker is not running"
 }
 
-# A required JSON value. Empty strings fail `jq -e`, so platform is read separately.
+# A required JSON value. Empty strings fail `jq -e`.
 config() {
     jq -er "$1" "$CONFIG"
 }
 
-# Distro platform may be "" (native). A missing key still fails: `jq -r` would print null.
-distro_platform() {
-    jq -e --arg distro "$1" '.distros[$distro] | has("platform")' "$CONFIG" >/dev/null &&
-        jq -r --arg distro "$1" '.distros[$distro].platform' "$CONFIG"
+# Assign a required value. The error names the path. Do not fold this into `local`:
+# bash 3.2 does not exit on a failing assignment.
+need() {
+    local var=$1 path=$2 value
+    value=$(config "$path") || fail "linux-test.json needs ${path#.}"
+    printf -v "$var" '%s' "$value"
 }
 
 plain_name() {
@@ -76,26 +78,31 @@ load_distro() {
     [ -f "$CONFIG" ] || fail "missing $CONFIG"
     jq -e --arg distro "$distro" '.distros | has($distro)' "$CONFIG" >/dev/null ||
         fail "unknown distro '$distro' (expected a key of .distros)"
-    image=$(config ".distros[\"$distro\"].image") || fail "distro $distro has no image"
-    dockerfile=$(config ".distros[\"$distro\"].dockerfile") || fail "distro $distro has no dockerfile"
-    platform=$(distro_platform "$distro") || fail "distro $distro has no platform"
+    need image ".distros[\"$distro\"].image"
+    need dockerfile ".distros[\"$distro\"].dockerfile"
+    # Absent platform means the native architecture (Ubuntu). Arch sets linux/amd64.
+    platform=$(jq -r --arg distro "$distro" '.distros[$distro].platform // empty' "$CONFIG")
     plain_name dockerfile "$dockerfile"
-    image_repository=$(config '.image_repository') || fail "linux-test.json needs image_repository"
-    context=$(config '.context') || fail "linux-test.json needs context"
-    inside_script=$(config '.inside_script') || fail "linux-test.json needs inside_script"
-    host_out=$(config '.host_out') || fail "linux-test.json needs host_out"
-    volume_prefix=$(config '.volume_prefix') || fail "linux-test.json needs volume_prefix"
-    ollama_install_url=$(config '.ollama_install_url') || fail "linux-test.json needs ollama_install_url"
-    ollama_version=$(config '.ollama_version') || fail "linux-test.json needs ollama_version"
-    test_user=$(config '.test_user') || fail "linux-test.json needs test_user"
-    test_uid=$(config '.test_uid') || fail "linux-test.json needs test_uid"
-    src_path=$(config '.paths.src') || fail "linux-test.json needs paths.src"
-    out_path=$(config '.paths.out') || fail "linux-test.json needs paths.out"
-    cargo_home=$(config '.paths.cargo_home') || fail "linux-test.json needs paths.cargo_home"
-    target_path=$(config '.paths.target') || fail "linux-test.json needs paths.target"
-    docker_data=$(config '.paths.docker_data') || fail "linux-test.json needs paths.docker_data"
-    ollama_models=$(config '.paths.ollama_models') || fail "linux-test.json needs paths.ollama_models"
+    need image_repository .image_repository
+    need context .context
+    need inside_script .inside_script
+    need host_out .host_out
+    need volume_prefix .volume_prefix
+    need ollama_install_url .ollama_install_url
+    need ollama_version .ollama_version
+    need test_user .test_user
+    need test_uid .test_uid
+    need src_path .paths.src
+    need out_path .paths.out
+    need cargo_home .paths.cargo_home
+    need target_path .paths.target
+    need docker_data .paths.docker_data
+    need ollama_models .paths.ollama_models
     plain_name volume_prefix "$volume_prefix"
+    platform_args=()
+    if [ -n "$platform" ]; then
+        platform_args=(--platform "$platform")
+    fi
     case "$context" in
         *..*) fail "context must stay inside the repository, not '$context'" ;;
     esac
@@ -114,13 +121,8 @@ load_distro() {
 # the next one to download qwen3.5:2b again.
 remove_if_present() {
     local kind=$1 name=$2
-    if [ "$kind" = volume ]; then
-        docker volume inspect "$name" >/dev/null 2>&1 || return 0
-        docker volume rm "$name"
-        return 0
-    fi
-    docker image inspect "$name" >/dev/null 2>&1 || return 0
-    docker image rm "$name"
+    docker "$kind" inspect "$name" >/dev/null 2>&1 || return 0
+    docker "$kind" rm "$name"
 }
 
 clean_distro() {
@@ -135,10 +137,12 @@ clean_distro() {
 build_image() {
     local channel args
     channel=$(toolchain_channel)
-    args=(docker build -f "$ROOT/$context/$dockerfile" -t "$tag")
-    if [ -n "$platform" ]; then
-        args+=(--platform "$platform")
-    fi
+    args=(
+        docker build
+        ${platform_args[@]+"${platform_args[@]}"}
+        -f "$ROOT/$context/$dockerfile"
+        -t "$tag"
+    )
     args+=(
         --build-arg "BASE_IMAGE=${image}"
         --build-arg "RUST_CHANNEL=${channel}"
@@ -167,10 +171,7 @@ run_container() {
     host_uid=$(id -u)
     host_gid=$(id -g)
     # --init reaps dockerd's and Xvfb's children; without it this script would be PID 1.
-    args=(docker run --rm --init -w "$src_path")
-    if [ -n "$platform" ]; then
-        args+=(--platform "$platform")
-    fi
+    args=(docker run --rm --init ${platform_args[@]+"${platform_args[@]}"} -w "$src_path")
     if [ "$live" = 1 ]; then
         args+=(--privileged -v "${docker_volume}:${docker_data}")
     fi

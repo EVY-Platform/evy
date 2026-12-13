@@ -1,8 +1,8 @@
 # Arch image for scripts/linux-test.sh. Official Arch publishes no arm64 image;
 # the outer script passes --platform when the config sets one (linux/amd64).
 # Package names are the distro's. libxkbcommon here includes the X11 library.
-# Xvfb is shipped as xorg-server-xvfb. Paths match config/linux-test.json
-# rustup_home and toolchain_cargo_home; the test user's CARGO_HOME is a volume.
+# Xvfb is shipped as xorg-server-xvfb. RUSTUP_HOME and this CARGO_HOME are the
+# toolchain; the test user's CARGO_HOME is a volume.
 
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
@@ -66,9 +66,9 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-in
     && chmod -R a+rX "${RUSTUP_HOME}" "${CARGO_HOME}"
 
 # The docker package's sysusers entry may not run without systemd. groupadd -f
-# creates the group either way. Home is /home/$TEST_USER (home_prefix).
-# Stay root: the inside script chowns volumes and starts dockerd, then drops
-# to this user.
+# creates the group either way. useradd --create-home writes /home/$TEST_USER;
+# runuser sets HOME from that. Stay root: the inside script chowns volumes
+# and starts dockerd, then drops to this user.
 ARG TEST_USER
 ARG TEST_UID
 RUN groupadd -f docker \
