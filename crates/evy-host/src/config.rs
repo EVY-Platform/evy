@@ -899,31 +899,118 @@ pub fn short_id(host_id: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use serde::Deserialize;
+
     use super::*;
+
+    /// `config/fixtures/host/config.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        layout: LayoutCase,
+        secret_key: SecretKeyCase,
+        peer_addrs: PeerAddrs,
+        /// Read by the `config::operational` tests.
+        #[serde(rename = "operational")]
+        _operational: serde::de::IgnoredAny,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LayoutCase {
+        data_dir: PathBuf,
+        host_name: String,
+        paths: LayoutPaths,
+        /// Directory under a temporary dir that `create_dirs` builds.
+        created_root: String,
+    }
+
+    /// Expected paths for `data_dir`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LayoutPaths {
+        lock_file: PathBuf,
+        secret_key: PathBuf,
+        db: PathBuf,
+        sync_addr: PathBuf,
+        host_log: PathBuf,
+        ollama_log: PathBuf,
+        pi_home: PathBuf,
+        pi_workspace: PathBuf,
+        hermes_data: PathBuf,
+        hermes_workspace: PathBuf,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SecretKeyCase {
+        created_root: String,
+        file: String,
+        hex_chars: usize,
+        /// Octal permission bits.
+        mode: String,
+        short_id_chars: usize,
+        interrupted: LeftoverFile,
+        stale: LeftoverFile,
+        /// Racing first launches: rounds, and launchers per round.
+        rounds: usize,
+        launchers: usize,
+        invalid: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LeftoverFile {
+        file: String,
+        content: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PeerAddrs {
+        valid: ValidPeerAddr,
+        invalid: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ValidPeerAddr {
+        input: String,
+        id: String,
+        addr: SocketAddr,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/host/config.json")).unwrap()
+    });
 
     #[test]
     fn layout_paths() {
-        let l = DataLayout::new("/d");
-        assert_eq!(l.lock_file(), Path::new("/d/host.lock"));
-        assert_eq!(l.secret_key(), Path::new("/d/secret.key"));
-        assert_eq!(l.db(), Path::new("/d/evy.db"));
-        assert_eq!(l.sync_addr(), Path::new("/d/sync.addr"));
-        assert_eq!(l.host_log(), Path::new("/d/logs/host.log"));
-        assert_eq!(l.ollama_log(), Path::new("/d/logs/ollama.log"));
-        assert_eq!(l.pi_home(), Path::new("/d/runtimes/pi/home"));
-        assert_eq!(l.pi_workspace(), Path::new("/d/runtimes/pi/workspace"));
-        assert_eq!(l.hermes_data(), Path::new("/d/runtimes/hermes/data"));
+        let case = &FX.layout;
+        let want = &case.paths;
+        let l = DataLayout::new(&case.data_dir);
+        assert_eq!(l.lock_file(), want.lock_file);
+        assert_eq!(l.secret_key(), want.secret_key);
+        assert_eq!(l.db(), want.db);
+        assert_eq!(l.sync_addr(), want.sync_addr);
+        assert_eq!(l.host_log(), want.host_log);
+        assert_eq!(l.ollama_log(), want.ollama_log);
+        assert_eq!(l.pi_home(), want.pi_home);
+        assert_eq!(l.pi_workspace(), want.pi_workspace);
+        assert_eq!(l.hermes_data(), want.hermes_data);
+        assert_eq!(l.hermes_workspace(), want.hermes_workspace);
         assert_eq!(
-            l.hermes_workspace(),
-            Path::new("/d/runtimes/hermes/workspace")
+            HostConfig::new(case.host_name.as_str(), &case.data_dir).layout(),
+            l
         );
-        assert_eq!(HostConfig::new("A", "/d").layout(), l);
     }
 
     #[test]
     fn create_dirs_makes_every_mount() {
         let tmp = tempfile::tempdir().unwrap();
-        let l = DataLayout::new(tmp.path().join("host"));
+        let l = DataLayout::new(tmp.path().join(&FX.layout.created_root));
         l.create_dirs().unwrap();
         for d in [
             l.logs_dir(),
@@ -951,14 +1038,15 @@ mod tests {
 
     #[test]
     fn secret_key_round_trips_with_mode_0600() {
+        let case = &FX.secret_key;
         let tmp = tempfile::tempdir().unwrap();
-        let l = DataLayout::new(tmp.path().join("nested"));
+        let l = DataLayout::new(tmp.path().join(&case.created_root));
         let created = l.load_or_create_secret_key().unwrap();
         let loaded = l.load_or_create_secret_key().unwrap();
         assert_eq!(created.to_bytes(), loaded.to_bytes());
 
         let text = std::fs::read_to_string(l.secret_key()).unwrap();
-        assert_eq!(text.len(), 64);
+        assert_eq!(text.len(), case.hex_chars);
         assert_eq!(hex::decode(&text).unwrap(), created.to_bytes());
 
         #[cfg(unix)]
@@ -968,29 +1056,31 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o600);
+            // Every permission bit (`rwx` for user, group and others).
+            assert_eq!(mode & 0o777, u32::from_str_radix(&case.mode, 8).unwrap());
         }
 
         let id = host_id(&loaded);
-        assert_eq!(id.len(), 64);
+        assert_eq!(id.len(), case.hex_chars);
         assert_eq!(id, created.public().to_string());
         assert_eq!(id.parse::<iroh::EndpointId>().unwrap(), created.public());
-        assert_eq!(short_id(&id), &id[..8]);
+        assert_eq!(short_id(&id), &id[..case.short_id_chars]);
     }
 
     /// Hosts and `--print-id` racing on a first launch all get the same complete key, and no
     /// temporary file is left behind. A temporary file left by an interrupted launch is ignored.
     #[test]
     fn concurrent_first_launches_share_one_complete_key() {
+        let case = &FX.secret_key;
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("secret.key");
-        let interrupted = tmp.path().join(".secret.key.interrupted.tmp");
-        std::fs::write(&interrupted, "4f").unwrap();
-        for _ in 0..20 {
+        let path = tmp.path().join(&case.file);
+        let interrupted = tmp.path().join(&case.interrupted.file);
+        std::fs::write(&interrupted, &case.interrupted.content).unwrap();
+        for _ in 0..case.rounds {
             let _ = std::fs::remove_file(&path);
-            let barrier = std::sync::Barrier::new(8);
+            let barrier = std::sync::Barrier::new(case.launchers);
             let keys: Vec<_> = std::thread::scope(|s| {
-                let handles: Vec<_> = (0..8)
+                let handles: Vec<_> = (0..case.launchers)
                     .map(|_| {
                         s.spawn(|| {
                             barrier.wait();
@@ -1009,24 +1099,25 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, [".secret.key.interrupted.tmp", "secret.key"]);
+        assert_eq!(names, [case.interrupted.file.clone(), case.file.clone()]);
     }
 
     /// A leftover `.secret.key.*.tmp` from a crashed launch is not the key, and does not
     /// stop a new one from being created.
     #[test]
     fn a_stale_secret_key_tmp_is_not_published() {
+        let case = &FX.secret_key;
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("secret.key");
-        let stale = tmp.path().join(".secret.key.deadbeef.tmp");
-        let stale_bytes = "ab".repeat(32);
-        std::fs::write(&stale, &stale_bytes).unwrap();
+        let path = tmp.path().join(&case.file);
+        let stale = tmp.path().join(&case.stale.file);
+        let stale_bytes = &case.stale.content;
+        std::fs::write(&stale, stale_bytes).unwrap();
 
         let created = load_or_create_secret_key(&path).unwrap();
         let loaded = load_or_create_secret_key(&path).unwrap();
         assert_eq!(created.to_bytes(), loaded.to_bytes());
-        assert_ne!(hex::encode(created.to_bytes()), stale_bytes);
-        assert_eq!(std::fs::read_to_string(&stale).unwrap(), stale_bytes);
+        assert_ne!(&hex::encode(created.to_bytes()), stale_bytes);
+        assert_eq!(&std::fs::read_to_string(&stale).unwrap(), stale_bytes);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             hex::encode(created.to_bytes())
@@ -1037,26 +1128,27 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, [".secret.key.deadbeef.tmp", "secret.key"]);
+        assert_eq!(names, [case.stale.file.clone(), case.file.clone()]);
     }
 
     #[test]
     fn bad_secret_key_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("secret.key");
-        std::fs::write(&path, "not hex").unwrap();
-        assert!(load_or_create_secret_key(&path).is_err());
-        std::fs::write(&path, "abcd").unwrap();
-        assert!(load_or_create_secret_key(&path).is_err());
+        let path = tmp.path().join(&FX.secret_key.file);
+        for bad in &FX.secret_key.invalid {
+            std::fs::write(&path, bad).unwrap();
+            assert!(load_or_create_secret_key(&path).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
     fn peer_addr_parsing() {
-        let (id, addr) = parse_peer_addr("abc=127.0.0.1:4000").unwrap();
-        assert_eq!(id, "abc");
-        assert_eq!(addr, "127.0.0.1:4000".parse().unwrap());
-        assert!(parse_peer_addr("abc").is_err());
-        assert!(parse_peer_addr("=127.0.0.1:1").is_err());
-        assert!(parse_peer_addr("abc=nope").is_err());
+        let valid = &FX.peer_addrs.valid;
+        let (id, addr) = parse_peer_addr(&valid.input).unwrap();
+        assert_eq!(id, valid.id);
+        assert_eq!(addr, valid.addr);
+        for bad in &FX.peer_addrs.invalid {
+            assert!(parse_peer_addr(bad).is_err(), "{bad:?}");
+        }
     }
 }

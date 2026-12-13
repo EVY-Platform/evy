@@ -1036,73 +1036,149 @@ fn initialize_request() -> InitializeRequest {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// `unit` in `config/fixtures/host/acp.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        stop_reasons: Vec<StopReasonCase>,
+        initialize: InitializeCases,
+        wire: WireCases,
+        clip: ClipCase,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StopReasonCase {
+        response: Value,
+        /// `end_turn`, `cancelled` or `failed`.
+        outcome: String,
+        /// Text a failure reason must mention.
+        mentions: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct InitializeCases {
+        full: Value,
+        name: String,
+        version: String,
+        bare: Value,
+        invalid: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WireCases {
+        new_session: NewSessionCase,
+        prompt: PromptCase,
+        permission_cancelled: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NewSessionCase {
+        cwd: String,
+        expect: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PromptCase {
+        session_id: String,
+        text: String,
+        expect: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ClipCase {
+        /// A two-byte character, repeated so that `limit` falls inside one.
+        char: String,
+        repeat: usize,
+        limit: usize,
+        kept_chars: usize,
+        short: String,
+    }
+
+    /// The file also holds the `tests/acp.rs` data under `connection`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        unit: Fixture,
+        #[allow(dead_code)]
+        connection: serde::de::IgnoredAny,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str::<File>(include_str!("../../../config/fixtures/host/acp.json"))
+            .unwrap()
+            .unit
+    });
 
     #[test]
     fn stop_reasons() {
-        assert_eq!(
-            prompt_outcome(&json!({"stopReason": "end_turn", "usage": {"totalTokens": 3}})),
-            TurnOutcome::EndTurn
-        );
-        assert_eq!(
-            prompt_outcome(&json!({"stopReason": "cancelled"})),
-            TurnOutcome::Cancelled
-        );
-        assert!(matches!(
-            prompt_outcome(&json!({"stopReason": "max_tokens"})),
-            TurnOutcome::Failed(r) if r.contains("max_tokens")
-        ));
-        assert!(matches!(prompt_outcome(&json!({})), TurnOutcome::Failed(_)));
+        for case in &FX.stop_reasons {
+            let outcome = prompt_outcome(&case.response);
+            match (case.outcome.as_str(), &outcome) {
+                ("end_turn", TurnOutcome::EndTurn) | ("cancelled", TurnOutcome::Cancelled) => {}
+                ("failed", TurnOutcome::Failed(reason)) => {
+                    if let Some(mentions) = &case.mentions {
+                        assert!(reason.contains(mentions.as_str()), "{reason}");
+                    }
+                }
+                (want, got) => panic!("{}: want {want}, got {got:?}", case.response),
+            }
+        }
     }
 
     #[test]
     fn initialize_parsing_is_lenient() {
-        let info = parse_initialize(&json!({
-            "protocolVersion": 1,
-            "agentCapabilities": {"loadSession": true},
-            "agentInfo": {"name": "pi-acp", "version": "0.1"},
-            "authMethods": [],
-            "extra": 1,
-        }))
-        .unwrap();
-        assert_eq!(info.name, "pi-acp");
-        assert_eq!(info.version, "0.1");
+        let cases = &FX.initialize;
+        let info = parse_initialize(&cases.full).unwrap();
+        assert_eq!(info.name, cases.name);
+        assert_eq!(info.version, cases.version);
         assert_eq!(info.capabilities["loadSession"], true);
 
-        let bare = parse_initialize(&json!({"protocolVersion": 1})).unwrap();
+        let bare = parse_initialize(&cases.bare).unwrap();
         assert_eq!(bare.name, "");
         assert_eq!(bare.capabilities, json!({}));
-        assert!(parse_initialize(&json!({})).is_err());
+        assert!(parse_initialize(&cases.invalid).is_err());
     }
 
     #[test]
     fn requests_match_the_v1_wire_shape() {
-        let p = to_params(&NewSessionRequest::new("/workspace").mcp_servers(Vec::new())).unwrap();
-        assert_eq!(p, json!({"cwd": "/workspace", "mcpServers": []}));
+        let wire = &FX.wire;
+        let new = &wire.new_session;
+        let p =
+            to_params(&NewSessionRequest::new(new.cwd.as_str()).mcp_servers(Vec::new())).unwrap();
+        assert_eq!(p, new.expect);
+        let prompt = &wire.prompt;
         let p = to_params(&PromptRequest::new(
-            "s1",
-            vec![ContentBlock::Text(TextContent::new("hi"))],
+            prompt.session_id.as_str(),
+            vec![ContentBlock::Text(TextContent::new(prompt.text.as_str()))],
         ))
         .unwrap();
-        assert_eq!(
-            p,
-            json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "hi"}]})
-        );
+        assert_eq!(p, prompt.expect);
         let p = to_params(&RequestPermissionResponse::new(
             RequestPermissionOutcome::Cancelled,
         ))
         .unwrap();
-        assert_eq!(p, json!({"outcome": {"outcome": "cancelled"}}));
+        assert_eq!(p, wire.permission_cancelled);
     }
 
     #[test]
     fn clip_respects_char_boundaries() {
-        let s = "é".repeat(400);
-        // 301 falls inside a two-byte character: the cut moves back to 300.
-        let c = clip(&s, 301);
+        let case = &FX.clip;
+        let s = case.char.repeat(case.repeat);
+        // The limit falls inside a two-byte character: the cut moves back one byte.
+        let c = clip(&s, case.limit);
         assert!(c.ends_with('…'));
-        assert_eq!(c.chars().count(), 151);
-        assert_eq!(clip("short", 301), "short");
+        assert_eq!(c.chars().count(), case.kept_chars);
+        assert_eq!(clip(&case.short, case.limit), case.short);
     }
 
     /// The ACP and JSON-RPC values the host used at the starting revision

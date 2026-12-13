@@ -770,11 +770,237 @@ mod tests {
     use axum::routing::{get, post};
     use serde_json::{Value, json};
 
+    use std::collections::BTreeMap;
+    use std::sync::LazyLock;
     use std::time::Duration;
 
     use super::*;
     use crate::config::Environment;
     use crate::config::endpoints::parse_ollama_origin;
+    use crate::config::operational::millis;
+    use crate::contracts::fill;
+
+    /// `config/fixtures/host/model.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        #[serde(rename = "client_timeout_ms", deserialize_with = "millis")]
+        client_timeout: Duration,
+        data_dir: PathBuf,
+        log_path: PathBuf,
+        binary_lookup: BinaryLookup,
+        real: Real,
+        names: Names,
+        fake_ollama: FakeOllama,
+        timing: Timing,
+        pulls: Pulls,
+        serve: Serve,
+        live: Live,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct BinaryLookup {
+        environment: BTreeMap<String, String>,
+        expected: Vec<PathBuf>,
+    }
+
+    /// Expectations about the recorded `real_ps.json` and `real_tags.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Real {
+        runner: String,
+        context_length: u64,
+        other_model: String,
+        absent_model: String,
+        empty_ps: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Names {
+        same: Vec<(String, String)>,
+        different: Vec<(String, String)>,
+        host_ports: Vec<HostPort>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HostPort {
+        url: String,
+        host_port: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FakeOllama {
+        bind: String,
+        /// `{addr}` is the listener's assigned address.
+        endpoint: String,
+        external_endpoint: String,
+        version: String,
+        runner: String,
+        format: String,
+        quantization_level: String,
+        size: u64,
+        #[serde(rename = "pull_line_interval_ms", deserialize_with = "millis")]
+        pull_line_interval: Duration,
+        pull_content_type: String,
+        pull_request_stream: bool,
+        loaded_context: u64,
+        reloaded_context: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Timing {
+        #[serde(rename = "poll_interval_ms", deserialize_with = "millis")]
+        poll_interval: Duration,
+        #[serde(rename = "start_timeout_ms", deserialize_with = "millis")]
+        start_timeout: Duration,
+        #[serde(rename = "pull_idle_timeout_ms", deserialize_with = "millis")]
+        pull_idle_timeout: Duration,
+        #[serde(rename = "short_start_timeout_ms", deserialize_with = "millis")]
+        short_start_timeout: Duration,
+        /// How long a test waits for a status.
+        #[serde(rename = "wait_ms", deserialize_with = "millis")]
+        wait: Duration,
+        #[serde(rename = "retry_poll_ms", deserialize_with = "millis")]
+        retry_poll: Duration,
+        #[serde(rename = "stall_bound_ms", deserialize_with = "millis")]
+        stall_bound: Duration,
+        #[serde(rename = "marker_wait_ms", deserialize_with = "millis")]
+        marker_wait: Duration,
+        #[serde(rename = "never_started_ms", deserialize_with = "millis")]
+        never_started: Duration,
+        #[serde(rename = "winner_delay_ms", deserialize_with = "millis")]
+        winner_delay: Duration,
+        #[serde(rename = "polling_ms", deserialize_with = "millis")]
+        polling: Duration,
+        #[serde(rename = "stopped_ms", deserialize_with = "millis")]
+        stopped: Duration,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Pulls {
+        progress: ProgressPull,
+        failed: FailedPull,
+        stalled: StalledPull,
+        error: RetriedPull,
+        other_model: OtherModelPull,
+        external: Lines,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Lines {
+        lines: Vec<Value>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ProgressPull {
+        lines: Vec<Value>,
+        progress: Progress,
+        first: String,
+        logged: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Progress {
+        status: String,
+        completed: u64,
+        total: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FailedPull {
+        lines: Vec<Value>,
+        attempts: usize,
+        shown_at_least: usize,
+        first: String,
+        logged_once: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StalledPull {
+        lines: Vec<Value>,
+        stall_after: Vec<usize>,
+        attempts: usize,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RetriedPull {
+        lines: Vec<Value>,
+        attempts: usize,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OtherModelPull {
+        model: String,
+        context_length: u64,
+        runner: String,
+        lines: Vec<Value>,
+    }
+
+    /// The fake `ollama` executable and its scripted endings.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Serve {
+        binary: String,
+        missing: [String; 3],
+        spawned: String,
+        spawned_tmp: String,
+        /// Octal permission bits.
+        mode: String,
+        /// Lines of the script; `{tmp}`, `{spawned}`, `{tail}` and the variable names are filled.
+        script: Vec<String>,
+        log_line: String,
+        args: String,
+        up: String,
+        ran: String,
+        tails: Tails,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Tails {
+        long: String,
+        short: String,
+        /// `{ran}` and `{up}` are marker files.
+        first_only: String,
+        bind_failure: String,
+        dies: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Live {
+        stop: Vec<String>,
+        kill: String,
+        log_dir: String,
+        #[serde(rename = "gone_poll_ms", deserialize_with = "millis")]
+        gone_poll: Duration,
+        #[serde(rename = "gone_timeout_ms", deserialize_with = "millis")]
+        gone_timeout: Duration,
+        #[serde(rename = "ready_timeout_ms", deserialize_with = "millis")]
+        ready_timeout: Duration,
+        #[serde(rename = "loaded_timeout_ms", deserialize_with = "millis")]
+        loaded_timeout: Duration,
+        chat_path: String,
+        chat: Value,
+        runner: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/host/model.json")).unwrap()
+    });
 
     fn defaults() -> Settings {
         Settings::defaults()
@@ -790,20 +1016,23 @@ mod tests {
     }
 
     /// `/api/ps` exactly as Ollama 0.40.21 printed it with the model loaded on MLX.
-    const REAL_PS: &str = r#"{"models":[{"name":"qwen3.5:2b-mlx","model":"qwen3.5:2b-mlx","size":3140599648,"digest":"9dd89c688f18f01cb3636d01f9512d8daae2a531b3e726f59d68cf7b91c8358e","details":{"parent_model":"","format":"safetensors","family":"","families":null,"parameter_size":"","quantization_level":"mxfp8"},"expires_at":"2026-12-11T01:54:50.820453+11:00","size_vram":3140599648,"context_length":32768,"runner":"mlx"}]}"#;
+    const REAL_PS: &str = include_str!("../../../config/fixtures/host/real_ps.json");
 
     /// `/api/tags` exactly as Ollama 0.40.21 printed it.
-    const REAL_TAGS: &str = r#"{"models":[{"name":"qwen3.5:2b-mlx","model":"qwen3.5:2b-mlx","modified_at":"2026-12-11T01:02:24.231808044+11:00","size":3117475695,"digest":"9dd89c688f18f01cb3636d01f9512d8daae2a531b3e726f59d68cf7b91c8358e","details":{"parent_model":"","format":"safetensors","family":"","families":null,"parameter_size":"","quantization_level":"mxfp8","runner":"mlx"},"capabilities":["completion","vision","thinking","tools"]}]}"#;
+    const REAL_TAGS: &str = include_str!("../../../config/fixtures/host/real_tags.json");
 
     /// The dependency graph has two rustls crypto providers (iroh: ring, reqwest: aws-lc-rs);
     /// reqwest must still build a client without a process-wide default being installed.
     #[test]
     fn reqwest_client_builds() {
         reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
+            .timeout(FX.client_timeout)
             .build()
             .unwrap();
-        http_client(&OllamaConfig::for_host(&defaults(), &DataLayout::new("/d")));
+        http_client(&OllamaConfig::for_host(
+            &defaults(),
+            &DataLayout::new(&FX.data_dir),
+        ));
     }
 
     #[tokio::test]
@@ -819,23 +1048,28 @@ mod tests {
     #[test]
     fn host_config_follows_the_settings() {
         let settings = defaults();
-        let c = OllamaConfig::for_host(&settings, &DataLayout::new("/d"));
+        let c = OllamaConfig::for_host(&settings, &DataLayout::new(&FX.data_dir));
         assert_eq!(&c.origin, settings.model().ollama());
         assert_eq!(c.context_length, settings.model().ollama_context());
-        assert_eq!(c.log_path, std::path::Path::new("/d/logs/ollama.log"));
+        assert_eq!(c.log_path, FX.log_path);
         assert_eq!(c.binary_candidates, settings.model().binary_candidates());
     }
 
     /// `EVY_OLLAMA` comes first, then `PATH`, then the packaged locations.
     #[test]
     fn binary_candidates_follow_the_environment() {
-        let env = Environment::from_pairs([("EVY_OLLAMA", "/custom/ollama"), ("PATH", "/p1:/p2")]);
+        let lookup = &FX.binary_lookup;
+        let env = Environment::from_pairs(
+            lookup
+                .environment
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+        );
         let settings = Settings::resolve(&env).unwrap();
         let c = settings.model().binary_candidates();
-        assert_eq!(c[0], PathBuf::from("/custom/ollama"));
-        assert_eq!(c[1], PathBuf::from("/p1/ollama"));
-        assert_eq!(c[2], PathBuf::from("/p2/ollama"));
-        assert_eq!(&c[3..], defaults().model().binary_candidates());
+        let (first, packaged) = c.split_at(lookup.expected.len());
+        assert_eq!(first, lookup.expected.as_slice());
+        assert_eq!(packaged, defaults().model().binary_candidates());
     }
 
     #[test]
@@ -845,13 +1079,13 @@ mod tests {
             ps.status_of(&model_name()),
             PsStatus {
                 loaded: true,
-                runner: Some("mlx".into()),
-                context_length: Some(32768),
+                runner: Some(FX.real.runner.clone()),
+                context_length: Some(FX.real.context_length),
             }
         );
         // Another model loaded, or nothing loaded: ours is not.
-        assert_eq!(ps.status_of("llama3:8b"), PsStatus::default());
-        let empty: PsResponse = serde_json::from_str(r#"{"models":[]}"#).unwrap();
+        assert_eq!(ps.status_of(&FX.real.other_model), PsStatus::default());
+        let empty: PsResponse = serde_json::from_value(FX.real.empty_ps.clone()).unwrap();
         assert_eq!(empty.status_of(&model_name()), PsStatus::default());
     }
 
@@ -859,32 +1093,37 @@ mod tests {
     fn parses_real_tags_output() {
         let tags: TagsResponse = serde_json::from_str(REAL_TAGS).unwrap();
         let m = tags.find(&model_name()).unwrap();
-        assert_eq!(m.details.as_ref().unwrap().runner.as_deref(), Some("mlx"));
-        assert!(tags.find("qwen3.5:9b").is_none());
+        assert_eq!(
+            m.details.as_ref().unwrap().runner.as_deref(),
+            Some(FX.real.runner.as_str())
+        );
+        assert!(tags.find(&FX.real.absent_model).is_none());
     }
 
     #[test]
     fn model_names_and_endpoints() {
-        assert!(same_model("qwen3.5", "qwen3.5:latest"));
-        assert!(same_model("qwen3.5:2b-mlx", "qwen3.5:2b-mlx"));
-        assert!(!same_model("qwen3.5:2b-mlx", "qwen3.5:2b"));
-        assert_eq!(
-            origin("http://127.0.0.1:11434").host_port().as_deref(),
-            Some("127.0.0.1:11434")
-        );
-        assert_eq!(
-            origin("http://127.0.0.1:9/").host_port().as_deref(),
-            Some("127.0.0.1:9")
-        );
-        assert_eq!(origin("https://ollama.example.test").host_port(), None);
+        for (a, b) in &FX.names.same {
+            assert!(same_model(a, b), "{a} = {b}");
+        }
+        for (a, b) in &FX.names.different {
+            assert!(!same_model(a, b), "{a} != {b}");
+        }
+        for case in &FX.names.host_ports {
+            assert_eq!(
+                origin(&case.url).host_port(),
+                case.host_port,
+                "{}",
+                case.url
+            );
+        }
     }
 
     #[test]
     fn binary_lookup_takes_the_first_existing_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("ollama");
+        let real = tmp.path().join(&FX.serve.binary);
         std::fs::write(&real, "").unwrap();
-        let missing = tmp.path().join("nope/ollama");
+        let missing = tmp.path().join(&FX.serve.missing[0]);
         assert_eq!(
             locate_binary(&[missing.clone(), real.clone()]),
             Some(real.clone())
@@ -904,7 +1143,7 @@ mod tests {
         up_marker: Option<PathBuf>,
         tags: Mutex<Vec<String>>,
         ps: Mutex<Value>,
-        /// NDJSON lines `/api/pull` streams, one every 30 ms.
+        /// NDJSON lines `/api/pull` streams, one per `pull_line_interval`.
         pull_lines: Vec<Value>,
         /// `/api/pull` goes silent after this many lines (0: before sending the headers).
         pull_stall_after: Option<usize>,
@@ -920,8 +1159,13 @@ mod tests {
 
     fn loaded_ps(ctx: u64) -> Value {
         let model = model_name();
-        json!({"models":[{"name":model,"model":model,"size":1,"context_length":ctx,"runner":"mlx",
-                          "details":{"format":"safetensors","quantization_level":"mxfp8"}}]})
+        let f = &FX.fake_ollama;
+        json!({"models":[{"name":model,"model":model,"size":f.size,"context_length":ctx,"runner":f.runner,
+                          "details":{"format":f.format,"quantization_level":f.quantization_level}}]})
+    }
+
+    fn no_models() -> Value {
+        FX.real.empty_ps.clone()
     }
 
     fn unavailable() -> Response {
@@ -932,7 +1176,7 @@ mod tests {
         if !f.is_up() {
             return unavailable();
         }
-        axum::Json(json!({"version":"0.40.21"})).into_response()
+        axum::Json(json!({"version": FX.fake_ollama.version})).into_response()
     }
 
     async fn tags(State(f): State<Arc<Fake>>) -> Response {
@@ -944,7 +1188,10 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .map(|n| json!({"name":n,"model":n,"size":1,"details":{"format":"safetensors","runner":"mlx"}}))
+            .map(|n| {
+                let o = &FX.fake_ollama;
+                json!({"name":n,"model":n,"size":o.size,"details":{"format":o.format,"runner":o.runner}})
+            })
             .collect();
         axum::Json(json!({ "models": models })).into_response()
     }
@@ -962,7 +1209,10 @@ mod tests {
             return unavailable();
         }
         f.pull_bodies.lock().unwrap().push(body.clone());
-        let succeeds = f.pull_lines.iter().any(|l| l["status"] == "success");
+        let succeeds = f
+            .pull_lines
+            .iter()
+            .any(|l| l["status"] == OLLAMA.pull_success.as_str());
         if succeeds {
             f.tags
                 .lock()
@@ -974,7 +1224,7 @@ mod tests {
         }
         let lines = f.pull_lines.clone();
         let stream = futures::stream::iter(lines).then(|line| async move {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::time::sleep(FX.fake_ollama.pull_line_interval).await;
             Ok::<_, Infallible>(format!("{line}\n"))
         });
         let stream = match f.pull_stall_after {
@@ -982,42 +1232,59 @@ mod tests {
             None => stream.boxed(),
         };
         Response::builder()
-            .header("content-type", "application/x-ndjson")
+            .header("content-type", FX.fake_ollama.pull_content_type.as_str())
             .body(Body::from_stream(stream))
             .unwrap()
     }
 
     /// Serve `fake` on a loopback port; returns the endpoint URL.
     async fn serve(fake: Arc<Fake>) -> String {
+        let paths = &OLLAMA.paths;
         let app = Router::new()
-            .route("/api/version", get(version))
-            .route("/api/tags", get(tags))
-            .route("/api/ps", get(ps))
-            .route("/api/pull", post(pull))
+            .route(&paths.version, get(version))
+            .route(&paths.tags, get(tags))
+            .route(&paths.ps, get(ps))
+            .route(&paths.pull, post(pull))
             .with_state(fake);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind(&FX.fake_ollama.bind)
+            .await
+            .unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{addr}")
+        endpoint_at(&FX.fake_ollama.endpoint, addr)
+    }
+
+    fn endpoint_at(template: &str, addr: std::net::SocketAddr) -> String {
+        fill(template, &[("addr", &addr.to_string())])
+    }
+
+    /// The address of a loopback port nothing listens on.
+    fn dead_addr() -> std::net::SocketAddr {
+        let l = std::net::TcpListener::bind(&FX.fake_ollama.bind).unwrap();
+        l.local_addr().unwrap()
     }
 
     /// A loopback endpoint nothing listens on.
     fn dead_endpoint() -> String {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", l.local_addr().unwrap())
+        endpoint_at(&FX.fake_ollama.endpoint, dead_addr())
+    }
+
+    /// The pull request body Ollama expects for `model`.
+    fn pull_body(model: &str) -> Value {
+        json!({"model": model, "stream": FX.fake_ollama.pull_request_stream})
     }
 
     fn test_config(endpoint: String, dir: &Path) -> OllamaConfig {
         let settings = defaults();
         let base = OllamaConfig::for_host(&settings, &DataLayout::new(dir));
+        let t = &FX.timing;
         OllamaConfig {
             origin: origin(&endpoint),
             binary_candidates: Vec::new(),
-            log_path: dir.join("logs/ollama.log"),
             timing: ModelTiming {
-                poll_interval: Duration::from_millis(100),
-                start_timeout: Duration::from_secs(3),
-                pull_idle_timeout: Duration::from_secs(1),
+                poll_interval: t.poll_interval,
+                start_timeout: t.start_timeout,
+                pull_idle_timeout: t.pull_idle_timeout,
                 ..base.timing
             },
             ..base
@@ -1030,7 +1297,7 @@ mod tests {
         pred: impl FnMut(&ModelStatus) -> bool,
     ) -> ModelStatus {
         let mut rx = m.status();
-        match tokio::time::timeout(Duration::from_secs(10), rx.wait_for(pred)).await {
+        match tokio::time::timeout(FX.timing.wait, rx.wait_for(pred)).await {
             Ok(Ok(s)) => s.clone(),
             _ => panic!(
                 "timed out waiting for {what}; last: {:?}",
@@ -1060,8 +1327,19 @@ mod tests {
         let f = Fake::default();
         f.up.store(true, Ordering::SeqCst);
         *f.tags.lock().unwrap() = vec![model_name()];
-        *f.ps.lock().unwrap() = json!({"models":[]});
+        *f.ps.lock().unwrap() = no_models();
         f
+    }
+
+    /// Waits until `/api/pull` was called `attempts` times.
+    async fn pull_attempts(fake: &Fake, attempts: usize) {
+        tokio::time::timeout(FX.timing.wait, async {
+            while fake.pull_bodies.lock().unwrap().len() < attempts {
+                tokio::time::sleep(FX.timing.retry_poll).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{attempts} pull attempts"));
     }
 
     #[tokio::test]
@@ -1072,23 +1350,28 @@ mod tests {
         let m = OllamaManager::new(test_config(endpoint.clone(), tmp.path()));
         m.start(LogSink::discard());
 
+        let f = &FX.fake_ollama;
         let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
-        assert_eq!(s.version.as_deref(), Some("0.40.21"));
+        assert_eq!(s.version.as_deref(), Some(f.version.as_str()));
         assert!(!s.managed, "this host did not start Ollama");
         assert_eq!(s.endpoint, endpoint);
         assert_eq!(s.model, model_name());
-        assert_eq!(s.runner.as_deref(), Some("mlx"), "runner from /api/tags");
+        assert_eq!(
+            s.runner.as_deref(),
+            Some(f.runner.as_str()),
+            "runner from /api/tags"
+        );
         assert!(fake.pull_bodies.lock().unwrap().is_empty(), "no pull");
 
         // The model gets loaded: the next poll shows it.
-        *fake.ps.lock().unwrap() = loaded_ps(32768);
+        *fake.ps.lock().unwrap() = loaded_ps(f.loaded_context);
         let s = wait_for(&m, "loaded", |s| s.loaded).await;
-        assert_eq!(s.runner.as_deref(), Some("mlx"));
-        assert_eq!(s.context_length, Some(32768));
+        assert_eq!(s.runner.as_deref(), Some(f.runner.as_str()));
+        assert_eq!(s.context_length, Some(f.loaded_context));
         assert_eq!(s.state, ModelState::Ready);
 
         // And unloaded again.
-        *fake.ps.lock().unwrap() = json!({"models":[]});
+        *fake.ps.lock().unwrap() = no_models();
         let s = wait_for(&m, "unloaded", |s| !s.loaded).await;
         assert_eq!(s.context_length, None);
         m.shutdown().await;
@@ -1096,16 +1379,9 @@ mod tests {
 
     #[tokio::test]
     async fn missing_model_is_pulled_with_progress() {
+        let scenario = &FX.pulls.progress;
         let fake = Fake {
-            pull_lines: vec![
-                json!({"status":"pulling manifest"}),
-                json!({"status":"pulling 9dd89c688f18","digest":"sha256:9dd8","total":1000,"completed":0}),
-                json!({"status":"pulling 9dd89c688f18","digest":"sha256:9dd8","total":1000,"completed":500}),
-                json!({"status":"pulling 9dd89c688f18","digest":"sha256:9dd8","total":1000,"completed":1000}),
-                json!({"status":"verifying sha256 digest"}),
-                json!({"status":"writing manifest"}),
-                json!({"status":"success"}),
-            ],
+            pull_lines: scenario.lines.clone(),
             ..fake_with_model()
         };
         fake.tags.lock().unwrap().clear();
@@ -1118,21 +1394,22 @@ mod tests {
         m.start(log);
 
         let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
-        assert_eq!(s.runner.as_deref(), Some("mlx"));
+        assert_eq!(s.runner.as_deref(), Some(FX.fake_ollama.runner.as_str()));
         let bodies = fake.pull_bodies.lock().unwrap().clone();
-        assert_eq!(bodies, vec![json!({"model": model_name(), "stream": true})]);
+        assert_eq!(bodies, vec![pull_body(&model_name())]);
 
         let states = states.lock().unwrap().clone();
+        let progress = &scenario.progress;
         assert!(
             states.contains(&ModelState::Pulling {
-                status: "pulling 9dd89c688f18".into(),
-                completed: Some(500),
-                total: Some(1000),
+                status: progress.status.clone(),
+                completed: Some(progress.completed),
+                total: Some(progress.total),
             }),
             "{states:?}"
         );
         assert!(states.contains(&ModelState::Pulling {
-            status: "pulling manifest".into(),
+            status: scenario.first.clone(),
             completed: None,
             total: None,
         }));
@@ -1142,20 +1419,15 @@ mod tests {
         while let Ok(l) = log_rx.try_recv() {
             lines.push(l.message);
         }
-        assert!(
-            lines.iter().any(|l| l == "pull: verifying sha256 digest"),
-            "{lines:?}"
-        );
+        assert!(lines.contains(&scenario.logged), "{lines:?}");
         m.shutdown().await;
     }
 
     #[tokio::test]
     async fn a_failed_pull_is_reported() {
+        let scenario = &FX.pulls.failed;
         let fake = Fake {
-            pull_lines: vec![
-                json!({"status":"pulling manifest"}),
-                json!({"error":"pull model manifest: file does not exist"}),
-            ],
+            pull_lines: scenario.lines.clone(),
             ..fake_with_model()
         };
         fake.tags.lock().unwrap().clear();
@@ -1173,16 +1445,10 @@ mod tests {
         assert!(msg.contains("file does not exist"), "{msg}");
 
         // It keeps retrying (and showing progress), but logs the outage once.
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while fake.pull_bodies.lock().unwrap().len() < 3 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("three pull attempts");
+        pull_attempts(&fake, scenario.attempts).await;
         m.shutdown().await;
         let pulling = ModelState::Pulling {
-            status: "pulling manifest".into(),
+            status: scenario.first.clone(),
             completed: None,
             total: None,
         };
@@ -1192,26 +1458,27 @@ mod tests {
             .iter()
             .filter(|s| **s == pulling)
             .count();
-        assert!(shown >= 2, "progress shown on every attempt: {shown}");
+        assert!(
+            shown >= scenario.shown_at_least,
+            "progress shown on every attempt: {shown}"
+        );
         let mut lines = Vec::new();
         while let Ok(l) = log_rx.try_recv() {
             lines.push(l.message);
         }
         let count = |needle: &str| lines.iter().filter(|l| l.contains(needle)).count();
-        assert_eq!(count("file does not exist"), 1, "{lines:#?}");
-        assert_eq!(count("downloading it"), 1, "{lines:#?}");
-        assert_eq!(count("pull: pulling manifest"), 1, "{lines:#?}");
+        for needle in &scenario.logged_once {
+            assert_eq!(count(needle), 1, "{needle}: {lines:#?}");
+        }
     }
 
     /// Ollama accepts the pull, then sends nothing: before the headers, or after one line.
     #[tokio::test]
     async fn a_stalled_pull_fails_after_the_idle_timeout_and_is_retried() {
-        for stall_after in [0, 1] {
+        let scenario = &FX.pulls.stalled;
+        for &stall_after in &scenario.stall_after {
             let fake = Fake {
-                pull_lines: vec![
-                    json!({"status":"pulling manifest"}),
-                    json!({"status":"verifying sha256 digest"}),
-                ],
+                pull_lines: scenario.lines.clone(),
                 pull_stall_after: Some(stall_after),
                 ..fake_with_model()
             };
@@ -1220,7 +1487,8 @@ mod tests {
             let endpoint = serve(fake.clone()).await;
             let tmp = tempfile::tempdir().unwrap();
             let config = test_config(endpoint, tmp.path());
-            assert_eq!(config.timing.pull_idle_timeout, Duration::from_secs(1));
+            let idle = FX.timing.pull_idle_timeout;
+            assert_eq!(config.timing.pull_idle_timeout, idle);
             let m = OllamaManager::new(config);
             let started = Instant::now();
             m.start(LogSink::discard());
@@ -1230,17 +1498,15 @@ mod tests {
             };
             assert_eq!(
                 msg,
-                format!("Could not download {}: no progress for 1 s", model_name()),
+                format!(
+                    "Could not download {}: no progress for {} s",
+                    model_name(),
+                    idle.as_secs()
+                ),
                 "stall after {stall_after} lines"
             );
-            assert!(started.elapsed() < Duration::from_secs(5));
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while fake.pull_bodies.lock().unwrap().len() < 2 {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("the pull is retried");
+            assert!(started.elapsed() < FX.timing.stall_bound);
+            pull_attempts(&fake, scenario.attempts).await;
             m.shutdown().await;
         }
     }
@@ -1249,7 +1515,7 @@ mod tests {
     async fn unreachable_and_no_binary_is_not_installed() {
         let tmp = tempfile::tempdir().unwrap();
         let mut config = test_config(dead_endpoint(), tmp.path());
-        config.binary_candidates = vec![tmp.path().join("no/ollama")];
+        config.binary_candidates = vec![tmp.path().join(&FX.serve.missing[1])];
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
@@ -1266,17 +1532,15 @@ mod tests {
     #[tokio::test]
     async fn a_configured_model_is_checked_pulled_and_polled_by_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let other = "evy-test/other:1b";
+        let scenario = &FX.pulls.other_model;
+        let other = scenario.model.as_str();
         let fake = Fake {
-            pull_lines: vec![
-                json!({"status": "pulling manifest"}),
-                json!({"status": "success"}),
-            ],
+            pull_lines: scenario.lines.clone(),
             ..Fake::default()
         };
         fake.up.store(true, Ordering::SeqCst);
         *fake.ps.lock().unwrap() = json!({"models": [
-            {"name": other, "model": other, "context_length": 4096, "runner": "llama"}
+            {"name": other, "model": other, "context_length": scenario.context_length, "runner": scenario.runner}
         ]});
         let fake = Arc::new(fake);
         let endpoint = serve(fake.clone()).await;
@@ -1288,11 +1552,8 @@ mod tests {
         m.start(LogSink::discard());
         let s = wait_for(&m, "loaded", |s| s.loaded).await;
         assert_eq!(s.state, ModelState::Ready);
-        assert_eq!(s.context_length, Some(4096));
-        assert_eq!(
-            *fake.pull_bodies.lock().unwrap(),
-            vec![json!({"model": other, "stream": true})]
-        );
+        assert_eq!(s.context_length, Some(scenario.context_length));
+        assert_eq!(*fake.pull_bodies.lock().unwrap(), vec![pull_body(other)]);
         assert_eq!(*fake.tags.lock().unwrap(), vec![other.to_owned()]);
         m.shutdown().await;
     }
@@ -1302,8 +1563,8 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_external_origin_is_never_started() {
         let tmp = tempfile::tempdir().unwrap();
-        let bin = fake_binary(tmp.path(), "sleep 5");
-        let dead = dead_endpoint().replacen("http://", "https://", 1);
+        let bin = fake_binary(tmp.path(), &FX.serve.tails.long);
+        let dead = endpoint_at(&FX.fake_ollama.external_endpoint, dead_addr());
         let mut config = test_config(dead, tmp.path());
         assert_eq!(config.origin.management(), OllamaManagement::External);
         config.binary_candidates = vec![bin];
@@ -1315,8 +1576,11 @@ mod tests {
         };
         assert!(message.contains("unavailable"), "{message}");
         assert!(!s.managed);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(!tmp.path().join("spawned").exists(), "spawned a serve");
+        tokio::time::sleep(FX.timing.never_started).await;
+        assert!(
+            !tmp.path().join(&FX.serve.spawned).exists(),
+            "spawned a serve"
+        );
         m.shutdown().await;
     }
 
@@ -1324,11 +1588,11 @@ mod tests {
     #[tokio::test]
     async fn an_external_origin_without_the_model_is_never_pulled_into() {
         let fake = Fake {
-            pull_lines: vec![json!({"status": "success"})],
+            pull_lines: FX.pulls.external.lines.clone(),
             ..Fake::default()
         };
         fake.up.store(true, Ordering::SeqCst);
-        *fake.ps.lock().unwrap() = json!({"models": []});
+        *fake.ps.lock().unwrap() = no_models();
         let fake = Arc::new(fake);
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
@@ -1348,36 +1612,38 @@ mod tests {
 
     /// Write an executable fake `ollama` that records how it was started into `<dir>/spawned`.
     fn fake_binary(dir: &Path, tail: &str) -> PathBuf {
-        let path = dir.join("ollama");
-        let spawned = dir.join("spawned");
-        let script = format!(
-            "#!/bin/sh\n\
-             echo \"fake ollama $*\"\n\
-             pgid=$(ps -o pgid= -p $$ | tr -d ' ')\n\
-             printf 'args=%s\\nctx=%s\\nhost=%s\\npid=%s\\npgid=%s\\n' \"$*\" \"$OLLAMA_CONTEXT_LENGTH\" \"$OLLAMA_HOST\" $$ \"$pgid\" > '{tmp}'\n\
-             mv '{tmp}' '{spawned}'\n\
-             {tail}\n",
-            tmp = dir.join("spawned.tmp").display(),
-            spawned = spawned.display(),
+        let serve = &FX.serve;
+        let path = dir.join(&serve.binary);
+        let model = defaults();
+        let script = fill(
+            &serve.script.join("\n"),
+            &[
+                ("tmp", &dir.join(&serve.spawned_tmp).display().to_string()),
+                ("spawned", &dir.join(&serve.spawned).display().to_string()),
+                ("context_variable", model.model().context_variable()),
+                ("host_variable", model.model().host_variable()),
+                ("tail", tail),
+            ],
         );
         std::fs::write(&path, script).unwrap();
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = u32::from_str_radix(&serve.mode, 8).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         path
     }
 
     #[tokio::test]
     async fn spawns_a_detached_serve_with_the_context_length() {
         let tmp = tempfile::tempdir().unwrap();
-        let bin = fake_binary(tmp.path(), "sleep 5");
+        let bin = fake_binary(tmp.path(), &FX.serve.tails.long);
         let fake = Fake {
-            up_marker: Some(tmp.path().join("spawned")),
+            up_marker: Some(tmp.path().join(&FX.serve.spawned)),
             ..fake_with_model()
         };
         fake.up.store(false, Ordering::SeqCst);
         let endpoint = serve(Arc::new(fake)).await;
         let mut config = test_config(endpoint.clone(), tmp.path());
-        config.binary_candidates = vec![tmp.path().join("missing/ollama"), bin];
+        config.binary_candidates = vec![tmp.path().join(&FX.serve.missing[2]), bin];
         let m = OllamaManager::new(config);
         let states = record_states(&m);
         m.start(LogSink::discard());
@@ -1386,7 +1652,7 @@ mod tests {
         assert!(s.managed, "this host started Ollama");
         assert!(states.lock().unwrap().contains(&ModelState::Starting));
 
-        let spawned = std::fs::read_to_string(tmp.path().join("spawned")).unwrap();
+        let spawned = std::fs::read_to_string(tmp.path().join(&FX.serve.spawned)).unwrap();
         let field = |k: &str| {
             spawned
                 .lines()
@@ -1394,15 +1660,15 @@ mod tests {
                 .unwrap()
                 .to_string()
         };
-        assert_eq!(field("args"), "serve");
+        assert_eq!(field("args"), FX.serve.args);
         assert_eq!(
             field("ctx"),
             defaults().model().ollama_context().to_string()
         );
         assert_eq!(Some(field("host")), origin(&endpoint).host_port());
         assert_eq!(field("pid"), field("pgid"), "own session and process group");
-        let log = std::fs::read_to_string(tmp.path().join("logs/ollama.log")).unwrap();
-        assert!(log.contains("fake ollama serve"), "{log}");
+        let log = std::fs::read_to_string(DataLayout::new(tmp.path()).ollama_log()).unwrap();
+        assert!(log.contains(&FX.serve.log_line), "{log}");
         m.shutdown().await;
     }
 
@@ -1411,10 +1677,10 @@ mod tests {
     #[tokio::test]
     async fn a_started_serve_stays_managed_across_failed_pulls_until_it_exits() {
         let tmp = tempfile::tempdir().unwrap();
-        let bin = fake_binary(tmp.path(), "sleep 2");
+        let bin = fake_binary(tmp.path(), &FX.serve.tails.short);
         let fake = Fake {
-            up_marker: Some(tmp.path().join("spawned")),
-            pull_lines: vec![json!({"error":"pull model manifest: file does not exist"})],
+            up_marker: Some(tmp.path().join(&FX.serve.spawned)),
+            pull_lines: FX.pulls.error.lines.clone(),
             ..fake_with_model()
         };
         fake.up.store(false, Ordering::SeqCst);
@@ -1430,18 +1696,12 @@ mod tests {
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
         assert!(s.managed);
         // The retry finds Ollama answering: still the serve this host started.
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while fake.pull_bodies.lock().unwrap().len() < 2 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the pull is retried");
+        pull_attempts(&fake, FX.pulls.error.attempts).await;
         assert!(m.status().borrow().managed, "{:?}", m.status().borrow());
 
         // Once it exits, whoever answers next is not ours.
         let s = wait_for(&m, "not managed", |s| !s.managed).await;
-        assert_eq!(s.version.as_deref(), Some("0.40.21"));
+        assert_eq!(s.version.as_deref(), Some(FX.fake_ollama.version.as_str()));
         m.shutdown().await;
         let mut lines = Vec::new();
         while let Ok(l) = log_rx.try_recv() {
@@ -1460,26 +1720,28 @@ mod tests {
     #[tokio::test]
     async fn a_started_serve_that_exits_is_unmanaged_while_its_replacement_fails() {
         let tmp = tempfile::tempdir().unwrap();
-        let up = tmp.path().join("up");
-        let ran = tmp.path().join("ran");
-        // The first serve answers for 2 s, then exits; every later serve exits at once.
+        let up = tmp.path().join(&FX.serve.up);
+        let ran = tmp.path().join(&FX.serve.ran);
+        // The first serve answers for a while, then exits; every later serve exits at once.
         let bin = fake_binary(
             tmp.path(),
-            &format!(
-                "[ -e '{ran}' ] && exit 1\ntouch '{ran}' '{up}'\nsleep 2\nrm '{up}'",
-                ran = ran.display(),
-                up = up.display()
+            &fill(
+                &FX.serve.tails.first_only,
+                &[
+                    ("ran", &ran.display().to_string()),
+                    ("up", &up.display().to_string()),
+                ],
             ),
         );
         let fake = Fake {
             up_marker: Some(up),
-            pull_lines: vec![json!({"error":"pull model manifest: file does not exist"})],
+            pull_lines: FX.pulls.error.lines.clone(),
             ..Fake::default()
         };
         let endpoint = serve(Arc::new(fake)).await;
         let mut config = test_config(endpoint, tmp.path());
         config.binary_candidates = vec![bin];
-        config.timing.start_timeout = Duration::from_millis(500);
+        config.timing.start_timeout = FX.timing.short_start_timeout;
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
 
@@ -1500,11 +1762,8 @@ mod tests {
     #[tokio::test]
     async fn losing_the_start_race_finds_the_winner() {
         let tmp = tempfile::tempdir().unwrap();
-        // Our `serve` dies at once (bind failure); the winner answers 600 ms later.
-        let bin = fake_binary(
-            tmp.path(),
-            "echo 'Error: listen tcp: address already in use'; exit 1",
-        );
+        // Our `serve` dies at once (bind failure); the winner answers a little later.
+        let bin = fake_binary(tmp.path(), &FX.serve.tails.bind_failure);
         let fake = Arc::new(fake_with_model());
         fake.up.store(false, Ordering::SeqCst);
         let endpoint = serve(fake.clone()).await;
@@ -1514,15 +1773,15 @@ mod tests {
         m.start(LogSink::discard());
 
         wait_for(&m, "Starting", |s| s.state == ModelState::Starting).await;
-        let marker = tmp.path().join("spawned");
-        tokio::time::timeout(Duration::from_secs(5), async {
+        let marker = tmp.path().join(&FX.serve.spawned);
+        tokio::time::timeout(FX.timing.marker_wait, async {
             while !marker.exists() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(FX.timing.retry_poll).await;
             }
         })
         .await
         .unwrap();
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        tokio::time::sleep(FX.timing.winner_delay).await;
         assert_eq!(m.status().borrow().state, ModelState::Starting);
         fake.up.store(true, Ordering::SeqCst);
 
@@ -1534,10 +1793,10 @@ mod tests {
     #[tokio::test]
     async fn a_serve_that_never_answers_fails_after_the_timeout() {
         let tmp = tempfile::tempdir().unwrap();
-        let bin = fake_binary(tmp.path(), "exit 1");
+        let bin = fake_binary(tmp.path(), &FX.serve.tails.dies);
         let mut config = test_config(dead_endpoint(), tmp.path());
         config.binary_candidates = vec![bin];
-        config.timing.start_timeout = Duration::from_millis(500);
+        config.timing.start_timeout = FX.timing.short_start_timeout;
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
         let s = wait_for(&m, "Failed", |s| matches!(s.state, ModelState::Failed(_))).await;
@@ -1551,7 +1810,8 @@ mod tests {
     #[tokio::test]
     async fn ollama_going_away_leaves_ready_and_recovers() {
         let fake = Arc::new(fake_with_model());
-        *fake.ps.lock().unwrap() = loaded_ps(65536);
+        let context = FX.fake_ollama.reloaded_context;
+        *fake.ps.lock().unwrap() = loaded_ps(context);
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
         let m = OllamaManager::new(test_config(endpoint, tmp.path()));
@@ -1567,7 +1827,7 @@ mod tests {
             s.state == ModelState::Ready && s.loaded
         })
         .await;
-        assert_eq!(s.context_length, Some(65536));
+        assert_eq!(s.context_length, Some(context));
         m.shutdown().await;
     }
 
@@ -1579,11 +1839,11 @@ mod tests {
         let m = OllamaManager::new(test_config(endpoint, tmp.path()));
         m.start(LogSink::discard());
         wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(FX.timing.polling).await;
         m.shutdown().await;
         let calls = fake.ps_calls.load(Ordering::SeqCst);
         assert!(calls >= 1);
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(FX.timing.stopped).await;
         assert_eq!(fake.ps_calls.load(Ordering::SeqCst), calls);
         m.shutdown().await; // idempotent
     }
@@ -1597,32 +1857,34 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs the real Ollama install; stops and restarts `ollama serve`"]
     async fn live_ollama() {
-        // Stop whatever serves 11434 now; it is restarted by the manager below.
-        let pids = std::process::Command::new("pgrep")
-            .args(["-f", "ollama serve"])
+        // Stop whatever serves the local origin now; it is restarted by the manager below.
+        let live = &FX.live;
+        let (stop, stop_args) = live.stop.split_first().unwrap();
+        let pids = std::process::Command::new(stop)
+            .args(stop_args)
             .output()
             .unwrap();
         for pid in String::from_utf8_lossy(&pids.stdout).split_whitespace() {
             println!("stopping ollama serve pid {pid}");
-            let _ = std::process::Command::new("kill").arg(pid).status();
+            let _ = std::process::Command::new(&live.kill).arg(pid).status();
         }
         let settings = Settings::resolve(&Environment::from_process()).unwrap();
-        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/live-ollama");
+        let log_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(&live.log_dir);
         let config = OllamaConfig::for_host(&settings, &DataLayout::new(&log_dir));
         let http = http_client(&config);
         let endpoint = config.endpoint();
         let model = config.model.clone();
         let gone = async {
             while http
-                .get(format!("{endpoint}/api/version"))
+                .get(format!("{endpoint}{}", OLLAMA.paths.version))
                 .send()
                 .await
                 .is_ok()
             {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                tokio::time::sleep(live.gone_poll).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(20), gone)
+        tokio::time::timeout(live.gone_timeout, gone)
             .await
             .expect("old ollama serve did not stop");
 
@@ -1631,7 +1893,7 @@ mod tests {
         m.start(log);
         let mut rx = m.status();
         let s = tokio::time::timeout(
-            Duration::from_secs(60),
+            live.ready_timeout,
             rx.wait_for(|s| {
                 s.state == ModelState::Ready || matches!(s.state, ModelState::Failed(_))
             }),
@@ -1644,14 +1906,11 @@ mod tests {
         assert!(s.managed, "this test started ollama serve");
         println!("ready: {s:?}");
 
+        let mut chat = live.chat.clone();
+        chat["model"] = json!(model);
         let reply: Value = http
-            .post(format!("{endpoint}/v1/chat/completions"))
-            .json(&json!({
-                "model": model,
-                "reasoning_effort": "none",
-                "max_tokens": 16,
-                "messages": [{"role": "user", "content": "Reply with exactly: pong"}],
-            }))
+            .post(format!("{endpoint}{}", live.chat_path))
+            .json(&chat)
             .send()
             .await
             .unwrap()
@@ -1660,13 +1919,13 @@ mod tests {
             .unwrap();
         println!("reply: {}", reply["choices"][0]["message"]["content"]);
 
-        let s = tokio::time::timeout(Duration::from_secs(15), rx.wait_for(|s| s.loaded))
+        let s = tokio::time::timeout(live.loaded_timeout, rx.wait_for(|s| s.loaded))
             .await
             .expect("loaded in time")
             .unwrap()
             .clone();
         let ps: Value = http
-            .get(format!("{endpoint}/api/ps"))
+            .get(format!("{endpoint}{}", OLLAMA.paths.ps))
             .send()
             .await
             .unwrap()
@@ -1678,7 +1937,7 @@ mod tests {
         while let Ok(l) = log_rx.try_recv() {
             println!("log: {l}");
         }
-        assert_eq!(s.runner.as_deref(), Some("mlx"));
+        assert_eq!(s.runner.as_deref(), Some(live.runner.as_str()));
         assert!(s.managed);
         m.shutdown().await;
         assert_eq!(

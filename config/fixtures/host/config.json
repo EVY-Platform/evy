@@ -1,0 +1,72 @@
+{
+  "layout": {
+    "data_dir": "/d",
+    "host_name": "A",
+    "paths": {
+      "lock_file": "/d/host.lock",
+      "secret_key": "/d/secret.key",
+      "db": "/d/evy.db",
+      "sync_addr": "/d/sync.addr",
+      "host_log": "/d/logs/host.log",
+      "ollama_log": "/d/logs/ollama.log",
+      "pi_home": "/d/runtimes/pi/home",
+      "pi_workspace": "/d/runtimes/pi/workspace",
+      "hermes_data": "/d/runtimes/hermes/data",
+      "hermes_workspace": "/d/runtimes/hermes/workspace"
+    },
+    "created_root": "host"
+  },
+  "secret_key": {
+    "created_root": "nested",
+    "file": "secret.key",
+    "hex_chars": 64,
+    "mode": "600",
+    "short_id_chars": 8,
+    "interrupted": {
+      "file": ".secret.key.interrupted.tmp",
+      "content": "4f"
+    },
+    "stale": {
+      "file": ".secret.key.deadbeef.tmp",
+      "content": "abababababababababababababababababababababababababababababababab"
+    },
+    "rounds": 20,
+    "launchers": 8,
+    "invalid": [
+      "not hex",
+      "abcd"
+    ]
+  },
+  "peer_addrs": {
+    "valid": {
+      "input": "abc=127.0.0.1:4000",
+      "id": "abc",
+      "addr": "127.0.0.1:4000"
+    },
+    "invalid": [
+      "abc",
+      "=127.0.0.1:1",
+      "abc=nope"
+    ]
+  },
+  "operational": {
+    "accepted": {
+      "restart_backoff_ms": [
+        1,
+        3
+      ],
+      "scheduler_tick_ms": 7,
+      "offline_gap_ms": 11,
+      "enough_memory_bytes": 13,
+      "low_memory_bytes": 5,
+      "subscribe_capacity": 1,
+      "sync_page": 1,
+      "docker_command_timeout_ms": 17
+    },
+    "decreasing_backoff_ms": [
+      5,
+      1
+    ],
+    "overshoot_ms": 1
+  }
+}

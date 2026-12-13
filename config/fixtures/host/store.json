@@ -3,5 +3,23 @@
     "key": "test_identity.pi",
     "legacy": "digest-legacy",
     "current": "digest-current"
+  },
+  "origins": {
+    "a": "aaaa0000",
+    "b": "bbbb0000"
+  },
+  "turn": {
+    "model": "qwen3.5:2b-mlx",
+    "duration_ms": 10,
+    "title": "title {id}",
+    "user_text": "question {id}",
+    "assistant_text": "answer {id}"
+  },
+  "history_hash_hex_len": 64,
+  "subscribe_capacity": 1,
+  "faults": {
+    "fail_turns": "CREATE TRIGGER fail_turns BEFORE INSERT ON turns\n BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    "clear_fail_turns": "DROP TRIGGER fail_turns;",
+    "fail_setting": "CREATE TRIGGER fail_sel_ins BEFORE INSERT ON settings WHEN NEW.key = '{key}'\n BEGIN SELECT RAISE(ABORT, 'injected failure'); END;\n CREATE TRIGGER fail_sel_upd BEFORE UPDATE ON settings WHEN NEW.key = '{key}'\n BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
   }
 }

@@ -372,10 +372,147 @@ impl RuntimeAdapter for PiAdapter {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use serde::Deserialize;
+
     use super::*;
+    use crate::contracts::fill;
+
+    /// `config/fixtures/host/pi.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        host: HostFixture,
+        container: String,
+        mounts: Mounts,
+        import_path: ImportPath,
+        layout: Layout,
+        /// Octal permission bits of the owner-only MCP config.
+        private_mode: String,
+        stale_files: StaleFiles,
+        model_override: ModelOverride,
+        import: Import,
+        native: Native,
+        wait_gone: WaitGone,
+        session_ids: SessionIds,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HostFixture {
+        name: String,
+        data_dir: String,
+        id: String,
+        short_id: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Mounts {
+        home: String,
+        workspace: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ImportPath {
+        session_id: String,
+        path: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Layout {
+        agent: String,
+        sessions: String,
+        workspace: String,
+        mcp: String,
+        system: String,
+        settings: String,
+        models: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StaleFiles {
+        mcp: String,
+        settings: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ModelOverride {
+        variable: String,
+        model: String,
+        session_id: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Import {
+        session_id: String,
+        turn: HistoryTurn,
+        recalled: String,
+        header_prefix: String,
+        cwd_field: String,
+        lines: usize,
+        refused_ids: Vec<String>,
+    }
+
+    /// Pi's own session files; `{sid}` is the session id.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Native {
+        dir: String,
+        session_id: String,
+        file: String,
+        header: String,
+        decoy_file: String,
+        decoy_header: String,
+    }
+
+    /// Fake `docker` scripts and the limits `wait_gone` is given; `{container}` is the adapter's.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WaitGone {
+        stalled_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        stalled_limit_ms: Duration,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        stalled_bound_ms: Duration,
+        down_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        down_limit_ms: Duration,
+        listed_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        listed_limit_ms: Duration,
+        empty_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        empty_limit_ms: Duration,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SessionIds {
+        valid: Vec<String>,
+        invalid: Vec<String>,
+        /// Repeated up to (and past) the length limit.
+        filler: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../config/fixtures/host/pi.json")).unwrap()
+    });
 
     fn adapter() -> PiAdapter {
-        PiAdapter::new(&HostConfig::new("A", "/d"), "1a2b3c4d5e6f7a8b")
+        let h = &FX.host;
+        PiAdapter::new(&HostConfig::new(&h.name, &h.data_dir), &h.id)
+    }
+
+    /// An adapter writing below `root`.
+    fn adapter_in(root: &Path) -> PiAdapter {
+        PiAdapter::new(&HostConfig::new(&FX.host.name, root), &FX.host.short_id)
     }
 
     #[test]
@@ -385,7 +522,7 @@ mod tests {
         let d = a.describe();
         assert_eq!(d.kind, RuntimeKind::Pi);
         assert_eq!(d.image, want["tag"]);
-        assert_eq!(d.container, "evy-1a2b3c4d-pi");
+        assert_eq!(d.container, FX.container);
         assert_eq!(d.session_cwd, want["workspace"]);
         assert_eq!(serde_json::to_value(&d.versions).unwrap(), want["versions"]);
         assert_eq!(a.kind(), RuntimeKind::Pi);
@@ -395,22 +532,19 @@ mod tests {
     fn run_spec_mounts_home_and_workspace() {
         let want = &image::expected_images()["pi"];
         let spec = adapter().run_spec();
-        assert_eq!(spec.name, "evy-1a2b3c4d-pi");
+        assert_eq!(spec.name, FX.container);
         assert_eq!(spec.image, want["tag"]);
         assert_eq!(
             spec.mounts,
             vec![
-                Mount::new("/d/runtimes/pi/home", want["home"].as_str().unwrap()),
-                Mount::new(
-                    "/d/runtimes/pi/workspace",
-                    want["workspace"].as_str().unwrap()
-                ),
+                Mount::new(&FX.mounts.home, want["home"].as_str().unwrap()),
+                Mount::new(&FX.mounts.workspace, want["workspace"].as_str().unwrap()),
             ]
         );
         assert!(spec.entrypoint.is_none() && spec.args.is_empty() && spec.user.is_none());
         assert_eq!(
-            adapter().import_path("evy-1"),
-            Path::new("/d/runtimes/pi/home/agent/sessions/evy/evy-1.jsonl")
+            adapter().import_path(&FX.import_path.session_id),
+            Path::new(&FX.import_path.path)
         );
     }
 
@@ -420,41 +554,45 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let endpoint = ToolEndpoint::fixture();
-        let a = PiAdapter::new(&HostConfig::new("A", tmp.path()), "abcdef0123")
-            .with_tools(endpoint.clone());
-        let path = tmp.path().join("runtimes/pi/home/agent/mcp.json");
+        let a = adapter_in(tmp.path()).with_tools(endpoint.clone());
+        let path = tmp.path().join(&FX.layout.agent).join(&FX.layout.mcp);
         // A file left by an earlier launch is replaced, not merged.
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "not json").unwrap();
+        std::fs::write(&path, &FX.stale_files.mcp).unwrap();
         a.write_config().unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
         let expected = profiles::render_pi(&a.model, Some(&endpoint)).unwrap();
         assert_eq!(written, expected.mcp_json);
-        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
+        assert_eq!(
+            path.metadata().unwrap().permissions().mode() & 0o777,
+            private
+        );
     }
 
     #[test]
     fn writes_config_and_dirs() {
         let tmp = tempfile::tempdir().unwrap();
-        let a = PiAdapter::new(&HostConfig::new("A", tmp.path()), "abcdef0123");
+        let l = &FX.layout;
+        let a = adapter_in(tmp.path());
         a.write_config().unwrap();
-        let agent = tmp.path().join("runtimes/pi/home/agent");
-        assert!(agent.join("sessions/evy").is_dir());
-        assert!(tmp.path().join("runtimes/pi/workspace").is_dir());
+        let agent = tmp.path().join(&l.agent);
+        assert!(agent.join(&l.sessions).is_dir());
+        assert!(tmp.path().join(&l.workspace).is_dir());
         let expected = profiles::render_pi(&a.model, None).unwrap();
         assert_eq!(
-            std::fs::read_to_string(agent.join("SYSTEM.md")).unwrap(),
+            std::fs::read_to_string(agent.join(&l.system)).unwrap(),
             expected.system_md
         );
         // EVY-managed: overwritten on every start.
-        std::fs::write(agent.join("settings.json"), "{}").unwrap();
+        std::fs::write(agent.join(&l.settings), &FX.stale_files.settings).unwrap();
         a.write_config().unwrap();
         assert_eq!(
-            std::fs::read_to_string(agent.join("settings.json")).unwrap(),
+            std::fs::read_to_string(agent.join(&l.settings)).unwrap(),
             expected.settings_json
         );
         assert_eq!(
-            std::fs::read_to_string(agent.join("models.json")).unwrap(),
+            std::fs::read_to_string(agent.join(&l.models)).unwrap(),
             expected.models_json
         );
     }
@@ -463,63 +601,59 @@ mod tests {
     #[tokio::test]
     async fn import_records_the_configured_model() {
         let tmp = tempfile::tempdir().unwrap();
+        let o = &FX.model_override;
         let settings =
             crate::config::Settings::resolve(&crate::config::Environment::from_pairs([(
-                "EVY_MODEL",
-                "evy-test/other:1b",
+                o.variable.as_str(),
+                o.model.as_str(),
             )]))
             .unwrap();
         let a = PiAdapter::new(
-            &HostConfig::new("A", tmp.path()).with_settings(settings),
-            "abcdef0123",
+            &HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings),
+            &FX.host.short_id,
         );
-        a.import_history("evy-s2", &[]).await.unwrap();
-        let text = std::fs::read_to_string(a.import_path("evy-s2")).unwrap();
+        a.import_history(&o.session_id, &[]).await.unwrap();
+        let text = std::fs::read_to_string(a.import_path(&o.session_id)).unwrap();
         let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
-        assert_eq!(change["modelId"], "evy-test/other:1b");
+        assert_eq!(change["modelId"], o.model.as_str());
         assert_eq!(change["provider"], profiles::pi_provider().name.as_str());
     }
 
     #[tokio::test]
     async fn import_writes_a_new_file_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let a = PiAdapter::new(&HostConfig::new("A", tmp.path()), "abcdef0123");
-        let turns = vec![HistoryTurn {
-            turn_id: "t1".into(),
-            user_text: "my code is ZX-4471".into(),
-            assistant_text: "Noted.".into(),
-            completed_at_ms: 1000,
-        }];
-        a.import_history("evy-s1", &turns).await.unwrap();
-        let text = std::fs::read_to_string(a.import_path("evy-s1")).unwrap();
-        assert!(text.starts_with(r#"{"type":"session","version":3,"id":"evy-s1""#));
-        assert!(text.contains(r#""cwd":"/workspace""#));
-        assert!(text.contains("ZX-4471"));
-        assert_eq!(text.lines().count(), 4);
+        let i = &FX.import;
+        let a = adapter_in(tmp.path());
+        let turns = vec![i.turn.clone()];
+        a.import_history(&i.session_id, &turns).await.unwrap();
+        let text = std::fs::read_to_string(a.import_path(&i.session_id)).unwrap();
+        assert!(text.starts_with(&i.header_prefix));
+        assert!(text.contains(&i.cwd_field));
+        assert!(text.contains(&i.recalled));
+        assert_eq!(text.lines().count(), i.lines);
         // Never rewrites an existing session file.
-        assert!(a.import_history("evy-s1", &turns).await.is_err());
-        assert!(a.import_history("../escape", &turns).await.is_err());
-        assert!(a.import_history("", &turns).await.is_err());
+        assert!(a.import_history(&i.session_id, &turns).await.is_err());
+        for refused in &i.refused_ids {
+            assert!(
+                a.import_history(refused, &turns).await.is_err(),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]
     fn finds_native_session_files_by_header() {
+        let n = &FX.native;
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("--workspace--");
+        let dir = tmp.path().join(&n.dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let sid = "01a26044-392b-7549-a8ed-93a99e41ab76";
-        let native = dir.join(format!("2026-12-10T14-03-33-548Z_{sid}.jsonl"));
-        std::fs::write(
-            &native,
-            format!(
-                "{{\"type\":\"session\",\"version\":3,\"id\":\"{sid}\",\"cwd\":\"/workspace\"}}\n"
-            ),
-        )
-        .unwrap();
+        let sid = n.session_id.as_str();
+        let native = dir.join(fill(&n.file, &[("sid", sid)]));
+        std::fs::write(&native, fill(&n.header, &[("sid", sid)])).unwrap();
         // Same id in the name, different header: not ours.
         std::fs::write(
-            dir.join(format!("x_{sid}.jsonl")),
-            "{\"type\":\"session\",\"id\":\"other\"}\n",
+            dir.join(fill(&n.decoy_file, &[("sid", sid)])),
+            &n.decoy_header,
         )
         .unwrap();
         let mut found = Vec::new();
@@ -532,40 +666,35 @@ mod tests {
     #[tokio::test]
     async fn waiting_for_the_container_is_bounded_by_its_deadline() {
         use crate::runtime::docker::tests::fake_docker;
+        let w = &FX.wait_gone;
         let a = adapter();
-        let (_dir, stalled) = fake_docker("sleep 10");
+        let (_dir, stalled) = fake_docker(&w.stalled_script);
         let started = Instant::now();
-        let gone = a
-            .wait_gone(&stalled, Duration::from_millis(300))
-            .await
-            .unwrap();
+        let gone = a.wait_gone(&stalled, w.stalled_limit_ms).await.unwrap();
         assert!(!gone);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < w.stalled_bound_ms);
 
-        let (_dir, down) = fake_docker("echo 'Cannot connect to the Docker daemon' >&2; exit 1");
-        let err = a
-            .wait_gone(&down, Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let (_dir, down) = fake_docker(&w.down_script);
+        let err = a.wait_gone(&down, w.down_limit_ms).await.unwrap_err();
         assert!(err.to_string().contains("Cannot connect"), "{err:#}");
 
-        let (_dir, listed) = fake_docker("echo evy-1a2b3c4d-pi");
-        assert!(
-            !a.wait_gone(&listed, Duration::from_millis(250))
-                .await
-                .unwrap()
-        );
-        let (_dir, empty) = fake_docker("true");
-        assert!(a.wait_gone(&empty, Duration::from_secs(5)).await.unwrap());
+        let listed_script = fill(&w.listed_script, &[("container", &FX.container)]);
+        let (_dir, listed) = fake_docker(&listed_script);
+        assert!(!a.wait_gone(&listed, w.listed_limit_ms).await.unwrap());
+        let (_dir, empty) = fake_docker(&w.empty_script);
+        assert!(a.wait_gone(&empty, w.empty_limit_ms).await.unwrap());
     }
 
     #[test]
     fn session_id_check() {
+        let ids = &FX.session_ids;
         let max = adapter().lifecycle.session_id_bytes;
-        check_session_id("evy-0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", max).unwrap();
-        check_session_id("01a26044-392b-7549-a8ed-93a99e41ab76", max).unwrap();
-        check_session_id(&"a".repeat(max), max).unwrap();
-        for bad in ["", "a/b", "..", ".hidden", "a b", &"a".repeat(max + 1)] {
+        for ok in &ids.valid {
+            check_session_id(ok, max).unwrap();
+        }
+        check_session_id(&ids.filler.repeat(max), max).unwrap();
+        let too_long = ids.filler.repeat(max + 1);
+        for bad in ids.invalid.iter().chain([&too_long]) {
             assert!(check_session_id(bad, max).is_err(), "{bad:?}");
         }
     }

@@ -1,0 +1,77 @@
+{
+  "host": {
+    "name": "A",
+    "data_dir": "/d",
+    "id": "1a2b3c4d5e6f7a8b",
+    "short_id": "abcdef0123"
+  },
+  "container": "evy-1a2b3c4d-pi",
+  "mounts": {
+    "home": "/d/runtimes/pi/home",
+    "workspace": "/d/runtimes/pi/workspace"
+  },
+  "import_path": {
+    "session_id": "evy-1",
+    "path": "/d/runtimes/pi/home/agent/sessions/evy/evy-1.jsonl"
+  },
+  "layout": {
+    "agent": "runtimes/pi/home/agent",
+    "sessions": "sessions/evy",
+    "workspace": "runtimes/pi/workspace",
+    "mcp": "mcp.json",
+    "system": "SYSTEM.md",
+    "settings": "settings.json",
+    "models": "models.json"
+  },
+  "private_mode": "600",
+  "stale_files": {
+    "mcp": "not json",
+    "settings": "{}"
+  },
+  "model_override": {
+    "variable": "EVY_MODEL",
+    "model": "evy-test/other:1b",
+    "session_id": "evy-s2"
+  },
+  "import": {
+    "session_id": "evy-s1",
+    "turn": {
+      "turn_id": "t1",
+      "user_text": "my code is ZX-4471",
+      "assistant_text": "Noted.",
+      "completed_at_ms": 1000
+    },
+    "recalled": "ZX-4471",
+    "header_prefix": "{\"type\":\"session\",\"version\":3,\"id\":\"evy-s1\"",
+    "cwd_field": "\"cwd\":\"/workspace\"",
+    "lines": 4,
+    "refused_ids": ["../escape", ""]
+  },
+  "native": {
+    "dir": "--workspace--",
+    "session_id": "01a26044-392b-7549-a8ed-93a99e41ab76",
+    "file": "2026-12-10T14-03-33-548Z_{sid}.jsonl",
+    "header": "{\"type\":\"session\",\"version\":3,\"id\":\"{sid}\",\"cwd\":\"/workspace\"}\n",
+    "decoy_file": "x_{sid}.jsonl",
+    "decoy_header": "{\"type\":\"session\",\"id\":\"other\"}\n"
+  },
+  "wait_gone": {
+    "stalled_script": "sleep 10",
+    "stalled_limit_ms": 300,
+    "stalled_bound_ms": 3000,
+    "down_script": "echo 'Cannot connect to the Docker daemon' >&2; exit 1",
+    "down_limit_ms": 5000,
+    "listed_script": "echo {container}",
+    "listed_limit_ms": 250,
+    "empty_script": "true",
+    "empty_limit_ms": 5000
+  },
+  "session_ids": {
+    "valid": [
+      "evy-0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      "01a26044-392b-7549-a8ed-93a99e41ab76"
+    ],
+    "invalid": ["", "a/b", "..", ".hidden", "a b"],
+    "filler": "a"
+  }
+}

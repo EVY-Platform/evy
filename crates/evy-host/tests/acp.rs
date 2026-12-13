@@ -2,17 +2,141 @@
 //!
 //! Every test spawns the real fake agent binary (`env!("CARGO_BIN_EXE_evy-fake-agent")`) over
 //! stdio, so the client's wire format is checked by the agent's typed schema parsing too.
+//!
+//! Timings, prompts and expected replies live in `config/fixtures/host/acp.json`; the fake
+//! agent's keywords and scripted texts come from `config/fixtures/host/fake.json` ([`FAKE`]).
 
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
 use evy_host::api::{LogLevel, LogLine, LogSink};
+use evy_host::config::operational::millis;
+use evy_host::runtime::fake::FAKE;
+use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
-const T: Duration = Duration::from_secs(10);
+
+/// `connection` in `config/fixtures/host/acp.json`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    timeouts: Timeouts,
+    agent: AgentFlags,
+    protocol_version: u32,
+    cwd: String,
+    prompts: Prompts,
+    unknown_session: String,
+    unprepared_session: String,
+    permission_outcome: String,
+    history: History,
+    recall: Recall,
+    commands: Commands,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Timeouts {
+    /// Bound on every single step (spawn, next event, shutdown).
+    #[serde(rename = "step_ms", deserialize_with = "millis")]
+    step: Duration,
+    #[serde(rename = "pending_probe_ms", deserialize_with = "millis")]
+    pending_probe: Duration,
+    #[serde(rename = "closed_again_ms", deserialize_with = "millis")]
+    closed_again: Duration,
+    #[serde(rename = "paused_consumer_ms", deserialize_with = "millis")]
+    paused_consumer: Duration,
+    #[serde(rename = "kill_grace_ms", deserialize_with = "millis")]
+    kill_grace: Duration,
+    #[serde(rename = "exit_bound_ms", deserialize_with = "millis")]
+    exit_bound: Duration,
+    #[serde(rename = "spawn_failure_bound_ms", deserialize_with = "millis")]
+    spawn_failure_bound: Duration,
+    #[serde(rename = "initialize_timeout_ms", deserialize_with = "millis")]
+    initialize_timeout: Duration,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentFlags {
+    name: String,
+    chunk_delay_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prompts {
+    hello: String,
+    again: String,
+    after_cancel: String,
+    hi: String,
+    still_open: String,
+}
+
+/// A long replayed history; `{i}` is the turn index.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History {
+    session: String,
+    turns: usize,
+    user: String,
+    assistant: String,
+    /// Text found only in the replayed history.
+    marker: String,
+    fresh: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recall {
+    plant: String,
+    ask: String,
+    code: String,
+    import: RecallImport,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecallImport {
+    session: String,
+    user: String,
+    assistant: String,
+    reply: String,
+    ask_unknown: String,
+    reply_unknown: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Commands {
+    missing: String,
+    exits: String,
+    /// A program that never speaks ACP, with its arguments.
+    silent: Vec<String>,
+}
+
+/// The file also holds the `src/acp.rs` unit-test data under `unit`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[allow(dead_code)]
+    unit: serde::de::IgnoredAny,
+    connection: Fixture,
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str::<File>(include_str!("../../../config/fixtures/host/acp.json"))
+        .unwrap()
+        .connection
+});
+
+/// Bound on one step.
+fn t() -> Duration {
+    FX.timeouts.step
+}
 
 struct Agent {
     conn: AcpConnection,
@@ -24,7 +148,10 @@ fn command(state_dir: &Path, extra: &[&str]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(AGENT);
     cmd.arg("--state-dir")
         .arg(state_dir)
-        .args(["--name", "fake-test", "--chunk-delay-ms", "1"])
+        .arg("--name")
+        .arg(&FX.agent.name)
+        .arg("--chunk-delay-ms")
+        .arg(FX.agent.chunk_delay_ms.to_string())
         .args(extra);
     cmd
 }
@@ -36,7 +163,7 @@ fn acp_settings() -> evy_host::config::AcpSettings {
 async fn spawn(state_dir: &Path, extra: &[&str]) -> Agent {
     let (log, logs) = LogSink::channel();
     let (conn, info) = timeout(
-        T,
+        t(),
         AcpConnection::spawn(command(state_dir, extra), log, &acp_settings()),
     )
     .await
@@ -49,10 +176,10 @@ async fn spawn(state_dir: &Path, extra: &[&str]) -> Agent {
 async fn collect(mut rx: mpsc::UnboundedReceiver<TurnEvent>) -> (Vec<TurnEvent>, TurnOutcome) {
     let mut events = Vec::new();
     loop {
-        match timeout(T, rx.recv()).await.expect("stream stalled") {
+        match timeout(t(), rx.recv()).await.expect("stream stalled") {
             Some(TurnEvent::Done(outcome)) => {
                 // Nothing follows Done, and the stream then ends.
-                let after = timeout(T, rx.recv()).await.expect("stream not closed");
+                let after = timeout(t(), rx.recv()).await.expect("stream not closed");
                 assert_eq!(after, None, "an event followed Done");
                 return (events, outcome);
             }
@@ -77,7 +204,7 @@ async fn wait_log(
     logs: &mut mpsc::UnboundedReceiver<LogLine>,
     pred: impl Fn(&LogLine) -> bool,
 ) -> LogLine {
-    timeout(T, async {
+    timeout(t(), async {
         loop {
             let line = logs.recv().await.expect("log channel closed");
             if pred(&line) {
@@ -106,13 +233,17 @@ fn replay_count(line: &LogLine) -> usize {
         .unwrap_or_else(|| panic!("not a replay summary: {line:?}"))
 }
 
+fn session_path(state_dir: &Path, id: &str) -> std::path::PathBuf {
+    state_dir.join(format!("{id}.{}", FAKE.session_files.extension))
+}
+
 fn write_session(state_dir: &Path, id: &str, messages: &[(&str, &str)]) {
     let messages: Vec<_> = messages
         .iter()
         .map(|(role, text)| serde_json::json!({"role": role, "text": text}))
         .collect();
     std::fs::write(
-        state_dir.join(format!("{id}.json")),
+        session_path(state_dir, id),
         serde_json::to_vec(&serde_json::json!({ "messages": messages })).unwrap(),
     )
     .unwrap();
@@ -122,12 +253,12 @@ fn write_session(state_dir: &Path, id: &str, messages: &[(&str, &str)]) {
 async fn initialize_returns_agent_info() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    assert_eq!(a.info.name, "fake-test");
+    assert_eq!(a.info.name, FX.agent.name);
     assert!(!a.info.version.is_empty());
-    assert_eq!(a.info.protocol_version, 1);
+    assert_eq!(a.info.protocol_version, FX.protocol_version);
     assert_eq!(a.info.capabilities["loadSession"], true);
     assert!(a.info.capabilities["sessionCapabilities"]["list"].is_object());
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
@@ -136,18 +267,18 @@ async fn connection_ids_are_unique() {
     let a = spawn(dir.path(), &[]).await;
     let b = spawn(dir.path(), &[]).await;
     assert_ne!(a.conn.id(), b.conn.id());
-    a.conn.shutdown(T).await;
-    b.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
+    b.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn prompt_streams_chunks_then_done_last() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let (events, outcome) = collect(a.conn.prompt(&sid, "hello there world")).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.hello)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), "echo: hello there world");
+    assert_eq!(message_text(&events), FAKE.replies.echo(&FX.prompts.hello));
     let chunks = events
         .iter()
         .filter(|e| matches!(e, TurnEvent::MessageChunk(_)))
@@ -158,55 +289,58 @@ async fn prompt_streams_chunks_then_done_last() {
         "{events:?}"
     );
     assert!(
-        matches!(events.last(), Some(TurnEvent::Usage { size: 65536, .. })),
+        matches!(events.last(), Some(TurnEvent::Usage { size, .. }) if *size == FAKE.agent.context_tokens),
         "{events:?}"
     );
 
     // A second prompt in the same session gets its own stream.
-    let (events, outcome) = collect(a.conn.prompt(&sid, "again")).await;
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.again)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), "echo: again");
-    a.conn.shutdown(T).await;
+    assert_eq!(message_text(&events), FAKE.replies.echo(&FX.prompts.again));
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn cancel_yields_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let mut rx = a.conn.prompt(&sid, "slow");
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.slow);
     // Wait until it is really streaming.
-    let first = timeout(T, rx.recv()).await.unwrap().unwrap();
+    let first = timeout(t(), rx.recv()).await.unwrap().unwrap();
     assert!(matches!(first, TurnEvent::MessageChunk(_)), "{first:?}");
     a.conn.cancel(&sid);
     let (_, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::Cancelled);
 
     // The connection is still usable.
-    let (events, outcome) = collect(a.conn.prompt(&sid, "after cancel")).await;
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.after_cancel)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), "echo: after cancel");
-    a.conn.shutdown(T).await;
+    assert_eq!(
+        message_text(&events),
+        FAKE.replies.echo(&FX.prompts.after_cancel)
+    );
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn cancel_sent_right_after_prompt_is_not_lost() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let rx = a.conn.prompt(&sid, "slow");
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let rx = a.conn.prompt(&sid, &FAKE.keywords.slow);
     a.conn.cancel(&sid);
     let (_, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::Cancelled);
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn list_and_close_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    let s1 = a.conn.new_session("/workspace").await.unwrap();
-    let s2 = a.conn.new_session("/workspace").await.unwrap();
+    let s1 = a.conn.new_session(&FX.cwd).await.unwrap();
+    let s2 = a.conn.new_session(&FX.cwd).await.unwrap();
     assert_ne!(s1, s2);
     let listed = a.conn.list_sessions().await.unwrap();
     assert!(
@@ -215,12 +349,12 @@ async fn list_and_close_sessions() {
     );
     a.conn.close_session(&s1).await.unwrap();
     // A closed session must be loaded again before it can be prompted.
-    let (_, outcome) = collect(a.conn.prompt(&s1, "hi")).await;
+    let (_, outcome) = collect(a.conn.prompt(&s1, &FX.prompts.hi)).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
-    a.conn.load_session(&s1, "/workspace").await.unwrap();
-    let (_, outcome) = collect(a.conn.prompt(&s1, "hi")).await;
+    a.conn.load_session(&s1, &FX.cwd).await.unwrap();
+    let (_, outcome) = collect(a.conn.prompt(&s1, &FX.prompts.hi)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
@@ -228,12 +362,12 @@ async fn close_is_a_no_op_without_the_capability() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &["--no-close"]).await;
     assert!(a.info.capabilities["sessionCapabilities"]["close"].is_null());
-    let sid = a.conn.new_session("/workspace").await.unwrap();
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
     // The fake would answer "method not found" if the client sent session/close.
     a.conn.close_session(&sid).await.unwrap();
-    let (_, outcome) = collect(a.conn.prompt(&sid, "still open")).await;
+    let (_, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.still_open)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
@@ -242,11 +376,11 @@ async fn load_of_unknown_session_fails() {
     let a = spawn(dir.path(), &[]).await;
     let err = a
         .conn
-        .load_session("does-not-exist", "/workspace")
+        .load_session(&FX.unknown_session, &FX.cwd)
         .await
         .unwrap_err();
     assert!(format!("{err:#}").contains("not found"), "{err:#}");
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 /// The core ordering guarantee: history replayed by `session/load` must never leak into the next
@@ -254,26 +388,23 @@ async fn load_of_unknown_session_fails() {
 #[tokio::test]
 async fn replay_isolation_with_paused_consumer() {
     let dir = tempfile::tempdir().unwrap();
+    let h = &FX.history;
+    let roles = &FAKE.session_files;
     let mut history = Vec::new();
-    let texts: Vec<(String, String)> = (0..40)
+    let texts: Vec<(String, String)> = (0..h.turns)
         .map(|i| {
-            (
-                format!("old question {i}"),
-                format!("OLD-REPLY-{i} with several words in it"),
-            )
+            let i = i.to_string();
+            (h.user.replace("{i}", &i), h.assistant.replace("{i}", &i))
         })
         .collect();
     for (u, r) in &texts {
-        history.push(("user", u.as_str()));
-        history.push(("assistant", r.as_str()));
+        history.push((roles.user_role.as_str(), u.as_str()));
+        history.push((roles.assistant_role.as_str(), r.as_str()));
     }
-    write_session(dir.path(), "evy-history", &history);
+    write_session(dir.path(), &h.session, &history);
 
     let mut a = spawn(dir.path(), &[]).await;
-    a.conn
-        .load_session("evy-history", "/workspace")
-        .await
-        .unwrap();
+    a.conn.load_session(&h.session, &FX.cwd).await.unwrap();
     // The dispatcher logs one summary before the load returns, not a line per replayed update.
     let lines = drain(&mut a.logs);
     let summaries: Vec<_> = lines
@@ -283,52 +414,56 @@ async fn replay_isolation_with_paused_consumer() {
     assert_eq!(summaries.len(), 1, "{lines:?}");
     assert_eq!(summaries[0].level, LogLevel::Debug);
     // At least one update per replayed message, however the fake splits them into chunks.
-    assert!(replay_count(summaries[0]) >= 80, "{lines:?}");
+    assert!(replay_count(summaries[0]) >= history.len(), "{lines:?}");
     assert!(
         !lines
             .iter()
             .any(|l| l.message.contains("outside any operation")),
         "{lines:?}"
     );
-    let rx = a.conn.prompt("evy-history", "fresh question");
+    let rx = a.conn.prompt(&h.session, &h.fresh);
     // Consumer deliberately paused: let everything arrive before reading.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(FX.timeouts.paused_consumer).await;
     let (events, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), "echo: fresh question");
+    assert_eq!(message_text(&events), FAKE.replies.echo(&h.fresh));
     assert!(
         !events
             .iter()
-            .any(|e| matches!(e, TurnEvent::MessageChunk(t) if t.contains("OLD"))),
+            .any(|e| matches!(e, TurnEvent::MessageChunk(t) if t.contains(&h.marker))),
         "{events:?}"
     );
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn sessions_persist_across_restarts_and_recall_works() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let (_, outcome) = collect(a.conn.prompt(&sid, "my code is ZX-4471")).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let recall = &FX.recall;
+    let (_, outcome) = collect(a.conn.prompt(&sid, &recall.plant)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 
     let file: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join(format!("{sid}.json"))).unwrap())
-            .unwrap();
-    assert_eq!(file["messages"][0]["role"], "user");
-    assert_eq!(file["messages"][0]["text"], "my code is ZX-4471");
-    assert_eq!(file["messages"][1]["role"], "assistant");
+        serde_json::from_slice(&std::fs::read(session_path(dir.path(), &sid)).unwrap()).unwrap();
+    assert_eq!(file["messages"][0]["role"], *FAKE.session_files.user_role);
+    assert_eq!(file["messages"][0]["text"], *recall.plant);
+    assert_eq!(
+        file["messages"][1]["role"],
+        *FAKE.session_files.assistant_role
+    );
 
     let b = spawn(dir.path(), &[]).await;
-    b.conn.load_session(&sid, "/workspace").await.unwrap();
-    let (events, outcome) = collect(b.conn.prompt(&sid, "recall code")).await;
+    b.conn.load_session(&sid, &FX.cwd).await.unwrap();
+    let (events, outcome) = collect(b.conn.prompt(&sid, &recall.ask)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     let text = message_text(&events);
-    assert!(text.contains("ZX-4471"), "{text}");
-    assert!(!text.contains("echo:"), "replay leaked: {text}");
-    b.conn.shutdown(T).await;
+    assert!(text.contains(&recall.code), "{text}");
+    let echo = FAKE.replies.echo("");
+    assert!(!text.contains(echo.trim()), "replay leaked: {text}");
+    b.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
@@ -336,109 +471,121 @@ async fn imported_file_is_loadable() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
     // Dropped while the agent is already running.
+    let import = &FX.recall.import;
+    let roles = &FAKE.session_files;
     write_session(
         dir.path(),
-        "evy-import-1",
+        &import.session,
         &[
-            ("user", "my ferry booking code is ZX-4471."),
-            ("assistant", "Noted."),
+            (&roles.user_role, &import.user),
+            (&roles.assistant_role, &import.assistant),
         ],
     );
-    a.conn
-        .load_session("evy-import-1", "/workspace")
-        .await
-        .unwrap();
-    let (events, outcome) = collect(a.conn.prompt("evy-import-1", "recall code")).await;
+    a.conn.load_session(&import.session, &FX.cwd).await.unwrap();
+    let (events, outcome) = collect(a.conn.prompt(&import.session, &FX.recall.ask)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), "Your code is ZX-4471.");
-    let (events, _) = collect(a.conn.prompt("evy-import-1", "recall pin")).await;
-    assert_eq!(message_text(&events), "I don't know your pin.");
-    a.conn.shutdown(T).await;
+    assert_eq!(message_text(&events), import.reply);
+    let (events, _) = collect(a.conn.prompt(&import.session, &import.ask_unknown)).await;
+    assert_eq!(message_text(&events), import.reply_unknown);
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn unknown_update_variant_is_logged_and_stream_continues() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let (events, outcome) = collect(a.conn.prompt(&sid, "unknown-update hi")).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let prompt = format!("{} {}", FAKE.keywords.unknown_update, FX.prompts.hi);
+    let (events, outcome) = collect(a.conn.prompt(&sid, &prompt)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), "echo: unknown-update hi");
-    let line = wait_log(&mut a.logs, |l| l.message.contains("_evy_mystery")).await;
+    assert_eq!(message_text(&events), FAKE.replies.echo(&prompt));
+    let line = wait_log(&mut a.logs, |l| l.message.contains(&FAKE.unknown.update)).await;
     assert_eq!(line.level, LogLevel::Warn);
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn unknown_stop_reason_fails_the_turn() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let (events, outcome) = collect(a.conn.prompt(&sid, "unknown-stop")).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.unknown_stop)).await;
     assert!(!events.is_empty());
     match outcome {
-        TurnOutcome::Failed(reason) => assert!(reason.contains("_evy_mystery_stop"), "{reason}"),
+        TurnOutcome::Failed(reason) => assert!(reason.contains(&FAKE.unknown.stop), "{reason}"),
         other => panic!("expected Failed, got {other:?}"),
     }
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn prompt_error_fails_the_turn() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let (_, outcome) = collect(a.conn.prompt(&sid, "fail")).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (_, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.fail)).await;
     match outcome {
-        TurnOutcome::Failed(reason) => assert!(reason.contains("scripted failure"), "{reason}"),
+        TurnOutcome::Failed(reason) => assert!(reason.contains(&FAKE.replies.failure), "{reason}"),
         other => panic!("expected Failed, got {other:?}"),
     }
     // Prompting a session that was never created or loaded is a JSON-RPC error too.
-    let (_, outcome) = collect(a.conn.prompt("nope", "hi")).await;
+    let (_, outcome) = collect(a.conn.prompt(&FX.unprepared_session, &FX.prompts.hi)).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn permission_request_is_answered_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
     // Numeric request id from the agent, then a string id.
-    for keyword in ["permission", "permission-str"] {
+    for keyword in [
+        &FAKE.keywords.permission,
+        &FAKE.keywords.permission_string_id,
+    ] {
         let (events, outcome) = collect(a.conn.prompt(&sid, keyword)).await;
         assert_eq!(outcome, TurnOutcome::EndTurn);
-        assert_eq!(message_text(&events), "permission outcome: cancelled");
+        assert_eq!(
+            message_text(&events),
+            FAKE.replies.permission(&FX.permission_outcome)
+        );
         let line = wait_log(&mut a.logs, |l| l.message.contains("request_permission")).await;
         assert_eq!(line.level, LogLevel::Warn);
     }
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn non_json_stdout_lines_are_logged_and_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let (events, outcome) = collect(a.conn.prompt(&sid, "noise")).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.noise)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), "echo: noise");
+    assert_eq!(
+        message_text(&events),
+        FAKE.replies.echo(&FAKE.keywords.noise)
+    );
     wait_log(&mut a.logs, |l| l.message.contains("not JSON")).await;
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn updates_after_the_response_go_to_the_log_only() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let rx = a.conn.prompt(&sid, "trailing");
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let rx = a.conn.prompt(&sid, &FAKE.keywords.trailing);
     // Paused consumer: the late update has certainly arrived before we read.
     wait_log(&mut a.logs, |l| l.message.contains("outside any operation")).await;
     let (events, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(message_text(&events), "echo: trailing");
-    a.conn.shutdown(T).await;
+    assert_eq!(
+        message_text(&events),
+        FAKE.replies.echo(&FAKE.keywords.trailing)
+    );
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
@@ -446,40 +593,40 @@ async fn agent_stderr_goes_to_the_log() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = spawn(dir.path(), &[]).await;
     wait_log(&mut a.logs, |l| l.message.contains("evy-fake-agent ready")).await;
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 #[tokio::test]
 async fn child_exit_mid_prompt_fails_turn_and_resolves_closed() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session("/workspace").await.unwrap();
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
 
     // closed() is cancel-safe: dropping a pending call changes nothing.
     assert!(
-        timeout(Duration::from_millis(50), a.conn.closed())
+        timeout(FX.timeouts.pending_probe, a.conn.closed())
             .await
             .is_err()
     );
 
-    let (events, outcome) = collect(a.conn.prompt(&sid, "crash")).await;
-    assert_eq!(message_text(&events), "about to crash");
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.crash)).await;
+    assert_eq!(message_text(&events), FAKE.replies.crash);
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
 
-    let reason = timeout(T, a.conn.closed()).await.unwrap();
+    let reason = timeout(t(), a.conn.closed()).await.unwrap();
     assert!(reason.contains("exit"), "{reason}");
     // Repeatable, and resolves immediately once closed.
-    let again = timeout(Duration::from_millis(100), a.conn.closed())
+    let again = timeout(FX.timeouts.closed_again, a.conn.closed())
         .await
         .unwrap();
     assert_eq!(reason, again);
 
     // Everything after the close fails fast.
-    let (_, outcome) = collect(a.conn.prompt(&sid, "hi")).await;
+    let (_, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.hi)).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
-    assert!(a.conn.new_session("/workspace").await.is_err());
+    assert!(a.conn.new_session(&FX.cwd).await.is_err());
     a.conn.cancel(&sid); // must not panic
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
 }
 
 fn process_exists(pid: i32) -> bool {
@@ -489,7 +636,7 @@ fn process_exists(pid: i32) -> bool {
 }
 
 fn read_pid(state_dir: &Path) -> i32 {
-    std::fs::read_to_string(state_dir.join("agent.pid"))
+    std::fs::read_to_string(state_dir.join(&FAKE.session_files.pid_file))
         .unwrap()
         .trim()
         .parse()
@@ -503,9 +650,9 @@ async fn shutdown_closes_stdin_and_reaps_the_child() {
     let pid = read_pid(dir.path());
     assert!(process_exists(pid));
     let started = std::time::Instant::now();
-    a.conn.shutdown(T).await;
+    a.conn.shutdown(t()).await;
     // The fake exits on stdin EOF, so this is well under the grace period.
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < FX.timeouts.exit_bound);
     assert!(!process_exists(pid), "child {pid} still exists");
 }
 
@@ -514,11 +661,11 @@ async fn shutdown_kills_a_child_that_ignores_stdin_eof() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &["--ignore-eof"]).await;
     let pid = read_pid(dir.path());
-    let sid = a.conn.new_session("/workspace").await.unwrap();
-    let rx = a.conn.prompt(&sid, "slow");
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let rx = a.conn.prompt(&sid, &FAKE.keywords.slow);
     let started = std::time::Instant::now();
-    a.conn.shutdown(Duration::from_millis(300)).await;
-    assert!(started.elapsed() < Duration::from_secs(5));
+    a.conn.shutdown(FX.timeouts.kill_grace).await;
+    assert!(started.elapsed() < FX.timeouts.exit_bound);
     assert!(!process_exists(pid), "child {pid} still exists");
     let (_, outcome) = collect(rx).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
@@ -527,20 +674,24 @@ async fn shutdown_kills_a_child_that_ignores_stdin_eof() {
 #[tokio::test]
 async fn spawn_fails_cleanly() {
     let (log, _logs) = LogSink::channel();
-    let missing = tokio::process::Command::new("/nonexistent/evy-agent");
+    let missing = tokio::process::Command::new(&FX.commands.missing);
     assert!(
         AcpConnection::spawn(missing, log.clone(), &acp_settings())
             .await
             .is_err()
     );
 
-    // A child that exits before answering initialize fails fast (not after the 30 s timeout).
+    // A child that exits before answering initialize fails fast (not after the configured
+    // initialize timeout).
     let started = std::time::Instant::now();
-    let exits = tokio::process::Command::new("/usr/bin/true");
+    let exits = tokio::process::Command::new(&FX.commands.exits);
     let err = AcpConnection::spawn(exits, log, &acp_settings())
         .await
         .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(10), "{err:#}");
+    assert!(
+        started.elapsed() < FX.timeouts.spawn_failure_bound,
+        "{err:#}"
+    );
 }
 
 /// A configured initialize timeout bounds how long a silent agent can stall a spawn.
@@ -548,10 +699,11 @@ async fn spawn_fails_cleanly() {
 async fn configured_initialize_timeout_bounds_a_silent_agent() {
     let (log, _logs) = LogSink::channel();
     let settings = evy_host::config::Settings::defaults()
-        .with_operational(|o| o.engine.acp.initialize_timeout = Duration::from_millis(200))
+        .with_operational(|o| o.engine.acp.initialize_timeout = FX.timeouts.initialize_timeout)
         .unwrap();
-    let mut silent = tokio::process::Command::new("/bin/sleep");
-    silent.arg("10");
+    let (program, args) = FX.commands.silent.split_first().unwrap();
+    let mut silent = tokio::process::Command::new(program);
+    silent.args(args);
     let started = std::time::Instant::now();
     let err = AcpConnection::spawn(silent, log, &settings.engine().acp)
         .await
@@ -561,7 +713,7 @@ async fn configured_initialize_timeout_bounds_a_silent_agent() {
         "{err:#}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < FX.timeouts.exit_bound,
         "{:?}",
         started.elapsed()
     );

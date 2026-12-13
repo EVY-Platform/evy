@@ -550,42 +550,99 @@ pub struct ActiveTurn {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// `config/fixtures/host/api.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        log: LogCases,
+        display: DisplayCase,
+        snapshot: SnapshotCase,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LogCases {
+        info: Entry,
+        warn: Entry,
+        discarded: Entry,
+        unheard: Entry,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry {
+        source: String,
+        message: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DisplayCase {
+        ts_ms: i64,
+        source: String,
+        message: String,
+        expect: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SnapshotCase {
+        host_id: String,
+        name: String,
+        data_dir: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/host/api.json")).unwrap()
+    });
 
     #[test]
     fn log_sink_channel_and_discard() {
+        let log = &FX.log;
         let (sink, mut rx) = LogSink::channel();
-        sink.info("engine", "hello");
-        sink.clone().warn("sync", "careful");
-        LogSink::discard().error("x", "dropped");
+        sink.info(&log.info.source, &log.info.message);
+        sink.clone().warn(&log.warn.source, &log.warn.message);
+        LogSink::discard().error(&log.discarded.source, &log.discarded.message);
         let a = rx.try_recv().unwrap();
         assert_eq!(
             (a.level, a.source.as_str(), a.message.as_str()),
-            (LogLevel::Info, "engine", "hello")
+            (
+                LogLevel::Info,
+                log.info.source.as_str(),
+                log.info.message.as_str()
+            )
         );
         assert_eq!(rx.try_recv().unwrap().level, LogLevel::Warn);
         assert!(rx.try_recv().is_err());
         drop(rx);
-        sink.info("engine", "nobody listens; must not panic");
+        sink.info(&log.unheard.source, &log.unheard.message);
     }
 
     #[test]
     fn log_line_display() {
+        let case = &FX.display;
         let line = LogLine {
-            ts_ms: 0,
+            ts_ms: case.ts_ms,
             level: LogLevel::Info,
-            source: "engine".into(),
-            message: "ready".into(),
+            source: case.source.clone(),
+            message: case.message.clone(),
         };
-        assert_eq!(
-            line.to_string(),
-            "1970-01-01T00:00:00.000Z info  engine: ready"
-        );
+        assert_eq!(line.to_string(), case.expect);
     }
 
     #[test]
     fn snapshot_defaults() {
-        let s = HostSnapshot::new("abc", "A", "/tmp/a", RuntimeKind::Hermes);
+        let case = &FX.snapshot;
+        let s = HostSnapshot::new(
+            case.host_id.as_str(),
+            case.name.as_str(),
+            case.data_dir.as_str(),
+            RuntimeKind::Hermes,
+        );
         assert_eq!(s.runtime.kind, RuntimeKind::Hermes);
         assert_eq!(s.runtime.state, RuntimeState::Stopped);
         assert_eq!(s.model.model, Settings::defaults().model().id());

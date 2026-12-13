@@ -186,7 +186,55 @@ pub struct RunEvent {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// `config/fixtures/host/schedule.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        timezone: String,
+        fall_back: FallBack,
+        spring_forward: SpringForward,
+        invalid: Invalid,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FallBack {
+        hourly_start: String,
+        first_local: String,
+        first: String,
+        second: String,
+        hourly_after_second: String,
+        daily_next: String,
+        weekly_next: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SpringForward {
+        daily_start: String,
+        daily_after: String,
+        daily_next: String,
+        weekly_start: String,
+        weekly_after: String,
+        weekly_next: String,
+        gap_once: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Invalid {
+        nonlocal_start: String,
+        local_start: String,
+        zone: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/host/schedule.json")).unwrap()
+    });
 
     fn millis(s: &str) -> i64 {
         DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
@@ -196,69 +244,67 @@ mod tests {
         Recurrence {
             frequency,
             start_local: start_local.into(),
-            timezone: "America/New_York".into(),
+            timezone: FX.timezone.clone(),
         }
     }
 
     #[test]
     fn fall_back_visits_both_instants_and_advances_strictly() {
-        let r = rule(Frequency::Hourly, "2026-10-31T12:30");
-        let first = millis("2026-11-01T01:30:00-04:00");
-        let second = millis("2026-11-01T01:30:00-05:00");
+        let f = &FX.fall_back;
+        let r = rule(Frequency::Hourly, &f.hourly_start);
+        let first = millis(&f.first);
+        let second = millis(&f.second);
         assert_eq!(r.next_after(first - 1).unwrap(), Some(first));
         assert_eq!(r.next_after(first).unwrap(), Some(second));
         assert_eq!(r.next_after(second - 1).unwrap(), Some(second));
         assert_eq!(
             r.next_after(second).unwrap(),
-            Some(millis("2026-11-01T02:30:00-05:00"))
+            Some(millis(&f.hourly_after_second))
         );
-        let one = rule(Frequency::Once, "2026-11-01T01:30");
+        let one = rule(Frequency::Once, &f.first_local);
         assert_eq!(one.next_after(first).unwrap(), None);
     }
 
     #[test]
     fn daily_and_weekly_fire_once_each_when_clocks_go_back() {
-        let first = millis("2026-11-01T01:30:00-04:00");
-        let daily = rule(Frequency::Daily, "2026-11-01T01:30");
-        let weekly = rule(Frequency::Weekly, "2026-11-01T01:30");
+        let f = &FX.fall_back;
+        let first = millis(&f.first);
+        let daily = rule(Frequency::Daily, &f.first_local);
+        let weekly = rule(Frequency::Weekly, &f.first_local);
         assert_eq!(daily.next_after(first - 1).unwrap(), Some(first));
         assert_eq!(
             daily.next_after(first).unwrap(),
-            Some(millis("2026-11-02T01:30:00-05:00"))
+            Some(millis(&f.daily_next))
         );
         assert_eq!(
             weekly.next_after(first).unwrap(),
-            Some(millis("2026-11-08T01:30:00-05:00"))
+            Some(millis(&f.weekly_next))
         );
     }
 
     #[test]
     fn spring_gap_is_skipped_and_weekly_time_stays_local() {
-        let r = rule(Frequency::Daily, "2026-03-06T02:30");
+        let s = &FX.spring_forward;
+        let r = rule(Frequency::Daily, &s.daily_start);
         assert_eq!(
-            r.next_after(millis("2026-03-07T02:30:00-05:00")).unwrap(),
-            Some(millis("2026-03-09T02:30:00-04:00"))
+            r.next_after(millis(&s.daily_after)).unwrap(),
+            Some(millis(&s.daily_next))
         );
-        let sunday = rule(Frequency::Weekly, "2025-01-05T09:00");
+        let sunday = rule(Frequency::Weekly, &s.weekly_start);
         assert_eq!(
-            sunday
-                .next_after(millis("2026-03-01T09:00:00-05:00"))
-                .unwrap(),
-            Some(millis("2026-03-08T09:00:00-04:00"))
+            sunday.next_after(millis(&s.weekly_after)).unwrap(),
+            Some(millis(&s.weekly_next))
         );
-        assert!(
-            rule(Frequency::Once, "2026-03-08T02:01")
-                .validate()
-                .is_err()
-        );
+        assert!(rule(Frequency::Once, &s.gap_once).validate().is_err());
     }
 
     #[test]
     fn invalid_zone_or_nonlocal_time_is_rejected() {
-        let mut r = rule(Frequency::Daily, "2026-11-01T00:00Z");
+        let i = &FX.invalid;
+        let mut r = rule(Frequency::Daily, &i.nonlocal_start);
         assert!(r.validate().is_err());
-        r.start_local = "2026-11-01T00:00".into();
-        r.timezone = "Earth/Nowhere".into();
+        r.start_local = i.local_start.clone();
+        r.timezone = i.zone.clone();
         assert!(r.validate().is_err());
     }
 

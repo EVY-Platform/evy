@@ -94,7 +94,7 @@ pub(crate) fn wire_names<T: Serialize + Copy, const N: usize>(
 }
 
 /// Replace each `{name}` in `template` with its value, in order.
-pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
+pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     values
         .iter()
         .fold(template.to_owned(), |text, (name, value)| {

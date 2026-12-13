@@ -288,6 +288,46 @@ pub trait RuntimeAdapter: Send + Sync {
 mod tests {
     use super::*;
 
+    /// `config/fixtures/host/runtime.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        kind_spellings: KindSpellings,
+        host_id: String,
+        container_names: BTreeMap<RuntimeKind, String>,
+        atomic_write: AtomicWrite,
+        progress: Progress,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct KindSpellings {
+        capitalised: String,
+        unknown: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AtomicWrite {
+        path: String,
+        first: String,
+        second: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Progress {
+        reported: String,
+        discarded: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/runtime.json"
+        ))
+        .unwrap()
+    });
+
     #[test]
     fn kind_strings() {
         for k in RuntimeKind::ALL {
@@ -298,46 +338,45 @@ mod tests {
             );
             assert_eq!(k.other().other(), k);
         }
+        let spellings = &FX.kind_spellings;
         assert_eq!(
-            "Hermes".parse::<RuntimeKind>().unwrap(),
+            spellings.capitalised.parse::<RuntimeKind>().unwrap(),
             RuntimeKind::Hermes
         );
-        assert!("claude".parse::<RuntimeKind>().is_err());
+        assert!(spellings.unknown.parse::<RuntimeKind>().is_err());
     }
 
     #[test]
     fn container_names() {
-        assert_eq!(
-            container_name("1a2b3c4d5e6f", RuntimeKind::Pi),
-            "evy-1a2b3c4d-pi"
-        );
-        assert_eq!(
-            container_name("1a2b3c4d5e6f", RuntimeKind::Hermes),
-            "evy-1a2b3c4d-hermes"
-        );
+        assert_eq!(FX.container_names.len(), RuntimeKind::ALL.len());
+        for (kind, want) in &FX.container_names {
+            assert_eq!(&container_name(&FX.host_id, *kind), want);
+        }
     }
 
     #[test]
     fn write_atomic_creates_parent_and_leaves_no_tmp() {
+        let w = &FX.atomic_write;
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agent/sessions/evy/evy-1.jsonl");
-        write_atomic(&path, b"a\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\n");
-        write_atomic(&path, b"b\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "b\n");
+        let path = dir.path().join(&w.path);
+        write_atomic(&path, w.first.as_bytes()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), w.first);
+        write_atomic(&path, w.second.as_bytes()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), w.second);
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("evy-1.jsonl")]);
+        assert_eq!(names, vec![path.file_name().unwrap().to_owned()]);
     }
 
     #[test]
     fn progress_channel() {
+        let p = &FX.progress;
         let (sink, mut rx) = ProgressSink::channel();
-        sink.report("building image…");
-        ProgressSink::discard().report("dropped");
-        assert_eq!(rx.try_recv().unwrap(), "building image…");
+        sink.report(p.reported.clone());
+        ProgressSink::discard().report(p.discarded.clone());
+        assert_eq!(rx.try_recv().unwrap(), p.reported);
         assert!(rx.try_recv().is_err());
     }
 }

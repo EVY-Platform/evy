@@ -1,0 +1,26 @@
+{
+  "models": [
+    {
+      "name": "qwen3.5:2b-mlx",
+      "model": "qwen3.5:2b-mlx",
+      "modified_at": "2026-12-11T01:02:24.231808044+11:00",
+      "size": 3117475695,
+      "digest": "9dd89c688f18f01cb3636d01f9512d8daae2a531b3e726f59d68cf7b91c8358e",
+      "details": {
+        "parent_model": "",
+        "format": "safetensors",
+        "family": "",
+        "families": null,
+        "parameter_size": "",
+        "quantization_level": "mxfp8",
+        "runner": "mlx"
+      },
+      "capabilities": [
+        "completion",
+        "vision",
+        "thinking",
+        "tools"
+      ]
+    }
+  ]
+}

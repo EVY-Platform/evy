@@ -622,6 +622,59 @@ pub(crate) mod tests {
     use crate::config::Settings;
     use crate::config::environment::Environment;
 
+    /// The `tests` section of `config/fixtures/host/docker.json`: inputs and timings of these
+    /// tests (the rest of that file is the expected packaged settings).
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TestData {
+        /// A fake `docker` body that never answers within the limits below.
+        stall_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        short_limit_ms: Duration,
+        /// Upper bound on how long a call given `short_limit_ms` may take.
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        elapsed_bound_ms: Duration,
+        stop_grace_secs: u32,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        exec_timeout_ms: Duration,
+        describe: Describe,
+        pipe_input: PipeInput,
+        live: Live,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Describe {
+        filler: String,
+        length: usize,
+        limit: usize,
+    }
+
+    /// Larger than a pipe buffer.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PipeInput {
+        line: String,
+        repeat: usize,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Live {
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        slow_exec_timeout_ms: Duration,
+        stop_grace_secs: u32,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        interactive_exit_ms: Duration,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        removal_deadline_ms: Duration,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        removal_poll_ms: Duration,
+    }
+
+    static TEST_DATA: std::sync::LazyLock<TestData> =
+        std::sync::LazyLock::new(|| serde_json::from_value(fixture()["tests"].clone()).unwrap());
+
     /// `Docker` with the packaged CLI settings.
     pub(crate) fn docker_at(bin: impl Into<PathBuf>) -> Docker {
         Docker::with_binary(bin, Settings::defaults().docker())
@@ -803,7 +856,7 @@ pub(crate) mod tests {
                 ("PYTHONPATH".into(), "/opt/hermes".into()),
             ],
             user: Some("hermes".into()),
-            timeout: Some(Duration::from_secs(30)),
+            timeout: Some(TEST_DATA.exec_timeout_ms),
             args: v(&["/opt/hermes/.venv/bin/python", "-"]),
         };
         assert_eq!(
@@ -862,11 +915,12 @@ pub(crate) mod tests {
 
     #[test]
     fn describe_truncates() {
-        let long = "x".repeat(500);
-        let text = describe(&os_args(["exec", "-e", &long]), 40);
-        assert!(text.starts_with("docker exec -e xxx"));
+        let d = &TEST_DATA.describe;
+        let long = d.filler.repeat(d.length);
+        let text = describe(&os_args(["exec", "-e", &long]), d.limit);
+        assert!(text.starts_with(&format!("docker exec -e {}", d.filler)));
         assert!(text.ends_with('…'));
-        assert_eq!(text.chars().count(), 41);
+        assert_eq!(text.chars().count(), d.limit + 1);
         // The packaged limit.
         let max = fixture()["describe_chars"].as_u64().unwrap() as usize;
         assert_eq!(Settings::defaults().docker().cli().describe_chars, max);
@@ -1125,8 +1179,8 @@ esac"#,
     /// A daemon that accepted the request and never answers: an error, not a hang.
     #[tokio::test]
     async fn stalled_stop_rm_and_ps_give_up() {
-        let (_dir, docker) = fake_docker("sleep 10");
-        let limit = Duration::from_millis(200);
+        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let limit = TEST_DATA.short_limit_ms;
         let started = std::time::Instant::now();
         let err = docker
             .tolerate_missing(&os_args(["rm", "-f", "evy-a"]), limit)
@@ -1140,21 +1194,25 @@ esac"#,
             .unwrap_err()
             .to_string();
         assert!(err.contains("timed out"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        // `docker stop -t 10` gets its grace period plus a margin.
+        assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);
+        // `docker stop -t <grace>` gets its grace period plus a margin.
         let margin = Duration::from_millis(fixture()["timing_ms"]["stop_margin"].as_u64().unwrap());
-        assert_eq!(docker.stop_limit(10), Duration::from_secs(10) + margin);
+        let grace = TEST_DATA.stop_grace_secs;
+        assert_eq!(
+            docker.stop_limit(grace),
+            Duration::from_secs(grace.into()) + margin
+        );
     }
 
     /// The configured command timeout bounds the default `rm` and `ps` calls: a host given a
     /// short limit gives up on a stalled daemon within that limit.
     #[tokio::test]
     async fn configured_command_timeout_bounds_default_calls() {
-        let limit = Duration::from_millis(200);
+        let limit = TEST_DATA.short_limit_ms;
         let settings = Settings::defaults()
             .with_operational(|o| o.docker.command_timeout = limit)
             .unwrap();
-        let (dir, _) = fake_docker("sleep 10");
+        let (dir, _) = fake_docker(&TEST_DATA.stall_script);
         let docker = Docker::with_binary(dir.path().join("docker"), settings.docker());
         let started = std::time::Instant::now();
         let err = docker.rm_force("evy-a").await.unwrap_err().to_string();
@@ -1162,7 +1220,7 @@ esac"#,
         let err = docker.ps_names("evy-").await.unwrap_err().to_string();
         assert!(err.contains("timed out"), "{err}");
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < TEST_DATA.elapsed_bound_ms,
             "{:?}",
             started.elapsed()
         );
@@ -1172,8 +1230,8 @@ esac"#,
     /// production bound is long enough that a slow create does not trip it.
     #[tokio::test]
     async fn stalled_run_detached_gives_up() {
-        let (_dir, docker) = fake_docker("sleep 10");
-        let limit = Duration::from_millis(200);
+        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let limit = TEST_DATA.short_limit_ms;
         let started = std::time::Instant::now();
         let err = docker
             .run_detached_within(
@@ -1191,7 +1249,7 @@ esac"#,
             err.contains("docker run -d --name evy-a img:1") && err.contains("timed out after"),
             "{err}"
         );
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);
         let timing = &fixture()["timing_ms"];
         let cli = Settings::defaults().docker().cli().clone();
         for (field, value) in [
@@ -1252,7 +1310,10 @@ esac"#,
             ..ExecSpec::default()
         };
         // Larger than a pipe buffer, to prove writing and reading run concurrently.
-        let input = "line of input\n".repeat(20_000);
+        let input = TEST_DATA
+            .pipe_input
+            .line
+            .repeat(TEST_DATA.pipe_input.repeat);
         let out = docker
             .exec_capture("evy-c", &spec, Some(input.as_bytes()))
             .await
@@ -1282,9 +1343,10 @@ esac"#,
 
     #[tokio::test]
     async fn exec_capture_times_out() {
-        let (_dir, docker) = fake_docker("sleep 10");
+        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let limit = TEST_DATA.short_limit_ms;
         let spec = ExecSpec {
-            timeout: Some(Duration::from_millis(200)),
+            timeout: Some(limit),
             args: v(&["hermes", "gateway", "status"]),
             ..ExecSpec::default()
         };
@@ -1294,10 +1356,10 @@ esac"#,
             .await
             .unwrap_err()
             .to_string();
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);
         assert!(
             err.contains("docker exec evy-c hermes gateway status")
-                && err.contains("timed out after 200ms"),
+                && err.contains(&format!("timed out after {limit:?}")),
             "{err}"
         );
     }
@@ -1539,7 +1601,7 @@ esac"#,
         let exec = ExecSpec {
             env: vec![("EVY_X".into(), "y".into())],
             workdir: Some("/tmp".into()),
-            timeout: Some(Duration::from_secs(30)),
+            timeout: Some(TEST_DATA.exec_timeout_ms),
             args: v(&[
                 "sh",
                 "-c",
@@ -1581,7 +1643,7 @@ esac"#,
         // Timeout.
         let slow = ExecSpec {
             args: v(&["sleep", "30"]),
-            timeout: Some(Duration::from_millis(500)),
+            timeout: Some(TEST_DATA.live.slow_exec_timeout_ms),
             ..ExecSpec::default()
         };
         let err = docker.exec_capture(&name, &slow, None).await.unwrap_err();
@@ -1589,8 +1651,15 @@ esac"#,
 
         // Stop (sleep ignores SIGTERM as PID 1, so this waits out the timeout), then remove.
         let started = Instant::now();
-        docker.stop(&name, 1).await.unwrap();
-        eprintln!("stop -t 1 took {:.1?}", started.elapsed());
+        docker
+            .stop(&name, TEST_DATA.live.stop_grace_secs)
+            .await
+            .unwrap();
+        eprintln!(
+            "stop -t {} took {:.1?}",
+            TEST_DATA.live.stop_grace_secs,
+            started.elapsed()
+        );
         let out = docker.exec_capture(&name, &fail, None).await.unwrap();
         eprintln!(
             "exec into a stopped container: exit {} ({})",
@@ -1603,7 +1672,10 @@ esac"#,
         assert!(!docker.ps_names("evy-test-").await.unwrap().contains(&name));
         // Both are fine on a container that no longer exists.
         docker.rm_force(&name).await.unwrap();
-        docker.stop(&name, 1).await.unwrap();
+        docker
+            .stop(&name, TEST_DATA.live.stop_grace_secs)
+            .await
+            .unwrap();
         let out = docker.exec_capture(&name, &fail, None).await.unwrap();
         eprintln!(
             "exec into a missing container: exit {} ({})",
@@ -1630,10 +1702,11 @@ esac"#,
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(b"hello through docker\n").await.unwrap();
         drop(stdin);
-        let out = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
-            .await
-            .expect("cat exits after stdin closes")
-            .unwrap();
+        let out =
+            tokio::time::timeout(TEST_DATA.live.interactive_exit_ms, child.wait_with_output())
+                .await
+                .expect("cat exits after stdin closes")
+                .unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -1644,7 +1717,7 @@ esac"#,
             "hello through docker\n"
         );
         // `--rm` removes it once the client has returned.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TEST_DATA.live.removal_deadline_ms;
         while docker
             .ps_names(&cat_name)
             .await
@@ -1652,7 +1725,7 @@ esac"#,
             .contains(&cat_name)
         {
             assert!(Instant::now() < deadline, "{cat_name} was not removed");
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(TEST_DATA.live.removal_poll_ms).await;
         }
         assert!(
             docker

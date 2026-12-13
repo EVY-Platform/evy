@@ -26,6 +26,26 @@ struct Fixture {
     defaults: Expect,
     accepted: Vec<Accepted>,
     rejected: Vec<Rejected>,
+    non_unicode: NonUnicode,
+    /// Two independent hosts.
+    hosts: [Host; 2],
+    /// A host name that is refused.
+    invalid_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NonUnicode {
+    bytes: Vec<u8>,
+    url_variable: String,
+    path_variable: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Host {
+    name: String,
+    data_dir: String,
 }
 
 /// Every field optional: a case lists what it is about.
@@ -171,12 +191,19 @@ fn invalid_overrides_name_the_variable_without_echoing_secrets() {
 /// A non-Unicode URL is an error; a non-Unicode data directory is a valid macOS path.
 #[test]
 fn non_unicode_values() {
-    let bad = OsString::from_vec(vec![b'h', b't', 0xff, b'p']);
-    let err =
-        Settings::resolve(&Environment::from_pairs([("EVY_OLLAMA_URL", bad.clone())])).unwrap_err();
-    assert!(format!("{err:#}").contains("EVY_OLLAMA_URL"), "{err:#}");
-    let settings =
-        Settings::resolve(&Environment::from_pairs([("EVY_DATA_DIR", bad.clone())])).unwrap();
+    let case = fixture().non_unicode;
+    let bad = OsString::from_vec(case.bytes);
+    let err = Settings::resolve(&Environment::from_pairs([(
+        &case.url_variable,
+        bad.clone(),
+    )]))
+    .unwrap_err();
+    assert!(format!("{err:#}").contains(&case.url_variable), "{err:#}");
+    let settings = Settings::resolve(&Environment::from_pairs([(
+        &case.path_variable,
+        bad.clone(),
+    )]))
+    .unwrap();
     assert_eq!(settings.host().data_dir().as_os_str(), bad.as_os_str());
 }
 
@@ -189,8 +216,9 @@ fn hosts_resolve_independently() {
     let b = Settings::defaults();
     assert_ne!(a, b);
     check(&b, &f.defaults, f.mcp_port, "defaults after an override");
-    let config_a = HostConfig::new("A", "/a").with_settings(a.clone());
-    let config_b = HostConfig::new("B", "/b");
+    let [host_a, host_b] = &f.hosts;
+    let config_a = HostConfig::new(&host_a.name, &host_a.data_dir).with_settings(a.clone());
+    let config_b = HostConfig::new(&host_b.name, &host_b.data_dir);
     assert_eq!(*config_a.settings, a);
     assert_eq!(*config_b.settings, b);
 }
@@ -250,7 +278,7 @@ async fn invalid_config_creates_nothing() {
         std::sync::Arc::new(NoopModelManager::new()),
         SyncConfig::disabled(),
     );
-    let err = Engine::start_with(HostConfig::new(" ", &dir), parts)
+    let err = Engine::start_with(HostConfig::new(fixture().invalid_name, &dir), parts)
         .err()
         .expect("an empty name is refused");
     assert!(format!("{err:#}").contains("name"), "{err:#}");

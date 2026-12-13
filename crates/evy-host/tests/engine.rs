@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,16 +19,20 @@ use evy_host::api::{
     Command, Event, HostSnapshot, LogSink, ModelState, ModelStatus, PeerState, RuntimeState,
     SwitchStep,
 };
+use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
+use evy_host::contracts::{MCP, RPC, fill};
 use evy_host::engine::{Engine, EngineHooks, EngineParts};
 use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
 };
+use evy_host::runtime::fake::FAKE;
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
 use evy_host::store::{Store, settings_keys};
 use evy_host::sync::SyncConfig;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
@@ -38,8 +42,321 @@ mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
-/// Upper bound for any single wait.
-const T: Duration = Duration::from_secs(20);
+
+/// `config/fixtures/host/engine.json`: this file's timings, layout, prompts and expectations.
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../config/fixtures/host/engine.json")).unwrap()
+});
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    model_change: ModelChange,
+    timing: Timing,
+    chunk_delays: ChunkDelays,
+    restart_backoff: Backoff,
+    layout: Layout,
+    hosts: Hosts,
+    agent_names: PerRuntime,
+    session_prefixes: SessionPrefixes,
+    recall: RecallCases,
+    prompts: Prompts,
+    remote_turn: RemoteTurn,
+    schedule: ScheduleData,
+    scheduling: Scheduling,
+    short_context_tokens: u64,
+    faults: Faults,
+    invalid_peer_ids: InvalidPeerIds,
+    tool_call: ToolCall,
+    tools: Tools,
+    schedule_tools: ScheduleTools,
+    per_host_settings: PerHostSettings,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelChange {
+    /// The documented model override.
+    variable: String,
+    model: String,
+    plant: String,
+    recall: String,
+    recalled: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Timing {
+    /// Upper bound for any single wait.
+    #[serde(rename = "wait_ms", deserialize_with = "millis")]
+    wait: Duration,
+    #[serde(rename = "poll_ms", deserialize_with = "millis")]
+    poll: Duration,
+    /// Time given to an unwanted action to happen before asserting it did not.
+    #[serde(rename = "settle_ms", deserialize_with = "millis")]
+    settle: Duration,
+    #[serde(rename = "rollback_stop_wait_ms", deserialize_with = "millis")]
+    rollback_stop_wait: Duration,
+    /// Recent non-chunk events shown when a wait times out.
+    diagnostic_events: usize,
+}
+
+/// Fake-agent chunk delays (ms) for turns that must still be streaming at some point.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChunkDelays {
+    streaming_ms: u64,
+    drain_ms: u64,
+    drain_race_ms: u64,
+    sync_race_ms: u64,
+    tool_turn_ms: u64,
+    scheduled_tool_turn_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Backoff {
+    attempts: usize,
+    #[serde(rename = "delay_ms", deserialize_with = "millis")]
+    delay: Duration,
+    #[serde(rename = "planned_stop_delay_ms", deserialize_with = "millis")]
+    planned_stop_delay: Duration,
+}
+
+impl Backoff {
+    fn hooks(&self, delay: Duration) -> EngineHooks {
+        EngineHooks {
+            restart_backoff: Some(vec![delay; self.attempts]),
+            ..EngineHooks::default()
+        }
+    }
+}
+
+/// Directory names under each test's temp dir.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    host: String,
+    fake_state: PerRuntime,
+    other_host: String,
+    peers: [String; 3],
+    /// `{i}` is the host's index.
+    cli_host: String,
+    cli_fakes: CliHosts,
+    pair_hosts: [String; 2],
+    pair_fakes: [String; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CliHosts {
+    a: String,
+    s: String,
+    c: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hosts {
+    a: String,
+    b: String,
+    c: String,
+    s: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PerRuntime {
+    pi: String,
+    hermes: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionPrefixes {
+    /// Ids the fake agent gives `session/new` sessions.
+    native: String,
+    /// Ids the engine gives imported sessions.
+    imported: String,
+}
+
+/// A fact told to the fake agent, the prompt that recalls it and the expected reply.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recall {
+    plant: String,
+    ask: String,
+    answer: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecallCases {
+    code: Recall,
+    pet: Recall,
+    /// Told only in a turn the host never committed: the answer is "unknown".
+    pin: Recall,
+    car: Recall,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prompts {
+    greeting: String,
+    busy_retry: String,
+    busy_new_chat: String,
+    after_cancel: String,
+    drain_race: String,
+    while_draining: String,
+    still_ready: String,
+    while_preparing: String,
+    hello: String,
+    hi: String,
+    restart: String,
+    synced: String,
+    first_turn: String,
+    story: String,
+    /// Long enough to still be streaming when the test acts.
+    long: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteTurn {
+    model: String,
+    reply: String,
+    duration_ms: i64,
+    seq: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleData {
+    title: String,
+    prompt: String,
+    timezone: String,
+}
+
+/// Due times relative to now (ms).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scheduling {
+    replicated_due_in_ms: i64,
+    interrupted_due_in_ms: i64,
+    retry_due_in_ms: i64,
+    scheduled_tool_due_in_ms: i64,
+    /// Records read per origin when counting run attempts.
+    run_page: usize,
+    missed: Missed,
+}
+
+/// An hourly schedule whose first occurrence was `hours` hours and `extra_ms` ago.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Missed {
+    hour_ms: i64,
+    hours: i64,
+    extra_ms: i64,
+}
+
+/// SQL that makes writes of one setting fail; `{name}` names the trigger, `{key}` is the setting.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Faults {
+    fail_insert: String,
+    fail_update: String,
+    drop_insert: String,
+    drop_update: String,
+}
+
+impl Faults {
+    fn sql(template: &str, name: &str, key: &str) -> String {
+        fill(template, &[("name", name), ("key", key)])
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvalidPeerIds {
+    garbage: String,
+    blank: String,
+    later: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolCall {
+    request_id: u64,
+}
+
+/// MCP tool names, as the model calls them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tools {
+    time: String,
+    create: String,
+    update: String,
+    list: String,
+    pause: String,
+    resume: String,
+    remove: String,
+    run: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleTools {
+    weekly: Value,
+    weekly_prompt: String,
+    weekly_next_due_utc: String,
+    missing_id: String,
+    vague: Value,
+    daily: Value,
+    another: Value,
+    edited_revision: u64,
+    removed_revision: u64,
+    statuses: Statuses,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Statuses {
+    active: String,
+    paused: String,
+    removed: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PerHostSettings {
+    a: HostTuning,
+    b: HostTuning,
+    /// More start failures than either host retries.
+    failing_starts: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostTuning {
+    title_chars: usize,
+    restart_attempts: usize,
+    #[serde(rename = "restart_delay_ms", deserialize_with = "millis")]
+    restart_delay: Duration,
+    #[serde(rename = "shutdown_turn_wait_ms", deserialize_with = "millis")]
+    shutdown_turn_wait: Duration,
+}
+
+impl HostTuning {
+    fn settings(&self) -> evy_host::config::Settings {
+        evy_host::config::Settings::defaults()
+            .with_operational(|o| {
+                o.engine.title_chars = self.title_chars;
+                o.engine.restart_backoff = vec![self.restart_delay; self.restart_attempts];
+                o.engine.shutdown_turn_wait = self.shutdown_turn_wait;
+            })
+            .unwrap()
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Harness
@@ -57,12 +374,12 @@ impl Fakes {
         Fakes {
             pi: Arc::new(FakeAdapter::new(
                 RuntimeKind::Pi,
-                root.join("fake-pi"),
+                root.join(&FX.layout.fake_state.pi),
                 AGENT,
             )),
             hermes: Arc::new(FakeAdapter::new(
                 RuntimeKind::Hermes,
-                root.join("fake-hermes"),
+                root.join(&FX.layout.fake_state.hermes),
                 AGENT,
             )),
         }
@@ -96,7 +413,7 @@ struct Opts {
 impl Default for Opts {
     fn default() -> Self {
         Opts {
-            name: "A",
+            name: FX.hosts.a.as_str(),
             runtime: None,
             sync: SyncConfig::disabled(),
             hooks: EngineHooks::default(),
@@ -171,9 +488,15 @@ impl Host {
     }
 
     async fn pull(&mut self) {
-        let event = timeout(T, self.events.recv())
+        let event = timeout(FX.timing.wait, self.events.recv())
             .await
-            .unwrap_or_else(|_| panic!("no event within {T:?}; seen: {:#?}", self.tail()))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "no event within {:?}; seen: {:#?}",
+                    FX.timing.wait,
+                    self.tail()
+                )
+            })
             .expect("event channel closed");
         self.seen.push(event);
     }
@@ -183,7 +506,7 @@ impl Host {
             .iter()
             .rev()
             .filter(|e| !matches!(e, Event::Chunk { .. }))
-            .take(30)
+            .take(FX.timing.diagnostic_events)
             .collect()
     }
 
@@ -223,7 +546,7 @@ impl Host {
         pred: impl Fn(&HostSnapshot) -> bool,
     ) -> HostSnapshot {
         let mut rx = self.snapshot.clone();
-        let waited = timeout(T, async {
+        let waited = timeout(FX.timing.wait, async {
             rx.wait_for(|s| pred(s)).await.map(|s| s.clone())
         })
         .await;
@@ -317,7 +640,7 @@ impl Host {
 
     async fn wait_done(&mut self) {
         let done = self.done.take().expect("already stopped");
-        timeout(T, done)
+        timeout(FX.timing.wait, done)
             .await
             .expect("engine did not stop in time")
             .expect("engine exited without signalling done");
@@ -352,14 +675,14 @@ impl Host {
     ) -> Result<Value, String> {
         let (url, authorization) = &self.tool_endpoints.get().expect("engine started")[&runtime];
         let call = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
+            "jsonrpc": RPC.jsonrpc,
+            "id": FX.tool_call.request_id,
+            "method": MCP.methods.tools_call,
             "params": {"name": name, "arguments": arguments},
         });
         let response = reqwest::Client::new()
             .post(url)
-            .header("Authorization", authorization)
+            .header(reqwest::header::AUTHORIZATION, authorization)
             .json(&call)
             .send()
             .await
@@ -407,13 +730,13 @@ async fn lock_released(dir: &Path, what: &str) {
 }
 
 async fn wait_until(what: &str, f: impl Fn() -> bool) {
-    let deadline = tokio::time::Instant::now() + T;
+    let deadline = tokio::time::Instant::now() + FX.timing.wait;
     while !f() {
         assert!(
             tokio::time::Instant::now() < deadline,
             "timed out waiting for {what}"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(FX.timing.poll).await;
     }
 }
 
@@ -428,12 +751,12 @@ fn remote_turn(
         conversation_id: conversation_id.to_owned(),
         parent_turn_id: None,
         runtime: RuntimeKind::Hermes,
-        model: "qwen3.5:2b-mlx".into(),
+        model: FX.remote_turn.model.clone(),
         user_text: user.into(),
         assistant_text: assistant.into(),
         tool_activity: Vec::new(),
         scheduled: None,
-        started_at_ms: completed_at_ms - 5,
+        started_at_ms: completed_at_ms - FX.remote_turn.duration_ms,
         completed_at_ms,
     }
 }
@@ -442,7 +765,12 @@ fn ids(turns: &[evy_host::runtime::HistoryTurn]) -> Vec<String> {
     turns.iter().map(|t| t.turn_id.clone()).collect()
 }
 
-const LONG: &str = "tell me one two three four five six seven eight nine ten eleven twelve";
+/// Runs `template` (a [`Faults`] SQL template) for the setting `key` on `db`.
+fn inject(db: &rusqlite::Connection, templates: &[&str], name: &str, key: &str) {
+    for template in templates {
+        db.execute_batch(&Faults::sql(template, name, key)).unwrap();
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Turns
@@ -452,8 +780,8 @@ const LONG: &str = "tell me one two three four five six seven eight nine ten ele
 async fn prompt_streams_then_commits_conversation_and_turn() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    fakes.pi.set_chunk_delay_ms(20);
-    let dir = tmp.path().join("host");
+    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.streaming_ms);
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::start(&dir, &fakes, Opts::default());
 
     // Record every runtime state the snapshot passes through.
@@ -479,14 +807,14 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
 
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert!(snap.can_send());
-    assert_eq!(snap.runtime.agent.as_ref().unwrap().name, "fake-pi");
+    assert_eq!(snap.runtime.agent.as_ref().unwrap().name, FX.agent_names.pi);
     assert_eq!(fakes.pi.cleanups(), 1);
     assert_eq!(fakes.hermes.cleanups(), 1);
     assert_eq!(fakes.pi.prepares(), 1);
 
-    let reply = host.prompt(None, "Hello EVY, how are you?").await;
+    let reply = host.prompt(None, &FX.prompts.greeting).await;
     assert_eq!(reply.runtime, RuntimeKind::Pi);
-    assert_eq!(reply.ok(), "echo: Hello EVY, how are you?");
+    assert_eq!(reply.ok(), FAKE.replies.echo(&FX.prompts.greeting));
     assert!(reply.thoughts >= 1);
     let conv = reply.conversation_id.clone();
 
@@ -494,12 +822,12 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     let convs = host.store.conversations().unwrap();
     assert_eq!(convs.len(), 1);
     assert_eq!(convs[0].id, conv);
-    assert_eq!(convs[0].title, "Hello EVY, how are you?");
+    assert_eq!(convs[0].title, FX.prompts.greeting);
     let turns = host.store.turns(&conv).unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(Some(&turns[0].id), reply.turn_id.as_ref());
     assert_eq!(turns[0].assistant_text, reply.text);
-    assert_eq!(turns[0].user_text, "Hello EVY, how are you?");
+    assert_eq!(turns[0].user_text, FX.prompts.greeting);
     assert_eq!(turns[0].runtime, RuntimeKind::Pi);
     assert_eq!(host.store.counts().unwrap().records, 2);
     let row = host.row(&conv, RuntimeKind::Pi);
@@ -542,16 +870,19 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
 async fn second_prompt_reuses_the_native_session() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
 
-    let first = host.prompt(None, "my code is ZX-4471").await;
+    let first = host.prompt(None, &FX.recall.code.plant).await;
     first.ok();
     let conv = first.conversation_id;
     let row = host.row(&conv, RuntimeKind::Pi);
-    assert!(row.session_id.starts_with("fake-"), "session/new: {row:?}");
+    assert!(
+        row.session_id.starts_with(&FX.session_prefixes.native),
+        "session/new: {row:?}"
+    );
 
-    let second = host.prompt(Some(&conv), "recall code").await;
-    assert_eq!(second.ok(), "Your code is ZX-4471.");
+    let second = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_eq!(second.ok(), FX.recall.code.answer);
     assert!(fakes.pi.imports().is_empty());
     let after = host.row(&conv, RuntimeKind::Pi);
     assert_eq!(after.session_id, row.session_id);
@@ -565,17 +896,17 @@ async fn second_prompt_reuses_the_native_session() {
 async fn a_prompt_while_busy_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
 
-    let conv = host.begin(None, "slow").await;
+    let conv = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv).await;
     host.wait_snap("busy", |s| {
         s.runtime.state == RuntimeState::Busy && !s.can_send()
     })
     .await;
-    let error = host.refused(Some(&conv), "hello?").await;
+    let error = host.refused(Some(&conv), &FX.prompts.busy_retry).await;
     assert!(error.contains("still answering"), "{error}");
-    let error = host.refused(None, "another chat").await;
+    let error = host.refused(None, &FX.prompts.busy_new_chat).await;
     assert!(error.contains("still answering"), "{error}");
 
     host.send(Command::CancelTurn);
@@ -589,14 +920,14 @@ async fn a_prompt_while_busy_is_refused() {
 async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
 
-    let first = host.prompt(None, "my code is ZX-4471").await;
+    let first = host.prompt(None, &FX.recall.code.plant).await;
     first.ok();
     let conv = first.conversation_id;
     let before = host.row(&conv, RuntimeKind::Pi);
 
-    host.begin(Some(&conv), "slow").await;
+    host.begin(Some(&conv), &FAKE.keywords.slow).await;
     host.wait_chunk(&conv).await;
     host.send(Command::CancelTurn);
     let cancelled = host.finish(&conv).await;
@@ -604,7 +935,11 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
         cancelled.cancelled && cancelled.turn_id.is_none(),
         "{cancelled:?}"
     );
-    assert!(cancelled.text.starts_with("tick 1"));
+    assert!(
+        cancelled
+            .text
+            .starts_with(&fill(&FAKE.replies.tick, &[("n", "1")]))
+    );
     assert_eq!(
         host.turn_ids(&conv).len(),
         1,
@@ -614,11 +949,15 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
     assert!(dirty.dirty);
     assert_eq!(dirty.session_id, before.session_id);
 
-    let next = host.prompt(Some(&conv), "recall code").await;
-    assert_eq!(next.ok(), "Your code is ZX-4471.");
+    let next = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_eq!(next.ok(), FX.recall.code.answer);
     let imports = fakes.pi.imports();
     assert_eq!(imports.len(), 1);
-    assert!(imports[0].session_id.starts_with("evy-"));
+    assert!(
+        imports[0]
+            .session_id
+            .starts_with(&FX.session_prefixes.imported)
+    );
     assert_ne!(imports[0].session_id, before.session_id);
     assert_eq!(ids(&imports[0].turns), vec![first.turn_id.clone().unwrap()]);
     let row = host.row(&conv, RuntimeKind::Pi);
@@ -628,16 +967,16 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
     assert!(!fakes.pi.session_file(&before.session_id).exists());
 
     // A cancelled first turn of a new chat leaves nothing behind either.
-    let conv2 = host.begin(None, "slow").await;
+    let conv2 = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv2).await;
     host.send(Command::CancelTurn);
     assert!(host.finish(&conv2).await.cancelled);
     assert!(host.store.conversation(&conv2).unwrap().is_none());
-    let reply = host.prompt(Some(&conv2), "hello again").await;
+    let reply = host.prompt(Some(&conv2), &FX.prompts.after_cancel).await;
     reply.ok();
     assert_eq!(
         host.store.conversation(&conv2).unwrap().unwrap().title,
-        "hello again"
+        FX.prompts.after_cancel
     );
     host.shutdown().await;
 }
@@ -646,15 +985,15 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
 async fn a_failing_import_is_retried_under_a_new_session_id() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let conv = host
-        .prompt(None, "my code is ZX-4471")
+        .prompt(None, &FX.recall.code.plant)
         .await
         .conversation_id;
     host.switch(RuntimeKind::Hermes).await;
 
     fakes.hermes.fail_next_import();
-    let failed = host.prompt(Some(&conv), "recall code").await;
+    let failed = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert!(failed.turn_id.is_none() && !failed.cancelled, "{failed:?}");
     assert!(
         host.store
@@ -664,8 +1003,8 @@ async fn a_failing_import_is_retried_under_a_new_session_id() {
         "no mapping after a failed import"
     );
 
-    let ok = host.prompt(Some(&conv), "recall code").await;
-    assert_eq!(ok.ok(), "Your code is ZX-4471.");
+    let ok = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_eq!(ok.ok(), FX.recall.code.answer);
     let imports = fakes.hermes.imports();
     assert_eq!(imports.len(), 2);
     assert!(!imports[0].ok && imports[1].ok);
@@ -682,15 +1021,15 @@ async fn a_failing_import_is_retried_under_a_new_session_id() {
 async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let conv = host
-        .prompt(None, "my code is ZX-4471")
+        .prompt(None, &FX.recall.code.plant)
         .await
         .conversation_id;
     host.switch(RuntimeKind::Hermes).await;
 
     fakes.hermes.corrupt_next_import();
-    let failed = host.prompt(Some(&conv), "recall code").await;
+    let failed = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert!(failed.turn_id.is_none(), "{failed:?}");
     assert!(
         failed.error.as_deref().unwrap().contains("loading"),
@@ -704,8 +1043,8 @@ async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
         "no mapping after a failed load"
     );
 
-    let ok = host.prompt(Some(&conv), "recall code").await;
-    assert_eq!(ok.ok(), "Your code is ZX-4471.");
+    let ok = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_eq!(ok.ok(), FX.recall.code.answer);
     let imports = fakes.hermes.imports();
     assert_eq!(imports.len(), 2);
     assert_ne!(imports[0].session_id, imports[1].session_id);
@@ -724,32 +1063,35 @@ async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
 async fn hot_swap_keeps_the_conversation_in_both_directions() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
 
-    let told = host.prompt(None, "my code is ZX-4471").await;
+    let told = host.prompt(None, &FX.recall.code.plant).await;
     told.ok();
     let conv = told.conversation_id;
 
     host.switch(RuntimeKind::Hermes).await;
-    assert_eq!(host.snap().runtime.agent.unwrap().name, "fake-hermes");
+    assert_eq!(
+        host.snap().runtime.agent.unwrap().name,
+        FX.agent_names.hermes
+    );
     assert_eq!(fakes.pi.stops(), 1, "the old runtime was stopped");
-    let on_hermes = host.prompt(Some(&conv), "recall code").await;
+    let on_hermes = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
-    assert_eq!(on_hermes.ok(), "Your code is ZX-4471.");
+    assert_eq!(on_hermes.ok(), FX.recall.code.answer);
     assert_eq!(fakes.hermes.imports().len(), 1);
     assert_eq!(
         host.store
             .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
-        Some("hermes")
+        Some(RuntimeKind::Hermes.as_str())
     );
 
     host.switch(RuntimeKind::Pi).await;
-    let back = host.prompt(Some(&conv), "recall code").await;
+    let back = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(back.runtime, RuntimeKind::Pi);
-    assert_eq!(back.ok(), "Your code is ZX-4471.");
+    assert_eq!(back.ok(), FX.recall.code.answer);
     // Pi's session missed the Hermes turn, so it re-imported both turns.
     let pi_imports = fakes.pi.imports();
     assert_eq!(pi_imports.len(), 1);
@@ -769,8 +1111,8 @@ async fn hot_swap_keeps_the_conversation_in_both_directions() {
 async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    fakes.pi.set_chunk_delay_ms(40);
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.drain_ms);
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let store = host.store.clone();
     let turns_at_stop = Arc::new(Mutex::new(None));
     {
@@ -780,7 +1122,7 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
         });
     }
 
-    let conv = host.begin(None, LONG).await;
+    let conv = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&conv).await;
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     let snap = host
@@ -790,11 +1132,11 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
     assert!(snap.active_turn.is_some());
     assert!(!snap.can_send());
 
-    let error = host.refused(None, "are you there?").await;
+    let error = host.refused(None, &FX.prompts.while_draining).await;
     assert!(error.contains("switching to Hermes"), "{error}");
 
     let reply = host.finish(&conv).await;
-    assert_eq!(reply.ok(), format!("echo: {LONG}"));
+    assert_eq!(reply.ok(), FAKE.replies.echo(&FX.prompts.long));
     host.wait_ready(RuntimeKind::Hermes).await;
     assert_eq!(
         *turns_at_stop.lock().unwrap(),
@@ -811,8 +1153,8 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
 async fn a_turn_finishing_as_drain_begins_is_committed_before_the_old_runtime_stops() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    fakes.pi.set_chunk_delay_ms(5);
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.drain_race_ms);
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let store = host.store.clone();
     let turns_at_stop = Arc::new(Mutex::new(None));
     {
@@ -823,14 +1165,14 @@ async fn a_turn_finishing_as_drain_begins_is_committed_before_the_old_runtime_st
     }
 
     let gate = fakes.hermes.hold_next_prepare();
-    host.send_prompt(None, "hello there");
+    host.send_prompt(None, &FX.prompts.drain_race);
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     let (conv, _) = host.wait_started().await;
     host.wait_chunk(&conv).await;
     // Drain begins while the reply is finishing.
     gate.notify_one();
     let reply = host.finish(&conv).await;
-    assert_eq!(reply.ok(), "echo: hello there");
+    assert_eq!(reply.ok(), FAKE.replies.echo(&FX.prompts.drain_race));
     host.wait_ready(RuntimeKind::Hermes).await;
     assert_eq!(*turns_at_stop.lock().unwrap(), Some(1));
     assert_eq!(host.turn_ids(&conv).len(), 1);
@@ -841,9 +1183,9 @@ async fn a_turn_finishing_as_drain_begins_is_committed_before_the_old_runtime_st
 async fn a_cancel_during_drain_lets_the_switch_proceed() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
 
-    let conv = host.begin(None, "slow").await;
+    let conv = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv).await;
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     host.wait_snap("draining", |s| s.runtime.state == RuntimeState::Draining)
@@ -861,7 +1203,7 @@ async fn a_cancel_during_drain_lets_the_switch_proceed() {
 async fn switching_to_the_selected_runtime_is_a_no_op() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let pid = fakes.pi.agent_pid().unwrap();
 
     host.send(Command::SwitchRuntime(RuntimeKind::Pi));
@@ -875,7 +1217,7 @@ async fn switching_to_the_selected_runtime_is_a_no_op() {
     );
     assert_eq!(fakes.hermes.prepares(), 0);
     assert_eq!(fakes.pi.agent_pid(), Some(pid));
-    host.prompt(None, "still here?").await.ok();
+    host.prompt(None, &FX.prompts.still_ready).await.ok();
     host.shutdown().await;
 }
 
@@ -883,7 +1225,7 @@ async fn switching_to_the_selected_runtime_is_a_no_op() {
 async fn a_second_switch_request_is_refused_while_one_runs() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
 
     let gate = fakes.hermes.hold_next_prepare();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
@@ -894,7 +1236,7 @@ async fn a_second_switch_request_is_refused_while_one_runs() {
     })
     .await;
     // The current runtime keeps answering while the target prepares.
-    host.prompt(None, "still on Pi?").await.ok();
+    host.prompt(None, &FX.prompts.while_preparing).await.ok();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     host.send(Command::SwitchRuntime(RuntimeKind::Pi));
     host.wait_logged("switch to Pi refused").await;
@@ -911,9 +1253,9 @@ async fn a_second_switch_request_is_refused_while_one_runs() {
 async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let conv = host
-        .prompt(None, "my code is ZX-4471")
+        .prompt(None, &FX.recall.code.plant)
         .await
         .conversation_id;
 
@@ -938,14 +1280,14 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
             .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
-        Some("hermes")
+        Some(RuntimeKind::Hermes.as_str())
     );
     assert_eq!(fakes.hermes.stops(), 1, "the failed target was stopped");
     assert_eq!(fakes.pi.starts(), 2, "Pi was started again");
 
-    let reply = host.prompt(Some(&conv), "recall code").await;
+    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(reply.runtime, RuntimeKind::Pi);
-    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+    assert_eq!(reply.ok(), FX.recall.code.answer);
     host.shutdown().await;
 }
 
@@ -956,9 +1298,9 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
 async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let conv = host
-        .prompt(None, "my code is ZX-4471")
+        .prompt(None, &FX.recall.code.plant)
         .await
         .conversation_id;
     let old_pid = fakes.pi.agent_pid().unwrap();
@@ -995,16 +1337,16 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
             .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
-        Some("hermes")
+        Some(RuntimeKind::Hermes.as_str())
     );
     assert!(!alive(old_pid), "the old Pi agent was shut down");
     let restarted = fakes.pi.agent_pid().unwrap();
     assert_ne!(restarted, old_pid);
     assert!(alive(restarted));
 
-    let reply = host.prompt(Some(&conv), "recall code").await;
+    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(reply.runtime, RuntimeKind::Pi);
-    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+    assert_eq!(reply.ok(), FX.recall.code.answer);
 
     host.switch(RuntimeKind::Hermes).await;
     assert!(host.snap().switch.is_none());
@@ -1019,11 +1361,11 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
             .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
-        Some("hermes")
+        Some(RuntimeKind::Hermes.as_str())
     );
-    let on_hermes = host.prompt(Some(&conv), "recall code").await;
+    let on_hermes = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
-    assert_eq!(on_hermes.ok(), "Your code is ZX-4471.");
+    assert_eq!(on_hermes.ok(), FX.recall.code.answer);
     host.shutdown().await;
 }
 
@@ -1032,7 +1374,7 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
 async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
 
     fakes.pi.fail_next_stop();
     fakes.hermes.fail_next_stop();
@@ -1058,7 +1400,10 @@ async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails(
     assert_eq!(fakes.pi.stops(), 1);
     assert_eq!(fakes.pi.starts(), 2);
     assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
-    assert_eq!(host.prompt(None, "hello").await.runtime, RuntimeKind::Pi);
+    assert_eq!(
+        host.prompt(None, &FX.prompts.hello).await.runtime,
+        RuntimeKind::Pi
+    );
     host.shutdown().await;
 }
 
@@ -1067,9 +1412,9 @@ async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails(
 async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let conv = host
-        .prompt(None, "my code is ZX-4471")
+        .prompt(None, &FX.recall.code.plant)
         .await
         .conversation_id;
     let old_pid = fakes.pi.agent_pid().unwrap();
@@ -1107,7 +1452,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
             .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
-        Some("hermes")
+        Some(RuntimeKind::Hermes.as_str())
     );
     assert_eq!(fakes.hermes.starts(), 0, "the target was never started");
     assert_eq!(fakes.pi.stops(), 1);
@@ -1115,11 +1460,11 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     assert!(!alive(old_pid), "the old agent was shut down");
     host.wait_logged("going back failed too").await;
 
-    let refused = host.refused(Some(&conv), "recall code").await;
+    let refused = host.refused(Some(&conv), &FX.recall.code.ask).await;
     assert!(refused.contains("can't answer"), "{refused}");
     assert!(refused.contains("scripted start failure"), "{refused}");
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(FX.timing.settle).await;
     assert_eq!(fakes.pi.starts(), 2, "a failed rollback is not retried");
     assert_eq!(fakes.hermes.starts(), 0);
     host.shutdown().await;
@@ -1129,7 +1474,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
 async fn a_failing_target_prepare_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let pid = fakes.pi.agent_pid().unwrap();
 
     fakes.hermes.fail_next_prepare();
@@ -1146,7 +1491,10 @@ async fn a_failing_target_prepare_changes_nothing() {
     assert_eq!(fakes.hermes.starts(), 0);
     assert_eq!(fakes.pi.agent_pid(), Some(pid));
     assert!(alive(pid));
-    assert_eq!(host.prompt(None, "hi").await.runtime, RuntimeKind::Pi);
+    assert_eq!(
+        host.prompt(None, &FX.prompts.hi).await.runtime,
+        RuntimeKind::Pi
+    );
 
     // A later switch works.
     host.switch(RuntimeKind::Hermes).await;
@@ -1157,17 +1505,18 @@ async fn a_failing_target_prepare_changes_nothing() {
 async fn a_failing_selection_write_rolls_back() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
 
     let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER fail_sel_ins BEFORE INSERT ON settings WHEN NEW.key = 'selected_runtime'
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
-         CREATE TRIGGER fail_sel_upd BEFORE UPDATE ON settings WHEN NEW.key = 'selected_runtime'
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    )
-    .unwrap();
+    let faults = &FX.faults;
+    let selection = settings_keys::selected_runtime();
+    inject(
+        &db,
+        &[&faults.fail_insert, &faults.fail_update],
+        "selection",
+        selection,
+    );
 
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     let snap = host
@@ -1184,10 +1533,17 @@ async fn a_failing_selection_write_rolls_back() {
     assert_eq!(fakes.hermes.starts(), 1, "the target had started");
     assert_eq!(fakes.hermes.stops(), 1, "and was stopped again");
     assert_eq!(fakes.pi.starts(), 2);
-    assert_eq!(host.prompt(None, "hello").await.runtime, RuntimeKind::Pi);
+    assert_eq!(
+        host.prompt(None, &FX.prompts.hello).await.runtime,
+        RuntimeKind::Pi
+    );
 
-    db.execute_batch("DROP TRIGGER fail_sel_ins; DROP TRIGGER fail_sel_upd;")
-        .unwrap();
+    inject(
+        &db,
+        &[&faults.drop_insert, &faults.drop_update],
+        "selection",
+        selection,
+    );
     host.switch(RuntimeKind::Hermes).await;
     host.shutdown().await;
 }
@@ -1198,7 +1554,7 @@ async fn a_failing_selection_write_rolls_back() {
 async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
     let stops = Arc::new(Mutex::new(Vec::new()));
     for (fake, kind) in [
@@ -1209,11 +1565,12 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
         fake.on_stop(move || stops.lock().unwrap().push(kind));
     }
     let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER fail_sel_ins BEFORE INSERT ON settings WHEN NEW.key = 'selected_runtime'
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    )
-    .unwrap();
+    inject(
+        &db,
+        &[&FX.faults.fail_insert],
+        "selection",
+        settings_keys::selected_runtime(),
+    );
 
     fakes.hermes.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
@@ -1250,7 +1607,7 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
 async fn quitting_during_a_rollback_stops_both_runtimes() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
     let old_pid = fakes.pi.agent_pid().unwrap();
 
@@ -1263,9 +1620,9 @@ async fn quitting_during_a_rollback_stops_both_runtimes() {
             .is_some_and(|w| w.step == SwitchStep::RollBack && w.error.is_none())
     })
     .await;
-    timeout(Duration::from_secs(5), async {
+    timeout(FX.timing.rollback_stop_wait, async {
         while fakes.hermes.stops() == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(FX.timing.poll).await;
         }
     })
     .await
@@ -1297,7 +1654,7 @@ async fn quitting_during_a_rollback_stops_both_runtimes() {
 async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
     let pid = fakes.pi.agent_pid().unwrap();
 
@@ -1322,14 +1679,14 @@ async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
 async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let conv = host
-        .prompt(None, "my code is ZX-4471")
+        .prompt(None, &FX.recall.code.plant)
         .await
         .conversation_id;
     let old_pid = fakes.pi.agent_pid().unwrap();
 
-    let crashed = host.prompt(Some(&conv), "crash").await;
+    let crashed = host.prompt(Some(&conv), &FAKE.keywords.crash).await;
     assert!(
         crashed.turn_id.is_none() && !crashed.cancelled,
         "{crashed:?}"
@@ -1346,8 +1703,8 @@ async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
     assert_ne!(fakes.pi.agent_pid(), Some(old_pid));
     assert!(snap.runtime.agent.is_some());
 
-    let reply = host.prompt(Some(&conv), "recall code").await;
-    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_eq!(reply.ok(), FX.recall.code.answer);
     assert_eq!(
         fakes.pi.imports().len(),
         1,
@@ -1360,34 +1717,32 @@ async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
 async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let hooks = EngineHooks {
-        restart_backoff: Some(vec![Duration::from_millis(10); 5]),
-        ..EngineHooks::default()
-    };
+    let backoff = &FX.restart_backoff;
+    let hooks = backoff.hooks(backoff.delay);
     let opts = Opts {
         hooks,
         ..Opts::default()
     };
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, opts).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, opts).await;
 
-    fakes.pi.fail_next_starts(5);
-    let crashed = host.prompt(None, "crash").await;
+    fakes.pi.fail_next_starts(backoff.attempts);
+    let crashed = host.prompt(None, &FAKE.keywords.crash).await;
     assert!(crashed.turn_id.is_none());
     let snap = host
         .wait_snap("failed", |s| {
             matches!(s.runtime.state, RuntimeState::Failed { .. })
         })
         .await;
-    assert_eq!(snap.runtime.restart_count, 5);
-    assert_eq!(fakes.pi.starts(), 6);
-    let error = host.refused(None, "hello?").await;
+    assert_eq!(snap.runtime.restart_count as usize, backoff.attempts);
+    assert_eq!(fakes.pi.starts(), backoff.attempts + 1);
+    let error = host.refused(None, &FX.prompts.busy_retry).await;
     assert!(error.contains("can't answer"), "{error}");
 
     host.send(Command::RestartRuntime);
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.runtime.restart_count, 0);
-    assert_eq!(fakes.pi.starts(), 7);
-    host.prompt(None, "hello").await.ok();
+    assert_eq!(fakes.pi.starts(), backoff.attempts + 2);
+    host.prompt(None, &FX.prompts.hello).await.ok();
     host.shutdown().await;
 }
 
@@ -1395,9 +1750,9 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
 async fn restart_runtime_replaces_the_connection() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let conv = host
-        .prompt(None, "my code is ZX-4471")
+        .prompt(None, &FX.recall.code.plant)
         .await
         .conversation_id;
     let old_pid = fakes.pi.agent_pid().unwrap();
@@ -1416,8 +1771,8 @@ async fn restart_runtime_replaces_the_connection() {
     assert_eq!(host.snap().runtime.restart_count, 0);
     // The row is clean but the new connection has not loaded it: load, no import.
     assert_eq!(
-        host.prompt(Some(&conv), "recall code").await.ok(),
-        "Your code is ZX-4471."
+        host.prompt(Some(&conv), &FX.recall.code.ask).await.ok(),
+        FX.recall.code.answer
     );
     assert!(fakes.pi.imports().is_empty());
     host.shutdown().await;
@@ -1427,21 +1782,19 @@ async fn restart_runtime_replaces_the_connection() {
 async fn a_planned_stop_during_a_switch_is_not_supervised() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let hooks = EngineHooks {
-        restart_backoff: Some(vec![Duration::from_millis(20); 5]),
-        ..EngineHooks::default()
-    };
+    let backoff = &FX.restart_backoff;
+    let hooks = backoff.hooks(backoff.planned_stop_delay);
     let opts = Opts {
         hooks,
         ..Opts::default()
     };
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, opts).await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, opts).await;
     let pi_pid = fakes.pi.agent_pid().unwrap();
 
     host.switch(RuntimeKind::Hermes).await;
     wait_until("old Pi agent exits", || !alive(pi_pid)).await;
     // Ten times the restart delay: a supervised restart would have happened by now.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(FX.timing.settle).await;
     assert_eq!(fakes.pi.starts(), 1);
     let snap = host.snap();
     assert_eq!(snap.runtime.restart_count, 0);
@@ -1460,22 +1813,22 @@ async fn a_planned_stop_during_a_switch_is_not_supervised() {
 async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimports_in_order() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    fakes.pi.set_chunk_delay_ms(30);
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
-    let first = host.prompt(None, "my code is ZX-4471").await;
+    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.sync_race_ms);
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let first = host.prompt(None, &FX.recall.code.plant).await;
     let conv = first.conversation_id.clone();
 
-    host.begin(Some(&conv), LONG).await;
+    host.begin(Some(&conv), &FX.prompts.long).await;
     host.wait_chunk(&conv).await;
     // A turn for the same conversation arrives from another host while Pi is answering.
-    let other = key_id(&tmp.path().join("other"));
-    let remote = remote_turn(&conv, "my pet is Rex", "Nice.", now_ms());
+    let other = key_id(&tmp.path().join(&FX.layout.other_host));
+    let remote = remote_turn(&conv, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
     let outcome = host
         .store
         .insert_remote(&Record {
             id: remote.id.clone(),
             origin: other,
-            seq: 1,
+            seq: FX.remote_turn.seq,
             kind: RecordKind::Turn,
             body: serde_json::to_value(&remote).unwrap(),
         })
@@ -1496,8 +1849,8 @@ async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimpor
         ]
     );
 
-    let next = host.prompt(Some(&conv), "recall pet").await;
-    assert_eq!(next.ok(), "Your pet is Rex.");
+    let next = host.prompt(Some(&conv), &FX.recall.pet.ask).await;
+    assert_eq!(next.ok(), FX.recall.pet.answer);
     let imports = fakes.pi.imports();
     assert_eq!(imports.len(), 1);
     assert_eq!(ids(&imports[0].turns), canonical);
@@ -1509,18 +1862,18 @@ async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimpor
 async fn host_death_before_the_commit_discards_the_reply() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let hooks = EngineHooks::default();
     let opts = Opts {
         hooks: hooks.clone(),
         ..Opts::default()
     };
     let mut host = Host::ready(&dir, &fakes, opts).await;
-    let first = host.prompt(None, "my code is ZX-4471").await;
+    let first = host.prompt(None, &FX.recall.code.plant).await;
     let conv = first.conversation_id.clone();
 
     hooks.die_before_commit.store(true, Ordering::SeqCst);
-    host.begin(Some(&conv), "my pin is 9876").await;
+    host.begin(Some(&conv), &FX.recall.pin.plant).await;
     host.wait_done().await;
     let finished = host
         .seen
@@ -1532,21 +1885,21 @@ async fn host_death_before_the_commit_discards_the_reply() {
     let row = host.row(&conv, RuntimeKind::Pi);
     assert!(row.dirty);
     let native = std::fs::read_to_string(fakes.pi.session_file(&row.session_id)).unwrap();
-    assert!(native.contains("my pin is 9876"), "{native}");
+    assert!(native.contains(&FX.recall.pin.plant), "{native}");
     assert_eq!(host.turn_ids(&conv).len(), 1);
     drop(host);
 
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     assert_eq!(host.turn_ids(&conv), vec![first.turn_id.clone().unwrap()]);
-    let reply = host.prompt(Some(&conv), "recall pin").await;
-    assert_eq!(reply.ok(), "I don't know your pin.");
+    let reply = host.prompt(Some(&conv), &FX.recall.pin.ask).await;
+    assert_eq!(reply.ok(), FX.recall.pin.answer);
     let imports = fakes.pi.imports();
     assert_eq!(imports.len(), 1);
     assert_eq!(ids(&imports[0].turns), vec![first.turn_id.unwrap()]);
     assert_eq!(
-        host.prompt(Some(&conv), "recall code").await.ok(),
-        "Your code is ZX-4471."
+        host.prompt(Some(&conv), &FX.recall.code.ask).await.ok(),
+        FX.recall.code.answer
     );
     host.shutdown().await;
 }
@@ -1555,9 +1908,9 @@ async fn host_death_before_the_commit_discards_the_reply() {
 async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
-    let first = host.prompt(None, "my code is ZX-4471").await;
+    let first = host.prompt(None, &FX.recall.code.plant).await;
     let conv = first.conversation_id.clone();
     host.kill().await;
     drop(host);
@@ -1572,8 +1925,8 @@ async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() 
     assert_eq!(host.turn_ids(&conv), vec![first.turn_id.unwrap()]);
     assert_eq!(host.snap().counts.turns, 1);
     // The row is clean; the new connection loads the native session instead of importing.
-    let reply = host.prompt(Some(&conv), "recall code").await;
-    assert_eq!(reply.ok(), "Your code is ZX-4471.");
+    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_eq!(reply.ok(), FX.recall.code.answer);
     assert!(fakes.pi.imports().is_empty());
     assert_eq!(host.turn_ids(&conv).len(), 2);
     host.shutdown().await;
@@ -1583,15 +1936,12 @@ async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() 
 /// cached for the old model: the next turn re-imports it, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../config/fixtures/host/engine.json")).unwrap();
-    let case = &fixture["model_change"];
-    let text = |k: &str| case[k].as_str().unwrap().to_owned();
+    let case = &FX.model_change;
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
-    let first = host.prompt(None, &text("plant")).await;
+    let first = host.prompt(None, &case.plant).await;
     let conv = first.conversation_id.clone();
     let before = host.store.turns(&conv).unwrap();
     host.shutdown().await;
@@ -1600,8 +1950,8 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
 
     let other =
         evy_host::config::Settings::resolve(&evy_host::config::Environment::from_pairs([(
-            "EVY_MODEL",
-            text("model"),
+            case.variable.as_str(),
+            case.model.as_str(),
         )]))
         .unwrap();
     let opts = || Opts {
@@ -1621,22 +1971,22 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
         .unwrap()
         .unwrap();
     assert!(row.dirty, "the cached session is stale");
-    let reply = host.prompt(Some(&conv), &text("recall")).await;
-    assert_eq!(reply.ok(), text("recalled"));
+    let reply = host.prompt(Some(&conv), &case.recall).await;
+    assert_eq!(reply.ok(), case.recalled);
     let imports = fakes.pi.imports();
     assert_eq!(imports.len(), 1);
     assert_ne!(imports[0].session_id, row.session_id);
     assert_eq!(imports[0].turns.len(), before.len());
     let turns = host.store.turns(&conv).unwrap();
     assert_eq!(turns[..before.len()], before[..]);
-    assert_eq!(turns.last().unwrap().model, text("model"));
+    assert_eq!(turns.last().unwrap().model, case.model);
     host.shutdown().await;
     drop(host);
     lock_released(&dir, "second run released the lock").await;
 
     // Same model again: the new session is reused, nothing more is imported.
     let mut host = Host::ready(&dir, &fakes, opts()).await;
-    host.prompt(Some(&conv), &text("recall")).await.ok();
+    host.prompt(Some(&conv), &case.recall).await.ok();
     assert_eq!(fakes.pi.imports().len(), 1);
     host.shutdown().await;
 }
@@ -1645,13 +1995,13 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
 async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
     let pid = fakes.pi.agent_pid().unwrap();
     // The lock is held while the engine runs.
     assert!(DataLayout::new(&dir).lock().is_err());
 
-    let conv = host.begin(None, "slow").await;
+    let conv = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv).await;
     host.shutdown().await;
     assert!(host.seen.iter().any(|e| matches!(
@@ -1667,7 +2017,7 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
 
     // The same data dir starts again.
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
-    host.prompt(None, "back again").await.ok();
+    host.prompt(None, &FX.prompts.restart).await.ok();
     host.shutdown().await;
 }
 
@@ -1677,7 +2027,7 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
 async fn a_relative_data_dir_is_made_absolute() {
     let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let fakes = Fakes::new(tmp.path());
-    let absolute = tmp.path().join("host");
+    let absolute = tmp.path().join(&FX.layout.host);
     // The same directory, relative to the test's working directory.
     let cwd = std::env::current_dir().unwrap();
     let common = cwd
@@ -1697,7 +2047,7 @@ async fn a_relative_data_dir_is_made_absolute() {
         snap.data_dir.canonicalize().unwrap(),
         absolute.canonicalize().unwrap()
     );
-    host.prompt(None, "hello").await.ok();
+    host.prompt(None, &FX.prompts.hello).await.ok();
     host.shutdown().await;
 }
 
@@ -1714,7 +2064,7 @@ async fn hermes_with_a_short_served_context_logs_a_warning() {
     }
     let model = ShortContext(watch::Sender::new(ModelStatus {
         state: ModelState::Ready,
-        context_length: Some(32_768),
+        context_length: Some(FX.short_context_tokens),
         ..ModelStatus::default()
     }));
 
@@ -1725,15 +2075,16 @@ async fn hermes_with_a_short_served_context_logs_a_warning() {
         model: Arc::new(model),
         ..Opts::default()
     };
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, opts).await;
-    host.wait_logged("32768-token context").await;
-    assert_eq!(host.snap().model.context_length, Some(32_768));
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, opts).await;
+    let tokens = FX.short_context_tokens;
+    host.wait_logged(&format!("{tokens}-token context")).await;
+    assert_eq!(host.snap().model.context_length, Some(tokens));
     assert_eq!(
         host.store
             .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
-        Some("hermes"),
+        Some(RuntimeKind::Hermes.as_str()),
         "the --runtime override is saved"
     );
     host.shutdown().await;
@@ -1743,12 +2094,13 @@ async fn hermes_with_a_short_served_context_logs_a_warning() {
 async fn peers_are_saved_and_applied_live() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let me = key_id(&dir);
-    let peer1 = key_id(&tmp.path().join("p1"));
-    let peer2 = key_id(&tmp.path().join("p2"));
+    let [p1, p2, p3] = &FX.layout.peers;
+    let peer1 = key_id(&tmp.path().join(p1));
+    let peer2 = key_id(&tmp.path().join(p2));
     let opts = || Opts {
-        sync: SyncConfig::local_test("A"),
+        sync: SyncConfig::local_test(&FX.hosts.a),
         ..Opts::default()
     };
     let mut host = Host::ready(&dir, &fakes, opts()).await;
@@ -1756,28 +2108,25 @@ async fn peers_are_saved_and_applied_live() {
     host.send(Command::AddPeer(peer1.clone()));
     host.send(Command::AddPeer(peer2.clone()));
     host.wait_snap("peers listed", |s| s.peers.len() == 2).await;
-    host.send(Command::AddPeer("not-a-host-id".into()));
+    host.send(Command::AddPeer(FX.invalid_peer_ids.garbage.clone()));
     host.wait_logged("peer not added").await;
     host.send(Command::AddPeer(me.clone()));
     host.wait_logged("own ID").await;
 
     // A change that cannot be saved is not applied either.
     let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER fail_peers BEFORE UPDATE ON settings WHEN NEW.key = 'peers'
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    )
-    .unwrap();
+    let faults = &FX.faults;
+    inject(&db, &[&faults.fail_update], "peers", settings_keys::peers());
     host.send(Command::RemovePeer(peer1.clone()));
     host.wait_logged("peer not removed").await;
-    let peer3 = key_id(&tmp.path().join("p3"));
+    let peer3 = key_id(&tmp.path().join(p3));
     host.send(Command::AddPeer(peer3.clone()));
     host.wait_logged("peer not added: saving peers").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(FX.timing.settle).await;
     let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
     assert_eq!(ids.len(), 2, "{ids:?}");
     assert!(ids.contains(&peer1) && !ids.contains(&peer3), "{ids:?}");
-    db.execute_batch("DROP TRIGGER fail_peers;").unwrap();
+    inject(&db, &[&faults.drop_update], "peers", settings_keys::peers());
 
     host.send(Command::RemovePeer(peer1.clone()));
     let snap = host.wait_snap("peer removed", |s| s.peers.len() == 1).await;
@@ -1806,14 +2155,14 @@ async fn peers_are_saved_and_applied_live() {
 async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let me = key_id(&dir);
-    let peer = key_id(&tmp.path().join("p1"));
+    let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
     let mut host = Host::ready(
         &dir,
         &fakes,
         Opts {
-            sync: SyncConfig::local_test("A"),
+            sync: SyncConfig::local_test(&FX.hosts.a),
             ..Opts::default()
         },
     )
@@ -1821,8 +2170,8 @@ async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
 
     let peers_setting = |host: &Host| host.store.get_setting(settings_keys::peers()).unwrap();
     assert_eq!(peers_setting(&host), None);
-    host.send(Command::AddPeer("not-a-host-id".into()));
-    host.send(Command::AddPeer("   ".into()));
+    host.send(Command::AddPeer(FX.invalid_peer_ids.garbage.clone()));
+    host.send(Command::AddPeer(FX.invalid_peer_ids.blank.clone()));
     host.send(Command::AddPeer(me));
     host.wait_logged("own ID").await;
     assert_eq!(
@@ -1835,7 +2184,7 @@ async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
     host.wait_snap("peer listed", |s| s.peers.len() == 1).await;
     let before = peers_setting(&host).unwrap();
     assert!(before.contains(&peer), "{before}");
-    host.send(Command::AddPeer("also-not-an-id".into()));
+    host.send(Command::AddPeer(FX.invalid_peer_ids.later.clone()));
     host.send(Command::AddPeer(String::new()));
     loop {
         let empty_refusals = host
@@ -1846,7 +2195,9 @@ async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
         let garbage = host
             .seen
             .iter()
-            .filter(|e| matches!(e, Event::Log(l) if l.message.contains("also-not-an-id")))
+            .filter(
+                |e| matches!(e, Event::Log(l) if l.message.contains(&FX.invalid_peer_ids.later)),
+            )
             .count();
         if empty_refusals >= 2 && garbage >= 1 {
             break;
@@ -1863,22 +2214,28 @@ async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut dirs: Vec<PathBuf> = (0..3).map(|i| tmp.path().join(format!("h{i}"))).collect();
+    let mut dirs: Vec<PathBuf> = (0..3)
+        .map(|i| {
+            tmp.path()
+                .join(fill(&FX.layout.cli_host, &[("i", &i.to_string())]))
+        })
+        .collect();
     dirs.sort_by_key(|d| key_id(d));
     // Lowest id dials; highest is dialed. The host under test sits in the middle.
     let (dir_s, dir_a, dir_c) = (&dirs[0], &dirs[1], &dirs[2]);
     let (id_s, id_a, id_c) = (key_id(dir_s), key_id(dir_a), key_id(dir_c));
     assert!(id_s < id_a && id_a < id_c);
 
-    let fakes_a = Fakes::new(&tmp.path().join("fa"));
-    let fakes_s = Fakes::new(&tmp.path().join("fs"));
-    let fakes_c = Fakes::new(&tmp.path().join("fc"));
+    let names = &FX.layout.cli_fakes;
+    let fakes_a = Fakes::new(&tmp.path().join(&names.a));
+    let fakes_s = Fakes::new(&tmp.path().join(&names.s));
+    let fakes_c = Fakes::new(&tmp.path().join(&names.c));
 
     let mut first = Host::ready(
         dir_a,
         &fakes_a,
         Opts {
-            sync: SyncConfig::local_test("A"),
+            sync: SyncConfig::local_test(&FX.hosts.a),
             ..Opts::default()
         },
     )
@@ -1892,13 +2249,13 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     first.shutdown().await;
     drop(first);
 
-    let mut sync_c = SyncConfig::local_test("C");
+    let mut sync_c = SyncConfig::local_test(&FX.hosts.c);
     sync_c.peers = vec![id_a.clone()];
     let mut c = Host::ready(
         dir_c,
         &fakes_c,
         Opts {
-            name: "C",
+            name: &FX.hosts.c,
             sync: sync_c,
             ..Opts::default()
         },
@@ -1911,8 +2268,8 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
         dir_a,
         &fakes_a,
         Opts {
-            name: "A",
-            sync: SyncConfig::local_test("A"),
+            name: &FX.hosts.a,
+            sync: SyncConfig::local_test(&FX.hosts.a),
             peers: vec![id_s.clone(), id_c.clone(), id_s.clone()],
             peer_addrs: BTreeMap::from([(id_c.clone(), c_addrs)]),
             ..Opts::default()
@@ -1921,14 +2278,14 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     .await;
     let a_addrs = read_sync_addrs(dir_a);
 
-    let mut sync_s = SyncConfig::local_test("S");
+    let mut sync_s = SyncConfig::local_test(&FX.hosts.s);
     sync_s.peers = vec![id_a.clone()];
     sync_s.static_addrs.insert(id_a.clone(), a_addrs);
     let mut s = Host::ready(
         dir_s,
         &fakes_s,
         Opts {
-            name: "S",
+            name: &FX.hosts.s,
             sync: sync_s,
             ..Opts::default()
         },
@@ -1970,7 +2327,7 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     .unwrap();
     assert_eq!(saved, vec![id_s.clone()]);
 
-    let told = a.prompt(None, "hello from A").await;
+    let told = a.prompt(None, &FX.prompts.synced).await;
     let conv = told.conversation_id.clone();
     wait_until("saved peer has the turn", || {
         s.store.turns(&conv).unwrap().len() == 1
@@ -1990,21 +2347,23 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
 
 /// Two engines on loopback. B has the lower ID, so B dials A at A's `sync.addr`.
 async fn synced_pair(tmp: &Path) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf) {
-    let (mut dir_a, mut dir_b) = (tmp.join("host-1"), tmp.join("host-2"));
+    let [host_1, host_2] = &FX.layout.pair_hosts;
+    let (mut dir_a, mut dir_b) = (tmp.join(host_1), tmp.join(host_2));
     if key_id(&dir_b) > key_id(&dir_a) {
         std::mem::swap(&mut dir_a, &mut dir_b);
     }
     let (id_a, id_b) = (key_id(&dir_a), key_id(&dir_b));
     assert!(id_b < id_a);
-    let (fakes_a, fakes_b) = (Fakes::new(&tmp.join("a")), Fakes::new(&tmp.join("b")));
+    let [fake_a, fake_b] = &FX.layout.pair_fakes;
+    let (fakes_a, fakes_b) = (Fakes::new(&tmp.join(fake_a)), Fakes::new(&tmp.join(fake_b)));
 
-    let mut sync_a = SyncConfig::local_test("A");
+    let mut sync_a = SyncConfig::local_test(&FX.hosts.a);
     sync_a.peers = vec![id_b.clone()];
     let a = Host::ready(
         &dir_a,
         &fakes_a,
         Opts {
-            name: "A",
+            name: &FX.hosts.a,
             sync: sync_a,
             ..Opts::default()
         },
@@ -2018,14 +2377,14 @@ async fn synced_pair(tmp: &Path) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf)
             .collect();
     assert!(!addrs.is_empty());
 
-    let mut sync_b = SyncConfig::local_test("B");
+    let mut sync_b = SyncConfig::local_test(&FX.hosts.b);
     sync_b.peers = vec![id_a.clone()];
     sync_b.static_addrs.insert(id_a.clone(), addrs);
     let mut b = Host::ready(
         &dir_b,
         &fakes_b,
         Opts {
-            name: "B",
+            name: &FX.hosts.b,
             runtime: Some(RuntimeKind::Hermes),
             sync: sync_b,
             ..Opts::default()
@@ -2047,7 +2406,7 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     let (mut a, mut b, fakes_a, fakes_b, dir_a, dir_b) = synced_pair(tmp.path()).await;
 
     // A turn on A appears on B.
-    let told = a.prompt(None, "my code is ZX-4471").await;
+    let told = a.prompt(None, &FX.recall.code.plant).await;
     assert_eq!(told.runtime, RuntimeKind::Pi);
     let conv = told.conversation_id.clone();
     b.wait_event(|e| matches!(e, Event::StoreChanged)).await;
@@ -2058,13 +2417,13 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     assert_eq!(b.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
     assert_eq!(
         b.store.conversations().unwrap()[0].title,
-        "my code is ZX-4471"
+        FX.recall.code.plant
     );
 
     // B continues the conversation with the other runtime kind.
-    let recalled = b.prompt(Some(&conv), "recall code").await;
+    let recalled = b.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(recalled.runtime, RuntimeKind::Hermes);
-    assert_eq!(recalled.ok(), "Your code is ZX-4471.");
+    assert_eq!(recalled.ok(), FX.recall.code.answer);
     assert_eq!(fakes_b.hermes.imports().len(), 1);
     wait_until("A has B's turn", || {
         a.store.turns(&conv).unwrap().len() == 2
@@ -2072,8 +2431,8 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     .await;
 
     // Both prompt the same conversation at once.
-    a.send_prompt(Some(&conv), "my pet is Rex");
-    b.send_prompt(Some(&conv), "my car is red");
+    a.send_prompt(Some(&conv), &FX.recall.pet.plant);
+    b.send_prompt(Some(&conv), &FX.recall.car.plant);
     let (ca, _) = a.wait_started().await;
     let (cb, _) = b.wait_started().await;
     a.finish(&ca).await.ok();
@@ -2086,8 +2445,8 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     assert_eq!(a.store.turns(&conv).unwrap(), b.store.turns(&conv).unwrap());
 
     // A's next prompt sees B's turns (its session missed them, so it re-imports in order).
-    let reply = a.prompt(Some(&conv), "recall car").await;
-    assert_eq!(reply.ok(), "Your car is red.");
+    let reply = a.prompt(Some(&conv), &FX.recall.car.ask).await;
+    assert_eq!(reply.ok(), FX.recall.car.answer);
     let last = fakes_a.pi.imports().pop().unwrap();
     assert_eq!(ids(&last.turns), b.turn_ids(&conv)[..4].to_vec());
 
@@ -2116,15 +2475,15 @@ fn schedule_in(
             &host.snap().host_id,
             &ConversationBody {
                 id: conversation_id.to_owned(),
-                title: "Check in".into(),
+                title: FX.schedule.title.clone(),
                 created_at_ms: baseline,
             },
             Recurrence {
                 frequency,
                 start_local: format_utc_ms(due).trim_end_matches('Z').into(),
-                timezone: "Etc/UTC".into(),
+                timezone: FX.schedule.timezone.clone(),
             },
-            "Check in",
+            &FX.schedule.prompt,
             baseline,
         )
         .unwrap()
@@ -2135,7 +2494,12 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut a, mut b, _, _, _, _) = synced_pair(tmp.path()).await;
     let now = now_ms();
-    let schedule = schedule_for(&a, Frequency::Once, now, now + 4_600);
+    let schedule = schedule_for(
+        &a,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.replicated_due_in_ms,
+    );
     wait_until("schedule synced to B", || {
         b.store.schedule(&schedule.id).unwrap().is_some()
     })
@@ -2148,11 +2512,11 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     let row = &a.store.turn_rows(&schedule.conversation_id).unwrap()[0];
     assert_eq!(row.origin, b.snap().host_id);
     assert_eq!(row.turn.runtime, RuntimeKind::Hermes);
-    assert_eq!(row.turn.user_text, "Check in");
+    assert_eq!(row.turn.user_text, FX.schedule.prompt);
     let occurrence = row.turn.scheduled.as_ref().unwrap();
     assert_eq!(occurrence.schedule_id, schedule.id);
     let attempts: Vec<_> = a.store.cursors().unwrap().keys().flat_map(|origin| {
-        a.store.records_after(origin, 0, 30).unwrap()
+        a.store.records_after(origin, 0, FX.scheduling.run_page).unwrap()
     }).filter(|record| {
         matches!(record.decode().unwrap(), RecordBody::Run(event) if event.run.state == RunState::Started)
     }).collect();
@@ -2165,16 +2529,17 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
 async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
-    const HOUR: i64 = 60 * 60 * 1000;
-    let first = now_ms() - 120 * HOUR - 30_000;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let missed = &FX.scheduling.missed;
+    let first = now_ms() - missed.hours * missed.hour_ms - missed.extra_ms;
     let schedule = schedule_for(&host, Frequency::Hourly, first, first);
     let snap = host
         .wait_snap("a missed-run question", |snap| {
             snap.missed_schedules.len() == 1
         })
         .await;
-    // 121 hours were missed. The question lists the first 100 and nothing runs unasked.
+    // `hours + 1` hours were missed. The question lists the first `missed_listed` and nothing
+    // runs unasked.
     let group = &snap.missed_schedules[0];
     assert_eq!(
         group.occurrences.len(),
@@ -2206,11 +2571,11 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].turn.runtime, RuntimeKind::Hermes);
     let ran = rows[0].turn.scheduled.as_ref().unwrap();
-    assert_eq!(ran.due_ms, first + 120 * HOUR);
+    assert_eq!(ran.due_ms, first + missed.hours * missed.hour_ms);
     let runs = host.store.runs().unwrap();
-    assert_eq!(runs.len(), 121);
+    assert_eq!(runs.len() as i64, missed.hours + 1);
     let skipped = runs.iter().filter(|run| run.state == RunState::Skipped);
-    assert_eq!(skipped.count(), 120);
+    assert_eq!(skipped.count() as i64, missed.hours);
     let latest = host.store.run(ran).unwrap().unwrap();
     assert!(matches!(latest.state, RunState::Completed { .. }));
 }
@@ -2218,7 +2583,7 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
 #[tokio::test]
 async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("host");
+    let dir = tmp.path().join(&FX.layout.host);
     let fakes = Fakes::new(tmp.path());
     let hooks = EngineHooks::default();
     hooks.die_before_commit.store(true, Ordering::SeqCst);
@@ -2232,7 +2597,12 @@ async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() 
     )
     .await;
     let now = now_ms();
-    let schedule = schedule_for(&before, Frequency::Once, now, now + 1_000);
+    let schedule = schedule_for(
+        &before,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.interrupted_due_in_ms,
+    );
     before.wait_done().await;
     let runs = before.store.runs().unwrap();
     assert_eq!(runs.len(), 1);
@@ -2256,13 +2626,19 @@ async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() 
 async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
-    let first = host.prompt(None, "First conversation turn").await;
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let first = host.prompt(None, &FX.prompts.first_turn).await;
     let conversation = first.conversation_id;
     host.switch(RuntimeKind::Hermes).await;
     fakes.hermes.fail_next_import();
     let now = now_ms();
-    schedule_in(&host, &conversation, Frequency::Once, now, now + 400);
+    schedule_in(
+        &host,
+        &conversation,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.retry_due_in_ms,
+    );
     host.wait_logged("turn not started:").await;
     wait_until("scheduled turn finished after retry", || {
         host.turn_ids(&conversation).len() == 2
@@ -2278,112 +2654,97 @@ async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
 async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    fakes.pi.set_chunk_delay_ms(500);
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let (tools, data) = (&FX.tools, &FX.schedule_tools);
+    let statuses = &data.statuses;
     let pi = RuntimeKind::Pi;
-    let chat = host.begin(None, LONG).await;
+    let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
-    let time = host.call_tool(pi, "evy_time", json!({})).await.unwrap();
+    let time = host.call_tool(pi, &tools.time, json!({})).await.unwrap();
     assert!(time["utc"].as_str().unwrap().ends_with('Z'));
     assert!(time.get("local").is_some() && time.get("time_zone").is_some());
 
     // EVY supplies the chat the schedule belongs to. The model supplies the prompt and time.
-    let weekly = json!({
-        "prompt": " Quiz me ",
-        "starts_at": "2099-01-04T09:00",
-        "time_zone": "Australia/Sydney",
-        "recurrence": "weekly",
-    });
-    let created = host.call_tool(pi, "schedule_create", weekly.clone()).await;
+    let weekly = data.weekly.clone();
+    let created = host.call_tool(pi, &tools.create, weekly.clone()).await;
     let created = created.unwrap();
     let id = created["schedule"]["id"].as_str().unwrap().to_owned();
     assert_eq!(created["schedule"]["conversation_id"], chat);
-    assert_eq!(created["schedule"]["prompt"], "Quiz me");
-    assert_eq!(created["next_due_utc"], "2099-01-03T22:00:00.000Z");
+    assert_eq!(created["schedule"]["prompt"], data.weekly_prompt.as_str());
+    assert_eq!(created["next_due_utc"], data.weekly_next_due_utc.as_str());
     // A model that repeats the call gets the first answer, not a second schedule.
-    let repeated = host.call_tool(pi, "schedule_create", weekly).await;
+    let repeated = host.call_tool(pi, &tools.create, weekly).await;
     assert_eq!(repeated.unwrap(), created);
-    let listed = host
-        .call_tool(pi, "schedule_list", json!({}))
-        .await
-        .unwrap();
+    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
     assert_eq!(listed.as_array().unwrap().len(), 1);
 
     let by_id = json!({"id": id});
     // The stopped runtime's credential cannot act in this turn.
     let other = host
-        .call_tool(RuntimeKind::Hermes, "schedule_pause", by_id.clone())
+        .call_tool(RuntimeKind::Hermes, &tools.pause, by_id.clone())
         .await;
     assert!(other.unwrap_err().contains("no longer active"));
     let missing = host
-        .call_tool(pi, "schedule_pause", json!({"id": "missing"}))
+        .call_tool(pi, &tools.pause, json!({"id": data.missing_id}))
         .await;
     assert!(missing.unwrap_err().contains("does not exist"));
-    let vague = json!({"prompt": "Quiz me", "starts_at": "soon", "recurrence": "daily"});
-    assert!(host.call_tool(pi, "schedule_create", vague).await.is_err());
+    let vague = data.vague.clone();
+    assert!(host.call_tool(pi, &tools.create, vague).await.is_err());
 
     // Pausing cancels a run that is still queued behind this turn.
-    let queued = host.call_tool(pi, "schedule_run", by_id.clone()).await;
+    let queued = host.call_tool(pi, &tools.run, by_id.clone()).await;
     assert!(queued.unwrap()["queued"]["manual_id"].is_string());
     assert_eq!(host.store.requested_runs().unwrap().len(), 1);
-    let paused = host.call_tool(pi, "schedule_pause", by_id.clone()).await;
-    assert_eq!(paused.unwrap()["status"], "paused");
+    let paused = host.call_tool(pi, &tools.pause, by_id.clone()).await;
+    assert_eq!(paused.unwrap()["status"], statuses.paused.as_str());
     let runs = host.store.runs().unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].state, RunState::Skipped);
-    let queued = host.call_tool(pi, "schedule_run", by_id.clone()).await;
+    let queued = host.call_tool(pi, &tools.run, by_id.clone()).await;
     assert!(queued.unwrap_err().contains("no longer active"));
     // Only an immediate repeat is answered from memory: each of these reaches the schedule.
-    for status in ["active", "paused", "active"] {
-        let tool = if status == "paused" {
-            "schedule_pause"
-        } else {
-            "schedule_resume"
-        };
+    for (tool, status) in [
+        (&tools.resume, &statuses.active),
+        (&tools.pause, &statuses.paused),
+        (&tools.resume, &statuses.active),
+    ] {
         let changed = host.call_tool(pi, tool, by_id.clone()).await.unwrap();
-        assert_eq!(changed["status"], status);
+        assert_eq!(changed["status"], status.as_str());
         let saved = host.store.schedule(&id).unwrap().unwrap();
-        assert_eq!(json!(saved.status), status);
+        assert_eq!(json!(saved.status), status.as_str());
     }
 
-    let mut daily = json!({
-        "prompt": "Quiz me harder",
-        "starts_at": "2099-01-04T09:00",
-        "time_zone": "Australia/Sydney",
-        "recurrence": "daily",
-    });
-    let missing_id = host.call_tool(pi, "schedule_update", daily.clone()).await;
+    let mut daily = data.daily.clone();
+    let missing_id = host.call_tool(pi, &tools.update, daily.clone()).await;
     assert!(missing_id.unwrap_err().contains("requires an id"));
-    daily["id"] = json!("missing");
-    let unknown_id = host.call_tool(pi, "schedule_update", daily.clone()).await;
+    daily["id"] = json!(data.missing_id);
+    let unknown_id = host.call_tool(pi, &tools.update, daily.clone()).await;
     assert!(unknown_id.unwrap_err().contains("does not exist"));
     daily["id"] = json!(id);
-    let create_with_id = host.call_tool(pi, "schedule_create", daily.clone()).await;
+    let create_with_id = host.call_tool(pi, &tools.create, daily.clone()).await;
     assert!(create_with_id.unwrap_err().contains("unknown field `id`"));
-    let edited = host.call_tool(pi, "schedule_update", daily).await.unwrap();
+    let edited = host.call_tool(pi, &tools.update, daily).await.unwrap();
     assert_eq!(edited["schedule"]["id"], id.as_str());
-    assert_eq!(edited["schedule"]["revision"], 6);
+    assert_eq!(edited["schedule"]["revision"], data.edited_revision);
     assert_eq!(edited["schedule"]["conversation_id"], chat);
-    let removed = host.call_tool(pi, "schedule_remove", by_id).await;
-    assert_eq!(removed.unwrap()["status"], "removed");
-    let listed = host
-        .call_tool(pi, "schedule_list", json!({}))
-        .await
-        .unwrap();
+    let removed = host.call_tool(pi, &tools.remove, by_id).await;
+    assert_eq!(removed.unwrap()["status"], statuses.removed.as_str());
+    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
     assert_eq!(listed, json!([]));
 
     // A tool's effect is saved when the tool replies. Stopping the turn keeps it, with the chat
     // it belongs to, even though this first turn is never saved.
     host.send(Command::CancelTurn);
     assert!(host.finish(&chat).await.cancelled);
-    let list = host.call_tool(pi, "schedule_list", json!({})).await;
+    let list = host.call_tool(pi, &tools.list, json!({})).await;
     assert_eq!(list.unwrap_err(), "This tool needs an active EVY turn");
     assert!(host.turn_ids(&chat).is_empty());
     assert!(host.store.conversation(&chat).unwrap().is_some());
     let schedule = host.store.schedule(&id).unwrap().unwrap();
     assert_eq!(schedule.status, ScheduleStatus::Removed);
-    assert_eq!(schedule.prompt, "Quiz me harder");
-    assert_eq!(schedule.revision, 7);
+    assert_eq!(schedule.prompt, data.daily["prompt"].as_str().unwrap());
+    assert_eq!(schedule.revision, data.removed_revision);
     host.shutdown().await;
 }
 
@@ -2391,10 +2752,18 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
 async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    fakes.pi.set_chunk_delay_ms(400);
-    let mut host = Host::ready(&tmp.path().join("host"), &fakes, Opts::default()).await;
+    fakes
+        .pi
+        .set_chunk_delay_ms(FX.chunk_delays.scheduled_tool_turn_ms);
+    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let tools = &FX.tools;
     let now = now_ms();
-    let schedule = schedule_for(&host, Frequency::Once, now, now + 500);
+    let schedule = schedule_for(
+        &host,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.scheduled_tool_due_in_ms,
+    );
     let chat = schedule.conversation_id.clone();
     host.wait_event(|event| {
         matches!(
@@ -2409,20 +2778,16 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     host.wait_chunk(&chat).await;
 
     let pi = RuntimeKind::Pi;
-    let listed = host
-        .call_tool(pi, "schedule_list", json!({}))
-        .await
-        .unwrap();
+    let listed = host.call_tool(pi, &tools.list, json!({})).await.unwrap();
     assert_eq!(listed[0]["id"], schedule.id.as_str());
     let by_id = json!({"id": schedule.id});
-    let another =
-        json!({"prompt": "Again", "starts_at": "2099-01-04T09:00", "recurrence": "daily"});
+    let another = FX.schedule_tools.another.clone();
     for (tool, arguments) in [
-        ("schedule_pause", by_id.clone()),
-        ("schedule_remove", by_id.clone()),
-        ("schedule_update", by_id.clone()),
-        ("schedule_run", by_id),
-        ("schedule_create", another),
+        (&tools.pause, by_id.clone()),
+        (&tools.remove, by_id.clone()),
+        (&tools.update, by_id.clone()),
+        (&tools.run, by_id),
+        (&tools.create, another),
     ] {
         let refused = host.call_tool(pi, tool, arguments).await.unwrap_err();
         assert!(
@@ -2445,29 +2810,25 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_engines_keep_their_own_operational_settings() {
     let tmp = tempfile::tempdir().unwrap();
-    let settings = |title_chars: usize, retries: usize, delay_ms: u64| {
-        evy_host::config::Settings::defaults()
-            .with_operational(|o| {
-                o.engine.title_chars = title_chars;
-                o.engine.restart_backoff = vec![Duration::from_millis(delay_ms); retries];
-                o.engine.shutdown_turn_wait = Duration::from_millis(delay_ms * 10);
-            })
-            .unwrap()
-    };
-    let fakes_a = Fakes::new(&tmp.path().join("a"));
-    let fakes_b = Fakes::new(&tmp.path().join("b"));
+    let tuning = &FX.per_host_settings;
+    let [name_a, name_b] = &FX.layout.pair_fakes;
+    let fakes_a = Fakes::new(&tmp.path().join(name_a));
+    let fakes_b = Fakes::new(&tmp.path().join(name_b));
     let opts = |name, settings| Opts {
         name,
         settings: Some(settings),
         ..Opts::default()
     };
-    let (dir_a, dir_b) = (tmp.path().join("a/host"), tmp.path().join("b/host"));
+    let (dir_a, dir_b) = (
+        tmp.path().join(name_a).join(&FX.layout.host),
+        tmp.path().join(name_b).join(&FX.layout.host),
+    );
     let (mut a, mut b) = tokio::join!(
-        Host::ready(&dir_a, &fakes_a, opts("A", settings(6, 2, 10))),
-        Host::ready(&dir_b, &fakes_b, opts("B", settings(40, 3, 20))),
+        Host::ready(&dir_a, &fakes_a, opts(&FX.hosts.a, tuning.a.settings())),
+        Host::ready(&dir_b, &fakes_b, opts(&FX.hosts.b, tuning.b.settings())),
     );
 
-    let prompt = "tell me a story about the island ferry";
+    let prompt = FX.prompts.story.as_str();
     let (_, _) = tokio::join!(a.prompt(None, prompt), b.prompt(None, prompt));
     let title = |host: &Host| {
         host.seen
@@ -2478,23 +2839,34 @@ async fn two_engines_keep_their_own_operational_settings() {
             })
             .expect("a started turn")
     };
-    assert_eq!(title(&a), evy_host::record::title_from_prompt(prompt, 6));
-    assert!(title(&a).chars().count() <= 6);
+    let short = tuning.a.title_chars;
+    assert_eq!(
+        title(&a),
+        evy_host::record::title_from_prompt(prompt, short)
+    );
+    assert!(title(&a).chars().count() <= short);
     assert_eq!(title(&b), prompt);
 
     // Every restart fails: each host gives up after its own number of attempts.
-    fakes_a.pi.fail_next_starts(10);
-    fakes_b.pi.fail_next_starts(10);
-    let (_, _) = tokio::join!(a.prompt(None, "crash"), b.prompt(None, "crash"));
+    fakes_a.pi.fail_next_starts(tuning.failing_starts);
+    fakes_b.pi.fail_next_starts(tuning.failing_starts);
+    let crash = FAKE.keywords.crash.as_str();
+    let (_, _) = tokio::join!(a.prompt(None, crash), b.prompt(None, crash));
     let failed = |s: &HostSnapshot| matches!(s.runtime.state, RuntimeState::Failed { .. });
     let (snap_a, snap_b) = tokio::join!(
         a.wait_snap("A failed", failed),
         b.wait_snap("B failed", failed)
     );
-    assert_eq!(snap_a.runtime.restart_count, 2);
-    assert_eq!(snap_b.runtime.restart_count, 3);
-    assert_eq!(fakes_a.pi.starts(), 3);
-    assert_eq!(fakes_b.pi.starts(), 4);
+    assert_eq!(
+        snap_a.runtime.restart_count as usize,
+        tuning.a.restart_attempts
+    );
+    assert_eq!(
+        snap_b.runtime.restart_count as usize,
+        tuning.b.restart_attempts
+    );
+    assert_eq!(fakes_a.pi.starts(), tuning.a.restart_attempts + 1);
+    assert_eq!(fakes_b.pi.starts(), tuning.b.restart_attempts + 1);
 
     tokio::join!(a.shutdown(), b.shutdown());
 }

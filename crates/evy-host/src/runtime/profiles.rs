@@ -298,6 +298,8 @@ mod tests {
         overridden: Case,
         punctuated_models: Vec<String>,
         tool_server: ToolCase,
+        /// A model other than the packaged one.
+        other_model: String,
     }
 
     fn fixture() -> Fixture {
@@ -406,7 +408,11 @@ mod tests {
             let current = identity(kind, defaults.model());
             assert_eq!(current.digest(kind), legacy_identity(kind).digest(kind));
         }
-        let other = Settings::resolve(&Environment::from_pairs([("EVY_MODEL", "x:1b")])).unwrap();
+        let other = Settings::resolve(&Environment::from_pairs([(
+            crate::config::environment::name(crate::config::defaults::EnvTarget::Model),
+            fixture().other_model.as_str(),
+        )]))
+        .unwrap();
         let pi = identity(RuntimeKind::Pi, other.model());
         assert_ne!(
             pi.digest(RuntimeKind::Pi),

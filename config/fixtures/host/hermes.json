@@ -1,0 +1,90 @@
+{
+  "host": {
+    "name": "A",
+    "data_dir": "/d",
+    "id": "1a2b3c4d5e6f7a8b"
+  },
+  "container": "evy-1a2b3c4d-hermes",
+  "config_path": "/d/runtimes/hermes/data/profiles/evy/config.yaml",
+  "config_file": "config.yaml",
+  "workspace_dir": "runtimes/hermes/workspace",
+  "stale_config": "model: {}\n",
+  "private_mode": "600",
+  "mounts": [
+    { "host": "/d/runtimes/hermes/data", "container": "/data" },
+    { "host": "/d/runtimes/hermes/workspace", "container": "/workspace" }
+  ],
+  "import_spec": {
+    "session_id": "evy-abc",
+    "empty_session_id": "evy-x",
+    "turns": [
+      {
+        "turn_id": "t1",
+        "user_text": "my ferry booking code is ZX-4471",
+        "assistant_text": "Noted.",
+        "completed_at_ms": 1796995805042
+      },
+      {
+        "turn_id": "t2",
+        "user_text": "thanks",
+        "assistant_text": "You're welcome.",
+        "completed_at_ms": 1796995806000
+      }
+    ],
+    "cwd": "/workspace",
+    "source": "acp",
+    "roles": ["user", "assistant", "user", "assistant"],
+    "timestamps": [1796995805.042, 1796995805.042, 1796995806.0]
+  },
+  "message_uids": {
+    "session_ids": ["evy-1", "evy-2"],
+    "turns": [
+      { "turn_id": "t1", "user_text": "a", "assistant_text": "b", "completed_at_ms": 1 },
+      { "turn_id": "t2", "user_text": "c", "assistant_text": "d", "completed_at_ms": 2 }
+    ],
+    "hex_chars": 32
+  },
+  "exec": {
+    "acp_workdir": "/workspace",
+    "acp_args": ["hermes", "-p", "evy", "acp"],
+    "import_session_id": "evy-0193",
+    "import_timeout_ms": 7,
+    "import_env": [
+      ["HERMES_HOME", "/data/profiles/evy"],
+      ["PYTHONPATH", "/opt/hermes"]
+    ],
+    "import_args": ["/opt/hermes/.venv/bin/python", "-", "/data/evy-import/evy-0193.json"]
+  },
+  "staging": {
+    "turn": {
+      "turn_id": "t1",
+      "user_text": "my code is ZX-4471",
+      "assistant_text": "Noted.",
+      "completed_at_ms": 1
+    },
+    "recalled": "ZX-4471",
+    "seen_file": "seen.json",
+    "ok_session_id": "evy-ok",
+    "ok_script": "cat > /dev/null; cp '{staging}' '{seen}'",
+    "fail_session_id": "evy-fail",
+    "fail_script": "cat > /dev/null; echo boom >&2; exit 1",
+    "fail_stderr": "boom",
+    "slow_session_id": "evy-slow",
+    "slow_script": "sleep 10",
+    "poll_ms": 10,
+    "settle_ms": 100
+  },
+  "gateway": {
+    "run_fails": "case \"$1\" in\n  run) echo 'run went wrong' >&2; exit 125 ;;\nesac",
+    "run_and_stop_fail": "case \"$1\" in\n  run) echo 'run went wrong' >&2; exit 125 ;;\n  stop) echo 'stop went wrong' >&2; exit 1 ;;\nesac",
+    "run_error": "run went wrong",
+    "stop_error": "stop went wrong",
+    "run_call": "run -d --name {container}",
+    "cleanup_calls": ["stop -t 10 {container}", "rm -f {container}"]
+  },
+  "session_ids": {
+    "valid": ["evy-0193b7a2-4c1d-7e00-8000-000000000000", "a_b.c"],
+    "invalid": ["", "../x", ".hidden", "a/b", "a b", "a\nb"],
+    "filler": "a"
+  }
+}

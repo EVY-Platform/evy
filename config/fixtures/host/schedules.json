@@ -1,0 +1,29 @@
+{
+  "hourly": {
+    "host": "a",
+    "conversation_id": "chat",
+    "title": "Quiz",
+    "start_local": "1970-01-01T00:00",
+    "timezone": "UTC",
+    "prompt": "Give me a quiz",
+    "created_at_ms": 0
+  },
+  "hour_ms": 3600000,
+  "hosts": ["a", "b"],
+  "page_size": 100,
+  "paused_revision": 2,
+  "manual_id": "manual-request",
+  "edits": {
+    "prompt": "Changed quiz",
+    "blank_prompt": "  ",
+    "removed_prompt": "Removed quiz"
+  },
+  "scheduled_turn": {
+    "id": "turn-{origin}",
+    "model": "model",
+    "user_text": "quiz",
+    "session": "session",
+    "started_at_ms": 1,
+    "completed_at_ms": 2
+  }
+}

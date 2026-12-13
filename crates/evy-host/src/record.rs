@@ -237,31 +237,100 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
 
+    /// `config/fixtures/host/record.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        turn: TurnFixture,
+        record: RecordFixture,
+        uuid_version: usize,
+        titles: Titles,
+        utc: Vec<UtcCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TurnFixture {
+        id: String,
+        other_id: String,
+        conversation_id: String,
+        model: String,
+        user_text: String,
+        assistant_text: String,
+        started_at_ms: i64,
+        completed_at_ms: i64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RecordFixture {
+        origin: String,
+        seq: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Titles {
+        max_chars: usize,
+        messy: TitleCase,
+        blank: String,
+        long: LongTitle,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TitleCase {
+        input: String,
+        output: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LongTitle {
+        char: String,
+        length: usize,
+        max_chars: Vec<usize>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct UtcCase {
+        ms: i64,
+        output: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/host/record.json")).unwrap()
+    });
+
     fn turn(id: &str) -> TurnBody {
+        let t = &FX.turn;
         TurnBody {
             id: id.into(),
-            conversation_id: "c".into(),
+            conversation_id: t.conversation_id.clone(),
             parent_turn_id: None,
             runtime: RuntimeKind::Pi,
-            model: "m".into(),
-            user_text: "u".into(),
-            assistant_text: "a".into(),
+            model: t.model.clone(),
+            user_text: t.user_text.clone(),
+            assistant_text: t.assistant_text.clone(),
             tool_activity: Vec::new(),
             scheduled: None,
-            started_at_ms: 1,
-            completed_at_ms: 2,
+            started_at_ms: t.started_at_ms,
+            completed_at_ms: t.completed_at_ms,
         }
     }
 
     #[test]
     fn decode_checks_kind_and_id() {
-        let body = RecordBody::Turn(turn("t1"));
+        let body = RecordBody::Turn(turn(&FX.turn.id));
         let ok = Record {
-            id: "t1".into(),
-            origin: "o".into(),
-            seq: 1,
+            id: FX.turn.id.clone(),
+            origin: FX.record.origin.clone(),
+            seq: FX.record.seq,
             kind: RecordKind::Turn,
             body: body.to_value(),
         };
@@ -269,7 +338,7 @@ mod tests {
         assert!(ok.conversation().is_err());
 
         let wrong_id = Record {
-            id: "t2".into(),
+            id: FX.turn.other_id.clone(),
             ..ok.clone()
         };
         assert!(wrong_id.decode().is_err());
@@ -301,18 +370,22 @@ mod tests {
     fn ids_are_uuid_v7() {
         let id = new_id();
         let parsed = uuid::Uuid::parse_str(&id).unwrap();
-        assert_eq!(parsed.get_version_num(), 7);
+        assert_eq!(parsed.get_version_num(), FX.uuid_version);
     }
 
     #[test]
     fn titles() {
+        let titles = &FX.titles;
         assert_eq!(
-            title_from_prompt("  \n  hello   world \nmore", 60),
-            "hello world"
+            title_from_prompt(&titles.messy.input, titles.max_chars),
+            titles.messy.output
         );
-        assert_eq!(title_from_prompt("   ", 60), RECORDS.untitled);
-        let long = "a".repeat(100);
-        for max in [7, 60] {
+        assert_eq!(
+            title_from_prompt(&titles.blank, titles.max_chars),
+            RECORDS.untitled
+        );
+        let long = titles.long.char.repeat(titles.long.length);
+        for &max in &titles.long.max_chars {
             let t = title_from_prompt(&long, max);
             assert_eq!(t.chars().count(), max);
             assert!(t.ends_with(&RECORDS.truncation_marker));
@@ -321,10 +394,9 @@ mod tests {
 
     #[test]
     fn utc_formatting() {
-        assert_eq!(format_utc_ms(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(format_utc_ms(951_782_400_000), "2000-02-29T00:00:00.000Z");
-        assert_eq!(format_utc_ms(1_796_995_805_042), "2026-12-11T13:30:05.042Z");
-        assert_eq!(format_utc_ms(-1), "1969-12-31T23:59:59.999Z");
+        for case in &FX.utc {
+            assert_eq!(format_utc_ms(case.ms), case.output, "{}", case.ms);
+        }
     }
 
     /// Record kinds, titles and timestamps recorded at the starting revision

@@ -1,0 +1,22 @@
+{
+  "models": [
+    {
+      "name": "qwen3.5:2b-mlx",
+      "model": "qwen3.5:2b-mlx",
+      "size": 3140599648,
+      "digest": "9dd89c688f18f01cb3636d01f9512d8daae2a531b3e726f59d68cf7b91c8358e",
+      "details": {
+        "parent_model": "",
+        "format": "safetensors",
+        "family": "",
+        "families": null,
+        "parameter_size": "",
+        "quantization_level": "mxfp8"
+      },
+      "expires_at": "2026-12-11T01:54:50.820453+11:00",
+      "size_vram": 3140599648,
+      "context_length": 32768,
+      "runner": "mlx"
+    }
+  ]
+}

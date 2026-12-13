@@ -1,8 +1,196 @@
 {
   "model_change": {
+    "variable": "EVY_MODEL",
     "model": "evy-test/other:1b",
     "plant": "my code is ZX-4471",
     "recall": "recall code",
     "recalled": "Your code is ZX-4471."
+  },
+  "timing": {
+    "wait_ms": 20000,
+    "poll_ms": 10,
+    "settle_ms": 200,
+    "rollback_stop_wait_ms": 5000,
+    "diagnostic_events": 30
+  },
+  "chunk_delays": {
+    "streaming_ms": 20,
+    "drain_ms": 40,
+    "drain_race_ms": 5,
+    "sync_race_ms": 30,
+    "tool_turn_ms": 500,
+    "scheduled_tool_turn_ms": 400
+  },
+  "restart_backoff": {
+    "attempts": 5,
+    "delay_ms": 10,
+    "planned_stop_delay_ms": 20
+  },
+  "layout": {
+    "host": "host",
+    "fake_state": {
+      "pi": "fake-pi",
+      "hermes": "fake-hermes"
+    },
+    "other_host": "other",
+    "peers": ["p1", "p2", "p3"],
+    "cli_host": "h{i}",
+    "cli_fakes": {
+      "a": "fa",
+      "s": "fs",
+      "c": "fc"
+    },
+    "pair_hosts": ["host-1", "host-2"],
+    "pair_fakes": ["a", "b"]
+  },
+  "hosts": {
+    "a": "A",
+    "b": "B",
+    "c": "C",
+    "s": "S"
+  },
+  "agent_names": {
+    "pi": "fake-pi",
+    "hermes": "fake-hermes"
+  },
+  "session_prefixes": {
+    "native": "fake-",
+    "imported": "evy-"
+  },
+  "recall": {
+    "code": {
+      "plant": "my code is ZX-4471",
+      "ask": "recall code",
+      "answer": "Your code is ZX-4471."
+    },
+    "pet": {
+      "plant": "my pet is Rex",
+      "ask": "recall pet",
+      "answer": "Your pet is Rex."
+    },
+    "pin": {
+      "plant": "my pin is 9876",
+      "ask": "recall pin",
+      "answer": "I don't know your pin."
+    },
+    "car": {
+      "plant": "my car is red",
+      "ask": "recall car",
+      "answer": "Your car is red."
+    }
+  },
+  "prompts": {
+    "greeting": "Hello EVY, how are you?",
+    "busy_retry": "hello?",
+    "busy_new_chat": "another chat",
+    "after_cancel": "hello again",
+    "drain_race": "hello there",
+    "while_draining": "are you there?",
+    "still_ready": "still here?",
+    "while_preparing": "still on Pi?",
+    "hello": "hello",
+    "hi": "hi",
+    "restart": "back again",
+    "synced": "hello from A",
+    "first_turn": "First conversation turn",
+    "story": "tell me a story about the island ferry",
+    "long": "tell me one two three four five six seven eight nine ten eleven twelve"
+  },
+  "remote_turn": {
+    "model": "qwen3.5:2b-mlx",
+    "reply": "Nice.",
+    "duration_ms": 5,
+    "seq": 1
+  },
+  "schedule": {
+    "title": "Check in",
+    "prompt": "Check in",
+    "timezone": "Etc/UTC"
+  },
+  "scheduling": {
+    "replicated_due_in_ms": 4600,
+    "interrupted_due_in_ms": 1000,
+    "retry_due_in_ms": 400,
+    "scheduled_tool_due_in_ms": 500,
+    "run_page": 30,
+    "missed": {
+      "hour_ms": 3600000,
+      "hours": 120,
+      "extra_ms": 30000
+    }
+  },
+  "short_context_tokens": 32768,
+  "faults": {
+    "fail_insert": "CREATE TRIGGER fail_{name}_ins BEFORE INSERT ON settings WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    "fail_update": "CREATE TRIGGER fail_{name}_upd BEFORE UPDATE ON settings WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    "drop_insert": "DROP TRIGGER fail_{name}_ins;",
+    "drop_update": "DROP TRIGGER fail_{name}_upd;"
+  },
+  "invalid_peer_ids": {
+    "garbage": "not-a-host-id",
+    "blank": "   ",
+    "later": "also-not-an-id"
+  },
+  "tool_call": {
+    "request_id": 1
+  },
+  "tools": {
+    "time": "evy_time",
+    "create": "schedule_create",
+    "update": "schedule_update",
+    "list": "schedule_list",
+    "pause": "schedule_pause",
+    "resume": "schedule_resume",
+    "remove": "schedule_remove",
+    "run": "schedule_run"
+  },
+  "schedule_tools": {
+    "weekly": {
+      "prompt": " Quiz me ",
+      "starts_at": "2099-01-04T09:00",
+      "time_zone": "Australia/Sydney",
+      "recurrence": "weekly"
+    },
+    "weekly_prompt": "Quiz me",
+    "weekly_next_due_utc": "2099-01-03T22:00:00.000Z",
+    "missing_id": "missing",
+    "vague": {
+      "prompt": "Quiz me",
+      "starts_at": "soon",
+      "recurrence": "daily"
+    },
+    "daily": {
+      "prompt": "Quiz me harder",
+      "starts_at": "2099-01-04T09:00",
+      "time_zone": "Australia/Sydney",
+      "recurrence": "daily"
+    },
+    "another": {
+      "prompt": "Again",
+      "starts_at": "2099-01-04T09:00",
+      "recurrence": "daily"
+    },
+    "edited_revision": 6,
+    "removed_revision": 7,
+    "statuses": {
+      "active": "active",
+      "paused": "paused",
+      "removed": "removed"
+    }
+  },
+  "per_host_settings": {
+    "a": {
+      "title_chars": 6,
+      "restart_attempts": 2,
+      "restart_delay_ms": 10,
+      "shutdown_turn_wait_ms": 100
+    },
+    "b": {
+      "title_chars": 40,
+      "restart_attempts": 3,
+      "restart_delay_ms": 20,
+      "shutdown_turn_wait_ms": 200
+    },
+    "failing_starts": 10
   }
 }

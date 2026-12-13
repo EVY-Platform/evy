@@ -670,12 +670,27 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// `config/fixtures/host/turn.json`.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        conversation: String,
+        session: String,
+        turns: [String; 2],
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../config/fixtures/host/turn.json")).unwrap()
+    });
 
     fn row(session: &str, ids: &[&str], dirty: bool) -> RuntimeSession {
         let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
         RuntimeSession {
-            conversation_id: "c".into(),
+            conversation_id: FX.conversation.clone(),
             runtime: RuntimeKind::Pi,
             session_id: session.into(),
             seen_hash: Store::history_hash(&ids),
@@ -685,8 +700,10 @@ mod tests {
 
     #[test]
     fn session_plans_follow_the_table() {
-        let base: Vec<String> = vec!["t1".into(), "t2".into()];
-        let loaded: HashSet<String> = ["s1".to_string()].into();
+        let [t1, t2] = FX.turns.each_ref().map(String::as_str);
+        let s1 = FX.session.as_str();
+        let base: Vec<String> = vec![t1.into(), t2.into()];
+        let loaded: HashSet<String> = [s1.to_string()].into();
         let none = HashSet::new();
         let plan_session = |row: Option<&RuntimeSession>, base: &[String], loaded| {
             plan_session(row, base, &Store::history_hash(base), loaded)
@@ -697,40 +714,40 @@ mod tests {
             SessionPlan::New { old: None }
         );
         assert_eq!(
-            plan_session(Some(&row("s1", &["t1", "t2"], false)), &base, &loaded),
-            SessionPlan::Reuse("s1".into())
+            plan_session(Some(&row(s1, &[t1, t2], false)), &base, &loaded),
+            SessionPlan::Reuse(s1.into())
         );
         assert_eq!(
-            plan_session(Some(&row("s1", &["t1", "t2"], false)), &base, &none),
-            SessionPlan::Load("s1".into())
+            plan_session(Some(&row(s1, &[t1, t2], false)), &base, &none),
+            SessionPlan::Load(s1.into())
         );
         assert_eq!(
             plan_session(None, &base, &none),
             SessionPlan::Import { old: None }
         );
         assert_eq!(
-            plan_session(Some(&row("s1", &["t1"], false)), &base, &loaded),
+            plan_session(Some(&row(s1, &[t1], false)), &base, &loaded),
             SessionPlan::Import {
-                old: Some("s1".into())
+                old: Some(s1.into())
             }
         );
         assert_eq!(
-            plan_session(Some(&row("s1", &["t2", "t1"], false)), &base, &loaded),
+            plan_session(Some(&row(s1, &[t2, t1], false)), &base, &loaded),
             SessionPlan::Import {
-                old: Some("s1".into())
+                old: Some(s1.into())
             }
         );
         assert_eq!(
-            plan_session(Some(&row("s1", &["t1", "t2"], true)), &base, &loaded),
+            plan_session(Some(&row(s1, &[t1, t2], true)), &base, &loaded),
             SessionPlan::Import {
-                old: Some("s1".into())
+                old: Some(s1.into())
             }
         );
         // A dirty row with no committed turns (first turn cancelled): a fresh session.
         assert_eq!(
-            plan_session(Some(&row("s1", &[], true)), &[], &loaded),
+            plan_session(Some(&row(s1, &[], true)), &[], &loaded),
             SessionPlan::New {
-                old: Some("s1".into())
+                old: Some(s1.into())
             }
         );
     }

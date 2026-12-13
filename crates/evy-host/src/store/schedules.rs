@@ -504,22 +504,87 @@ impl Store {
     }
 }
 
+/// `config/fixtures/host/schedules.json`.
+#[cfg(test)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestFixture {
+    hourly: HourlyFixture,
+    hour_ms: i64,
+    hosts: [String; 2],
+    page_size: usize,
+    paused_revision: u64,
+    manual_id: String,
+    edits: EditsFixture,
+    scheduled_turn: ScheduledTurnFixture,
+}
+
+#[cfg(test)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HourlyFixture {
+    host: String,
+    conversation_id: String,
+    title: String,
+    start_local: String,
+    timezone: String,
+    prompt: String,
+    created_at_ms: i64,
+}
+
+#[cfg(test)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditsFixture {
+    prompt: String,
+    blank_prompt: String,
+    removed_prompt: String,
+}
+
+#[cfg(test)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduledTurnFixture {
+    /// `{origin}` is the host that ran it.
+    id: String,
+    model: String,
+    user_text: String,
+    session: String,
+    started_at_ms: i64,
+    completed_at_ms: i64,
+}
+
+#[cfg(test)]
+static TEST_FX: std::sync::LazyLock<TestFixture> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../config/fixtures/host/schedules.json"
+    ))
+    .unwrap()
+});
+
 #[cfg(test)]
 impl Store {
-    /// An hourly schedule from the epoch, created by host "a" in the chat "chat".
+    /// An hourly schedule from the epoch, created by the fixture's host in its chat.
     pub(crate) fn hourly_fixture(&self) -> Schedule {
+        let h = &TEST_FX.hourly;
         let conversation = ConversationBody {
-            id: "chat".into(),
-            title: "Quiz".into(),
-            created_at_ms: 0,
+            id: h.conversation_id.clone(),
+            title: h.title.clone(),
+            created_at_ms: h.created_at_ms,
         };
         let recurrence = Recurrence {
             frequency: crate::schedule::Frequency::Hourly,
-            start_local: "1970-01-01T00:00".into(),
-            timezone: "UTC".into(),
+            start_local: h.start_local.clone(),
+            timezone: h.timezone.clone(),
         };
-        self.create_schedule("a", &conversation, recurrence, "Give me a quiz", 0)
-            .unwrap()
+        self.create_schedule(
+            &h.host,
+            &conversation,
+            recurrence,
+            &h.prompt,
+            h.created_at_ms,
+        )
+        .unwrap()
     }
 }
 
@@ -531,12 +596,22 @@ mod tests {
     use crate::schedule::Frequency;
     use crate::store::InsertOutcome;
 
+    fn fx() -> &'static TestFixture {
+        &TEST_FX
+    }
+
+    /// The two hosts of these tests; the first created the hourly schedule.
+    fn hosts() -> (&'static str, &'static str) {
+        let [a, b] = fx().hosts.each_ref().map(String::as_str);
+        (a, b)
+    }
+
     fn occurrence(schedule: &Schedule, due_ms: i64) -> Occurrence {
         Occurrence::due(&schedule.id, due_ms)
     }
 
     fn peer_copy(from: &Store, to: &Store, origin: &str) {
-        for r in from.records_after(origin, 0, 100).unwrap() {
+        for r in from.records_after(origin, 0, fx().page_size).unwrap() {
             assert!(matches!(
                 to.insert_remote(&r).unwrap(),
                 InsertOutcome::Inserted | InsertOutcome::Duplicate
@@ -553,40 +628,42 @@ mod tests {
         )
         .unwrap();
         let s = store.hourly_fixture();
+        let (a, _) = hosts();
+        let hour = fx().hour_ms;
         let early = occurrence(&s, 0);
-        let late = occurrence(&s, 3_600_000);
+        let late = occurrence(&s, hour);
         let older = [early.clone()];
         let state = |occurrence| store.run(occurrence).unwrap().map(|run| run.state);
         let run_latest = |now| {
             store
-                .request_run("a", &late, &s.version, &older, now)
+                .request_run(a, &late, &s.version, &older, now)
                 .unwrap()
         };
         // Not due yet: nothing is queued and nothing is skipped.
         assert!(!run_latest(1));
         assert!(store.runs().unwrap().is_empty());
-        assert!(run_latest(3_600_000));
+        assert!(run_latest(hour));
         assert_eq!(state(&early), Some(RunState::Skipped));
         assert_eq!(state(&late), Some(RunState::Requested));
-        assert!(!run_latest(3_600_000));
+        assert!(!run_latest(hour));
         let paused = store
-            .set_schedule_status("a", &s.id, ScheduleStatus::Paused, 3_600_001)
+            .set_schedule_status(a, &s.id, ScheduleStatus::Paused, hour + 1)
             .unwrap();
-        assert_eq!(paused.revision, 2);
+        assert_eq!(paused.revision, fx().paused_revision);
         assert_eq!(state(&late), Some(RunState::Skipped));
         let claim = |occurrence, version: &str, now| {
-            store.claim_run("a", occurrence, version, &[], now).unwrap()
+            store.claim_run(a, occurrence, version, &[], now).unwrap()
         };
-        assert!(!claim(&late, &s.version, 3_600_002));
+        assert!(!claim(&late, &s.version, hour + 2));
         let resumed = store
-            .set_schedule_status("a", &s.id, ScheduleStatus::Active, 7_200_000)
+            .set_schedule_status(a, &s.id, ScheduleStatus::Active, 2 * hour)
             .unwrap();
         assert!(store.requested_runs().unwrap().is_empty());
-        assert!(!claim(&late, &resumed.version, 7_200_001));
+        assert!(!claim(&late, &resumed.version, 2 * hour + 1));
         assert!(claim(
-            &occurrence(&s, 7_200_000),
+            &occurrence(&s, 2 * hour),
             &resumed.version,
-            7_200_001
+            2 * hour + 1
         ));
     }
 
@@ -599,13 +676,15 @@ mod tests {
         )
         .unwrap();
         let s = store.hourly_fixture();
-        let [first, second, latest] = [0, 3_600_000, 7_200_000].map(|due| occurrence(&s, due));
-        let now = 7_200_001;
-        assert!(store.claim_run("b", &first, &s.version, &[], now).unwrap());
+        let (a, b) = hosts();
+        let hour = fx().hour_ms;
+        let [first, second, latest] = [0, 1, 2].map(|h| occurrence(&s, h * hour));
+        let now = 2 * hour + 1;
+        assert!(store.claim_run(b, &first, &s.version, &[], now).unwrap());
         let older = [first.clone(), second.clone()];
         assert!(
             store
-                .claim_run("a", &latest, &s.version, &older, now)
+                .claim_run(a, &latest, &s.version, &older, now)
                 .unwrap()
         );
         let state = |occurrence| store.run(occurrence).unwrap().unwrap().state;
@@ -615,15 +694,15 @@ mod tests {
         let records = store.counts().unwrap().records;
         assert!(
             !store
-                .claim_run("a", &latest, &s.version, &older, now)
+                .claim_run(a, &latest, &s.version, &older, now)
                 .unwrap()
         );
         assert_eq!(store.counts().unwrap().records, records);
 
         // A run stopped before it reached the runtime settles its backlog the same way.
-        let [third, fourth] = [10_800_000, 14_400_000].map(|due| occurrence(&s, due));
+        let [third, fourth] = [3, 4].map(|h| occurrence(&s, h * hour));
         let older = [third.clone()];
-        let stopped = store.decline_run("a", &fourth, &s.version, &older, None, 14_400_000);
+        let stopped = store.decline_run(a, &fourth, &s.version, &older, None, 4 * hour);
         assert!(stopped.unwrap());
         assert_eq!(state(&third), RunState::Skipped);
         assert_eq!(state(&fourth), RunState::Skipped);
@@ -636,36 +715,38 @@ mod tests {
         let store =
             Store::open(&path, &crate::config::Settings::defaults().engine().store).unwrap();
         let s = store.hourly_fixture();
+        let (a, b) = hosts();
         let due = occurrence(&s, 0);
-        assert!(store.claim_run("a", &due, &s.version, &[], 1).unwrap());
+        assert!(store.claim_run(a, &due, &s.version, &[], 1).unwrap());
         drop(store);
         let store =
             Store::open(&path, &crate::config::Settings::defaults().engine().store).unwrap();
-        assert!(!store.claim_run("a", &due, &s.version, &[], 2).unwrap());
-        assert!(!store.finish_run("b", &due, &s.version, None, 2).unwrap());
+        assert!(!store.claim_run(a, &due, &s.version, &[], 2).unwrap());
+        assert!(!store.finish_run(b, &due, &s.version, None, 2).unwrap());
         store
-            .set_schedule_status("a", &s.id, ScheduleStatus::Removed, 3)
+            .set_schedule_status(a, &s.id, ScheduleStatus::Removed, 3)
             .unwrap();
-        assert!(store.finish_run("a", &due, &s.version, None, 4).unwrap());
-        assert!(!store.finish_run("a", &due, &s.version, None, 5).unwrap());
+        assert!(store.finish_run(a, &due, &s.version, None, 4).unwrap());
+        assert!(!store.finish_run(a, &due, &s.version, None, 5).unwrap());
     }
 
     fn finish(store: &Store, origin: &str, s: &Schedule, due: &Occurrence) {
+        let t = &fx().scheduled_turn;
         let turn = TurnBody {
-            id: format!("turn-{origin}"),
-            conversation_id: "chat".into(),
+            id: crate::contracts::fill(&t.id, &[("origin", origin)]),
+            conversation_id: s.conversation_id.clone(),
             parent_turn_id: None,
             runtime: RuntimeKind::Pi,
-            model: "model".into(),
-            user_text: "quiz".into(),
+            model: t.model.clone(),
+            user_text: t.user_text.clone(),
             assistant_text: origin.into(),
             tool_activity: vec![],
             scheduled: Some(due.clone()),
-            started_at_ms: 1,
-            completed_at_ms: 2,
+            started_at_ms: t.started_at_ms,
+            completed_at_ms: t.completed_at_ms,
         };
         store
-            .commit_turn(origin, None, &turn, &[], "session", Some(&s.version))
+            .commit_turn(origin, None, &turn, &[], &t.session, Some(&s.version))
             .unwrap();
     }
 
@@ -678,13 +759,15 @@ mod tests {
         )
         .unwrap();
         let s = store.hourly_fixture();
+        let (a, _) = hosts();
+        let edits = &fx().edits;
         let paused = store
-            .set_schedule_status("a", &s.id, ScheduleStatus::Paused, 1)
+            .set_schedule_status(a, &s.id, ScheduleStatus::Paused, 1)
             .unwrap();
         let mut recurrence = s.recurrence.clone();
         recurrence.frequency = Frequency::Weekly;
         let edited = store
-            .update_schedule("a", &s.id, recurrence.clone(), "Changed quiz", 2)
+            .update_schedule(a, &s.id, recurrence.clone(), &edits.prompt, 2)
             .unwrap();
         assert_eq!(edited.revision, paused.revision + 1);
         assert_ne!(edited.version, paused.version);
@@ -692,22 +775,22 @@ mod tests {
         assert_eq!(edited.status, ScheduleStatus::Paused);
         assert_eq!(
             store
-                .update_schedule("a", &s.id, recurrence.clone(), "Changed quiz", 3)
+                .update_schedule(a, &s.id, recurrence.clone(), &edits.prompt, 3)
                 .unwrap(),
             edited
         );
         assert!(
             store
-                .update_schedule("a", &s.id, recurrence.clone(), "  ", 4)
+                .update_schedule(a, &s.id, recurrence.clone(), &edits.blank_prompt, 4)
                 .is_err()
         );
         assert_eq!(store.schedule(&s.id).unwrap(), Some(edited));
         store
-            .set_schedule_status("a", &s.id, ScheduleStatus::Removed, 5)
+            .set_schedule_status(a, &s.id, ScheduleStatus::Removed, 5)
             .unwrap();
         assert!(
             store
-                .update_schedule("a", &s.id, recurrence, "Removed quiz", 6)
+                .update_schedule(a, &s.id, recurrence, &edits.removed_prompt, 6)
                 .is_err()
         );
     }
@@ -721,58 +804,61 @@ mod tests {
         )
         .unwrap();
         let s = store.hourly_fixture();
+        let (a, b) = hosts();
         let mut manual = occurrence(&s, 0);
-        manual.manual_id = Some("manual-request".into());
-        assert!(!store.claim_run("a", &manual, &s.version, &[], 0).unwrap());
-        assert!(store.request_run("a", &manual, &s.version, &[], 0).unwrap());
+        manual.manual_id = Some(fx().manual_id.clone());
+        assert!(!store.claim_run(a, &manual, &s.version, &[], 0).unwrap());
+        assert!(store.request_run(a, &manual, &s.version, &[], 0).unwrap());
         assert_eq!(store.requested_runs().unwrap().len(), 1);
-        assert!(store.claim_run("b", &manual, &s.version, &[], 0).unwrap());
+        assert!(store.claim_run(b, &manual, &s.version, &[], 0).unwrap());
         assert!(store.requested_runs().unwrap().is_empty());
         assert!(
             store
-                .claim_run("a", &occurrence(&s, 0), &s.version, &[], 0)
+                .claim_run(a, &occurrence(&s, 0), &s.version, &[], 0)
                 .unwrap()
         );
-        assert_eq!(store.open_attempts("b").unwrap(), vec![(manual, s.version)]);
+        assert_eq!(store.open_attempts(b).unwrap(), vec![(manual, s.version)]);
     }
 
     #[test]
     fn partitions_merge_both_attempts_but_only_one_chat_result() {
         let dir = tempfile::tempdir().unwrap();
+        let (host_a, host_b) = hosts();
         let a = Store::open(
-            &dir.path().join("a"),
+            &dir.path().join(host_a),
             &crate::config::Settings::defaults().engine().store,
         )
         .unwrap();
         let b = Store::open(
-            &dir.path().join("b"),
+            &dir.path().join(host_b),
             &crate::config::Settings::defaults().engine().store,
         )
         .unwrap();
         let s = a.hourly_fixture();
         let due = occurrence(&s, 0);
-        peer_copy(&a, &b, "a");
-        for (store, origin) in [(&a, "a"), (&b, "b")] {
+        peer_copy(&a, &b, host_a);
+        for (store, origin) in [(&a, host_a), (&b, host_b)] {
             assert!(store.claim_run(origin, &due, &s.version, &[], 1).unwrap());
             finish(store, origin, &s, &due);
         }
-        a.set_schedule_status("a", &s.id, ScheduleStatus::Paused, 2)
+        a.set_schedule_status(host_a, &s.id, ScheduleStatus::Paused, 2)
             .unwrap();
-        a.set_schedule_status("a", &s.id, ScheduleStatus::Active, 3)
+        a.set_schedule_status(host_a, &s.id, ScheduleStatus::Active, 3)
             .unwrap();
-        b.set_schedule_status("b", &s.id, ScheduleStatus::Removed, 2)
+        b.set_schedule_status(host_b, &s.id, ScheduleStatus::Removed, 2)
             .unwrap();
-        peer_copy(&a, &b, "a");
-        peer_copy(&b, &a, "b");
+        peer_copy(&a, &b, host_a);
+        peer_copy(&b, &a, host_b);
         assert_eq!(a.schedule(&s.id).unwrap(), b.schedule(&s.id).unwrap());
         assert_eq!(
             a.schedule(&s.id).unwrap().unwrap().status,
             ScheduleStatus::Removed
         );
         assert_eq!(a.run(&due).unwrap(), b.run(&due).unwrap());
-        assert_eq!(a.turn_ids("chat").unwrap(), b.turn_ids("chat").unwrap());
-        assert_eq!(a.conversation("chat").unwrap().unwrap().turn_count, 1);
-        assert_eq!(a.turns("chat").unwrap().len(), 1);
+        let chat = s.conversation_id.as_str();
+        assert_eq!(a.turn_ids(chat).unwrap(), b.turn_ids(chat).unwrap());
+        assert_eq!(a.conversation(chat).unwrap().unwrap().turn_count, 1);
+        assert_eq!(a.turns(chat).unwrap().len(), 1);
         assert_eq!(a.counts().unwrap().turns, 2); // both audit records survive
     }
 

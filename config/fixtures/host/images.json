@@ -52,5 +52,15 @@
       "sha256sum -c -",
       "test \"$(git -C \"${HERMES_INSTALL}\" rev-parse HEAD)\" = \"${HERMES_COMMIT}\""
     ]
+  },
+  "digest_abbreviation": 12,
+  "variants": {
+    "bumped_pin": {
+      "input": "PI_VERSION",
+      "value": "1.8.1",
+      "version_key": "pi",
+      "tag_prefix": "evy-runtime-pi:1.8.1-69377cb5-"
+    },
+    "moved_workspace": { "input": "WORKSPACE", "value": "/work" }
   }
 }

@@ -16,5 +16,21 @@
   "build_environment": { "BUILDKIT_PROGRESS": "plain" },
   "timing_ms": { "command_timeout": 15000, "run_timeout": 60000, "stop_margin": 15000 },
   "build_tail_lines": 40,
-  "describe_chars": 200
+  "describe_chars": 200,
+  "tests": {
+    "stall_script": "sleep 10",
+    "short_limit_ms": 200,
+    "elapsed_bound_ms": 5000,
+    "stop_grace_secs": 10,
+    "exec_timeout_ms": 30000,
+    "describe": { "filler": "x", "length": 500, "limit": 40 },
+    "pipe_input": { "line": "line of input\n", "repeat": 20000 },
+    "live": {
+      "slow_exec_timeout_ms": 500,
+      "stop_grace_secs": 1,
+      "interactive_exit_ms": 60000,
+      "removal_deadline_ms": 10000,
+      "removal_poll_ms": 100
+    }
+  }
 }

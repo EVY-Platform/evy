@@ -666,12 +666,16 @@ mod tests {
 
     #[test]
     fn identity_is_cached_while_inputs_are_unchanged_and_new_when_a_pin_changes() {
+        let want = expected();
+        let abbreviation = want["digest_abbreviation"].as_u64().unwrap() as usize;
+        let bump = &want["variants"]["bumped_pin"];
+        let moved_to = &want["variants"]["moved_workspace"];
         // Same inputs, same digest, baseline tag.
         let again =
             RuntimeImage::<PiContainer>::from_resources_for_test(PI_RESOURCE, PI_TEMPLATE).unwrap();
         assert_eq!(again.digest, pi().digest);
         assert_eq!(again.tag, pi().tag);
-        assert!(!pi().tag.contains(&pi().digest[..12]));
+        assert!(!pi().tag.contains(&pi().digest[..abbreviation]));
 
         // A comment or blank line does not change the image.
         let commented = format!("{PI_TEMPLATE}\n# a note\n\n");
@@ -681,19 +685,23 @@ mod tests {
 
         // A changed pin gets a new descriptor; a changed step under the same descriptor gets the
         // digest appended.
+        let bumped_value = bump["value"].as_str().unwrap();
         let bumped = RuntimeImage::<PiContainer>::from_resources_for_test(
-            &with_input(PI_RESOURCE, "PI_VERSION", "1.8.1"),
+            &with_input(PI_RESOURCE, bump["input"].as_str().unwrap(), bumped_value),
             PI_TEMPLATE,
         )
         .unwrap();
         assert_ne!(bumped.digest, pi().digest);
         assert!(
-            bumped.tag.starts_with("evy-runtime-pi:1.8.1-69377cb5-"),
+            bumped.tag.starts_with(bump["tag_prefix"].as_str().unwrap()),
             "{}",
             bumped.tag
         );
-        assert!(bumped.tag.ends_with(&bumped.digest[..12]));
-        assert_eq!(bumped.versions["pi"], "1.8.1");
+        assert!(bumped.tag.ends_with(&bumped.digest[..abbreviation]));
+        assert_eq!(
+            bumped.versions[bump["version_key"].as_str().unwrap()],
+            bumped_value
+        );
         let stepped = RuntimeImage::<PiContainer>::from_resources_for_test(
             PI_RESOURCE,
             &PI_TEMPLATE.replace("--no-audit", "--no-audit --prefer-offline"),
@@ -701,16 +709,21 @@ mod tests {
         .unwrap();
         assert_eq!(
             stepped.tag,
-            format!("{}-{}", pi().tag, &stepped.digest[..12])
+            format!("{}-{}", pi().tag, &stepped.digest[..abbreviation])
         );
         // A moved mount path changes the image as well as the adapter's mount.
+        let moved_value = moved_to["value"].as_str().unwrap();
         let moved = RuntimeImage::<PiContainer>::from_resources_for_test(
-            &with_input(PI_RESOURCE, "WORKSPACE", "/work"),
+            &with_input(
+                PI_RESOURCE,
+                moved_to["input"].as_str().unwrap(),
+                moved_value,
+            ),
             PI_TEMPLATE,
         )
         .unwrap();
         assert_ne!(moved.tag, pi().tag);
-        assert_eq!(moved.container.workspace, "/work");
+        assert_eq!(moved.container.workspace, moved_value);
     }
 
     #[test]

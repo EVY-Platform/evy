@@ -441,5 +441,26 @@
       },
       "names": "EVY_OLLAMA"
     }
-  ]
+  ],
+  "non_unicode": {
+    "bytes": [
+      104,
+      116,
+      255,
+      112
+    ],
+    "url_variable": "EVY_OLLAMA_URL",
+    "path_variable": "EVY_DATA_DIR"
+  },
+  "hosts": [
+    {
+      "name": "A",
+      "data_dir": "/a"
+    },
+    {
+      "name": "B",
+      "data_dir": "/b"
+    }
+  ],
+  "invalid_name": " "
 }

@@ -704,7 +704,51 @@ struct ScheduleId {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// `config/fixtures/host/scheduler.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        ranking: Ranking,
+        memory: Memory,
+        unrun: Unrun,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Ranking {
+        hosts: [String; 3],
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Memory {
+        enough_bytes: u64,
+        low_bytes: u64,
+        between_bytes: u64,
+        below_low_bytes: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Unrun {
+        hour_ms: i64,
+        host: String,
+        claimed_hours: Vec<i64>,
+        horizon_hours: i64,
+        unrun_hours: Vec<i64>,
+        cursor_after_hours: i64,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/scheduler.json"
+        ))
+        .unwrap()
+    });
 
     #[test]
     fn the_most_capable_host_wins_and_ties_go_to_the_lowest_id() {
@@ -714,17 +758,18 @@ mod tests {
         };
         let pick =
             |candidates: &[(SchedulerRank, &'static str)]| select_host(candidates.iter().copied());
+        let [a, b, c] = FX.ranking.hosts.each_ref().map(String::as_str);
         assert_eq!(
-            pick(&[(rank(false, true), "a"), (rank(true, false), "b")]),
-            Some("b")
+            pick(&[(rank(false, true), a), (rank(true, false), b)]),
+            Some(b)
         );
         assert_eq!(
-            pick(&[(rank(true, false), "a"), (rank(true, true), "b")]),
-            Some("b")
+            pick(&[(rank(true, false), a), (rank(true, true), b)]),
+            Some(b)
         );
         assert_eq!(
-            pick(&[(rank(true, true), "c"), (rank(true, true), "b")]),
-            Some("b")
+            pick(&[(rank(true, true), c), (rank(true, true), b)]),
+            Some(b)
         );
         assert_eq!(pick(&[]), None);
     }
@@ -736,19 +781,23 @@ mod tests {
             .engine()
             .scheduler
             .clone();
-        s.enough_memory_bytes = 1000;
-        s.low_memory_bytes = 400;
-        let between = Some(999);
+        let m = &FX.memory;
+        s.enough_memory_bytes = m.enough_bytes;
+        s.low_memory_bytes = m.low_bytes;
+        let between = Some(m.between_bytes);
         assert!(!enough_memory(&s, between, false));
         assert!(enough_memory(&s, between, true));
-        assert!(enough_memory(&s, Some(1000), false));
-        assert!(!enough_memory(&s, Some(399), true));
+        assert!(enough_memory(&s, Some(m.enough_bytes), false));
+        assert!(!enough_memory(&s, Some(m.below_low_bytes), true));
         assert!(!enough_memory(&s, None, true));
     }
 
     #[test]
     fn unrun_lists_occurrences_without_a_run_and_moves_past_the_leading_ones_with_one() {
-        const HOUR: i64 = 3_600_000;
+        let u = &FX.unrun;
+        let hour_ms = u.hour_ms;
+        let horizon = u.horizon_hours * hour_ms;
+        let cursor_after = u.cursor_after_hours * hour_ms;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(
             &dir.path().join("db"),
@@ -756,30 +805,29 @@ mod tests {
         )
         .unwrap();
         let schedule = store.hourly_fixture();
-        let at = |hour: i64| Occurrence::due(&schedule.id, hour * HOUR);
-        for hour in [0, 1, 4] {
-            let claimed = store.claim_run("a", &at(hour), &schedule.version, &[], 5 * HOUR);
+        let at = |hour: i64| Occurrence::due(&schedule.id, hour * hour_ms);
+        for &hour in &u.claimed_hours {
+            let claimed = store.claim_run(&u.host, &at(hour), &schedule.version, &[], horizon);
             assert!(claimed.unwrap());
         }
+        let unrun_at: Vec<Occurrence> = u.unrun_hours.iter().map(|&h| at(h)).collect();
         let mut cursor = -1;
         let scan = |cursor: &mut i64, until, limit| {
             unrun(&store, &schedule, cursor, until, limit).unwrap()
         };
-        assert_eq!(
-            scan(&mut cursor, 5 * HOUR, usize::MAX),
-            [at(2), at(3), at(5)]
-        );
-        assert_eq!(cursor, HOUR);
-        assert_eq!(scan(&mut cursor, 5 * HOUR, 1), [at(2)]);
-        assert_eq!(scan(&mut cursor, 2 * HOUR - 1, usize::MAX), []);
-        assert_eq!(cursor, HOUR);
+        assert_eq!(scan(&mut cursor, horizon, usize::MAX), unrun_at);
+        assert_eq!(cursor, cursor_after);
+        assert_eq!(scan(&mut cursor, horizon, 1), unrun_at[..1]);
+        let first_unrun = unrun_at[0].due_ms;
+        assert_eq!(scan(&mut cursor, first_unrun - 1, usize::MAX), []);
+        assert_eq!(cursor, cursor_after);
 
         // One run stands in for a backlog: claiming the latest settles the older ones.
-        let mut backlog = scan(&mut cursor, 5 * HOUR, usize::MAX);
+        let mut backlog = scan(&mut cursor, horizon, usize::MAX);
         let latest = backlog.pop().unwrap();
-        let claimed = store.claim_run("a", &latest, &schedule.version, &backlog, 5 * HOUR);
+        let claimed = store.claim_run(&u.host, &latest, &schedule.version, &backlog, horizon);
         assert!(claimed.unwrap());
-        assert_eq!(scan(&mut cursor, 5 * HOUR, usize::MAX), []);
-        assert_eq!(cursor, 5 * HOUR);
+        assert_eq!(scan(&mut cursor, horizon, usize::MAX), []);
+        assert_eq!(cursor, horizon);
     }
 }

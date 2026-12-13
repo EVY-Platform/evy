@@ -1,0 +1,88 @@
+{
+  "session_files": {
+    "extension": "json",
+    "import_extension": "json.import",
+    "temp_extension": "json.tmp",
+    "pid_file": "agent.pid",
+    "corrupt": "{ this is not a session",
+    "user_role": "user",
+    "assistant_role": "assistant"
+  },
+  "adapter": {
+    "agent_name": "fake-{kind}",
+    "chunk_delay_ms": 2,
+    "version_key": "fake"
+  },
+  "agent": {
+    "name": "evy-fake-agent",
+    "chunk_delay_ms": 5,
+    "minimum_slow_delay_ms": 1,
+    "idle_after_eof_ms": 3600000,
+    "env": {
+      "state_dir": "EVY_FAKE_STATE_DIR",
+      "name": "EVY_FAKE_NAME",
+      "chunk_delay_ms": "EVY_FAKE_CHUNK_DELAY_MS",
+      "no_close": "EVY_FAKE_NO_CLOSE",
+      "ignore_eof": "EVY_FAKE_IGNORE_EOF"
+    },
+    "exit_codes": {
+      "state_dir": 2,
+      "crash": 3
+    },
+    "session_id": "fake-{uuid}",
+    "first_request": 1,
+    "context_tokens": 65536,
+    "usage": {
+      "chars_per_token": 4,
+      "per_message": 1,
+      "total_extra": 1
+    }
+  },
+  "keywords": {
+    "slow": "slow",
+    "crash": "crash",
+    "fail": "fail",
+    "noise": "noise",
+    "permission": "permission",
+    "permission_string_id": "permission-str",
+    "recall": "recall",
+    "unknown_update": "unknown-update",
+    "unknown_stop": "unknown-stop",
+    "trailing": "trailing"
+  },
+  "replies": {
+    "echo": "echo: {prompt}",
+    "tick": "tick {n} ",
+    "crash": "about to crash",
+    "failure": "scripted failure",
+    "noise": "this line is not JSON-RPC",
+    "thought": "thinking",
+    "permission": "permission outcome: {outcome}",
+    "permission_unanswered": "no answer",
+    "late": "late",
+    "recall_found": "Your {key} is {value}.",
+    "recall_missing": "I don't know your {key}.",
+    "recall_empty": "What should I recall?",
+    "recall_needle": "{key} is ",
+    "recall_trim": ".,!?;:"
+  },
+  "unknown": {
+    "update": "_evy_mystery",
+    "update_detail": 1,
+    "stop": "_evy_mystery_stop"
+  },
+  "permission": {
+    "string_id": "perm-{n}",
+    "numeric_offset": 1000,
+    "tool_call": "call-1",
+    "title": "Write a file",
+    "allow": {
+      "id": "allow",
+      "name": "Allow"
+    },
+    "reject": {
+      "id": "reject",
+      "name": "Reject"
+    }
+  }
+}

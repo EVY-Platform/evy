@@ -1,0 +1,68 @@
+{
+  "host_name": "Tools proof",
+  "listener": "127.0.0.1:0",
+  "origin": "http://{addr}",
+  "isolated_targets": [
+    "ollama_url",
+    "docker_ollama_url",
+    "model",
+    "ollama_context_length",
+    "pi_context_length"
+  ],
+  "origin_target": "ollama_url",
+  "timeouts": {
+    "ready_ms": 240000,
+    "turn_ms": 60000
+  },
+  "profiles": {
+    "pi_models": "runtimes/pi/home/agent/models.json",
+    "hermes_config": "runtimes/hermes/data/profiles/evy/config.yaml"
+  },
+  "prompts": {
+    "create": "Schedule the packaged test task in this chat.",
+    "run": "Run our packaged test schedule now.",
+    "task": "Respond with the packaged scheduler proof."
+  },
+  "answers": {
+    "created": "Packaged schedule created.",
+    "run_queued": "Packaged schedule queued.",
+    "task_result": "Packaged scheduler proof complete.",
+    "title": "Packaged scheduler test"
+  },
+  "blocked_mutation": "A scheduled turn cannot create, change or run schedules.",
+  "tool_status": "completed",
+  "tools": {
+    "create": "schedule_create",
+    "run": "schedule_run",
+    "pause": "schedule_pause",
+    "time": "evy_time"
+  },
+  "schedule": {
+    "starts_at": "2099-01-01T09:00",
+    "time_zone": "Australia/Sydney",
+    "recurrence": "once"
+  },
+  "ollama": {
+    "routes": {
+      "version": "/api/version",
+      "tags": "/api/tags",
+      "ps": "/api/ps",
+      "show": "/api/show",
+      "models": "/v1/models",
+      "completions": "/v1/chat/completions"
+    },
+    "version": "0.40.21",
+    "architecture": "qwen35",
+    "owned_by": "fixture",
+    "created": 0
+  },
+  "completion": {
+    "id": "chatcmpl-fixture",
+    "tool_call_id": "call_{tool}",
+    "usage": {
+      "prompt_tokens": 50,
+      "completion_tokens": 20,
+      "total_tokens": 70
+    }
+  }
+}

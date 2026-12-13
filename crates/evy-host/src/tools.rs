@@ -371,7 +371,57 @@ fn tool_list() -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use serde::Deserialize;
+
     use super::*;
+
+    /// `config/fixtures/host/tools.json` (`url` and `tokens` feed [`McpEndpoint::fixture`]).
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        #[serde(rename = "url")]
+        _url: serde::de::IgnoredAny,
+        #[serde(rename = "tokens")]
+        _tokens: serde::de::IgnoredAny,
+        /// An `Origin` header from a browser page, which the server refuses.
+        foreign_origin: String,
+        request_id: u64,
+        content_type: String,
+        schemas: Schemas,
+    }
+
+    /// What `tools/list` advertises for the schedule tools.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Schemas {
+        create: ToolSchema,
+        update: UpdateSchema,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ToolSchema {
+        tool: String,
+        required: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct UpdateSchema {
+        tool: String,
+        required: Value,
+        id_type: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/host/tools.json")).unwrap()
+    });
+
+    fn list_request() -> Value {
+        json!({"jsonrpc": RPC.jsonrpc, "method": MCP.methods.tools_list, "id": FX.request_id})
+    }
 
     // Routing a call to the engine during a turn is covered by the engine tests.
     #[tokio::test]
@@ -380,12 +430,12 @@ mod tests {
         let (server, _requests) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
         let url = server.local_endpoint(RuntimeKind::Pi).url().to_owned();
-        let list = json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1});
+        let list = list_request();
         let post = || client.post(&url).bearer_auth(&server.tokens.pi);
         let unauthorized = client.post(&url).json(&list).send().await.unwrap();
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
         let forbidden = post()
-            .header(header::ORIGIN, "https://example.test")
+            .header(header::ORIGIN, FX.foreign_origin.as_str())
             .json(&list)
             .send()
             .await
@@ -400,19 +450,18 @@ mod tests {
             .await
             .unwrap();
         let tools = listed["result"]["tools"].as_array().unwrap();
-        let schema = |name| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
-        let create = schema("schedule_create");
-        let update = schema("schedule_update");
+        let schema =
+            |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+        let want = &FX.schemas;
+        let create = schema(&want.create.tool);
+        let update = schema(&want.update.tool);
         assert!(create["properties"].get("id").is_none());
+        assert_eq!(create["required"], want.create.required);
         assert_eq!(
-            create["required"],
-            json!(["prompt", "starts_at", "recurrence"])
+            update["properties"]["id"]["type"],
+            want.update.id_type.as_str()
         );
-        assert_eq!(update["properties"]["id"]["type"], "string");
-        assert_eq!(
-            update["required"],
-            json!(["prompt", "starts_at", "recurrence", "id"])
-        );
+        assert_eq!(update["required"], want.update.required);
     }
 
     /// Every response the tool server gave at the starting revision, byte for byte as JSON
@@ -440,7 +489,7 @@ mod tests {
             let response = client
                 .post(&url)
                 .bearer_auth(&server.tokens.pi)
-                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_TYPE, FX.content_type.as_str())
                 .body(body)
                 .send()
                 .await
@@ -460,7 +509,7 @@ mod tests {
             assert_eq!(got, want["body"], "{name}");
         }
         let statuses = &golden["http_statuses"];
-        let list = json!({"jsonrpc": RPC.jsonrpc, "method": MCP.methods.tools_list, "id": 1});
+        let list = list_request();
         let unauthorized = client.post(&url).json(&list).send().await.unwrap();
         assert_eq!(
             unauthorized.status().as_u16(),
@@ -469,7 +518,7 @@ mod tests {
         let forbidden = client
             .post(&url)
             .bearer_auth(&server.tokens.pi)
-            .header(header::ORIGIN, "https://example.test")
+            .header(header::ORIGIN, FX.foreign_origin.as_str())
             .json(&list)
             .send()
             .await

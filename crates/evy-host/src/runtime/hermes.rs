@@ -409,36 +409,149 @@ pub fn message_uid(turn_id: &str, role: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use serde::Deserialize;
+
     use super::*;
 
-    fn adapter(root: &Path) -> HermesAdapter {
-        HermesAdapter::new(&HostConfig::new("A", root), "1a2b3c4d5e6f7a8b")
+    /// `config/fixtures/host/hermes.json`. `{container}`, `{staging}` and `{seen}` in scripts and
+    /// expected calls are filled in by the tests.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        host: HostFixture,
+        container: String,
+        config_path: String,
+        config_file: String,
+        workspace_dir: String,
+        stale_config: String,
+        /// Octal permission bits of the owner-only config.
+        private_mode: String,
+        mounts: Vec<MountFixture>,
+        import_spec: ImportSpecFixture,
+        message_uids: MessageUids,
+        exec: Exec,
+        staging: Staging,
+        gateway: Gateway,
+        session_ids: SessionIds,
     }
 
-    fn turn(id: &str, user: &str, assistant: &str, at: i64) -> HistoryTurn {
-        HistoryTurn {
-            turn_id: id.into(),
-            user_text: user.into(),
-            assistant_text: assistant.into(),
-            completed_at_ms: at,
-        }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HostFixture {
+        name: String,
+        data_dir: String,
+        id: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct MountFixture {
+        host: String,
+        container: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ImportSpecFixture {
+        session_id: String,
+        empty_session_id: String,
+        turns: Vec<HistoryTurn>,
+        cwd: String,
+        source: String,
+        roles: Vec<String>,
+        /// Float epoch seconds of the first messages.
+        timestamps: Vec<f64>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct MessageUids {
+        session_ids: [String; 2],
+        turns: Vec<HistoryTurn>,
+        hex_chars: usize,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Exec {
+        acp_workdir: String,
+        acp_args: Vec<String>,
+        import_session_id: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        import_timeout_ms: Duration,
+        import_env: Vec<(String, String)>,
+        import_args: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Staging {
+        turn: HistoryTurn,
+        recalled: String,
+        seen_file: String,
+        ok_session_id: String,
+        ok_script: String,
+        fail_session_id: String,
+        fail_script: String,
+        fail_stderr: String,
+        slow_session_id: String,
+        slow_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        poll_ms: Duration,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        settle_ms: Duration,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Gateway {
+        run_fails: String,
+        run_and_stop_fail: String,
+        run_error: String,
+        stop_error: String,
+        run_call: String,
+        cleanup_calls: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SessionIds {
+        valid: Vec<String>,
+        invalid: Vec<String>,
+        /// Repeated up to (and past) the length limit.
+        filler: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../config/fixtures/host/hermes.json")).unwrap()
+    });
+
+    fn adapter(root: &Path) -> HermesAdapter {
+        HermesAdapter::new(&HostConfig::new(&FX.host.name, root), &FX.host.id)
+    }
+
+    fn fixture_root() -> &'static Path {
+        Path::new(&FX.host.data_dir)
+    }
+
+    fn with_container(template: &str) -> String {
+        fill(template, &[("container", &FX.container)])
     }
 
     #[test]
     fn names_and_description() {
-        let a = adapter(Path::new("/d"));
-        assert_eq!(a.container(), "evy-1a2b3c4d-hermes");
+        let a = adapter(fixture_root());
+        assert_eq!(a.container(), FX.container);
         let want = &image::expected_images()["hermes"];
         let d = a.describe();
         assert_eq!(d.kind, RuntimeKind::Hermes);
         assert_eq!(d.image, want["tag"]);
-        assert_eq!(d.container, "evy-1a2b3c4d-hermes");
+        assert_eq!(d.container, FX.container);
         assert_eq!(d.session_cwd, want["workspace"]);
         assert_eq!(serde_json::to_value(&d.versions).unwrap(), want["versions"]);
-        assert_eq!(
-            a.config_path(),
-            Path::new("/d/runtimes/hermes/data/profiles/evy/config.yaml")
-        );
+        assert_eq!(a.config_path(), Path::new(&FX.config_path));
     }
 
     #[test]
@@ -455,7 +568,8 @@ mod tests {
             profiles::render_hermes(&a.model, Some(&endpoint)).unwrap()
         );
         let mode = a.config_path().metadata().unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
+        assert_eq!(mode & 0o777, private);
         // A new launch's credential replaces the previous one.
         let rotated = ToolEndpoint::rotated_fixture();
         let a = adapter(tmp.path()).with_tools(rotated.clone());
@@ -471,9 +585,9 @@ mod tests {
         let a = adapter(tmp.path());
         let expected = profiles::render_hermes(&a.model, None).unwrap();
         a.write_files().unwrap();
-        assert!(tmp.path().join("runtimes/hermes/workspace").is_dir());
+        assert!(tmp.path().join(&FX.workspace_dir).is_dir());
         assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
-        std::fs::write(a.config_path(), "model: {}\n").unwrap();
+        std::fs::write(a.config_path(), &FX.stale_config).unwrap();
         a.write_files().unwrap();
         assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
         // No temp file left behind.
@@ -481,47 +595,36 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec!["config.yaml"]);
+        assert_eq!(names, vec![FX.config_file.clone()]);
     }
 
     #[test]
     fn import_spec_alternates_roles_in_order() {
-        let turns = [
-            turn(
-                "t1",
-                "my ferry booking code is ZX-4471",
-                "Noted.",
-                1_796_995_805_042,
-            ),
-            turn("t2", "thanks", "You're welcome.", 1_796_995_806_000),
-        ];
-        let spec = import_spec("evy-abc", &turns);
-        assert_eq!(spec["session_id"], "evy-abc");
-        assert_eq!(spec["cwd"], "/workspace");
-        assert_eq!(spec["source"], "acp");
+        let f = &FX.import_spec;
+        let spec = import_spec(&f.session_id, &f.turns);
+        assert_eq!(spec["session_id"], f.session_id.as_str());
+        assert_eq!(spec["cwd"], f.cwd.as_str());
+        assert_eq!(spec["source"], f.source.as_str());
         let msgs = spec["turns"].as_array().unwrap();
-        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs.len(), 2 * f.turns.len());
         let roles: Vec<_> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
-        assert_eq!(roles, ["user", "assistant", "user", "assistant"]);
+        assert_eq!(roles, f.roles);
         let contents: Vec<_> = msgs
             .iter()
             .map(|m| m["content"].as_str().unwrap())
             .collect();
-        assert_eq!(
-            contents,
-            [
-                "my ferry booking code is ZX-4471",
-                "Noted.",
-                "thanks",
-                "You're welcome."
-            ]
-        );
+        let texts: Vec<&str> = f
+            .turns
+            .iter()
+            .flat_map(|t| [t.user_text.as_str(), t.assistant_text.as_str()])
+            .collect();
+        assert_eq!(contents, texts);
         // Float epoch seconds from the turn's completion time.
-        assert_eq!(msgs[0]["timestamp"].as_f64().unwrap(), 1_796_995_805.042);
-        assert_eq!(msgs[1]["timestamp"].as_f64().unwrap(), 1_796_995_805.042);
-        assert_eq!(msgs[2]["timestamp"].as_f64().unwrap(), 1_796_995_806.0);
+        for (msg, want) in msgs.iter().zip(&f.timestamps) {
+            assert_eq!(msg["timestamp"].as_f64().unwrap(), *want);
+        }
         assert!(
-            import_spec("evy-x", &[])["turns"]
+            import_spec(&f.empty_session_id, &[])["turns"]
                 .as_array()
                 .unwrap()
                 .is_empty()
@@ -530,9 +633,10 @@ mod tests {
 
     #[test]
     fn message_uids_are_deterministic_unique_and_hermes_shaped() {
-        let turns = [turn("t1", "a", "b", 1), turn("t2", "c", "d", 2)];
-        let first = import_spec("evy-1", &turns);
-        let second = import_spec("evy-2", &turns);
+        let f = &FX.message_uids;
+        let turns = &f.turns;
+        let first = import_spec(&f.session_ids[0], turns);
+        let second = import_spec(&f.session_ids[1], turns);
         let uids = |spec: &Value| -> Vec<String> {
             spec["turns"]
                 .as_array()
@@ -546,58 +650,47 @@ mod tests {
         let mut unique = uids(&first);
         unique.sort();
         unique.dedup();
-        assert_eq!(unique.len(), 4);
+        assert_eq!(unique.len(), 2 * turns.len());
         for uid in uids(&first) {
-            assert_eq!(uid.len(), 32);
+            assert_eq!(uid.len(), f.hex_chars);
             assert!(
                 uid.chars()
                     .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
             );
         }
-        assert_eq!(uids(&first)[0], message_uid("t1", "user"));
-        assert_ne!(message_uid("t1", "user"), message_uid("t1", "assistant"));
+        let roles = &FX.import_spec.roles;
+        let t1 = &turns[0].turn_id;
+        assert_eq!(uids(&first)[0], message_uid(t1, &roles[0]));
+        assert_ne!(message_uid(t1, &roles[0]), message_uid(t1, &roles[1]));
     }
 
     #[test]
     fn exec_specs() {
+        let f = &FX.exec;
         let acp = acp_exec_spec();
         assert!(acp.interactive);
-        assert_eq!(acp.workdir.as_deref(), Some("/workspace"));
-        assert_eq!(acp.args, ["hermes", "-p", "evy", "acp"]);
+        assert_eq!(acp.workdir.as_deref(), Some(f.acp_workdir.as_str()));
+        assert_eq!(acp.args, f.acp_args);
         assert_eq!(acp.user, None);
 
-        let import = import_exec_spec("evy-0193", Duration::from_millis(7));
-        assert_eq!(
-            import.env,
-            vec![
-                ("HERMES_HOME".to_string(), "/data/profiles/evy".to_string()),
-                ("PYTHONPATH".to_string(), "/opt/hermes".to_string()),
-            ]
-        );
-        assert_eq!(
-            import.args,
-            [
-                "/opt/hermes/.venv/bin/python",
-                "-",
-                "/data/evy-import/evy-0193.json"
-            ]
-        );
-        assert_eq!(import.timeout, Some(Duration::from_millis(7)));
+        let import = import_exec_spec(&f.import_session_id, f.import_timeout_ms);
+        assert_eq!(import.env, f.import_env);
+        assert_eq!(import.args, f.import_args);
+        assert_eq!(import.timeout, Some(f.import_timeout_ms));
     }
 
     #[test]
     fn run_spec_mounts_data_and_workspace() {
-        let a = adapter(Path::new("/d"));
+        let a = adapter(fixture_root());
         let spec = a.run_spec();
-        assert_eq!(spec.name, "evy-1a2b3c4d-hermes");
+        assert_eq!(spec.name, FX.container);
         assert_eq!(spec.image, image::expected_images()["hermes"]["tag"]);
-        assert_eq!(
-            spec.mounts,
-            vec![
-                Mount::new("/d/runtimes/hermes/data", "/data"),
-                Mount::new("/d/runtimes/hermes/workspace", "/workspace"),
-            ]
-        );
+        let mounts: Vec<Mount> = FX
+            .mounts
+            .iter()
+            .map(|m| Mount::new(&m.host, &m.container))
+            .collect();
+        assert_eq!(spec.mounts, mounts);
         assert_eq!(spec.entrypoint, None);
         assert_eq!(spec.user, None);
         assert!(spec.args.is_empty());
@@ -608,39 +701,48 @@ mod tests {
     #[tokio::test]
     async fn the_staging_file_never_outlives_the_import() {
         use crate::runtime::docker::tests::fake_docker;
+        let f = &FX.staging;
         let tmp = tempfile::tempdir().unwrap();
         let a = adapter(tmp.path());
-        let turns = [turn("t1", "my code is ZX-4471", "Noted.", 1)];
+        let turns = [f.turn.clone()];
         let staging = |id: &str| a.import_file(id);
 
         // The fake `docker exec` saves the staging file it was handed, then succeeds.
-        let seen = tmp.path().join("seen.json");
-        let (_dir, ok) = fake_docker(&format!(
-            "cat > /dev/null; cp '{}' '{}'",
-            staging("evy-ok").display(),
-            seen.display()
+        let seen = tmp.path().join(&f.seen_file);
+        let staged = staging(&f.ok_session_id).display().to_string();
+        let seen_path = seen.display().to_string();
+        let (_dir, ok) = fake_docker(&fill(
+            &f.ok_script,
+            &[("staging", &staged), ("seen", &seen_path)],
         ));
-        a.import_with(&ok, "evy-ok", &turns).await.unwrap();
-        assert!(std::fs::read_to_string(&seen).unwrap().contains("ZX-4471"));
-        assert!(!staging("evy-ok").exists());
+        a.import_with(&ok, &f.ok_session_id, &turns).await.unwrap();
+        assert!(
+            std::fs::read_to_string(&seen)
+                .unwrap()
+                .contains(&f.recalled)
+        );
+        assert!(!staging(&f.ok_session_id).exists());
 
-        let (_dir, fails) = fake_docker("cat > /dev/null; echo boom >&2; exit 1");
-        let err = a.import_with(&fails, "evy-fail", &turns).await.unwrap_err();
-        assert!(err.to_string().contains("boom"), "{err:#}");
-        assert!(!staging("evy-fail").exists());
+        let (_dir, fails) = fake_docker(&f.fail_script);
+        let err = a
+            .import_with(&fails, &f.fail_session_id, &turns)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(&f.fail_stderr), "{err:#}");
+        assert!(!staging(&f.fail_session_id).exists());
 
-        let (_dir, stalled) = fake_docker("sleep 10");
-        let mut import = Box::pin(a.import_with(&stalled, "evy-slow", &turns));
-        let path = staging("evy-slow");
+        let (_dir, stalled) = fake_docker(&f.slow_script);
+        let mut import = Box::pin(a.import_with(&stalled, &f.slow_session_id, &turns));
+        let path = staging(&f.slow_session_id);
         tokio::select! {
             _ = &mut import => panic!("the stalled import finished"),
             _ = async {
                 while !path.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::time::sleep(f.poll_ms).await;
                 }
             } => {}
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(f.settle_ms).await;
         assert!(path.exists(), "staged while the import runs");
         drop(import);
         assert!(!path.exists());
@@ -651,67 +753,45 @@ mod tests {
     #[tokio::test]
     async fn a_failed_gateway_run_stops_the_container_and_keeps_its_error() {
         use crate::runtime::docker::tests::{calls, fake_docker};
+        let g = &FX.gateway;
         let tmp = tempfile::tempdir().unwrap();
         let a = adapter(tmp.path());
 
-        let (dir, docker) = fake_docker(
-            r#"case "$1" in
-  run) echo 'run went wrong' >&2; exit 125 ;;
-esac"#,
-        );
+        let (dir, docker) = fake_docker(&g.run_fails);
         let err = a
             .run_gateway(&docker, &LogSink::discard())
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("run went wrong"), "{err:#}");
+        assert!(err.to_string().contains(&g.run_error), "{err:#}");
         let argv = calls(&dir);
         assert!(
-            argv[0].starts_with("run -d --name evy-1a2b3c4d-hermes"),
+            argv[0].starts_with(&with_container(&g.run_call)),
             "{argv:?}"
         );
-        assert_eq!(
-            argv[1..],
-            [
-                "stop -t 10 evy-1a2b3c4d-hermes",
-                "rm -f evy-1a2b3c4d-hermes"
-            ]
-        );
+        let cleanup: Vec<String> = g.cleanup_calls.iter().map(|c| with_container(c)).collect();
+        assert_eq!(argv[1..], cleanup);
 
-        let (dir, docker) = fake_docker(
-            r#"case "$1" in
-  run) echo 'run went wrong' >&2; exit 125 ;;
-  stop) echo 'stop went wrong' >&2; exit 1 ;;
-esac"#,
-        );
+        let (dir, docker) = fake_docker(&g.run_and_stop_fail);
         let (log, mut lines) = LogSink::channel();
         let err = a.run_gateway(&docker, &log).await.unwrap_err();
-        assert!(err.to_string().contains("run went wrong"), "{err:#}");
-        assert!(!format!("{err:#}").contains("stop went wrong"), "{err:#}");
+        assert!(err.to_string().contains(&g.run_error), "{err:#}");
+        assert!(!format!("{err:#}").contains(&g.stop_error), "{err:#}");
         let warning = lines.try_recv().unwrap();
-        assert!(warning.message.contains("stop went wrong"), "{warning:?}");
+        assert!(warning.message.contains(&g.stop_error), "{warning:?}");
         // Never a hard kill: no `rm -f` while the graceful stop has not succeeded.
-        assert_eq!(calls(&dir)[1..], ["stop -t 10 evy-1a2b3c4d-hermes"]);
+        assert_eq!(calls(&dir)[1..], cleanup[..1]);
     }
 
     #[test]
     fn session_ids_are_checked() {
-        let max = adapter(Path::new("/d")).lifecycle.session_id_bytes;
-        for ok in [
-            "evy-0193b7a2-4c1d-7e00-8000-000000000000",
-            "a_b.c",
-            &"a".repeat(max),
-        ] {
+        let ids = &FX.session_ids;
+        let max = adapter(fixture_root()).lifecycle.session_id_bytes;
+        let at_limit = ids.filler.repeat(max);
+        for ok in ids.valid.iter().chain([&at_limit]) {
             check_session_id(ok, max).unwrap();
         }
-        for bad in [
-            "",
-            "../x",
-            ".hidden",
-            "a/b",
-            "a b",
-            "a\nb",
-            &"a".repeat(max + 1),
-        ] {
+        let too_long = ids.filler.repeat(max + 1);
+        for bad in ids.invalid.iter().chain([&too_long]) {
             assert!(check_session_id(bad, max).is_err(), "{bad:?}");
         }
     }

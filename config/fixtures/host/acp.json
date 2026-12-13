@@ -1,0 +1,143 @@
+{
+  "unit": {
+    "stop_reasons": [
+      {
+        "response": {
+          "stopReason": "end_turn",
+          "usage": {
+            "totalTokens": 3
+          }
+        },
+        "outcome": "end_turn"
+      },
+      {
+        "response": {
+          "stopReason": "cancelled"
+        },
+        "outcome": "cancelled"
+      },
+      {
+        "response": {
+          "stopReason": "max_tokens"
+        },
+        "outcome": "failed",
+        "mentions": "max_tokens"
+      },
+      {
+        "response": {},
+        "outcome": "failed"
+      }
+    ],
+    "initialize": {
+      "full": {
+        "protocolVersion": 1,
+        "agentCapabilities": {
+          "loadSession": true
+        },
+        "agentInfo": {
+          "name": "pi-acp",
+          "version": "0.1"
+        },
+        "authMethods": [],
+        "extra": 1
+      },
+      "name": "pi-acp",
+      "version": "0.1",
+      "bare": {
+        "protocolVersion": 1
+      },
+      "invalid": {}
+    },
+    "wire": {
+      "new_session": {
+        "cwd": "/workspace",
+        "expect": {
+          "cwd": "/workspace",
+          "mcpServers": []
+        }
+      },
+      "prompt": {
+        "session_id": "s1",
+        "text": "hi",
+        "expect": {
+          "sessionId": "s1",
+          "prompt": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        }
+      },
+      "permission_cancelled": {
+        "outcome": {
+          "outcome": "cancelled"
+        }
+      }
+    },
+    "clip": {
+      "char": "é",
+      "repeat": 400,
+      "limit": 301,
+      "kept_chars": 151,
+      "short": "short"
+    }
+  },
+  "connection": {
+    "timeouts": {
+      "step_ms": 10000,
+      "pending_probe_ms": 50,
+      "closed_again_ms": 100,
+      "paused_consumer_ms": 300,
+      "kill_grace_ms": 300,
+      "exit_bound_ms": 5000,
+      "spawn_failure_bound_ms": 10000,
+      "initialize_timeout_ms": 200
+    },
+    "agent": {
+      "name": "fake-test",
+      "chunk_delay_ms": 1
+    },
+    "protocol_version": 1,
+    "cwd": "/workspace",
+    "prompts": {
+      "hello": "hello there world",
+      "again": "again",
+      "after_cancel": "after cancel",
+      "hi": "hi",
+      "still_open": "still open"
+    },
+    "unknown_session": "does-not-exist",
+    "unprepared_session": "nope",
+    "permission_outcome": "cancelled",
+    "history": {
+      "session": "evy-history",
+      "turns": 40,
+      "user": "old question {i}",
+      "assistant": "OLD-REPLY-{i} with several words in it",
+      "marker": "OLD",
+      "fresh": "fresh question"
+    },
+    "recall": {
+      "plant": "my code is ZX-4471",
+      "ask": "recall code",
+      "code": "ZX-4471",
+      "import": {
+        "session": "evy-import-1",
+        "user": "my ferry booking code is ZX-4471.",
+        "assistant": "Noted.",
+        "reply": "Your code is ZX-4471.",
+        "ask_unknown": "recall pin",
+        "reply_unknown": "I don't know your pin."
+      }
+    },
+    "commands": {
+      "missing": "/nonexistent/evy-agent",
+      "exits": "/usr/bin/true",
+      "silent": [
+        "/bin/sleep",
+        "10"
+      ]
+    }
+  }
+}

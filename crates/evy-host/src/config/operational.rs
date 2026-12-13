@@ -38,11 +38,14 @@ pub struct Operational {
     pub hermes: HermesLifecycle,
 }
 
-fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+/// Deserializes a whole number of milliseconds (fields named `*_ms`). Public so test fixtures
+/// can describe their timings the same way.
+pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     u64::deserialize(d).map(Duration::from_millis)
 }
 
-fn millis_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Duration>, D::Error> {
+/// Deserializes a list of whole milliseconds.
+pub fn millis_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Duration>, D::Error> {
     Vec::<u64>::deserialize(d).map(|v| v.into_iter().map(Duration::from_millis).collect())
 }
 
@@ -329,6 +332,43 @@ mod tests {
     use super::*;
     use crate::config::Settings;
 
+    /// The `operational` section of `config/fixtures/host/config.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Cases {
+        accepted: Accepted,
+        #[serde(rename = "decreasing_backoff_ms", deserialize_with = "millis_list")]
+        decreasing_backoff: Vec<Duration>,
+        /// How far past a bound an invalid value is set.
+        #[serde(rename = "overshoot_ms", deserialize_with = "millis")]
+        overshoot: Duration,
+    }
+
+    /// Small distinct values, each accepted.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Accepted {
+        #[serde(rename = "restart_backoff_ms", deserialize_with = "millis_list")]
+        restart_backoff: Vec<Duration>,
+        #[serde(rename = "scheduler_tick_ms", deserialize_with = "millis")]
+        scheduler_tick: Duration,
+        #[serde(rename = "offline_gap_ms", deserialize_with = "millis")]
+        offline_gap: Duration,
+        enough_memory_bytes: u64,
+        low_memory_bytes: u64,
+        subscribe_capacity: usize,
+        sync_page: usize,
+        #[serde(rename = "docker_command_timeout_ms", deserialize_with = "millis")]
+        docker_command_timeout: Duration,
+    }
+
+    static CASES: LazyLock<Cases> = LazyLock::new(|| {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../config/fixtures/host/config.json"))
+                .unwrap();
+        serde_json::from_value(fixture["operational"].clone()).unwrap()
+    });
+
     fn adjusted(adjust: impl FnOnce(&mut Operational)) -> Result<Settings> {
         Settings::defaults().with_operational(adjust)
     }
@@ -383,27 +423,28 @@ mod tests {
 
     #[test]
     fn small_distinct_values_are_accepted() {
+        let a = &CASES.accepted;
         let s = adjusted(|o| {
-            o.engine.restart_backoff = vec![Duration::from_millis(1), Duration::from_millis(3)];
-            o.engine.scheduler.tick = Duration::from_millis(7);
-            o.engine.scheduler.offline_gap = Duration::from_millis(11);
-            o.engine.scheduler.enough_memory_bytes = 13;
-            o.engine.scheduler.low_memory_bytes = 5;
-            o.engine.store.subscribe_capacity = 1;
-            o.sync.page = 1;
-            o.docker.command_timeout = Duration::from_millis(17);
+            o.engine.restart_backoff = a.restart_backoff.clone();
+            o.engine.scheduler.tick = a.scheduler_tick;
+            o.engine.scheduler.offline_gap = a.offline_gap;
+            o.engine.scheduler.enough_memory_bytes = a.enough_memory_bytes;
+            o.engine.scheduler.low_memory_bytes = a.low_memory_bytes;
+            o.engine.store.subscribe_capacity = a.subscribe_capacity;
+            o.sync.page = a.sync_page;
+            o.docker.command_timeout = a.docker_command_timeout;
         })
         .unwrap();
-        assert_eq!(s.engine().scheduler.tick, Duration::from_millis(7));
+        assert_eq!(s.engine().scheduler.tick, a.scheduler_tick);
         // The Docker CLI sees the same adjusted timing.
         assert_eq!(
             s.docker().cli().timing.command_timeout,
-            Duration::from_millis(17)
+            a.docker_command_timeout
         );
         // The packaged snapshot is untouched.
         assert_ne!(
             Settings::defaults().engine().scheduler.tick,
-            Duration::from_millis(7)
+            a.scheduler_tick
         );
     }
 
@@ -411,6 +452,7 @@ mod tests {
 
     #[test]
     fn invalid_values_are_refused_with_the_setting_named() {
+        let overshoot = CASES.overshoot;
         let cases: Vec<(&str, Adjust)> = vec![
             (
                 "scheduler tick",
@@ -435,10 +477,7 @@ mod tests {
             ),
             (
                 "must not decrease",
-                Box::new(|o| {
-                    o.engine.restart_backoff =
-                        vec![Duration::from_millis(5), Duration::from_millis(1)]
-                }),
+                Box::new(|o| o.engine.restart_backoff = CASES.decreasing_backoff.clone()),
             ),
             (
                 "low memory",
@@ -448,14 +487,13 @@ mod tests {
             ),
             (
                 "offline gap",
-                Box::new(|o| {
-                    o.engine.scheduler.tick =
-                        o.engine.scheduler.offline_gap + Duration::from_millis(1)
+                Box::new(move |o| {
+                    o.engine.scheduler.tick = o.engine.scheduler.offline_gap + overshoot
                 }),
             ),
             (
                 "minimum backoff",
-                Box::new(|o| o.sync.backoff_min = o.sync.backoff_max + Duration::from_millis(1)),
+                Box::new(move |o| o.sync.backoff_min = o.sync.backoff_max + overshoot),
             ),
             (
                 "Hermes ready retry",
