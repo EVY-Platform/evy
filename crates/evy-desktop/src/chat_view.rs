@@ -8,12 +8,9 @@
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
 //! - the open conversation's saved turns are asked for (see [`crate::history`]) when it opens and
-//!   on `StoreChanged`, `TurnStarted` and `TurnFinished`; a reply applies only if it answers the
-//!   current selection (its generation) and replaces the saved rows in canonical order;
-//! - chunks, thoughts, tool updates and peer renames use what is cached and never ask;
+//!   on `StoreChanged`, `TurnStarted` and `TurnFinished`; a reply for another selection is dropped;
 //! - the active (streaming) reply lives below the saved turns until its own turn id is saved.
-//!   If `TurnFinished` comes first, the streamed pair stays as a pending copy until a read asked
-//!   for after the finish answers; a failed read keeps it (with the error).
+//!   If `TurnFinished` comes first, the pair stays as a pending copy until a later read answers.
 
 use std::collections::HashSet;
 
@@ -130,8 +127,7 @@ pub struct ChatView {
     /// The open chat's title from its last read (`None` until its record is saved).
     saved_title: Option<String>,
     turns: Vec<ConversationTurn>,
-    /// Replies of the open chat that finished before a read showed their saved copy. Shown like
-    /// saved turns, below them, until a read asked for after the finish answers.
+    /// Replies of the open chat that finished before a read showed their saved copy.
     pending: Vec<ConversationTurn>,
     active: Option<ActiveReply>,
     requests: Requests,
@@ -239,14 +235,12 @@ impl ChatView {
         title.unwrap_or_else(|| "New chat".into()).into()
     }
 
-    /// Why the last read of the open chat failed (its rows stay, possibly stale); `None` once a
-    /// read succeeds or another chat opens.
+    /// Why the last read of the open chat failed (its rows stay, possibly stale).
     pub fn load_error(&self) -> Option<&str> {
         self.load_error.as_deref()
     }
 
-    /// Whether a finished reply is still shown from its stream, waiting for a read to show its
-    /// saved copy.
+    /// Whether a finished reply is still waiting for a read to show its saved copy.
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -420,9 +414,8 @@ impl ChatView {
 
     // ---- inputs ---------------------------------------------------------------------------------
 
-    /// A new host ID asks for the chat again under a new generation (which turns are mine
-    /// changed); the cached rows are relabelled meanwhile. A peer rename only relabels the cached
-    /// turns; peer counters and states change nothing here.
+    /// A new host ID asks for the chat again (which turns are mine changed). A peer rename only
+    /// relabels the cached turns.
     pub fn set_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
         let host_changed = snapshot.host_id != self.snapshot.host_id;
         let names_changed = !snapshot.peers.iter().map(peer_name).eq(self
@@ -469,9 +462,8 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Make `id` the open chat. Another chat starts a new generation at once: the old title,
-    /// rows, pending replies and error go, and only the new chat is asked for (nothing for a new
-    /// chat). The active reply's buffer stays whichever chat is open.
+    /// Make `id` the open chat. Another chat drops the old rows, pending replies and error and
+    /// asks only for the new one. The active reply's buffer stays whichever chat is open.
     fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.open == id {
             self.refresh(cx);
@@ -587,8 +579,7 @@ impl ChatView {
                     && self.open.as_deref() == Some(active.conversation_id.as_str())
                     && !self.turns.iter().any(|t| t.id == active.turn_id)
                 {
-                    // Saved, but not read yet: keep showing it until a read made from now on
-                    // answers. A hidden chat's reply simply ends; it is read when opened.
+                    // Saved, but not read yet: keep showing it until a later read answers.
                     self.pending.push(ConversationTurn {
                         id: active.turn_id,
                         origin: self.snapshot.host_id.clone(),
@@ -701,8 +692,7 @@ impl ChatView {
 
     // ---- model ----------------------------------------------------------------------------------
 
-    /// Ask the engine for the open chat again (nothing for a new chat). At most one read is in
-    /// flight; asking meanwhile queues exactly one more.
+    /// Ask the engine for the open chat again (nothing for a new chat).
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let generation = self.requests.request();
         self.dispatch(generation, cx);
@@ -722,8 +712,7 @@ impl ChatView {
         ));
     }
 
-    /// What to ask for `generation`: the open chat and the pending replies right now. The
-    /// requests have a target only while a chat is open.
+    /// What to ask for `generation`: the open chat and the pending replies right now.
     fn next_read(&self, generation: Option<u64>) -> Option<OpenRead> {
         Some(OpenRead {
             generation: generation?,
@@ -732,8 +721,7 @@ impl ChatView {
         })
     }
 
-    /// Apply an answer if it is for the current generation (so the open chat); drop it otherwise. Returns
-    /// the follow-up read to send, if one is due.
+    /// Apply an answer for the current generation; drop a stale one. Returns the follow-up.
     fn apply_history(
         &mut self,
         read: OpenRead,
@@ -757,12 +745,10 @@ impl ChatView {
     /// Replace the saved rows with a fresh read of the open chat.
     fn show_saved(&mut self, read: OpenRead, history: ConversationHistory, cx: &mut Context<Self>) {
         let saved: HashSet<&str> = history.turns.iter().map(|t| t.id.as_str()).collect();
-        // Pending when the read was sent: this answer supersedes them. Pending since: only their
-        // own saved copy retires them.
+        // This answer supersedes replies pending when it was asked; later ones need their own id.
         drop(self.pending.drain(..read.pending_count));
         self.pending.retain(|p| !saved.contains(p.id.as_str()));
-        // The stream is committed once its own id is saved (`StoreChanged` may come before
-        // `TurnFinished`). A peer's turn, or an older one of mine, does not end it.
+        // Only its own saved id ends the stream (`StoreChanged` may come before `TurnFinished`).
         if self
             .active
             .as_ref()
@@ -797,8 +783,7 @@ impl ChatView {
         Some(name.into())
     }
 
-    /// Two rows per saved turn, two per pending reply (looking as its saved copy will), then
-    /// [`Self::active_rows`].
+    /// Two rows per saved turn, two per pending reply, then [`Self::active_rows`].
     fn compute_rows(&self) -> Vec<Row> {
         let mut rows = Vec::with_capacity(self.saved_rows_len() + 3);
         for t in &self.turns {
@@ -854,8 +839,7 @@ impl ChatView {
         self.replace_rows_from(0, rows, cx);
     }
 
-    /// Recompute only the active reply's rows (a streamed chunk): the saved and pending rows are
-    /// unchanged since the last full rebuild.
+    /// Recompute only the active reply's rows (a streamed chunk).
     fn rebuild_active_rows(&mut self, cx: &mut Context<Self>) {
         let start = self.saved_rows_len();
         if self.rows.len() < start {

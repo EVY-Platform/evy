@@ -80,7 +80,7 @@ use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
 use crate::tools::{ToolRequest, ToolServer};
 
-use history::{Gated, HistorySource, HistoryWorker};
+use history::HistoryWorker;
 use scheduler::Scheduler;
 use switch::Switch;
 use turn::{SessionReady, Turn};
@@ -141,9 +141,8 @@ pub struct EngineHooks {
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
     pub history_gate: Option<HistoryGate>,
-    /// Filled at start with the engine's own store, for injected engine tests only: they read
-    /// it and write to it so their writes reach the same commit feed as the engine's (a second
-    /// connection would not). Nothing in production reads it.
+    /// Filled at start with the engine's own store, for engine tests only: their writes must
+    /// reach the engine's commit feed, which a second connection's would not.
     pub store_observer: Arc<OnceLock<Weak<Store>>>,
 }
 
@@ -283,14 +282,8 @@ fn start_inner(
     let (done_tx, done_rx) = oneshot::channel();
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
-    let history_source: Arc<dyn HistorySource> = match parts.hooks.history_gate.clone() {
-        Some(gate) => Arc::new(Gated {
-            source: store.clone(),
-            gate,
-        }),
-        None => store.clone(),
-    };
-    let history = HistoryWorker::start(history_source, history_rx, log.clone());
+    let gate = parts.hooks.history_gate.clone();
+    let history = HistoryWorker::start(store.clone(), gate, history_rx, log.clone());
     let host_log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -540,7 +533,6 @@ impl Core {
                 break Exit::Shutdown;
             }
         };
-        // No new history reads from here on; one already running is awaited before the lock goes.
         self.history.signal_stop();
         match exit {
             Exit::Shutdown => self.shutdown().await,
@@ -1329,8 +1321,7 @@ impl Core {
     }
 
     /// Host death: drop everything at once (children are killed, nothing more is committed). A
-    /// history read already running is still awaited: it cannot be interrupted, and the lock must
-    /// outlive every use of the database.
+    /// history read already running is still awaited: the lock must outlive it.
     async fn abort(&mut self, why: &str) {
         self.log
             .warn(Component::Engine, format!("stopping abruptly: {why}"));

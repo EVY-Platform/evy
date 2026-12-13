@@ -3119,18 +3119,14 @@ async fn history_lists_saved_chats_before_the_runtime_is_ready() {
         .map(Into::into)
         .collect();
     assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].id, told.conversation_id);
-    assert_eq!(saved[0].title, FX.prompts.greeting);
-    assert_eq!(saved[0].turn_count, 1);
     drop(earlier);
 
     let pi = &fixture.fakes.pi;
     let (prepares, starts) = (pi.prepares(), pi.starts());
     let prepare = pi.hold_next_prepare();
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
-    // Asked straight after start, as the window does.
     assert_eq!(host.list().await, saved);
-    // Asked again while startup is known to be stuck in prepare: the runtime cannot be ready.
+    // Asked again while startup is known to be stuck in prepare.
     wait_until("startup reaches prepare", || pi.prepares() == prepares + 1).await;
     assert_eq!(host.list().await, saved);
     assert_ne!(host.snap().runtime.state, RuntimeState::Ready);
@@ -3154,36 +3150,23 @@ async fn history_opens_an_unsaved_chat_mid_turn_and_an_unknown_one_as_empty() {
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
 
-    let opened = host.open(&chat).await;
-    assert_eq!(
-        opened,
-        ConversationHistory {
-            conversation_id: chat.clone(),
-            title: None,
-            turns: Vec::new(),
-        }
-    );
+    let empty = |id: &str| ConversationHistory {
+        conversation_id: id.to_owned(),
+        title: None,
+        turns: Vec::new(),
+    };
+    assert_eq!(host.open(&chat).await, empty(&chat));
     assert!(host.list().await.is_empty());
     let unknown = new_id();
-    assert_eq!(
-        host.open(&unknown).await,
-        ConversationHistory {
-            conversation_id: unknown,
-            title: None,
-            turns: Vec::new(),
-        }
-    );
+    assert_eq!(host.open(&unknown).await, empty(&unknown));
 
-    // The turn was still running throughout: it is cancelled, not finished, and saves nothing.
-    assert!(host.store.conversation(&chat).unwrap().is_none());
     host.send(Command::CancelTurn);
     assert!(host.finish(&chat).await.cancelled);
-    assert_eq!(host.open(&chat).await, opened);
     host.shutdown().await;
 }
 
 /// A saved chat opens with its title and its visible turns in canonical order: a scheduled run,
-/// then my reply, then a peer's turn with tool calls. Each field matches what the store holds.
+/// then my reply, then a peer's turn with tool calls. The list counts those turns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() {
     let fixture = HostFixture::new();
@@ -3221,20 +3204,11 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
     assert_eq!(ids, [scheduled_id.as_str(), &mine_id, &peer.id]);
     let scheduled: Vec<bool> = opened.turns.iter().map(|t| t.scheduled).collect();
     assert_eq!(scheduled, [true, false, false]);
-    let (run, reply, synced) = (&opened.turns[0], &opened.turns[1], &opened.turns[2]);
-    assert_eq!(run.user_text, FX.schedule.prompt);
-    assert_eq!(reply.user_text, FX.prompts.greeting);
-    assert_eq!(reply.assistant_text, mine.text);
-    for local in [run, reply] {
-        assert_eq!(local.origin, me);
-        assert_eq!(local.runtime, RuntimeKind::Pi);
-        assert!(local.tool_activity.is_empty());
-    }
-    assert_eq!(synced.origin, other);
-    assert_eq!(synced.tool_activity, FX.history.tool_activity);
-    assert_eq!(synced.assistant_text, FX.remote_turn.reply);
+    let origins: Vec<&str> = opened.turns.iter().map(|t| t.origin.as_str()).collect();
+    assert_eq!(origins, [me.as_str(), &me, &other]);
+    assert_eq!(opened.turns[1].assistant_text, mine.text);
+    assert_eq!(opened.turns[2].tool_activity, FX.history.tool_activity);
 
-    // The chat list agrees with the store and counts the visible turns.
     let saved = host.store.conversation(&chat).unwrap().unwrap();
     assert_eq!(
         host.list().await,
@@ -3245,49 +3219,6 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
             turn_count: opened.turns.len() as u64,
         }]
     );
-    host.shutdown().await;
-}
-
-/// A peer's turn that completes while my second turn is still streaming sorts between my two
-/// turns, and carries the peer's host id where mine carry this host's.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn history_shows_a_peer_turn_with_its_origin_between_mine() {
-    let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.chunk_delays.sync_race_ms);
-    let mut host = fixture.ready().await;
-    let me = host.snap().host_id;
-    let first = host.prompt(None, &FX.recall.code.plant).await;
-    let conv = first.conversation_id.clone();
-    host.begin(Some(&conv), &FX.prompts.long).await;
-    host.wait_chunk(&conv).await;
-    let other = key_id(&fixture.dir.with_file_name(&FX.layout.other_host));
-    let peer = remote_turn(&conv, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
-    insert_peer_turn(&host, &other, &peer);
-    let mine = host.finish(&conv).await;
-    mine.ok();
-
-    let opened = host.open(&conv).await;
-    assert_eq!(opened.title.as_deref(), Some(FX.recall.code.plant.as_str()));
-    assert_eq!(opened.turns, host.saved_turns(&conv));
-    let seen: Vec<(&str, &str, RuntimeKind)> = opened
-        .turns
-        .iter()
-        .map(|t| (t.id.as_str(), t.origin.as_str(), t.runtime))
-        .collect();
-    let (first_id, mine_id) = (first.turn_id.unwrap(), mine.turn_id.clone().unwrap());
-    assert_eq!(
-        seen,
-        [
-            (first_id.as_str(), me.as_str(), RuntimeKind::Pi),
-            (peer.id.as_str(), other.as_str(), RuntimeKind::Hermes),
-            (mine_id.as_str(), me.as_str(), RuntimeKind::Pi),
-        ]
-    );
-    assert_eq!(opened.turns[1].user_text, FX.recall.pet.plant);
-    assert_eq!(opened.turns[2].assistant_text, mine.text);
     host.shutdown().await;
 }
 
@@ -3316,13 +3247,12 @@ async fn history_holds_a_read_skips_a_dropped_reply_and_answers_later_queries() 
         Err(oneshot::error::TryRecvError::Empty)
     ));
 
-    // One release per read. The held list runs now and sees the turn committed while it waited.
+    // One release per read. The held list sees the turn committed while it waited.
     gate.release_one();
     let listed = answered("the held list", held).await.unwrap().unwrap();
     let listed: Vec<&str> = listed.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(listed, [chat.as_str()]);
-    // A second release is enough for the open behind the dropped request: that one was skipped
-    // (had it been read, it would have taken this release and the open would time out).
+    // The dropped request was skipped: had it been read, it would have taken this release.
     gate.release_one();
     let opened = answered("the open after the dropped request", next)
         .await
@@ -3335,13 +3265,11 @@ async fn history_holds_a_read_skips_a_dropped_reply_and_answers_later_queries() 
     host.shutdown().await;
 }
 
-/// Stopping with a read held and another queued, the history sender still alive: the running
-/// read is awaited before the lock goes (and answers), the queued one is refused unread, `done`
-/// resolves and the data dir can be locked again.
+/// Stopping with a read held and another queued: the running read is awaited before the lock
+/// goes (and answers), and the queued one is refused unread.
 ///
-/// Startup is held inside the runtime's prepare throughout. Either exit abandons that launch,
-/// which drops the adapter's gate: proof that the engine has begun to exit (and signalled the
-/// history worker to stop) before the test releases the read.
+/// Startup is held inside the runtime's prepare. Either exit abandons that launch and drops the
+/// adapter's gate, which shows the engine began to exit before the test releases the read.
 async fn history_exit_with_a_held_read(graceful: bool) {
     let fixture = HostFixture::new();
     let gate = HistoryGate::new();

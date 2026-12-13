@@ -129,8 +129,7 @@ impl Sidebar {
         }
     }
 
-    /// The host's name and id from the snapshot. Another host id is another list: earlier replies
-    /// are stale and the list is asked for again.
+    /// The host's name and id from the snapshot. Another host id asks for the list again.
     pub fn set_host(&mut self, host_id: &str, name: &str, cx: &mut Context<Self>) {
         if self.host_name.as_ref() != name {
             self.host_name = name.to_string().into();

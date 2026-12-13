@@ -1,16 +1,10 @@
-//! Saved chats come from the engine: a view sends a [`HistoryRequest`] and applies the one reply
-//! on the GPUI thread. This module holds what both views share.
+//! Saved chats come from the engine: a view sends a [`HistoryRequest`] and applies the reply on
+//! the GPUI thread, so neither the event pump nor a render waits for a read.
 //!
-//! - [`list`] and [`open`] send a request and resolve with its reply. Sending needs no tokio
-//!   runtime; the reply is awaited from a GPUI task (`cx.spawn`), so neither the event pump nor a
-//!   render ever waits for a read.
-//! - [`Requests`] keeps each view to **one request in flight** plus one follow-up flag: a burst of
-//!   `StoreChanged` while a read runs costs exactly one more read, never one per event.
-//! - A selection (or host) change starts a new **generation**. A reply carries the generation it
-//!   was asked for; the view applies it only if that is still current, and otherwise drops it,
-//!   success or error alike.
-//! - [`spawn_reads`] runs a view's reads: one in flight, then the follow-up the reply asks for.
-//!   Closing ([`Requests::close`]) stops every later read; dropping the task stops waiting.
+//! - [`Requests`] keeps each view to one request in flight plus one follow-up: a burst of
+//!   `StoreChanged` while a read runs costs one more read.
+//! - A selection (or host) change starts a new generation; a reply asked for under an earlier
+//!   one is dropped, success or error alike.
 
 use std::future::Future;
 
@@ -50,8 +44,7 @@ async fn answer<T>(rx: oneshot::Receiver<Result<T, String>>) -> Result<T, String
 }
 
 /// Send the read `first`, apply its reply to the view on the GPUI thread, and send the follow-up
-/// `apply` returns, until none is due. `send` asks the engine for a read; the reply never blocks
-/// the event pump.
+/// `apply` returns, until none is due.
 pub fn spawn_reads<V, R, T, F>(
     cx: &mut Context<V>,
     first: R,
@@ -99,7 +92,6 @@ pub struct Completion {
 }
 
 impl Requests {
-    /// `target`: whether the first target has something to read.
     pub fn new(target: bool) -> Self {
         Requests {
             generation: 0,
@@ -110,9 +102,8 @@ impl Requests {
         }
     }
 
-    /// The target changed (another chat, New chat, another host): replies to earlier requests
-    /// are stale from now on. `fetch` says whether the new target needs a read; `false` (New chat)
-    /// also drops a queued one. Returns the generation to dispatch now, if any.
+    /// The target changed: replies to earlier requests are stale from now on. `fetch` says
+    /// whether the new target needs a read. Returns the generation to dispatch now, if any.
     pub fn retarget(&mut self, fetch: bool) -> Option<u64> {
         self.generation += 1;
         self.again = false;
@@ -120,9 +111,8 @@ impl Requests {
         self.request()
     }
 
-    /// Ask for a read of the current target. `Some` means dispatch it now; `None` means one is in
-    /// flight and exactly one more will follow it, or there is nothing to read (no target, or
-    /// closed).
+    /// Ask for a read of the current target. `Some` means dispatch it now; `None` means one
+    /// more will follow the read in flight, or there is nothing to read.
     pub fn request(&mut self) -> Option<u64> {
         if self.closed || !self.target {
             None

@@ -117,17 +117,15 @@ pub struct ToolActivity {
 /// go to the host log.
 pub type Reply<T> = oneshot::Sender<Result<T, String>>;
 
-/// UI → engine queries for saved chats, sent on [`crate::engine::EngineHandle::history`]. The
-/// engine answers each on its own reply channel, in order, off the UI thread. A request whose
-/// reply receiver was dropped is skipped. Not part of [`Command`]: it carries channel ends.
+/// UI → engine queries for saved chats, sent on [`crate::engine::EngineHandle::history`] and
+/// answered in order, off the UI thread. Not part of [`Command`]: it carries channel ends.
 #[derive(Debug)]
 pub enum HistoryRequest {
     /// Every saved chat, most recently updated first.
     List {
         reply: Reply<Vec<ConversationSummary>>,
     },
-    /// One chat's title and visible turns in canonical order. A chat with no saved conversation
-    /// record (its first turn is still running) is not an error: it has no title.
+    /// One chat's title and visible turns. A chat not saved yet is not an error: it is empty.
     Open {
         conversation_id: String,
         reply: Reply<ConversationHistory>,
@@ -148,7 +146,6 @@ pub struct ConversationSummary {
 /// A saved chat as the chat view shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConversationHistory {
-    /// The id that was asked for.
     pub conversation_id: String,
     /// `None` until the chat's conversation record is saved.
     pub title: Option<String>,

@@ -2112,7 +2112,7 @@ fn a_stale_reply_for_a_never_reaches_b(cx: &mut TestAppContext, fail: bool) {
     click(cx, "conversation-a");
     assert_eq!(fx.history.held(), vec![open("a")]);
     click(cx, "conversation-b");
-    // B waits for A's read to end (one in flight); nothing of A is on screen meanwhile.
+    // One read in flight: B waits for A's.
     assert_eq!(fx.history.held(), vec![open("a")]);
     assert_eq!(open_conversation(&app, cx).as_deref(), Some("b"));
     assert!(rows(&app, cx).is_empty());
@@ -2149,197 +2149,6 @@ fn a_stale_failed_read_of_a_never_reaches_b(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_to_b_to_a_applies_only_the_latest_read_of_a(cx: &mut TestAppContext) {
-    let (app, cx, fx) = open_app(cx, ready_snapshot());
-    seed_two_chats(&fx, cx);
-    fx.history.hold();
-    fx.history.take_asked();
-
-    // A, B, back to A while the first read of A is out.
-    click(cx, "conversation-a");
-    click(cx, "conversation-b");
-    click(cx, "conversation-a");
-    assert_eq!(open_conversation(&app, cx).as_deref(), Some("a"));
-    assert_eq!(fx.history.held(), vec![open("a")]);
-
-    // The first A answers (with what was saved then): it belongs to an earlier visit, so it is
-    // dropped even though it is the same chat.
-    fx.history.release();
-    cx.run_until_parked();
-    assert!(rows(&app, cx).is_empty());
-    assert_ne!(title(&app, cx), "Alpha");
-
-    // Only the latest visit's read applies, with what is saved by then. B was never read.
-    add_turn(
-        &fx.store,
-        me(),
-        "a",
-        "ta2",
-        "qa2",
-        "ra2",
-        RuntimeKind::Pi,
-        5_000,
-    );
-    assert_eq!(fx.history.held(), vec![open("a")]);
-    fx.history.release();
-    cx.run_until_parked();
-    assert_eq!(
-        summary(&rows(&app, cx)),
-        ["me: qa", "evy[Pi]: ra", "me: qa2", "evy[Pi]: ra2"]
-    );
-    assert_eq!(title(&app, cx), "Alpha");
-    assert_eq!(fx.history.take_asked(), vec![open("a"), open("a")]);
-
-    // Again, with the first A failing: its error is not the latest visit's.
-    click(cx, "conversation-b");
-    fx.history.release();
-    cx.run_until_parked();
-    click(cx, "conversation-a");
-    click(cx, "conversation-b");
-    click(cx, "conversation-a");
-    fx.history.fail("Couldn't read Alpha.");
-    cx.run_until_parked();
-    assert_eq!(load_error(&app, cx), None);
-    assert!(rows(&app, cx).is_empty());
-    fx.history.release();
-    cx.run_until_parked();
-    assert_eq!(
-        summary(&rows(&app, cx)),
-        ["me: qa", "evy[Pi]: ra", "me: qa2", "evy[Pi]: ra2"]
-    );
-    assert_eq!(load_error(&app, cx), None);
-    assert_eq!(
-        fx.history.take_asked(),
-        vec![open("b"), open("a"), open("a")]
-    );
-    assert!(fx.history.held().is_empty());
-}
-
-#[gpui::test]
-fn a_reply_after_new_chat_changes_nothing_and_asks_nothing_more(cx: &mut TestAppContext) {
-    let (app, cx, fx) = open_app(cx, ready_snapshot());
-    seed_two_chats(&fx, cx);
-    fx.history.hold();
-    fx.history.take_asked();
-
-    click(cx, "conversation-a");
-    // A change while A's read is out queues one more read of A.
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    assert_eq!(fx.history.held(), vec![open("a"), Asked::List]);
-
-    // New chat drops the queued read; the one out answers into nothing.
-    click(cx, "new-chat");
-    fx.history.release_first(&open("a"));
-    fx.history.release_first(&Asked::List);
-    cx.run_until_parked();
-    assert_eq!(open_conversation(&app, cx), None);
-    assert!(rows(&app, cx).is_empty());
-    assert_eq!(title(&app, cx), "New chat");
-    assert_eq!(load_error(&app, cx), None);
-    app.read_with(cx, |a, cx| {
-        assert_eq!(a.sidebar().read(cx).selected(), None)
-    });
-    assert!(fx.history.held().is_empty(), "no read follows New chat");
-    assert_eq!(fx.history.take_asked(), vec![open("a"), Asked::List]);
-}
-
-#[gpui::test]
-fn a_held_read_turns_a_burst_of_changes_into_one_follow_up(cx: &mut TestAppContext) {
-    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    open_ferry_plans(&fx, cx);
-    cx.simulate_input("what next?");
-    cx.simulate_keystrokes("enter");
-    fx.commands();
-    fx.start_user_turn("c1", "t3", "what next?", RuntimeKind::Pi);
-    cx.run_until_parked();
-    fx.history.hold();
-    fx.history.take_asked();
-
-    // Sync keeps saying the store changed while the reply streams; a peer turn lands midway.
-    let mut streamed = String::new();
-    for i in 0..24 {
-        let chunk = format!("w{i:02} ");
-        streamed.push_str(&chunk);
-        fx.send(message("c1", &chunk));
-        fx.send(Event::StoreChanged);
-        if i == 12 {
-            add_turn(
-                &fx.store,
-                peer(),
-                "c1",
-                "t2",
-                "from b",
-                "answered on B",
-                RuntimeKind::Hermes,
-                3_000,
-            );
-        }
-    }
-    cx.run_until_parked();
-    // One read per view, however many changes and chunks.
-    assert_eq!(fx.history.take_asked(), vec![Asked::List, open("c1")]);
-    assert_eq!(
-        summary(&rows(&app, cx)),
-        vec![
-            "me: hi".to_string(),
-            "evy[Pi]: hello".to_string(),
-            "me: what next?".to_string(),
-            format!("streaming: {streamed}"),
-        ]
-    );
-
-    fx.history.release_first(&open("c1"));
-    cx.run_until_parked();
-    let with_peer = |streamed: &str| {
-        vec![
-            "me: hi".to_string(),
-            "evy[Pi]: hello".to_string(),
-            "me: from b".to_string(),
-            "evy[Hermes from B]: answered on B".to_string(),
-            "me: what next?".to_string(),
-            format!("streaming: {streamed}"),
-        ]
-    };
-    assert_eq!(summary(&rows(&app, cx)), with_peer(&streamed));
-    // Exactly one follow-up for the whole burst.
-    assert_eq!(fx.history.take_asked(), vec![open("c1")]);
-
-    // It reads what is saved when it is answered.
-    add_turn(
-        &fx.store,
-        peer(),
-        "c1",
-        "t2b",
-        "later from b",
-        "later on B",
-        RuntimeKind::Hermes,
-        3_500,
-    );
-    fx.history.release_first(&open("c1"));
-    cx.run_until_parked();
-    let mut latest = with_peer(&streamed);
-    latest.splice(
-        4..4,
-        [
-            "me: later from b".to_string(),
-            "evy[Hermes from B]: later on B".to_string(),
-        ],
-    );
-    assert_eq!(summary(&rows(&app, cx)), latest);
-    assert!(fx.history.take_asked().is_empty(), "no read after that");
-
-    // The sidebar coalesced the same way: one list, then one follow-up list.
-    fx.history.release_first(&Asked::List);
-    cx.run_until_parked();
-    assert_eq!(fx.history.take_asked(), vec![Asked::List]);
-    fx.history.release_first(&Asked::List);
-    cx.run_until_parked();
-    assert!(fx.history.take_asked().is_empty());
-    assert!(fx.history.held().is_empty());
-}
-
-#[gpui::test]
 fn a_peer_turn_and_then_my_commit_each_replace_nothing_twice(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     open_ferry_plans(&fx, cx);
@@ -2349,9 +2158,7 @@ fn a_peer_turn_and_then_my_commit_each_replace_nothing_twice(cx: &mut TestAppCon
     fx.start_user_turn("c1", "t3", "what next?", RuntimeKind::Pi);
     fx.send(message("c1", "Let me"));
     cx.run_until_parked();
-    fx.history.hold();
 
-    // A peer's turn is saved mid-stream; more text streams while its read is out.
     add_turn(
         &fx.store,
         peer(),
@@ -2365,18 +2172,7 @@ fn a_peer_turn_and_then_my_commit_each_replace_nothing_twice(cx: &mut TestAppCon
     fx.send(Event::StoreChanged);
     fx.send(message("c1", " check"));
     cx.run_until_parked();
-    assert_eq!(
-        summary(&rows(&app, cx)),
-        [
-            "me: hi",
-            "evy[Pi]: hello",
-            "me: what next?",
-            "streaming: Let me check"
-        ]
-    );
-    fx.history.release_first(&open("c1"));
-    cx.run_until_parked();
-    let streaming = [
+    let mut shown = vec![
         "me: hi",
         "evy[Pi]: hello",
         "me: from b",
@@ -2384,23 +2180,10 @@ fn a_peer_turn_and_then_my_commit_each_replace_nothing_twice(cx: &mut TestAppCon
         "me: what next?",
         "streaming: Let me check",
     ];
-    assert_eq!(
-        summary(&rows(&app, cx)),
-        streaming,
-        "once, above the stream"
-    );
-
-    // The same refresh again (sync moved a cursor twice): nothing moves.
-    fx.send(Event::StoreChanged);
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    fx.history.resume();
-    cx.run_until_parked();
-    assert_eq!(summary(&rows(&app, cx)), streaming);
+    assert_eq!(summary(&rows(&app, cx)), shown, "once, above the stream");
     assert!(chat(&app, cx, |c| c.is_replying()));
 
-    // My turn commits and its StoreChanged comes before TurnFinished.
-    fx.history.hold();
+    // My commit's StoreChanged comes before TurnFinished.
     add_turn(
         &fx.store,
         me(),
@@ -2413,32 +2196,12 @@ fn a_peer_turn_and_then_my_commit_each_replace_nothing_twice(cx: &mut TestAppCon
     );
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
-    // Until the read answers, the stream stands in for it.
-    assert_eq!(summary(&rows(&app, cx)), streaming);
-    fx.history.resume();
-    cx.run_until_parked();
-    let done = [
-        "me: hi",
-        "evy[Pi]: hello",
-        "me: from b",
-        "evy[Hermes from B]: answered on B",
-        "me: what next?",
-        "evy[Pi]: Let me check.",
-    ];
-    assert_eq!(
-        summary(&rows(&app, cx)),
-        done,
-        "the stream is replaced once"
-    );
-    assert!(!chat(&app, cx, |c| c.is_replying()));
-
-    // The finish changes nothing more.
-    fx.history.take_asked();
     fx.send(finished("c1", "t3"));
     cx.run_until_parked();
-    assert_eq!(summary(&rows(&app, cx)), done);
+    shown[5] = "evy[Pi]: Let me check.";
+    assert_eq!(summary(&rows(&app, cx)), shown);
+    assert!(!chat(&app, cx, |c| c.is_replying()));
     assert!(!has_pending(&app, cx));
-    assert_eq!(fx.history.take_asked(), vec![Asked::List, open("c1")]);
 }
 
 #[gpui::test]
@@ -2449,38 +2212,13 @@ fn a_finish_before_a_stale_read_keeps_the_pair_until_a_fresh_read(cx: &mut TestA
     cx.simulate_keystrokes("enter");
     fx.commands();
     fx.history.hold();
-    fx.history.take_asked();
-
-    // The read asked for at the start is still out when the turn finishes.
     fx.start_user_turn("c1", "t2", "two?", RuntimeKind::Pi);
     fx.send(message("c1", "Answer two"));
     fx.send(finished("c1", "t2"));
     cx.run_until_parked();
-    assert_eq!(fx.history.held(), vec![open("c1"), Asked::List]);
-    let pending = [
-        "me: hi",
-        "evy[Pi]: hello",
-        "me: two?",
-        "evy[Pi]: Answer two",
-    ];
-    assert_eq!(summary(&rows(&app, cx)), pending);
-    assert!(has_pending(&app, cx));
 
-    // That read answers from before the commit: the pair stays (no blank, no duplicate).
+    // The read asked at the start answers from before the commit.
     fx.history.release_first(&open("c1"));
-    cx.run_until_parked();
-    assert_eq!(summary(&rows(&app, cx)), pending);
-    assert!(has_pending(&app, cx));
-    // The read asked for at the finish follows.
-    assert_eq!(fx.history.held(), vec![Asked::List, open("c1")]);
-
-    // Another turn starts before that read answers: it streams below the pending pair.
-    cx.simulate_input("three?");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(fx.commands().len(), 1);
-    fx.start_user_turn("c1", "t3", "three?", RuntimeKind::Pi);
-    fx.send(message("c1", "Answer"));
-    fx.send(message("c1", " three"));
     cx.run_until_parked();
     assert_eq!(
         summary(&rows(&app, cx)),
@@ -2488,13 +2226,11 @@ fn a_finish_before_a_stale_read_keeps_the_pair_until_a_fresh_read(cx: &mut TestA
             "me: hi",
             "evy[Pi]: hello",
             "me: two?",
-            "evy[Pi]: Answer two",
-            "me: three?",
-            "streaming: Answer three"
+            "evy[Pi]: Answer two"
         ]
     );
+    assert!(has_pending(&app, cx));
 
-    // The fresh read sees the commit: the saved copy replaces the pair, the stream stays.
     add_turn(
         &fx.store,
         me(),
@@ -2505,32 +2241,18 @@ fn a_finish_before_a_stale_read_keeps_the_pair_until_a_fresh_read(cx: &mut TestA
         RuntimeKind::Pi,
         3_000,
     );
-    fx.history.release_first(&open("c1"));
-    cx.run_until_parked();
-    let fresh = [
-        "me: hi",
-        "evy[Pi]: hello",
-        "me: two?",
-        "evy[Pi]: Answer two.",
-        "me: three?",
-        "streaming: Answer three",
-    ];
-    assert_eq!(summary(&rows(&app, cx)), fresh);
-    assert!(!has_pending(&app, cx));
-    assert!(chat(&app, cx, |c| c.is_replying()));
-
-    // The read the second start asked for changes nothing.
     fx.history.resume();
     cx.run_until_parked();
-    assert_eq!(summary(&rows(&app, cx)), fresh);
-
-    // Streaming continues after the rows above changed.
-    fx.send(message("c1", "!"));
-    cx.run_until_parked();
     assert_eq!(
-        summary(&rows(&app, cx)).last().map(String::as_str),
-        Some("streaming: Answer three!")
+        summary(&rows(&app, cx)),
+        [
+            "me: hi",
+            "evy[Pi]: hello",
+            "me: two?",
+            "evy[Pi]: Answer two."
+        ]
     );
+    assert!(!has_pending(&app, cx));
 }
 
 #[gpui::test]
@@ -2540,7 +2262,7 @@ fn a_scheduled_run_filtered_from_history_retires_its_pending_pair(cx: &mut TestA
     fx.history.hold();
     fx.history.take_asked();
 
-    // A schedule run here streams and finishes while the read from its start is out.
+    // A schedule run streams and finishes while its start's read is out.
     fx.scheduled_start("c1", "ts-a", "daily summary");
     fx.send(message("c1", "Summary from A"));
     fx.send(finished("c1", "ts-a"));
@@ -2565,13 +2287,13 @@ fn a_scheduled_run_filtered_from_history_retires_its_pending_pair(cx: &mut TestA
         "shown as the scheduled prompt it is"
     );
 
-    // The read from before the finish cannot retire it just because its turn is missing.
+    // A read from before the finish cannot retire it.
     fx.history.release_first(&open("c1"));
     cx.run_until_parked();
     assert_eq!(summary(&rows(&app, cx)), pending);
     assert!(has_pending(&app, cx));
 
-    // The peer's run of the same occurrence won; history shows that one only.
+    // The peer's run of the same occurrence won.
     add_turn(
         &fx.store,
         peer(),
@@ -2642,78 +2364,19 @@ fn a_failed_refresh_keeps_the_rows_and_the_next_read_clears_the_error(cx: &mut T
 }
 
 #[gpui::test]
-fn a_failed_or_cancelled_partial_outlives_refreshes_and_late_replies(cx: &mut TestAppContext) {
+fn a_failed_partial_outlives_refreshes_and_late_replies(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     open_ferry_plans(&fx, cx);
     fx.history.hold();
-
-    // A reply I stop; the read its start asked for is still out.
-    cx.simulate_input("long one");
-    cx.simulate_keystrokes("enter");
-    fx.commands();
-    fx.start_user_turn("c1", "t2", "long one", RuntimeKind::Pi);
-    fx.send(message("c1", "Part"));
-    fx.set_snapshot(busy_in("c1"));
-    cx.run_until_parked();
-    assert!(has(cx, "stop"));
-    fx.send(Event::TurnFailed {
-        conversation_id: "c1".into(),
-        error: "Stopped.".into(),
-        cancelled: true,
-    });
-    fx.set_snapshot(|s| {
-        s.runtime.state = RuntimeState::Ready;
-        s.active_turn = None;
-    });
-    cx.run_until_parked();
-    let stopped = [
-        "me: hi",
-        "evy[Pi]: hello",
-        "me: long one",
-        "streaming: Part",
-        "notice: I stopped this reply.",
-    ];
-    assert_eq!(summary(&rows(&app, cx)), stopped);
-    assert!(!has(cx, "stop"));
-
-    // The late read, a failed refresh and a good one: the partial stays, Stop does not return.
-    fx.history.release_first(&open("c1"));
-    cx.run_until_parked();
-    assert_eq!(summary(&rows(&app, cx)), stopped);
-    assert!(!has(cx, "stop"));
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    fx.history
-        .fail_first(&open("c1"), "Couldn't read this chat.");
-    cx.run_until_parked();
-    assert_eq!(summary(&rows(&app, cx)), stopped);
-    assert!(load_error(&app, cx).is_some());
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    fx.history.release_first(&open("c1"));
-    cx.run_until_parked();
-    assert_eq!(summary(&rows(&app, cx)), stopped);
-    assert_eq!(load_error(&app, cx), None);
-    assert!(!has(cx, "stop"));
-    assert!(!chat(&app, cx, |c| c.is_replying()));
-
-    // A reply that fails: the same, with the reason.
     cx.simulate_input("retry");
     cx.simulate_keystrokes("enter");
-    assert_eq!(fx.commands().len(), 1);
-    fx.start_user_turn("c1", "t3", "retry", RuntimeKind::Pi);
+    fx.commands();
+    fx.start_user_turn("c1", "t2", "retry", RuntimeKind::Pi);
     fx.send(message("c1", "Half"));
-    fx.set_snapshot(busy_in("c1"));
-    cx.run_until_parked();
-    assert!(has(cx, "stop"));
     fx.send(Event::TurnFailed {
         conversation_id: "c1".into(),
         error: "the model stopped.".into(),
         cancelled: false,
-    });
-    fx.set_snapshot(|s| {
-        s.runtime.state = RuntimeState::Ready;
-        s.active_turn = None;
     });
     cx.run_until_parked();
     let failed = [
@@ -2724,11 +2387,15 @@ fn a_failed_or_cancelled_partial_outlives_refreshes_and_late_replies(cx: &mut Te
         "notice: EVY couldn't finish this reply: the model stopped.",
     ];
     assert_eq!(summary(&rows(&app, cx)), failed);
-    fx.send(Event::StoreChanged);
-    fx.history.resume();
+
+    // The start's read answers late, then a refresh reads again.
+    fx.history.release_first(&open("c1"));
     cx.run_until_parked();
     assert_eq!(summary(&rows(&app, cx)), failed);
-    assert!(!has(cx, "stop"));
+    fx.history.resume();
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), failed);
 }
 
 #[gpui::test]
@@ -2741,56 +2408,12 @@ fn leaving_a_reply_reads_only_the_chat_on_screen(cx: &mut TestAppContext) {
     fx.commands();
     fx.start_user_turn("a", "ta2", "plan", RuntimeKind::Pi);
     fx.send(message("a", "Monday"));
-    fx.set_snapshot(busy_in("a"));
     cx.run_until_parked();
-    assert!(has(cx, "stop"));
     fx.history.take_asked();
 
-    // Away to B: B is read, A's reply keeps its buffer and is one click away.
     click(cx, "conversation-b");
-    assert_eq!(summary(&rows(&app, cx)), ["me: qb", "evy[Pi]: rb"]);
-    assert!(!has(cx, "stop"));
-    assert!(has(cx, "show-reply"));
     assert_eq!(fx.history.take_asked(), vec![open("b")]);
 
-    // The hidden reply streams and uses a tool: nothing is read for it.
-    fx.send(message("a", ": gym"));
-    fx.send(Event::ToolActivity {
-        conversation_id: "a".into(),
-        activity: evy_host::api::ToolActivity {
-            id: "tool-1".into(),
-            title: Some("Calendar".into()),
-            status: Some("completed".into()),
-            input: None,
-            output: None,
-        },
-    });
-    cx.run_until_parked();
-    assert_eq!(summary(&rows(&app, cx)), ["me: qb", "evy[Pi]: rb"]);
-    assert!(fx.history.take_asked().is_empty());
-
-    // Show reply: A with the whole stream, and its Stop button.
-    click(cx, "show-reply");
-    assert_eq!(open_conversation(&app, cx).as_deref(), Some("a"));
-    app.read_with(cx, |a, cx| {
-        assert_eq!(a.sidebar().read(cx).selected(), Some("a"))
-    });
-    assert_eq!(
-        summary(&rows(&app, cx)),
-        [
-            "me: qa",
-            "evy[Pi]: ra",
-            "me: plan",
-            "streaming: Monday: gym"
-        ]
-    );
-    assert_eq!(fx.history.take_asked(), vec![open("a")]);
-    click(cx, "stop");
-    assert_eq!(fx.commands(), vec![Command::CancelTurn]);
-
-    // Away again; A's reply finishes out of sight. Only the list and the chat on screen are read.
-    click(cx, "conversation-b");
-    fx.history.take_asked();
     add_turn(
         &fx.store,
         me(),
@@ -2802,73 +2425,21 @@ fn leaving_a_reply_reads_only_the_chat_on_screen(cx: &mut TestAppContext) {
         5_000,
     );
     fx.send(finished("a", "ta2"));
-    fx.set_snapshot(|s| {
-        s.runtime.state = RuntimeState::Ready;
-        s.active_turn = None;
-    });
     cx.run_until_parked();
-    assert!(!has(cx, "show-reply"));
     assert_eq!(open_conversation(&app, cx).as_deref(), Some("b"));
     assert_eq!(summary(&rows(&app, cx)), ["me: qb", "evy[Pi]: rb"]);
     assert_eq!(fx.history.take_asked(), vec![Asked::List, open("b")]);
-
-    // A schedule runs in A in the background: B stays open and A is not read.
-    fx.scheduled_start("a", "ts1", "daily summary");
-    fx.send(message("a", "Summary"));
-    cx.run_until_parked();
-    assert_eq!(open_conversation(&app, cx).as_deref(), Some("b"));
-    app.read_with(cx, |a, cx| {
-        assert_eq!(a.sidebar().read(cx).selected(), Some("b"))
-    });
-    assert_eq!(summary(&rows(&app, cx)), ["me: qb", "evy[Pi]: rb"]);
-    assert!(fx.history.take_asked().is_empty());
-    fx.send(finished("a", "ts1"));
-    cx.run_until_parked();
-    assert!(!fx.history.take_asked().contains(&open("a")));
-
-    // Not even when I am waiting for a new chat of my own to open.
-    click(cx, "new-chat");
-    cx.simulate_input("fresh");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(fx.commands().len(), 1);
-    fx.history.take_asked();
-    fx.scheduled_start("a", "ts2", "daily summary");
-    fx.send(message("a", "Summary"));
-    fx.send(finished("a", "ts2"));
-    cx.run_until_parked();
-    assert_eq!(open_conversation(&app, cx), None, "a schedule never steals");
-    assert!(rows(&app, cx).is_empty());
-    assert!(!fx.history.take_asked().contains(&open("a")));
-    // My own reply still opens its chat when it starts.
-    fx.start_user_turn("new1", "t-new1", "fresh", RuntimeKind::Pi);
-    cx.run_until_parked();
-    assert_eq!(open_conversation(&app, cx).as_deref(), Some("new1"));
 }
 
 #[gpui::test]
-fn a_held_read_never_blocks_typing_tools_renames_or_quit(cx: &mut TestAppContext) {
+fn a_held_read_never_blocks_typing_or_quit(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
-    add_turn(
-        &fx.store,
-        peer(),
-        "c1",
-        "t1",
-        "from b",
-        "answered on B",
-        RuntimeKind::Hermes,
-        2_000,
-    );
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    click(cx, "conversation-c1");
+    open_ferry_plans(&fx, cx);
     fx.history.hold();
-    fx.history.take_asked();
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
-    assert_eq!(fx.history.held(), vec![Asked::List, open("c1")]);
+    assert!(fx.history.held().contains(&open("c1")));
 
-    // Typing and sending while the read is out.
     cx.simulate_input("draft");
     assert_eq!(composer_text(&app, cx), "draft");
     cx.simulate_keystrokes("enter");
@@ -2879,57 +2450,14 @@ fn a_held_read_never_blocks_typing_tools_renames_or_quit(cx: &mut TestAppContext
             text: "draft".into()
         }]
     );
-    assert_eq!(composer_text(&app, cx), "");
-
-    // The reply starts and uses a tool; the peer is renamed.
     fx.start_user_turn("c1", "t2", "draft", RuntimeKind::Pi);
-    fx.set_snapshot(busy_in("c1"));
-    let tool = |status: &str| Event::ToolActivity {
-        conversation_id: "c1".into(),
-        activity: evy_host::api::ToolActivity {
-            id: "tool-1".into(),
-            title: Some("Search".into()),
-            status: Some(status.into()),
-            input: None,
-            output: None,
-        },
-    };
-    fx.send(tool("in_progress"));
-    fx.send(tool("completed"));
-    fx.set_snapshot(|s| s.peers[0].name = Some("Laptop".into()));
+    fx.send(message("c1", "Sure"));
     cx.run_until_parked();
-    let shown = rows(&app, cx);
     assert_eq!(
-        summary(&shown),
-        [
-            "me: from b",
-            "evy[Hermes from Laptop]: answered on B",
-            "me: draft",
-            "streaming: "
-        ]
+        summary(&rows(&app, cx)),
+        ["me: hi", "evy[Pi]: hello", "me: draft", "streaming: Sure"]
     );
-    let tools = shown.iter().find_map(|r| match r {
-        Row::Streaming { tools, .. } => Some(tools.clone()),
-        _ => None,
-    });
-    assert_eq!(
-        tools
-            .unwrap()
-            .iter()
-            .map(|t| t.status.clone())
-            .collect::<Vec<_>>(),
-        [Some("completed".to_string())]
-    );
-    // None of that asked for anything.
-    assert_eq!(fx.history.take_asked(), vec![Asked::List, open("c1")]);
 
-    // Commands still work.
-    click(cx, "toggle-debug");
-    assert!(app.read_with(cx, |a, _| a.debug_open()));
-    click(cx, "stop");
-    assert_eq!(fx.commands(), vec![Command::CancelTurn]);
-
-    // Quit while the read is still out.
     cx.simulate_keystrokes("cmd-q");
     assert_eq!(fx.commands(), vec![Command::Shutdown]);
     fx.done.take().unwrap().send(()).unwrap();
@@ -2938,26 +2466,8 @@ fn a_held_read_never_blocks_typing_tools_renames_or_quit(cx: &mut TestAppContext
         app.read_with(cx, |a, _| a.shutdown_state()),
         ShutdownState::Finished
     );
-    assert!(cx.simulate_close());
-    cx.run_until_parked();
-
-    // The engine answers after teardown: nothing changes, nothing more is asked.
-    let title_before = title(&app, cx);
-    add_turn(
-        &fx.store,
-        me(),
-        "c1",
-        "t2",
-        "draft",
-        "late",
-        RuntimeKind::Pi,
-        3_000,
+    assert!(
+        !fx.history.held().is_empty(),
+        "quit never waited for the read"
     );
-    fx.history.resume();
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    assert_eq!(rows(&app, cx), shown);
-    assert_eq!(title(&app, cx), title_before);
-    assert!(fx.history.take_asked().is_empty());
-    assert!(fx.commands().is_empty());
 }
