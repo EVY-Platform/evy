@@ -60,7 +60,7 @@ use crate::api::{ActiveTurn, Command, Event, HostSnapshot, LogLine, LogSink, Run
 use crate::config::{
     Component, EngineSettings, HostConfig, HostLock, host_id as host_id_of, short_id,
 };
-use crate::host_rank::{self, HostRank};
+use crate::host_rank::{self, HostRank, HostRankSample};
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::{Record, now_ms};
 use crate::runtime::{
@@ -269,7 +269,12 @@ fn start_inner(
 
     let scheduler = Scheduler::new(&config.settings.engine().scheduler);
     let mut tasks = JoinSet::new();
-    let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.unwrap_or_default());
+    let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.map(|rank| HostRankSample {
+        rank,
+        measured_at_ms: now_ms(),
+        power_known: true,
+        ..Default::default()
+    }));
     if parts.hooks.host_rank.is_none() {
         tasks.spawn(host_rank::monitor(
             config.settings.engine().host_rank.clone(),
@@ -479,7 +484,7 @@ pub(crate) struct Core {
     store_changed: bool,
     /// Context length the Hermes warning was last logged for.
     context_warned: Option<u64>,
-    host_rank: watch::Receiver<HostRank>,
+    host_rank: watch::Receiver<Option<HostRankSample>>,
     scheduler: Scheduler,
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
@@ -1081,6 +1086,7 @@ impl Core {
 
     /// Recompute the derived fields and publish if anything changed.
     fn publish(&mut self) {
+        self.snap.host_rank = *self.host_rank.borrow();
         self.snap.selected_runtime = self.selected;
         self.snap.runtime.kind = self.kind;
         self.snap.runtime.state = self.runtime_state();

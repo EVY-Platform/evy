@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::Core;
 use super::turn::TurnPhase;
-use crate::api::{MissedSchedule, ModelState};
+use crate::api::{MissedSchedule, ModelState, ScheduleRank};
 use crate::config::{Component, SchedulerSettings};
 use crate::host_rank::{HostRank, select_host};
 use crate::record::{ConversationBody, format_utc_ms, new_id, now_ms};
@@ -150,10 +150,13 @@ impl Core {
             .sync
             .as_ref()
             .map_or_else(Vec::new, |sync| sync.scheduler_peers());
-        let rank = self
-            .can_dispatch_schedules()
-            .then(|| *self.host_rank.borrow());
-        let winner = scheduler_host(&peers, rank, &self.host_id);
+        let rank = self.can_dispatch_schedules().then(|| {
+            self.host_rank
+                .borrow()
+                .map(|sample| sample.rank)
+                .unwrap_or_default()
+        });
+        let (winner, position) = scheduler_host(&peers, rank, &self.host_id);
         let offer = &mut self.scheduler.offer;
         if offer.open_since_ms != self.scheduler.open_since_ms
             || offer.rank != rank
@@ -177,6 +180,11 @@ impl Core {
         let grace_elapsed = self.snap.peers.is_empty()
             || self.scheduler.started.elapsed() >= self.scheduler.settings.peer_startup_grace;
         let caught_up = grace_elapsed && peers.iter().all(|(_, offer)| offer.is_some());
+        self.snap.schedule_rank = if caught_up || rank.is_none() {
+            position
+        } else {
+            ScheduleRank::WaitingForPeers
+        };
         let elected = caught_up
             && winner == Some(self.host_id.as_str())
             && peers.iter().all(|(_, offer)| agrees(offer));
@@ -546,7 +554,7 @@ fn scheduler_host<'a>(
     peers: &'a [(String, Option<SchedulerOffer>)],
     local: Option<HostRank>,
     id: &'a str,
-) -> Option<&'a str> {
+) -> (Option<&'a str>, ScheduleRank) {
     let extended = peers
         .iter()
         .all(|(_, offer)| offer.as_ref().is_some_and(|o| o.extended_rank));
@@ -554,7 +562,26 @@ fn scheduler_host<'a>(
     let remote = peers
         .iter()
         .filter_map(|(id, offer)| Some((comparable(offer.as_ref()?.rank?), id.as_str())));
-    select_host(remote.chain(local.map(|rank| (comparable(rank), id))))
+    let local = local.map(|rank| (comparable(rank), id));
+    let mut position = 1;
+    let mut eligible = 1;
+    let candidates = remote.inspect(|&(rank, peer)| {
+        eligible += 1;
+        if local.is_some_and(|(mine, id)| rank.key(peer) > mine.key(id)) {
+            position += 1;
+        }
+    });
+    let winner = select_host(candidates.chain(local));
+    let standing = if local.is_some() {
+        ScheduleRank::Ranked {
+            position,
+            eligible,
+            legacy: !extended,
+        }
+    } else {
+        ScheduleRank::NotEligible
+    };
+    (winner, standing)
 }
 
 /// The schedule's due occurrences in `(cursor, until]` that have no run yet, oldest first and
@@ -648,9 +675,33 @@ mod tests {
             ..Default::default()
         };
         let mut peers = vec![("a".into(), Some(peer))];
-        assert_eq!(scheduler_host(&peers, Some(local), "b"), Some("b"));
+        assert_eq!(
+            scheduler_host(&peers, Some(local), "b"),
+            (
+                Some("b"),
+                ScheduleRank::Ranked {
+                    position: 1,
+                    eligible: 2,
+                    legacy: false
+                }
+            )
+        );
+        assert_eq!(
+            scheduler_host(&peers, None, "b"),
+            (Some("a"), ScheduleRank::NotEligible)
+        );
         peers.push(("c".into(), Some(SchedulerOffer::default())));
-        assert_eq!(scheduler_host(&peers, Some(local), "b"), Some("a"));
+        assert_eq!(
+            scheduler_host(&peers, Some(local), "b"),
+            (
+                Some("a"),
+                ScheduleRank::Ranked {
+                    position: 2,
+                    eligible: 2,
+                    legacy: true
+                }
+            )
+        );
     }
 
     #[test]

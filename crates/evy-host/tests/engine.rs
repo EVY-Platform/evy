@@ -17,7 +17,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use evy_host::api::{
     Command, Event, HostSnapshot, LogSink, ModelState, ModelStatus, PeerState, RuntimeState,
-    SwitchStep,
+    ScheduleRank, SwitchStep,
 };
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
@@ -2523,6 +2523,19 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
         matches!(record.decode().unwrap(), RecordBody::Run(event) if event.run.state == RunState::Started)
     }).collect();
     assert_eq!(attempts.len(), 1);
+    for (host, rank, position) in [(&mut a, rank_a, 1), (&mut b, rank_b, 2)] {
+        let snapshot = host
+            .wait_snap("both hosts ranked", |s| {
+                s.schedule_rank
+                    == ScheduleRank::Ranked {
+                        position,
+                        eligible: 2,
+                        legacy: false,
+                    }
+            })
+            .await;
+        assert_eq!(snapshot.host_rank.unwrap().rank, rank);
+    }
     a.shutdown().await;
     b.shutdown().await;
 }

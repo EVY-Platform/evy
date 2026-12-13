@@ -10,6 +10,7 @@ use tokio::sync::watch;
 
 use crate::config::HostRankSettings;
 use crate::config::operational::MemoryProbe;
+use crate::record::now_ms;
 
 /// Field order is preference order. Old offers contain only power and memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -22,7 +23,31 @@ pub struct HostRank {
     pub compute: Compute,
 }
 
+/// Local readings behind the rank. Only the rank travels in a peer offer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRankSample {
+    pub rank: HostRank,
+    pub measured_at_ms: i64,
+    pub power_known: bool,
+    pub available_memory_bytes: Option<u64>,
+    /// Retain the interface when the rank groups several transports as metered.
+    pub network_interface: Option<NetworkInterface>,
+    pub cpu_usage_percent: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetworkInterface {
+    Wifi,
+    Ethernet,
+    Cellular,
+}
+
 impl HostRank {
+    /// A lower ID wins when two hosts have the same resources.
+    pub(crate) fn key(self, id: &str) -> (Self, Reverse<&str>) {
+        (self, Reverse(id))
+    }
+
     /// What peers predating compute and connectivity see in an offer.
     pub(crate) fn legacy(self) -> Self {
         Self {
@@ -43,7 +68,7 @@ pub(crate) fn select_host<'a>(
 ) -> Option<&'a str> {
     candidates
         .into_iter()
-        .max_by_key(|&(rank, id)| (rank, Reverse(id)))
+        .max_by_key(|&(rank, id)| rank.key(id))
         .map(|(_, id)| id)
 }
 
@@ -59,10 +84,20 @@ pub enum Connectivity {
 }
 
 impl Connectivity {
-    fn current() -> Self {
-        Network::current().map_or(Self::Unknown, |path| {
-            Self::classify(path.transport, path.expensive, path.constrained)
-        })
+    fn current() -> (Self, Option<NetworkInterface>) {
+        let Some(path) = Network::current() else {
+            return (Self::Unknown, None);
+        };
+        let link = match path.transport {
+            Transport::Wifi => Some(NetworkInterface::Wifi),
+            Transport::Ethernet => Some(NetworkInterface::Ethernet),
+            Transport::Cellular => Some(NetworkInterface::Cellular),
+            _ => None,
+        };
+        (
+            Self::classify(path.transport, path.expensive, path.constrained),
+            link,
+        )
     }
 
     fn classify(transport: Transport, expensive: bool, constrained: bool) -> Self {
@@ -113,7 +148,7 @@ impl Compute {
 }
 
 /// One sampler per engine. Take a CPU baseline before measuring utilisation.
-pub(crate) async fn monitor(settings: HostRankSettings, tx: watch::Sender<HostRank>) {
+pub(crate) async fn monitor(settings: HostRankSettings, tx: watch::Sender<Option<HostRankSample>>) {
     // Start monitoring before the first CPU sample so the route has time to arrive.
     let _ = Network::current();
     let mut cpu = System::new().ok();
@@ -121,20 +156,28 @@ pub(crate) async fn monitor(settings: HostRankSettings, tx: watch::Sender<HostRa
     tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
     let mut was_enough = false;
     loop {
-        if let Some(cpu) = &mut cpu {
+        let usage = cpu.as_mut().map(|cpu| {
             cpu.refresh_cpu_usage();
-            compute = compute.with_usage(cpu.global_cpu_usage());
+            cpu.global_cpu_usage()
+        });
+        if let Some(usage) = usage {
+            compute = compute.with_usage(usage);
         }
-        let rank = measure(&settings, was_enough, compute).await;
-        was_enough = rank.enough_memory;
-        if tx.send(rank).is_err() {
+        let sample = measure(&settings, was_enough, compute, usage).await;
+        was_enough = sample.rank.enough_memory;
+        if tx.send(Some(sample)).is_err() {
             return;
         }
         tokio::time::sleep(settings.rank_refresh).await;
     }
 }
 
-async fn measure(settings: &HostRankSettings, was_enough: bool, compute: Compute) -> HostRank {
+async fn measure(
+    settings: &HostRankSettings,
+    was_enough: bool,
+    compute: Compute,
+    usage: Option<f32>,
+) -> HostRankSample {
     let power = &settings.power_probe;
     let memory = &settings.memory_probe;
     let (battery, stats) = tokio::join!(
@@ -144,11 +187,19 @@ async fn measure(settings: &HostRankSettings, was_enough: bool, compute: Compute
     let available = stats
         .as_deref()
         .and_then(|stats| available_memory(stats, memory));
-    HostRank {
-        connectivity: Connectivity::current(),
-        compute,
-        plugged_in: battery.is_some_and(|line| line.contains(power.plugged_in_marker.as_str())),
-        enough_memory: enough_memory(settings, available, was_enough),
+    let (connectivity, network_interface) = Connectivity::current();
+    HostRankSample {
+        network_interface,
+        measured_at_ms: now_ms(),
+        power_known: battery.is_some(),
+        available_memory_bytes: available,
+        cpu_usage_percent: usage.map(|percent| percent.round() as u8),
+        rank: HostRank {
+            connectivity,
+            compute,
+            plugged_in: battery.is_some_and(|line| line.contains(power.plugged_in_marker.as_str())),
+            enough_memory: enough_memory(settings, available, was_enough),
+        },
     }
 }
 
