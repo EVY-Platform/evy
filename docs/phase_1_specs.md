@@ -449,12 +449,15 @@ Test a free local turn, a multi-call paid task, fallback after a failed call, a 
 
 ## Permissions
 
-EVY applies the same checks before Pi or Hermes acts, even when the runtime would proceed silently. Ordinary tool use needs no prompt.
+EVY checks each operation before Pi or Hermes executes it. Local machine learning classifies four things independently. Does the operation require access permission? Does it require action confirmation? What is its risk level? Which subject category does it concern?
 
-- **Access control.** Ask when a task needs new sensitive access. The owner can decline, allow it once or let EVY remember it for that account on this host. Saved access survives runtime switches until revoked.
-- **Action validation.** Confirm each consequential action against its final details. If the recipient, content or amount changes, ask again.
+- **Specific request.** A verified instruction covers the exact access, action or both that the owner requested, once, at any risk level. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
+- **High risk.** Ask every time for any uncovered checks. Even if neither flag is set, require confirmation unless the owner specifically requested the operation. Ignore saved permissions.
+- **Medium risk.** Ask once for each missing permission kind and remember approved kinds by subject. If neither flag is set, use the category’s action permission. Email access and email actions are separate grants.
+- **Low risk.** Proceed silently if neither check applies. Otherwise use the same per-kind grant rules as medium risk.
+- **Scope.** Keep permissions on the executing host for that owner and applicable account. Check revocation and current restrictions before every operation. Pause if necessary facts are unresolved. Never match a grant to an uncertain category.
 
-Code enforces both checks using a decision table. For ambiguous cases, evaluate a local classifier and an optional lightweight LLM. Only the owner can grant access or confirm an action.
+The host enforces these rules. Only the owner can grant permission. Recheck changed details before dispatch.
 
 ## GUI
 

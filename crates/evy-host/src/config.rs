@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
 use iroh::SecretKey;
 use url::Url;
 
@@ -46,8 +47,8 @@ pub use environment::Environment;
 pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
-    AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, Operational, PiLifecycle,
-    SchedulerSettings, StoreSettings, SyncSettings,
+    AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings, Operational,
+    PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use timing::Timing;
 
@@ -788,8 +789,9 @@ pub fn load_or_create_secret_key(path: &Path) -> Result<SecretKey> {
 }
 
 fn parse_secret_key(path: &Path, text: &str) -> Result<SecretKey> {
-    let bytes =
-        hex::decode(text.trim()).with_context(|| format!("{} is not hex", path.display()))?;
+    let bytes = HEXLOWER_PERMISSIVE
+        .decode(text.trim().as_bytes())
+        .with_context(|| format!("{} is not hex", path.display()))?;
     let bytes: [u8; 32] = bytes
         .try_into()
         .map_err(|_| anyhow!("{} must hold 32 bytes", path.display()))?;
@@ -809,7 +811,7 @@ fn create_secret_key(path: &Path) -> Result<SecretKey> {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, crate::contracts::FILES.private_mode);
         let mut f = opts.open(&tmp)?;
-        f.write_all(hex::encode(key.to_bytes()).as_bytes())?;
+        f.write_all(HEXLOWER.encode(&key.to_bytes()).as_bytes())?;
         f.sync_all()?;
         std::fs::hard_link(&tmp, path)
     })();
@@ -992,7 +994,9 @@ mod tests {
 
         let text = std::fs::read_to_string(l.secret_key()).unwrap();
         assert_eq!(text.len(), case.hex_chars);
-        assert_eq!(hex::decode(&text).unwrap(), created.to_bytes());
+        assert_eq!(text, HEXLOWER.encode(&created.to_bytes()));
+        let uppercase = parse_secret_key(&l.secret_key(), &text.to_ascii_uppercase()).unwrap();
+        assert_eq!(uppercase.to_bytes(), created.to_bytes());
 
         #[cfg(unix)]
         {
@@ -1037,7 +1041,7 @@ mod tests {
             });
             assert!(keys.iter().all(|k| *k == keys[0]));
             let text = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(hex::decode(text).unwrap(), keys[0]);
+            assert_eq!(HEXLOWER.decode(text.as_bytes()).unwrap(), keys[0]);
         }
         let mut names: Vec<_> = std::fs::read_dir(tmp.path())
             .unwrap()
@@ -1061,11 +1065,11 @@ mod tests {
         let created = load_or_create_secret_key(&path).unwrap();
         let loaded = load_or_create_secret_key(&path).unwrap();
         assert_eq!(created.to_bytes(), loaded.to_bytes());
-        assert_ne!(&hex::encode(created.to_bytes()), stale_bytes);
+        assert_ne!(&HEXLOWER.encode(&created.to_bytes()), stale_bytes);
         assert_eq!(&std::fs::read_to_string(&stale).unwrap(), stale_bytes);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            hex::encode(created.to_bytes())
+            HEXLOWER.encode(&created.to_bytes())
         );
 
         let mut names: Vec<_> = std::fs::read_dir(tmp.path())

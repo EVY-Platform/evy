@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::AgentInfo;
 use crate::config::Settings;
+use crate::host_rank::HostRankSample;
 use crate::record::now_ms;
 use crate::runtime::{RuntimeDescription, RuntimeKind};
 use crate::schedule::Occurrence;
@@ -330,6 +331,18 @@ impl fmt::Debug for LogSink {
 // Snapshot
 // ---------------------------------------------------------------------------------------------
 
+/// Position in the last scheduling comparison, before peer acknowledgement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ScheduleRank {
+    WaitingForPeers,
+    NotEligible,
+    Ranked {
+        position: usize,
+        eligible: usize,
+        legacy: bool,
+    },
+}
+
 /// Everything the header, status line and debug panel show. Published through
 /// `tokio::sync::watch` on every change.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -338,6 +351,9 @@ pub struct HostSnapshot {
     pub name: String,
     pub data_dir: PathBuf,
     pub app_version: String,
+    /// Available even when this host cannot dispatch scheduled work.
+    pub host_rank: Option<HostRankSample>,
+    pub schedule_rank: ScheduleRank,
     pub selected_runtime: RuntimeKind,
     pub runtime: RuntimeStatus,
     pub model: ModelStatus,
@@ -363,6 +379,8 @@ impl HostSnapshot {
             name: name.into(),
             data_dir: data_dir.into(),
             app_version: crate::APP_VERSION.to_string(),
+            host_rank: None,
+            schedule_rank: ScheduleRank::NotEligible,
             selected_runtime,
             runtime: RuntimeStatus::new(selected_runtime),
             model: ModelStatus::default(),

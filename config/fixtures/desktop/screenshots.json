@@ -14,6 +14,19 @@
       "height": 1117
     }
   },
+  "host_rank": {
+    "rank": {
+      "plugged_in": true,
+      "enough_memory": true,
+      "connectivity": "wifi",
+      "compute": { "available_cores": 11, "logical_cores": 14, "frequency_mhz": 4512 }
+    },
+    "measured_at_ms": 1797224825000,
+    "power_known": true,
+    "network_interface": "Wifi",
+    "available_memory_bytes": 9126805504,
+    "cpu_usage_percent": 22
+  },
   "debug_scroll_to_end": -3000,
   "peer_direct_addr": "127.0.0.1:53214",
   "log_lines": {

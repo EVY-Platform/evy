@@ -18,9 +18,9 @@ EVY works while it is open. When I close EVY on a device, its channel connection
 
 ### When EVY asks me
 
-EVY can compare flights and draft an email without interrupting me. It asks before reading my bank balance. I can allow that once, let EVY remember or say no. I can withdraw access at any time.
+If I ask EVY to reserve a particular restaurant with my credit card, it can make that booking without asking me to confirm payment again. If I only ask for suggestions, it needs my approval before paying. That approval covers one payment.
 
-Before sending the email, EVY shows me the message and who will receive it. I confirm each send.
+When EVY proposes archiving my entire inbox, it asks once and remembers my approval for email actions on that account. Reading my mail is a separate permission. I can withdraw either grant at any time.
 
 ### Pair another device
 

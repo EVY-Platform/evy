@@ -1,7 +1,7 @@
 //! Scriptable ACP v1 agent on stdio for tests.
 //!
-//! Requests are parsed with the `agent-client-protocol` v1 schema types and answers are built from
-//! them, so a client that sends a malformed request gets an "invalid params" error here.
+//! The agent uses the v1 types in `agent-client-protocol-schema` to parse requests and build
+//! responses. A client that sends a malformed request gets an "invalid params" error here.
 //!
 //! Every default, environment variable name, exit code, keyword and scripted reply below is test
 //! data in `config/fixtures/host/fake.json` (`evy_host::runtime::fake::FAKE`); the values quoted
@@ -58,8 +58,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::v1::schema::{
+use agent_client_protocol_schema::ProtocolVersion;
+use agent_client_protocol_schema::v1::{
     AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock,
     ContentChunk, Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest,

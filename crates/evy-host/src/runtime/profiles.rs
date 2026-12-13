@@ -8,6 +8,7 @@
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
+use data_encoding::HEXLOWER;
 use serde_json::{Map, Value, json};
 
 use crate::config::ModelSettings;
@@ -184,7 +185,7 @@ impl RuntimeIdentity {
             "model": self.model,
             "provider": self.provider,
         });
-        hex::encode(Sha256::digest(versioned.to_string().as_bytes()))
+        HEXLOWER.encode(&Sha256::digest(versioned.to_string().as_bytes()))
     }
 }
 

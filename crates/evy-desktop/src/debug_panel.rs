@@ -1,15 +1,16 @@
 //! Debug panel, cmd-D or the header button, on the right (the layout's debug panel width until I
-//! drag its divider): Host, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store (counts,
-//! per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up to the
-//! log cap) as the last section of the same scroll. Renders every `HostSnapshot` field. Jargon is
-//! fine here.
+//! drag its divider): Host, Host rank, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store
+//! (counts, per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up
+//! to the log cap) as the last section of the same scroll. Renders every `HostSnapshot` field.
+//! Jargon is fine here.
 
 use std::collections::VecDeque;
 
 use evy_host::api::{
     Command, HostSnapshot, LogLevel, LogLine, ModelState, PeerPathKind, PeerState, RuntimeState,
-    SwitchStep,
+    ScheduleRank, SwitchStep,
 };
+use evy_host::host_rank::{Connectivity, NetworkInterface};
 use evy_host::record::now_ms;
 use gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Hsla,
@@ -179,6 +180,82 @@ impl DebugPanel {
             ),
         )
         .into_any_element()
+    }
+
+    fn host_rank_section(&self, now: i64) -> gpui::Div {
+        let ui = self.settings;
+        let Some(sample) = self.snapshot.host_rank else {
+            return section(ui, "Host rank", vec![kv(ui, "status", "Measuring…")]);
+        };
+        let rank = sample.rank;
+        let cpu = rank.compute;
+        let standing = match self.snapshot.schedule_rank {
+            ScheduleRank::WaitingForPeers => "Waiting for peers".to_string(),
+            ScheduleRank::NotEligible => "Not eligible".to_string(),
+            ScheduleRank::Ranked {
+                position,
+                eligible,
+                legacy,
+            } => {
+                let mode = if legacy { " · legacy" } else { "" };
+                format!("#{position} of {eligible} eligible hosts{mode}")
+            }
+        };
+        let power = if !sample.power_known {
+            "Unknown"
+        } else if rank.plugged_in {
+            "AC power"
+        } else {
+            "Battery"
+        };
+        let memory = sample.available_memory_bytes.map_or_else(
+            || "Unknown".to_string(),
+            |bytes| {
+                if bytes >= 1 << 30 {
+                    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+                } else {
+                    format!("{} MiB", bytes >> 20)
+                }
+            },
+        );
+        let network = match rank.connectivity {
+            Connectivity::Ethernet => "Ethernet",
+            Connectivity::Wifi => "Wi-Fi",
+            Connectivity::Metered => match sample.network_interface {
+                Some(NetworkInterface::Wifi) => "Wi-Fi · metered",
+                Some(NetworkInterface::Ethernet) => "Ethernet · metered",
+                Some(NetworkInterface::Cellular) => "Cellular · metered",
+                None => "Metered",
+            },
+            Connectivity::Unknown => "Unknown",
+        };
+        let cores = if cpu.logical_cores == 0 {
+            "Unknown".to_string()
+        } else {
+            format!("{} of {} available", cpu.available_cores, cpu.logical_cores)
+        };
+        let load = sample
+            .cpu_usage_percent
+            .map_or_else(|| "Unknown".to_string(), |n| format!("{n}%"));
+        let frequency = if cpu.frequency_mhz == 0 {
+            "Unknown".to_string()
+        } else {
+            format!("{} MHz at startup", thousands(cpu.frequency_mhz))
+        };
+        section(
+            ui,
+            "Host rank",
+            vec![
+                kv_colored(ui, "scheduling", standing, ui.theme.palette.foreground),
+                kv(ui, "power", power),
+                kv(ui, "available RAM", memory),
+                kv(ui, "network", network),
+                kv(ui, "logical cores", cores),
+                kv(ui, "CPU usage", load),
+                kv(ui, "CPU clock", frequency),
+                kv(ui, "sampled", timestamp(sample.measured_at_ms, now)),
+            ],
+        )
     }
 
     fn runtime_section(&self, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -605,6 +682,7 @@ impl Render for DebugPanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .child(self.host_section(now, cx))
+                    .child(self.host_rank_section(now))
                     .child(self.runtime_section(now, cx))
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))

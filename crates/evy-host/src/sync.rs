@@ -51,6 +51,7 @@ use tokio_util::sync::CancellationToken;
 use crate::api::{LogSink, PeerPath, PeerPathKind, PeerState, PeerStatus};
 use crate::config::{Component, HostConfig, Settings, SyncSettings};
 use crate::contracts::{CloseCode, SYNC};
+use crate::host_rank::HostRank;
 use crate::record::{Record, now_ms};
 use crate::store::{InsertOutcome, Store};
 
@@ -966,17 +967,14 @@ impl PeerCursors {
 pub struct SchedulerOffer {
     pub open_since_ms: i64,
     /// Only hosts that can currently dispatch advertise a rank.
-    pub rank: Option<SchedulerRank>,
+    pub rank: Option<HostRank>,
+    /// Even a busy peer must agree on how eligible hosts are compared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extended_rank: bool,
     pub selected_host: Option<String>,
     /// Changes when this host's availability or choice changes. Peers echo the offer they saw.
     pub generation: String,
     pub seen: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SchedulerRank {
-    pub plugged_in: bool,
-    pub enough_memory: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1192,6 +1190,7 @@ mod tests {
     }
 
     use super::*;
+    use data_encoding::HEXLOWER;
 
     fn golden() -> serde_json::Value {
         serde_json::from_str(include_str!(
@@ -1209,7 +1208,7 @@ mod tests {
             let name = &frame["name"];
             let decoded: Frame = serde_json::from_str(frame["json"].as_str().unwrap()).unwrap();
             let bytes = encode_frame(&decoded).unwrap();
-            assert_eq!(hex::encode(&bytes), frame["hex"], "{name}");
+            assert_eq!(HEXLOWER.encode(&bytes), frame["hex"], "{name}");
         }
     }
 
@@ -1217,7 +1216,7 @@ mod tests {
     fn protocol_identity_matches_the_recorded_values() {
         let golden = golden();
         assert_eq!(SYNC.alpn, golden["alpn"]);
-        assert_eq!(hex::encode(SYNC.alpn()), golden["alpn_hex"]);
+        assert_eq!(HEXLOWER.encode(SYNC.alpn()), golden["alpn_hex"]);
         assert_eq!(SYNC.max_frame_bytes, golden["max_frame"]);
         let codes = &golden["close_codes"];
         assert_eq!(SYNC.close.normal.code, codes["normal"]);

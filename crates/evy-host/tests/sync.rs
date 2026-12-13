@@ -15,10 +15,11 @@ use evy_host::api::{LogSink, PeerPathKind, PeerState, PeerStatus};
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, Settings, host_id};
 use evy_host::contracts::fill;
+use evy_host::host_rank::{Compute, Connectivity, HostRank};
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, new_id, now_ms};
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
-use evy_host::sync::{SchedulerOffer, SchedulerRank, SyncConfig, SyncService};
+use evy_host::sync::{SchedulerOffer, SyncConfig, SyncService};
 use iroh::SecretKey;
 use serde::Deserialize;
 
@@ -111,6 +112,7 @@ struct DroppedBacklog {
 #[serde(deny_unknown_fields)]
 struct SchedulerScenario {
     open_since_ms: i64,
+    compute: Compute,
     rounds: usize,
     turns_per_round: usize,
     body: usize,
@@ -815,12 +817,16 @@ async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
     let mut b = Host::new("B");
     start_pair(&mut a, &mut b).await;
     let (aid, bid) = (a.id.clone(), b.id.clone());
+    let scenario = &FX.scheduler;
     let offer = |generation: String, seen: &[(&str, &str)]| SchedulerOffer {
-        open_since_ms: FX.scheduler.open_since_ms,
-        rank: Some(SchedulerRank {
+        open_since_ms: scenario.open_since_ms,
+        rank: Some(HostRank {
             plugged_in: true,
             enough_memory: true,
+            connectivity: Connectivity::Ethernet,
+            compute: scenario.compute,
         }),
+        extended_rank: true,
         selected_host: Some(aid.clone()),
         generation,
         seen: seen
@@ -839,7 +845,6 @@ async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
     assert_eq!(b.sync().scheduler_peers(), [(aid.clone(), None)]);
 
     let chat = a.new_conversation("backlog");
-    let scenario = &FX.scheduler;
     for round in 0..scenario.rounds {
         for _ in 0..scenario.turns_per_round {
             a.append_turn(&chat.id, scenario.body);

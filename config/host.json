@@ -26,7 +26,7 @@
   "tool_server": {
     "port": 0
   },
-  "scheduler": {
+  "host_rank": {
     "power_probe": {
       "program": "/usr/bin/pmset",
       "args": [

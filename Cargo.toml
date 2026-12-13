@@ -14,14 +14,15 @@ rust-version = "1.100"
 evy-host = { path = "crates/evy-host" }
 
 # Engine
-agent-client-protocol = "=5.8.0"
+agent-client-protocol-schema = { version = "=1.24.0", default-features = false }
 anyhow = "1.0.105"
 chrono = "0.4.45"
 chrono-tz = "0.10"
 iana-time-zone = "0.1.65"
 async-trait = "0.1.92"
+frust-connectivity = "0.6.8"
 futures = "0.3.34"
-hex = "0.4.3"
+data-encoding = "2.11.1"
 iroh = "1.6.0"
 iroh-mdns-address-lookup = "0.6.1"
 libc = "0.2.191"
@@ -30,10 +31,14 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["compat"] }
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
-clap = { version = "4.6.10", features = ["derive", "env"] }
+# Keep clap's default CLI behaviour except terminal colours.
+clap = { version = "4.6.10", default-features = false, features = [
+    "std", "help", "usage", "error-context", "suggestions", "derive", "env",
+] }
 url = "2.5.9"
 serde-saphyr = "3.0.0"
 

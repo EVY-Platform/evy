@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, anyhow, bail};
+use data_encoding::HEXLOWER;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -458,7 +459,7 @@ fn build_digest(dockerfile: &str, build_args: &BTreeMap<String, String>) -> Stri
         "dockerfile": normalise(dockerfile),
         "build_args": build_args,
     });
-    hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
+    HEXLOWER.encode(&Sha256::digest(canonical.to_string().as_bytes()))
 }
 
 fn is_hex(text: &str, len: usize) -> bool {
@@ -552,7 +553,7 @@ mod tests {
             assert_eq!(tag, &recorded["tag"], "{image}");
             assert_eq!(digest, &recorded["digest"], "{image}");
             assert_eq!(
-                hex::encode(Sha256::digest(dockerfile.as_bytes())),
+                HEXLOWER.encode(&Sha256::digest(dockerfile.as_bytes())),
                 recorded["dockerfile_sha256"],
                 "{image}"
             );

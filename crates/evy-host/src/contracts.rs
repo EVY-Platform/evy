@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail, ensure};
+use data_encoding::HEXLOWER;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -617,7 +618,7 @@ impl DigestId {
     pub fn derive(&self, values: &[(&str, &str)]) -> String {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(fill(&self.input, values).as_bytes());
-        hex::encode(&digest[..self.digest_bytes])
+        HEXLOWER.encode(&digest[..self.digest_bytes])
     }
 }
 

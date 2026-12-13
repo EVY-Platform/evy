@@ -45,8 +45,8 @@ pub(crate) struct HostResource {
     pub install_dirs: InstallDirs,
     pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
-    /// How the scheduler measures this host's power and memory.
-    pub scheduler: ProbesResource,
+    /// How host rank measures this host's power and memory.
+    pub host_rank: ProbesResource,
     /// How sync binds a fixed port and finds peers.
     pub sync: DiscoveryResource,
 }
