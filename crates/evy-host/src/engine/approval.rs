@@ -47,8 +47,8 @@ use super::operations::{
     AuditReason, Authority, Code, Event as Audit, Outcome as Observed, Refusal, Source, Verdict,
 };
 use super::policy::{
-    self, AccessLabel, ActionLabel, Category, Check, Coverage, Decision, Kind, Operation, Reason,
-    Recurrence, Risk, TaskSource, TurnContext,
+    self, Basis, Category, Check, Coverage, Decision, Kind, Operation, Reason, Recurrence, Risk,
+    Ruling, TaskSource, TurnContext,
 };
 use super::turn::TurnPhase;
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey, ToolKind};
@@ -377,23 +377,6 @@ fn clip(text: &str, max: usize) -> (String, bool) {
     (text[..end].to_owned(), true)
 }
 
-/// The kinds a decision needs authority for, as [`policy::decide`] lists them.
-fn required(assessment: &policy::Assessment, shell: &Shell) -> Vec<Kind> {
-    if *shell == Shell::Command {
-        return vec![Kind::Action];
-    }
-    let mut kinds = Vec::new();
-    if assessment.access == AccessLabel::Sensitive {
-        kinds.push(Kind::Access);
-    }
-    if assessment.action == ActionLabel::Consequential
-        || (kinds.is_empty() && assessment.risk.is_some_and(|r| r >= Risk::Medium))
-    {
-        kinds.push(Kind::Action);
-    }
-    kinds
-}
-
 /// A trusted selection from the desktop, in the extractor's terms. A selection whose terms do
 /// not parse is dropped whole.
 pub(super) fn selection(selected: PromptSelection) -> Option<Selection> {
@@ -667,50 +650,23 @@ impl Core {
         }
     }
 
-    /// What the current owner request covers for `op`, and which extracted requests each kind
-    /// would spend.
-    fn coverage(&self, op: &Operation) -> (Coverage, BTreeMap<Kind, Vec<usize>>) {
-        let mut spent = BTreeMap::new();
-        let Some(turn) = self.turn.as_ref() else {
-            return (Coverage::none(op), spent);
-        };
-        let approvals = &turn.approvals;
-        let Intent::Ready { input, candidates } = &approvals.intent else {
-            return (Coverage::none(op), spent);
-        };
-        let remaining = Candidates {
-            requests: (candidates.requests.iter().enumerate())
-                .filter(|(i, _)| !approvals.consumed.contains(i))
-                .map(|(_, r)| r.clone())
-                .collect(),
-            ..candidates.clone()
-        };
-        let coverage = policy::match_intent(&remaining, input, op);
-        for (i, request) in candidates.requests.iter().enumerate() {
-            if approvals.consumed.contains(&i) {
-                continue;
-            }
-            let one = Candidates {
-                requests: vec![request.clone()],
-                ..candidates.clone()
-            };
-            for kind in policy::match_intent(&one, input, op).kinds {
-                spent.entry(kind).or_insert_with(Vec::new).push(i);
-            }
-        }
-        (coverage, spent)
-    }
-
     /// Decide a held operation.
     fn decide_operation(&mut self, id: &str) {
-        let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
+        let owner = self.owner();
+        let Some(turn) = self.turn.as_ref() else {
             return;
         };
-        let op = gate.op.clone();
-        let assessment = gate.assessment.clone();
-        let shell = gate.shell.clone();
-        let (coverage, spent) = self.coverage(&op);
-        let owner = self.owner();
+        let approvals = &turn.approvals;
+        let Some(gate) = approvals.op(id) else {
+            return;
+        };
+        let op = &gate.op;
+        let coverage = match &approvals.intent {
+            Intent::Ready { input, candidates } => {
+                policy::match_intent(candidates, input, op, &approvals.consumed)
+            }
+            _ => Coverage::none(op),
+        };
         let saved = self.store().map(|s| s.list(&owner, &self.host_id));
         let (saved, store_ok) = match saved {
             Some(Ok(saved)) => (saved, true),
@@ -720,52 +676,48 @@ impl Core {
             }
             None => (Vec::new(), false),
         };
-        let grants: Vec<policy::Grant> = saved.iter().map(|s| s.grant.clone()).collect();
-        let requested = coverage.operation == op.id()
-            && !coverage.mismatch
-            && op.source() == TaskSource::Interactive;
-        let decision = match &shell {
-            Shell::Command => {
-                if coverage.prohibited {
-                    Decision::Deny(Reason::OwnerProhibited)
-                } else if requested && coverage.kinds.contains(&Kind::Action) {
-                    Decision::Proceed
-                } else {
-                    Decision::Ask(vec![Check {
-                        kind: Kind::Action,
-                        category: assessment.category.clone(),
-                        risk: Risk::Medium,
-                        remember: false,
-                        reason: Reason::ConsequentialAction,
-                    }])
+        let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) =
+            saved.into_iter().map(|s| (s.id, s.grant)).unzip();
+        let category = gate.assessment.category.clone();
+        let ruling = if gate.shell == Shell::Command {
+            // Asked about every time and never remembered, unless the owner asked for it now.
+            let requested = coverage.operation == op.id()
+                && !coverage.mismatch
+                && op.source() == TaskSource::Interactive;
+            if coverage.prohibited {
+                Decision::Deny(Reason::OwnerProhibited).into()
+            } else if requested && coverage.kinds.contains(&Kind::Action) {
+                Ruling {
+                    decision: Decision::Proceed,
+                    met: vec![(Kind::Action, Basis::Request)],
                 }
+            } else {
+                Decision::Ask(vec![Check {
+                    kind: Kind::Action,
+                    category: category.clone(),
+                    risk: Risk::Medium,
+                    remember: false,
+                    reason: Reason::ConsequentialAction,
+                }])
+                .into()
             }
-            _ => policy::decide(&op, &assessment, &coverage, &grants),
+        } else {
+            policy::decide(op, &gate.assessment, &coverage, &grants)
         };
 
-        // The authority behind every required kind not left to ask.
-        let asked: BTreeSet<Kind> = match &decision {
-            Decision::Ask(checks) => checks.iter().map(|c| c.kind).collect(),
-            _ => BTreeSet::new(),
-        };
-        let mut authority = Vec::new();
-        let mut spends = BTreeSet::new();
-        if matches!(decision, Decision::Proceed | Decision::Ask(_)) {
-            for kind in required(&assessment, &shell) {
-                if asked.contains(&kind) {
-                    continue;
-                }
-                if requested && coverage.kinds.contains(&kind) {
-                    authority.push((kind, Authority::OwnerRequest));
-                    spends.extend(spent.get(&kind).into_iter().flatten().copied());
-                } else if let Some(grant) = (saved.iter())
-                    .filter(|_| assessment.risk < Some(Risk::High))
-                    .find(|s| s.grant.covers(&op, &assessment.category, kind))
-                {
-                    authority.push((kind, Authority::Grant(grant.id.clone())));
-                }
-            }
-        }
+        // The authority behind every required kind not left to ask, and the owner's requests
+        // it spends.
+        let Ruling { decision, met } = ruling;
+        let spends: Vec<usize> = (coverage.requests.iter())
+            .filter(|(kind, _)| met.contains(&(*kind, Basis::Request)))
+            .map(|(_, at)| *at)
+            .collect();
+        let mut authority: Vec<(Kind, Authority)> = (met.into_iter())
+            .map(|(kind, basis)| match basis {
+                Basis::Request => (kind, Authority::OwnerRequest),
+                Basis::Grant(at) => (kind, Authority::Grant(ids[at].clone())),
+            })
+            .collect();
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.consumed.extend(spends);
         }
@@ -782,7 +734,7 @@ impl Core {
                     Refuse::Deny(wire_name(&reason)),
                     Some(Audit {
                         kind: None,
-                        category: assessment.category.clone(),
+                        category,
                         source,
                         verdict: Verdict::Denied,
                         reason: Some(AuditReason::Policy(reason)),
@@ -794,7 +746,7 @@ impl Core {
                 Refuse::Pause(wire_name(&reason)),
                 Some(Audit {
                     kind: None,
-                    category: assessment.category.clone(),
+                    category,
                     source: Source::Policy,
                     verdict: Verdict::Denied,
                     reason: Some(AuditReason::Policy(reason)),

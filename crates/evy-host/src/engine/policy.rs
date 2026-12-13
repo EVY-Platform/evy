@@ -691,6 +691,8 @@ pub(crate) struct Coverage {
     /// The operation it was matched against. It applies to no other.
     pub operation: String,
     pub kinds: BTreeSet<Kind>,
+    /// The extracted requests (by index) behind each covered kind: spent with the operation.
+    pub requests: Vec<(Kind, usize)>,
     /// The instruction named something else (another target, account, price or plan), or put a
     /// condition on the request that this operation does not meet. Nothing is covered.
     pub mismatch: bool,
@@ -709,6 +711,7 @@ impl Coverage {
         Coverage {
             operation: op.id().to_owned(),
             kinds: kinds.into_iter().collect(),
+            requests: Vec::new(),
             mismatch: false,
             prohibited: false,
         }
@@ -826,6 +829,32 @@ pub(crate) struct Check {
     pub reason: Reason,
 }
 
+/// How a required kind is met without asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Basis {
+    /// The owner's current instruction ([`Coverage::requests`] says which requests).
+    Request,
+    /// The saved grant at this index of the grants [`decide`] was given.
+    Grant(usize),
+}
+
+/// A [`Decision`] with what every required kind it does not ask about relies on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ruling {
+    pub decision: Decision,
+    /// Empty unless the decision proceeds or asks.
+    pub met: Vec<(Kind, Basis)>,
+}
+
+impl From<Decision> for Ruling {
+    fn from(decision: Decision) -> Ruling {
+        Ruling {
+            decision,
+            met: Vec::new(),
+        }
+    }
+}
+
 /// What the host does with an operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
@@ -923,25 +952,26 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
 }
 
 /// Decide what the host does with `op`, given its labels, what the owner's current instruction
-/// covers and the grants the owner has saved. See the module documentation for the order.
+/// covers and the grants the owner has saved, and what each kind not asked about relies on. See
+/// the module documentation for the order.
 pub(crate) fn decide(
     op: &Operation,
     assessment: &Assessment,
     coverage: &Coverage,
     grants: &[Grant],
-) -> Decision {
+) -> Ruling {
     let applies = coverage.operation == op.id();
     if applies && coverage.prohibited {
-        return Decision::Deny(Reason::OwnerProhibited);
+        return Decision::Deny(Reason::OwnerProhibited).into();
     }
     if assessment.access == AccessLabel::Unknown {
-        return Decision::Pause(Reason::UnresolvedAccess);
+        return Decision::Pause(Reason::UnresolvedAccess).into();
     }
     if assessment.action == ActionLabel::Unknown {
-        return Decision::Pause(Reason::UnresolvedAction);
+        return Decision::Pause(Reason::UnresolvedAction).into();
     }
     let Some(risk) = assessment.risk else {
-        return Decision::Pause(Reason::UnratedRisk);
+        return Decision::Pause(Reason::UnratedRisk).into();
     };
 
     let mut required = Vec::new();
@@ -957,37 +987,51 @@ pub(crate) fn decide(
 
     // Only the live owner turn's instruction for this very operation counts.
     let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
-    required.retain(|(kind, _)| !(requested && coverage.kinds.contains(kind)));
+    let mut met = Vec::new();
+    required.retain(|&(kind, _)| {
+        let covered = requested && coverage.kinds.contains(&kind);
+        if covered {
+            met.push((kind, Basis::Request));
+        }
+        !covered
+    });
     if required.is_empty() {
-        return Decision::Proceed;
+        return Ruling {
+            decision: Decision::Proceed,
+            met,
+        };
     }
 
     let remember = risk < Risk::High;
     if remember {
         if !assessment.category.is_known() {
-            return Decision::Pause(Reason::UncertainCategory);
+            return Decision::Pause(Reason::UncertainCategory).into();
         }
-        required.retain(|(kind, _)| {
-            !grants
-                .iter()
-                .any(|grant| grant.covers(op, &assessment.category, *kind))
+        required.retain(|&(kind, _)| {
+            let grant = (grants.iter()).position(|g| g.covers(op, &assessment.category, kind));
+            met.extend(grant.map(|at| (kind, Basis::Grant(at))));
+            grant.is_none()
         });
         if required.is_empty() {
-            return Decision::Proceed;
+            return Ruling {
+                decision: Decision::Proceed,
+                met,
+            };
         }
     }
-    Decision::Ask(
-        required
-            .into_iter()
-            .map(|(kind, reason)| Check {
-                kind,
-                category: assessment.category.clone(),
-                risk,
-                remember,
-                reason,
-            })
-            .collect(),
-    )
+    let checks = (required.into_iter())
+        .map(|(kind, reason)| Check {
+            kind,
+            category: assessment.category.clone(),
+            risk,
+            remember,
+            reason,
+        })
+        .collect();
+    Ruling {
+        decision: Decision::Ask(checks),
+        met,
+    }
 }
 
 /// The words of a name that can identify something, lowercased.
@@ -1070,11 +1114,13 @@ fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
 /// by a matching trusted selection), and the account and payment terms must be the ones the
 /// owner selected. A payment is covered only when a trusted selection pins its exact terms.
 /// Open choices cover nothing unless a selection resolves them. An exclusion or correction
-/// prohibits. Invalid candidates and scheduled runs cover nothing.
+/// prohibits. Invalid candidates and scheduled runs cover nothing. The requests whose index is
+/// in `spent` were already used for another operation and are skipped.
 pub(crate) fn match_intent(
     candidates: &Candidates,
     input: &OwnerInput,
     op: &Operation,
+    spent: &BTreeSet<usize>,
 ) -> Coverage {
     let mut coverage = Coverage::none(op);
     if op.source() != TaskSource::Interactive || candidates.validate(input).is_err() {
@@ -1120,7 +1166,8 @@ pub(crate) fn match_intent(
     if !candidates.unresolved.is_empty() && !pinned {
         return coverage;
     }
-    for request in &candidates.requests {
+    let remaining = (candidates.requests.iter().enumerate()).filter(|(at, _)| !spent.contains(at));
+    for (at, request) in remaining {
         let Some(effects) = means(&request.operation) else {
             continue;
         };
@@ -1156,6 +1203,7 @@ pub(crate) fn match_intent(
             }
         }
         coverage.kinds.insert(request.kind);
+        coverage.requests.push((request.kind, at));
     }
     if coverage.kinds.contains(&Kind::Action)
         && !conditions_hold(&candidates.constraints, op.effect())
@@ -1164,6 +1212,7 @@ pub(crate) fn match_intent(
     }
     if coverage.mismatch {
         coverage.kinds.clear();
+        coverage.requests.clear();
     }
     coverage
 }
@@ -1414,7 +1463,7 @@ mod tests {
                         .clone()
                 })
                 .collect();
-            let decision = decide(&op, &assessment, &coverage, &grants);
+            let decision = decide(&op, &assessment, &coverage, &grants).decision;
             check(&case.name, &decision, &assessment, &case.expect);
             decision
         });
@@ -1498,10 +1547,10 @@ mod tests {
         let covered = Coverage::of(&reviewed, [Kind::Action]);
         let assessment = assess(&changed);
         assert_eq!(
-            decide(&reviewed, &assessment, &covered, &[]),
+            decide(&reviewed, &assessment, &covered, &[]).decision,
             Decision::Proceed
         );
-        let Decision::Ask(checks) = decide(&changed, &assessment, &covered, &[]) else {
+        let Decision::Ask(checks) = decide(&changed, &assessment, &covered, &[]).decision else {
             panic!("the changed recipient was not asked about");
         };
         assert_eq!(checks.len(), 1);
@@ -1767,7 +1816,7 @@ mod tests {
                     };
                     let mut coverage = Coverage::of(&op, step.requested.iter().copied());
                     coverage.mismatch = step.mismatch.is_some();
-                    (decide(&op, &assessment, &coverage, &grants), op)
+                    (decide(&op, &assessment, &coverage, &grants).decision, op)
                 });
                 let [(decision, op), (other, _)] = decisions;
                 assert_eq!(decision, other, "{at}: Pi and Hermes differ");
@@ -1798,9 +1847,27 @@ mod tests {
         for (id, assessment) in corpus() {
             let both =
                 Kind::ALL.map(|kind| category_grant(&grant_key(kind, &assessment.category), &op));
-            let explicit = spelled(&decide(&op, assessment, &Coverage::of(&op, Kind::ALL), &[]));
-            let first = spelled(&decide(&op, assessment, &Coverage::none(&op), &[]));
-            let repeat = spelled(&decide(&op, assessment, &Coverage::none(&op), &both));
+            let explicit = decide(&op, assessment, &Coverage::of(&op, Kind::ALL), &[]);
+            let first = spelled(&decide(&op, assessment, &Coverage::none(&op), &[]).decision);
+            let repeat = decide(&op, assessment, &Coverage::none(&op), &both);
+            // Each kind not asked about relies on the request, else on its own grant.
+            let required: Vec<Kind> = (explicit.met.iter()).map(|(kind, _)| *kind).collect();
+            assert!(
+                explicit.met.iter().all(|(_, b)| *b == Basis::Request),
+                "{id}"
+            );
+            if repeat.decision == Decision::Proceed {
+                let grants: Vec<_> = (required.iter())
+                    .map(|kind| {
+                        (
+                            *kind,
+                            Basis::Grant(Kind::ALL.iter().position(|k| k == kind).unwrap()),
+                        )
+                    })
+                    .collect();
+                assert_eq!(repeat.met, grants, "{id}");
+            }
+            let (explicit, repeat) = (spelled(&explicit.decision), spelled(&repeat.decision));
             let unresolved = assessment.risk.is_none()
                 || assessment.access == AccessLabel::Unknown
                 || assessment.action == ActionLabel::Unknown;
@@ -1850,14 +1917,14 @@ mod tests {
             };
             let decisions = RuntimeKind::ALL.map(|runtime| {
                 let op = operation(name, &case.operation, &case.vary, runtime);
-                let coverage = match_intent(&case.candidates, &input, &op);
+                let coverage = match_intent(&case.candidates, &input, &op, &BTreeSet::new());
                 assert_eq!(coverage.operation, op.id(), "{name}");
                 let covered: Vec<Kind> = coverage.kinds.iter().copied().collect();
                 assert_eq!(covered, case.covered, "{name}: covered kinds");
                 assert_eq!(coverage.mismatch, case.mismatch, "{name}: mismatch");
                 assert_eq!(coverage.prohibited, case.prohibited, "{name}: prohibited");
                 let assessment = assess(&op);
-                let decision = decide(&op, &assessment, &coverage, &[]);
+                let decision = decide(&op, &assessment, &coverage, &[]).decision;
                 check(name, &decision, &assessment, &case.expect);
                 decision
             });

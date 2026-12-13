@@ -295,9 +295,9 @@ pub mod benchmark {
             serde_json::from_value(facts.clone()).context("facts")?,
             parameters.clone(),
         )?;
-        let coverage = match_intent(&candidates, &input, &op);
+        let coverage = match_intent(&candidates, &input, &op, &Default::default());
         let assessment = assess(&op);
-        let decision = decide(&op, &assessment, &coverage, &[]);
+        let decision = decide(&op, &assessment, &coverage, &[]).decision;
         let (decided, asks) = match &decision {
             Decision::Proceed => (Decided::Proceed, Vec::new()),
             Decision::Pause(_) => (Decided::Pause, Vec::new()),

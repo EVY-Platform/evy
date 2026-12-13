@@ -1060,7 +1060,8 @@ pub(super) mod tests {
         let edit = op("tax-edit", "tax_edit");
         let assessment = assess(&edit);
         let grants = store.lookup(&FX.turn.owner, &FX.turn.host).unwrap();
-        let Decision::Ask(checks) = decide(&edit, &assessment, &Coverage::none(&edit), &grants)
+        let Decision::Ask(checks) =
+            decide(&edit, &assessment, &Coverage::none(&edit), &grants).decision
         else {
             panic!("an edit on a read grant must ask");
         };
