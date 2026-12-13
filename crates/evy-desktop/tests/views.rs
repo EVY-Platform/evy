@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use evy_desktop::FitScreen;
@@ -28,10 +28,79 @@ use gpui_kit::component::Root;
 use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
 
-const ME: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
-const PEER: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
-
+/// Test data: host ids, shutdown timings and pointer positions (`config/fixtures/desktop/views.json`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Fixture {
+    hosts: Hosts,
+    shutdown: ShutdownTimes,
+    debug_scroll: Offset,
+    double_click: DoubleClicks,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hosts {
+    me: String,
+    peer: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShutdownTimes {
+    before_hard_cap_ms: u64,
+    past_hard_cap_ms: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offset {
+    x: f32,
+    y: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct At {
+    x: f32,
+    y: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BottomAt {
+    x: f32,
+    bottom_inset: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoubleClicks {
+    sidebar_titlebar: At,
+    chat_header_left: At,
+    chat_header_right: At,
+    sidebar_blank: BottomAt,
+    chat_canvas_empty: At,
+    chat_canvas_with_reply: At,
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../config/fixtures/desktop/views.json")).unwrap()
+});
+
+fn me() -> &'static str {
+    &FX.hosts.me
+}
+
+fn peer() -> &'static str {
+    &FX.hosts.peer
+}
+
+fn at(p: &At) -> gpui::Point<gpui::Pixels> {
+    point(px(p.x), px(p.y))
+}
+
+struct Harness {
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
     snapshot: watch::Sender<HostSnapshot>,
@@ -40,7 +109,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 
-impl Fixture {
+impl Harness {
     fn send(&self, event: Event) {
         self.events.send(event).unwrap();
     }
@@ -73,10 +142,10 @@ impl Fixture {
 }
 
 fn ready_snapshot() -> HostSnapshot {
-    let mut s = HostSnapshot::new(ME, "A", "/tmp/evy-a", RuntimeKind::Pi);
+    let mut s = HostSnapshot::new(me(), "A", "/tmp/evy-a", RuntimeKind::Pi);
     s.runtime.state = RuntimeState::Ready;
     s.model.state = ModelState::Ready;
-    let mut peer = PeerStatus::new(PEER);
+    let mut peer = PeerStatus::new(peer());
     peer.name = Some("B".into());
     peer.state = PeerState::Connected;
     s.peers = vec![peer];
@@ -86,7 +155,7 @@ fn ready_snapshot() -> HostSnapshot {
 fn open_app(
     cx: &mut TestAppContext,
     snapshot: HostSnapshot,
-) -> (Entity<AppView>, &mut VisualTestContext, Fixture) {
+) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
     open_app_with_fit_probe(cx, snapshot, None)
 }
 
@@ -109,7 +178,7 @@ fn open_app_with_fit_probe(
     cx: &mut TestAppContext,
     snapshot: HostSnapshot,
     fit_requests: Option<Rc<Cell<usize>>>,
-) -> (Entity<AppView>, &mut VisualTestContext, Fixture) {
+) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
     cx.update(evy_desktop::init);
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
@@ -141,7 +210,7 @@ fn open_app_with_fit_probe(
         Root::new(child, window, cx)
     });
     vcx.run_until_parked();
-    let fixture = Fixture {
+    let fixture = Harness {
         commands: commands_rx,
         events: events_tx,
         snapshot: snapshot_tx,
@@ -239,10 +308,10 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     cx: &mut TestAppContext,
 ) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t1",
         "hi",
@@ -275,7 +344,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     // A turn for the same conversation arrives from host B mid-stream.
     add_turn(
         &fx.store,
-        PEER,
+        peer(),
         "c1",
         "t2",
         "from b",
@@ -303,7 +372,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     // My turn commits; StoreChanged can arrive before TurnFinished. Still exactly once.
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t3",
         "what next?",
@@ -333,10 +402,10 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
 #[gpui::test]
 fn a_peer_rename_relabels_the_open_chat_without_rereading_it(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
-        PEER,
+        peer(),
         "c1",
         "t1",
         "from b",
@@ -353,7 +422,7 @@ fn a_peer_rename_relabels_the_open_chat_without_rereading_it(cx: &mut TestAppCon
     // A turn lands in the store without a StoreChanged: only a reread would show it.
     add_turn(
         &fx.store,
-        PEER,
+        peer(),
         "c1",
         "t2",
         "unseen",
@@ -414,13 +483,15 @@ fn closing_the_window_starts_shutdown_and_quits_after_the_hard_cap(cx: &mut Test
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     assert!(!cx.simulate_close());
     assert_eq!(fx.commands(), vec![Command::Shutdown]);
-    cx.executor().advance_clock(Duration::from_secs(19));
+    cx.executor()
+        .advance_clock(Duration::from_millis(FX.shutdown.before_hard_cap_ms));
     cx.run_until_parked();
     assert_eq!(
         app.read_with(cx, |a, _| a.shutdown_state()),
         ShutdownState::Closing
     );
-    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.executor()
+        .advance_clock(Duration::from_millis(FX.shutdown.past_hard_cap_ms));
     cx.run_until_parked();
     assert_eq!(
         app.read_with(cx, |a, _| a.shutdown_state()),
@@ -512,10 +583,10 @@ fn chunks_stream_into_the_active_reply_of_a_new_chat(cx: &mut TestAppContext) {
 #[gpui::test]
 fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "open", "Open chat", 1_000);
+    add_conversation(&fx.store, me(), "open", "Open chat", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "open",
         "t-open",
         "stored question",
@@ -523,10 +594,10 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
         RuntimeKind::Pi,
         2_000,
     );
-    add_conversation(&fx.store, ME, "hidden", "Hidden chat", 3_000);
+    add_conversation(&fx.store, me(), "hidden", "Hidden chat", 3_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "hidden",
         "t-hidden",
         "earlier",
@@ -629,10 +700,10 @@ fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestA
     assert_eq!(summary(&rows(&app, cx)), vec!["me: ping", "streaming: po"]);
 
     // The engine stores the final text (which may differ from what streamed), then finishes.
-    add_conversation(&fx.store, ME, "c9", "ping", 1_000);
+    add_conversation(&fx.store, me(), "c9", "ping", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c9",
         "t9",
         "ping",
@@ -795,8 +866,17 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
 #[gpui::test]
 fn new_chat_clears_the_selection(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "First", 1_000);
-    add_turn(&fx.store, ME, "c1", "t1", "q", "a", RuntimeKind::Pi, 2_000);
+    add_conversation(&fx.store, me(), "c1", "First", 1_000);
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t1",
+        "q",
+        "a",
+        RuntimeKind::Pi,
+        2_000,
+    );
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
     click(cx, "conversation-c1");
@@ -826,8 +906,8 @@ fn store_changed_refreshes_the_sidebar(cx: &mut TestAppContext) {
         })
     };
     assert!(titles(&app, cx).is_empty());
-    add_conversation(&fx.store, ME, "c1", "Older", 1_000);
-    add_conversation(&fx.store, PEER, "c2", "Synced from B", 5_000);
+    add_conversation(&fx.store, me(), "c1", "Older", 1_000);
+    add_conversation(&fx.store, peer(), "c2", "Synced from B", 5_000);
     // Nothing changes until the engine says so.
     assert!(titles(&app, cx).is_empty());
     fx.send(Event::StoreChanged);
@@ -846,12 +926,15 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
     click(cx, "copy-host-id");
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-        Some(ME)
+        Some(me())
     );
 
     // Add peer: a bad ID is refused with a reason; a good one is sent and the input clears.
     cx.update(|window, cx| {
-        let delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-3000.)));
+        let delta = gpui::ScrollDelta::Pixels(gpui::point(
+            gpui::px(FX.debug_scroll.x),
+            gpui::px(FX.debug_scroll.y),
+        ));
         window.scroll("debug-sections", delta, cx);
     });
     click(cx, "add-peer-input");
@@ -868,8 +951,8 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
     click(cx, "add-peer");
     assert_eq!(fx.commands(), vec![Command::AddPeer(id)]);
 
-    click(cx, &format!("remove-peer-{PEER}"));
-    assert_eq!(fx.commands(), vec![Command::RemovePeer(PEER.into())]);
+    click(cx, &format!("remove-peer-{}", peer()));
+    assert_eq!(fx.commands(), vec![Command::RemovePeer(peer().into())]);
 
     for i in 0..620 {
         fx.send(Event::Log(LogLine::new(
@@ -979,10 +1062,10 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
 #[gpui::test]
 fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t1",
         "hi",
@@ -1026,7 +1109,7 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     // It finishes: the kept draft sends.
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t2",
         "first",
@@ -1295,10 +1378,10 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     click(cx, "new-chat");
     assert!(has(cx, "show-reply"));
 
-    add_conversation(&fx.store, ME, "new1", "plan my week", 1_000);
+    add_conversation(&fx.store, me(), "new1", "plan my week", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "new1",
         "t1",
         "plan my week",
@@ -1390,7 +1473,7 @@ fn drag_divider(cx: &mut VisualTestContext, id: &'static str, to_x: f32) {
 fn double_click_including_new_chat_title_requests_fit_but_controls_do_not(cx: &mut TestAppContext) {
     let fit = Rc::new(Cell::new(0));
     let (app, cx, fx) = open_app_with_fit_probe(cx, ready_snapshot(), Some(fit.clone()));
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
 
@@ -1401,16 +1484,27 @@ fn double_click_including_new_chat_title_requests_fit_but_controls_do_not(cx: &m
     cx.update(|window, cx| window.double_click("composer", cx));
     assert_eq!(fit.get(), 0);
 
-    double_click_at(cx, "sidebar-titlebar", point(px(20.), px(16.)));
+    double_click_at(
+        cx,
+        "sidebar-titlebar",
+        at(&FX.double_click.sidebar_titlebar),
+    );
     assert_eq!(fit.get(), 1);
-    double_click_at(cx, "chat-header", point(px(26.), px(15.)));
-    double_click_at(cx, "chat-header", point(px(320.), px(26.)));
+    double_click_at(cx, "chat-header", at(&FX.double_click.chat_header_left));
+    double_click_at(cx, "chat-header", at(&FX.double_click.chat_header_right));
     assert_eq!(fit.get(), 3);
     let height = cx.update(|window, cx| {
         window.render_frame(cx);
         window.find("sidebar").bounds().size.height
     });
-    double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
+    double_click_at(
+        cx,
+        "sidebar",
+        point(
+            px(FX.double_click.sidebar_blank.x),
+            height - px(FX.double_click.sidebar_blank.bottom_inset),
+        ),
+    );
     assert_eq!(fit.get(), 4);
 
     cx.update(|window, _| assert!(!window.is_fullscreen()));
@@ -1518,10 +1612,10 @@ fn dragging_the_debug_divider_resizes_the_panel_beside_an_unchanged_sidebar(
 #[gpui::test]
 fn dragging_across_my_message_selects_its_text(cx: &mut TestAppContext) {
     let (_app, cx, fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t1",
         "When does the ferry leave?",
@@ -1548,13 +1642,13 @@ fn dragging_across_my_message_selects_its_text(cx: &mut TestAppContext) {
 fn double_click_on_blank_transcript_requests_fit(cx: &mut TestAppContext) {
     let fit = Rc::new(Cell::new(0));
     let (_app, cx, fx) = open_app_with_fit_probe(cx, ready_snapshot(), Some(fit.clone()));
-    double_click_at(cx, "chat-canvas", point(px(12.), px(24.)));
+    double_click_at(cx, "chat-canvas", at(&FX.double_click.chat_canvas_empty));
     assert_eq!(fit.get(), 1);
 
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t1",
         "hi",
@@ -1566,7 +1660,11 @@ fn double_click_on_blank_transcript_requests_fit(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click(cx, "conversation-c1");
 
-    double_click_at(cx, "chat-canvas", point(px(12.), px(36.)));
+    double_click_at(
+        cx,
+        "chat-canvas",
+        at(&FX.double_click.chat_canvas_with_reply),
+    );
     assert_eq!(fit.get(), 2);
     cx.update(|window, cx| window.double_click("transcript-1", cx));
     assert_eq!(

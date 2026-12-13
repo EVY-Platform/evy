@@ -10,7 +10,8 @@
 //! see the `live` module.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use evy_desktop::app_view::AppView;
@@ -26,15 +27,118 @@ use evy_host::runtime::{RuntimeDescription, RuntimeKind};
 use evy_host::schedule::Occurrence;
 use evy_host::store::Store;
 use gpui::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext, WindowBounds,
+    AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext, Pixels, WindowBounds,
     WindowOptions, px, size,
 };
 use gpui_kit::test::TestWindowExt as _;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const ME: &str = "7f3a9c2e51d84b06a1e2f9c3d4b5a6978e1f2a3b4c5d6e7f8091a2b3c4d5e6f7";
-const PEER: &str = "c41d0e9b2a7f4c3e8d1b6a5f9e2c7d40b1a2c3d4e5f60718293a4b5c6d7e8f90";
-const FERRY: &str = "0193b6f0-7c1e-7a42-9d3e-5f6a7b8c9d01";
+/// Scenario data and live-run timings (`config/fixtures/desktop/screenshots.json`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    ids: Ids,
+    windows: Windows,
+    debug_scroll_to_end: f32,
+    peer_direct_addr: String,
+    log_lines: LogLines,
+    live: LiveFixture,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ids {
+    me: String,
+    peer: String,
+    ferry_conversation: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowSize {
+    width: f32,
+    height: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Windows {
+    default: WindowSize,
+    fullscreen: WindowSize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogLines {
+    endpoint_bound: String,
+    model_running: String,
+    peer_connected: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveFixture {
+    loopback: std::net::IpAddr,
+    timeouts_ms: Timeouts,
+    #[serde(deserialize_with = "millis")]
+    poll_ms: Duration,
+    prompts: Prompts,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Timeouts {
+    #[serde(deserialize_with = "millis")]
+    ready: Duration,
+    #[serde(deserialize_with = "millis")]
+    turn: Duration,
+    #[serde(deserialize_with = "millis")]
+    sync: Duration,
+    #[serde(deserialize_with = "millis")]
+    shutdown: Duration,
+    #[serde(deserialize_with = "millis")]
+    chat_open: Duration,
+    #[serde(deserialize_with = "millis")]
+    switch_visible: Duration,
+    #[serde(deserialize_with = "millis")]
+    store_counts: Duration,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prompts {
+    plant: String,
+    ask: String,
+}
+
+fn millis<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    <u64 as serde::Deserialize>::deserialize(d).map(Duration::from_millis)
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../config/fixtures/desktop/screenshots.json"
+    ))
+    .unwrap()
+});
+
+fn me() -> &'static str {
+    &FX.ids.me
+}
+
+fn peer() -> &'static str {
+    &FX.ids.peer
+}
+
+fn ferry() -> &'static str {
+    &FX.ids.ferry_conversation
+}
+
+/// `EVY_LIVE`, resolved through the host settings like every other switch.
+fn live_scenes_enabled() -> bool {
+    evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())
+        .is_ok_and(|settings| settings.development().live_scenes)
+}
 
 fn main() {
     let out_dir = screenshots_dir();
@@ -43,13 +147,41 @@ fn main() {
         std::process::exit(1);
     }
     let scenes: [(&str, SceneFn, (f32, f32)); 7] = [
-        ("empty", scene_empty, (1280., 800.)),
-        ("streaming", scene_streaming, (1280., 800.)),
-        ("reply-elsewhere", scene_reply_elsewhere, (1280., 800.)),
-        ("debug-open", scene_debug_open, (1280., 800.)),
-        ("switching", scene_switching, (1280., 800.)),
-        ("fullscreen-debug", scene_fullscreen_debug, (1728., 1117.)),
-        ("scheduling", scene_scheduling, (1280., 800.)),
+        (
+            "empty",
+            scene_empty,
+            (FX.windows.default.width, FX.windows.default.height),
+        ),
+        (
+            "streaming",
+            scene_streaming,
+            (FX.windows.default.width, FX.windows.default.height),
+        ),
+        (
+            "reply-elsewhere",
+            scene_reply_elsewhere,
+            (FX.windows.default.width, FX.windows.default.height),
+        ),
+        (
+            "debug-open",
+            scene_debug_open,
+            (FX.windows.default.width, FX.windows.default.height),
+        ),
+        (
+            "switching",
+            scene_switching,
+            (FX.windows.default.width, FX.windows.default.height),
+        ),
+        (
+            "fullscreen-debug",
+            scene_fullscreen_debug,
+            (FX.windows.fullscreen.width, FX.windows.fullscreen.height),
+        ),
+        (
+            "scheduling",
+            scene_scheduling,
+            (FX.windows.default.width, FX.windows.default.height),
+        ),
     ];
     let mut failed = 0;
     for (name, build, (w, h)) in scenes {
@@ -62,7 +194,7 @@ fn main() {
             }
         }
     }
-    if std::env::var("EVY_LIVE").is_ok_and(|v| v == "1") {
+    if live_scenes_enabled() {
         if let Err(e) = live::run(&out_dir.join("live")) {
             failed += 1;
             eprintln!("screenshots: live scenes failed: {e:#}");
@@ -246,7 +378,7 @@ fn ready<T: 'static>(task: gpui::Task<T>) -> Result<T> {
 
 fn base_snapshot(store: &Store) -> HostSnapshot {
     let mut s = HostSnapshot::new(
-        ME,
+        me(),
         "A",
         "/Users/me/Library/Application Support/EVY/a",
         RuntimeKind::Pi,
@@ -292,12 +424,12 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
     s.model.loaded = true;
     s.model.runner = Some("mlx".into());
     s.model.context_length = Some(65_536);
-    let mut peer = PeerStatus::new(PEER);
+    let mut peer = PeerStatus::new(peer());
     peer.name = Some("B".into());
     peer.state = PeerState::Connected;
     peer.path = Some(PeerPath {
         kind: PeerPathKind::Direct,
-        addr: "127.0.0.1:53214".into(),
+        addr: FX.peer_direct_addr.clone(),
     });
     peer.last_sync_ms = Some(now - 4_000);
     peer.records_sent = 9;
@@ -363,19 +495,25 @@ fn seed(store: &Store, ferry_turns: usize) {
     ];
     for (i, (title, ago)) in others.iter().enumerate() {
         let id = format!("other-{i}");
-        add_conversation(store, ME, &id, title, now - ago);
+        add_conversation(store, me(), &id, title, now - ago);
     }
-    add_conversation(store, ME, FERRY, "Ferry to Naxos on Friday", now - 40 * min);
+    add_conversation(
+        store,
+        me(),
+        ferry(),
+        "Ferry to Naxos on Friday",
+        now - 40 * min,
+    );
     let turns: [(&str, &str, &str, RuntimeKind, &str); 4] = [
         (
-            ME,
+            me(),
             "My ferry booking code is ZX-4471. Can you keep it for Friday?",
             "Got it. Your ferry booking code is **ZX-4471**. I'll have it ready on Friday.",
             RuntimeKind::Pi,
             "",
         ),
         (
-            PEER,
+            peer(),
             "What time should I leave for the port?",
             "The 07:30 ferry starts boarding about 30 minutes before departure. Leaving home by \
              **06:40** leaves time for:\n\n- the 20-minute drive to Piraeus\n- parking and a coffee\n\
@@ -384,7 +522,7 @@ fn seed(store: &Store, ferry_turns: usize) {
             "",
         ),
         (
-            ME,
+            me(),
             "Can you write a short packing list?",
             "Here is a light list for a day trip:\n\n1. Passport or ID and the booking code `ZX-4471`\n\
              2. Sunscreen, hat and sunglasses\n3. A refillable water bottle\n4. Swimsuit and a \
@@ -393,7 +531,7 @@ fn seed(store: &Store, ferry_turns: usize) {
             "",
         ),
         (
-            ME,
+            me(),
             "Is it worth booking a car on the island?",
             "For one day, probably not. The bus from the port reaches **Chora** and the main \
              beaches every 30 minutes, and most of the old town is walkable. A car helps only if \
@@ -407,7 +545,7 @@ fn seed(store: &Store, ferry_turns: usize) {
         add_turn(
             store,
             origin,
-            FERRY,
+            ferry(),
             n as u32 + 1,
             user,
             reply,
@@ -424,16 +562,8 @@ fn log_lines(scene: &Scene) {
             "engine",
             "host A starting (data dir ~/Library/Application Support/EVY/a)",
         ),
-        (
-            LogLevel::Info,
-            "sync",
-            "endpoint bound on 127.0.0.1:53201, [::1]:53202",
-        ),
-        (
-            LogLevel::Info,
-            "model",
-            "ollama 0.40.21 already running at http://127.0.0.1:11434",
-        ),
+        (LogLevel::Info, "sync", &FX.log_lines.endpoint_bound),
+        (LogLevel::Info, "model", &FX.log_lines.model_running),
         (
             LogLevel::Info,
             "model",
@@ -451,11 +581,7 @@ fn log_lines(scene: &Scene) {
             "initialize: pi-acp 0.4.2, protocol 1 (312 ms)",
         ),
         (LogLevel::Info, "engine", "runtime pi ready"),
-        (
-            LogLevel::Info,
-            "sync",
-            "peer c41d0e9b connected (direct 127.0.0.1:53214)",
-        ),
+        (LogLevel::Info, "sync", &FX.log_lines.peer_connected),
         (LogLevel::Info, "sync", "received 3 records from c41d0e9b"),
         (
             LogLevel::Debug,
@@ -501,7 +627,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     let conversation = "quiz-chat";
     let now = now_ms();
     scene.store.append_local(
-        ME,
+        me(),
         RecordKind::Conversation,
         conversation,
         RecordBody::Conversation(ConversationBody {
@@ -573,7 +699,7 @@ fn scene_streaming(scene: &mut Scene) -> Result<()> {
         *s = snapshot;
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(ActiveTurn {
-            conversation_id: FERRY.into(),
+            conversation_id: ferry().into(),
             runtime: RuntimeKind::Pi,
             user_text: "And what was my booking code again?".into(),
             started_at_ms: now_ms() - 1_200,
@@ -583,9 +709,9 @@ fn scene_streaming(scene: &mut Scene) -> Result<()> {
     });
     scene.send(Event::StoreChanged);
     scene.cx.run_until_parked();
-    scene.open_conversation(FERRY)?;
+    scene.open_conversation(ferry())?;
     scene.stream(
-        FERRY,
+        ferry(),
         "And what was my booking code again?",
         RuntimeKind::Pi,
         &[
@@ -625,7 +751,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
         &["1. **Cape Sounion**: the temple of Poseidon at sunset"],
     );
     scene.cx.run_until_parked();
-    scene.open_conversation(FERRY)?;
+    scene.open_conversation(ferry())?;
     Ok(())
 }
 
@@ -637,7 +763,7 @@ fn scene_debug_open(scene: &mut Scene) -> Result<()> {
     scene.send(Event::StoreChanged);
     log_lines(scene);
     scene.cx.run_until_parked();
-    scene.open_conversation(FERRY)?;
+    scene.open_conversation(ferry())?;
     scene.open_debug();
     Ok(())
 }
@@ -661,7 +787,7 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
     });
     scene.send(Event::StoreChanged);
     scene.cx.run_until_parked();
-    scene.open_conversation(FERRY)?;
+    scene.open_conversation(ferry())?;
     // A draft typed while waiting stays in the composer.
     let app = scene.app.clone();
     scene.cx.update_window(scene.window, |_, window, cx| {
@@ -681,12 +807,13 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
     scene.send(Event::StoreChanged);
     log_lines(scene);
     scene.cx.run_until_parked();
-    scene.open_conversation(FERRY)?;
+    scene.open_conversation(ferry())?;
     scene.open_debug();
     // The log is the panel's last section: show the end of the scroll.
     scene.cx.update_window(scene.window, |_, window, cx| {
         window.render_frame(cx);
-        let to_end = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-3000.)));
+        let to_end =
+            gpui::ScrollDelta::Pixels(gpui::point(Pixels::ZERO, px(FX.debug_scroll_to_end)));
         window.scroll("debug-sections", to_end, cx);
     })?;
     Ok(())
@@ -705,7 +832,7 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
 /// `06-host-b`.
 mod live {
     use std::net::{SocketAddr, UdpSocket};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use anyhow::bail;
     use evy_desktop::app_view::ShutdownState;
@@ -717,13 +844,9 @@ mod live {
 
     use super::*;
 
-    const W: f32 = 1280.;
-    const H: f32 = 800.;
-    const READY: Duration = Duration::from_secs(240);
-    const TURN: Duration = Duration::from_secs(240);
-    const SYNC: Duration = Duration::from_secs(60);
-    const PLANT: &str = "My ferry booking code is ZX-4471. Please remember it.";
-    const ASK: &str = "What is my ferry booking code? Reply with just the code.";
+    fn timeouts() -> &'static Timeouts {
+        &FX.live.timeouts_ms
+    }
 
     /// One host: its window and the engine ends the scenes need.
     struct Live {
@@ -820,7 +943,7 @@ mod live {
             cx.update_window(self.window, |_, window, cx| {
                 window.scroll(
                     "debug-sections",
-                    gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-by))),
+                    gpui::ScrollDelta::Pixels(gpui::point(Pixels::ZERO, px(-by))),
                     cx,
                 )
             })?;
@@ -864,7 +987,7 @@ mod live {
             if started.elapsed() > limit {
                 bail!("timed out after {limit:?} waiting for {what}");
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(FX.live.poll_ms);
         }
     }
 
@@ -915,7 +1038,7 @@ mod live {
     }
 
     fn free_loopback_addr() -> Result<SocketAddr> {
-        Ok(UdpSocket::bind("127.0.0.1:0")?.local_addr()?)
+        Ok(UdpSocket::bind((FX.live.loopback, 0))?.local_addr()?)
     }
 
     fn open_window(
@@ -927,7 +1050,7 @@ mod live {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Default::default(),
-                        size: size(px(W), px(H)),
+                        size: size(px(FX.windows.default.width), px(FX.windows.default.height)),
                     })),
                     focus: false,
                     show: false,
@@ -1017,7 +1140,7 @@ mod live {
         wait(
             &mut cx,
             "both hosts shut down",
-            Duration::from_secs(60),
+            timeouts().shutdown,
             finished,
         )?;
         drop(a.commands);
@@ -1031,21 +1154,23 @@ mod live {
     }
 
     fn scenes(cx: &mut HeadlessAppContext, a: &Live, b: &Live, out: &Path) -> Result<()> {
-        wait(cx, "A ready on Pi", READY, |_| a.ready_on(RuntimeKind::Pi))?;
-        wait(cx, "B ready on Hermes", READY, |_| {
+        wait(cx, "A ready on Pi", timeouts().ready, |_| {
+            a.ready_on(RuntimeKind::Pi)
+        })?;
+        wait(cx, "B ready on Hermes", timeouts().ready, |_| {
             b.ready_on(RuntimeKind::Hermes)
         })?;
-        wait(cx, "A and B connected", SYNC, |_| {
+        wait(cx, "A and B connected", timeouts().sync, |_| {
             a.connected() && b.connected()
         })?;
 
         // 01: a real reply on Pi, in a new chat.
-        a.type_and_send(cx, PLANT)?;
-        wait(cx, "A's new chat opened", Duration::from_secs(10), |cx| {
+        a.type_and_send(cx, &FX.live.prompts.plant)?;
+        wait(cx, "A's new chat opened", timeouts().chat_open, |cx| {
             a.open_conversation(cx).is_some()
         })?;
         let conv = a.open_conversation(cx).expect("checked");
-        wait(cx, "Pi's reply", TURN, |cx| {
+        wait(cx, "Pi's reply", timeouts().turn, |cx| {
             a.turns(&conv) == 1 && a.ready_on(RuntimeKind::Pi) && a.rows(cx) == 2
         })?;
         a.capture(cx, &out.join("01-pi-reply.png"))?;
@@ -1054,7 +1179,7 @@ mod live {
         a.commands
             .send(Command::SwitchRuntime(RuntimeKind::Hermes))?;
         // Prefer the Start step (Pi stopping, Hermes starting); Prepare is over in ~0.1 s.
-        wait(cx, "the switch to show", Duration::from_secs(30), |_| {
+        wait(cx, "the switch to show", timeouts().switch_visible, |_| {
             a.snap()
                 .switch
                 .is_some_and(|s| matches!(s.step, SwitchStep::Start | SwitchStep::Commit))
@@ -1065,11 +1190,11 @@ mod live {
         a.capture(cx, &out.join("02-switching.png"))?;
 
         // 03: the same chat continues on Hermes and recalls the code.
-        wait(cx, "A ready on Hermes", READY, |_| {
+        wait(cx, "A ready on Hermes", timeouts().ready, |_| {
             a.ready_on(RuntimeKind::Hermes)
         })?;
-        a.type_and_send(cx, ASK)?;
-        wait(cx, "Hermes's reply", TURN, |cx| {
+        a.type_and_send(cx, &FX.live.prompts.ask)?;
+        wait(cx, "Hermes's reply", timeouts().turn, |cx| {
             a.turns(&conv) == 2 && a.ready_on(RuntimeKind::Hermes) && a.rows(cx) == 4
         })?;
         let turns = a.store.turns(&conv)?;
@@ -1090,7 +1215,7 @@ mod live {
         wait(
             cx,
             "store counts and model status",
-            Duration::from_secs(15),
+            timeouts().store_counts,
             |_| {
                 let s = a.snap();
                 s.counts.turns == 2 && s.model.runner.is_some()
@@ -1106,15 +1231,21 @@ mod live {
         a.set_debug_open(cx, false);
 
         // 05 + 06: B (Hermes) continues the synced chat; A shows B's reply tagged with its origin.
-        wait(cx, "B has the chat", SYNC, |_| b.turns(&conv) == 2)?;
+        wait(cx, "B has the chat", timeouts().sync, |_| {
+            b.turns(&conv) == 2
+        })?;
         b.open(cx, &conv)?;
         b.type_and_send(cx, "Thanks! Reply with exactly: noted")?;
-        wait(cx, "B's reply", TURN, |cx| {
+        wait(cx, "B's reply", timeouts().turn, |cx| {
             b.turns(&conv) == 3 && b.ready_on(RuntimeKind::Hermes) && b.rows(cx) == 6
         })?;
-        wait(cx, "A has B's reply", SYNC, |_| a.turns(&conv) == 3)?;
+        wait(cx, "A has B's reply", timeouts().sync, |_| {
+            a.turns(&conv) == 3
+        })?;
         // The store has it; the view reloads on the engine's (coalesced) `StoreChanged`.
-        wait(cx, "A's chat shows B's reply", SYNC, |cx| a.rows(cx) == 6)?;
+        wait(cx, "A's chat shows B's reply", timeouts().sync, |cx| {
+            a.rows(cx) == 6
+        })?;
         a.capture(cx, &out.join("05-host-a.png"))?;
         b.capture(cx, &out.join("06-host-b.png"))?;
         Ok(())

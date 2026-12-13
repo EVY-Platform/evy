@@ -13,9 +13,9 @@ use evy_host::api::{
 use evy_host::record::now_ms;
 use gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -96,7 +96,7 @@ impl DebugPanel {
     pub fn push_log(&mut self, line: LogLine, cx: &mut Context<Self>) {
         let max = self.scroll.max_offset().y;
         let following =
-            max > px(0.) && -self.scroll.offset().y >= max - settings().follow_threshold;
+            max > Pixels::ZERO && -self.scroll.offset().y >= max - settings().follow_threshold;
         if self.log.len() == settings().log_cap {
             self.log.pop_front();
         }

@@ -1,0 +1,15 @@
+{
+  "cli": {
+    "host_id_repeat": "a",
+    "name": "B",
+    "data_dir": "target/dev-hosts/b",
+    "sync_port": "47102",
+    "peer_addr": "127.0.0.1:47101",
+    "expected_sync_bind": "0.0.0.0:47102"
+  },
+  "data_dir": {
+    "from_env": "/from/env",
+    "from_flag": "/from/flag",
+    "home": "/home/x"
+  }
+}

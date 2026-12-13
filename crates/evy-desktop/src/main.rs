@@ -206,34 +206,71 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// Test data (`config/fixtures/desktop/main.json`).
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        cli: CliCase,
+        data_dir: DataDirCase,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CliCase {
+        host_id_repeat: String,
+        name: String,
+        data_dir: String,
+        sync_port: String,
+        peer_addr: String,
+        expected_sync_bind: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DataDirCase {
+        from_env: String,
+        from_flag: String,
+        home: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/desktop/main.json")).unwrap()
+    });
 
     #[test]
     fn cli_maps_to_host_config() {
-        let id = "a".repeat(64);
+        let case = &FX.cli;
+        let id = case.host_id_repeat.repeat(64);
         let cli = Cli::parse_from([
             "evy",
             "--name",
-            "B",
+            &case.name,
             "--data-dir",
-            "target/dev-hosts/b",
+            &case.data_dir,
             "--runtime",
             "hermes",
             "--sync-port",
-            "47102",
+            &case.sync_port,
             "--peer-addr",
-            &format!("{id}=127.0.0.1:47101"),
+            &format!("{id}={}", case.peer_addr),
             "--no-relay",
         ]);
         let config = cli.host_config(Settings::defaults());
-        assert_eq!(config.name, "B");
-        assert_eq!(config.data_dir, PathBuf::from("target/dev-hosts/b"));
+        assert_eq!(config.name, case.name);
+        assert_eq!(config.data_dir, PathBuf::from(&case.data_dir));
         assert_eq!(config.runtime, Some(RuntimeKind::Hermes));
-        assert_eq!(config.sync_bind, Some("0.0.0.0:47102".parse().unwrap()));
+        assert_eq!(
+            config.sync_bind,
+            Some(case.expected_sync_bind.parse().unwrap())
+        );
         assert_eq!(config.peers, vec![id.clone()]);
         assert_eq!(
             config.peer_addrs[&id],
-            vec!["127.0.0.1:47101".parse::<std::net::SocketAddr>().unwrap()]
+            vec![case.peer_addr.parse::<std::net::SocketAddr>().unwrap()]
         );
         assert!(config.no_relay);
 
@@ -246,15 +283,21 @@ mod tests {
     /// `--data-dir` wins over `EVY_DATA_DIR`, which wins over the packaged default.
     #[test]
     fn data_dir_precedence() {
-        let env = Environment::from_pairs([("EVY_DATA_DIR", "/from/env"), ("HOME", "/home/x")]);
+        let case = &FX.data_dir;
+        let env = Environment::from_pairs([
+            ("EVY_DATA_DIR", case.from_env.as_str()),
+            ("HOME", case.home.as_str()),
+        ]);
         let settings = Settings::resolve(&env).unwrap();
         let from_env = Cli::parse_from(["evy"]).host_config(settings.clone());
-        assert_eq!(from_env.data_dir, PathBuf::from("/from/env"));
-        let from_flag = Cli::parse_from(["evy", "--data-dir", "/from/flag"]).host_config(settings);
-        assert_eq!(from_flag.data_dir, PathBuf::from("/from/flag"));
-        let home_only = Settings::resolve(&Environment::from_pairs([("HOME", "/home/x")])).unwrap();
+        assert_eq!(from_env.data_dir, PathBuf::from(&case.from_env));
+        let from_flag =
+            Cli::parse_from(["evy", "--data-dir", &case.from_flag]).host_config(settings);
+        assert_eq!(from_flag.data_dir, PathBuf::from(&case.from_flag));
+        let home_only =
+            Settings::resolve(&Environment::from_pairs([("HOME", case.home.as_str())])).unwrap();
         let config = Cli::parse_from(["evy"]).host_config(home_only);
-        assert!(config.data_dir.starts_with("/home/x"));
-        assert_ne!(config.data_dir, PathBuf::from("/home/x"));
+        assert!(config.data_dir.starts_with(&case.home));
+        assert_ne!(config.data_dir, PathBuf::from(&case.home));
     }
 }

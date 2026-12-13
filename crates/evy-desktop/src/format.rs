@@ -107,29 +107,69 @@ pub fn duration_ms(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// Expected values (`config/fixtures/desktop/format.json`).
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        now_ms: i64,
+        relative_time: Vec<Age>,
+        ago: Age,
+        clock: String,
+        thousands: Vec<Thousands>,
+        duration_ms: Vec<Millis>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Age {
+        age_ms: i64,
+        expected: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Thousands {
+        n: u64,
+        expected: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Millis {
+        ms: u64,
+        expected: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/desktop/format.json")).unwrap()
+    });
 
     #[test]
     fn relative_times() {
-        let now = 1_796_995_805_042;
-        assert_eq!(relative_time(now - 5_000, now), "now");
-        assert_eq!(relative_time(now - 5 * 60_000, now), "5m");
-        assert_eq!(relative_time(now - 3 * 3_600_000, now), "3h");
-        assert_eq!(relative_time(now - 2 * 86_400_000, now), "2d");
-        assert_eq!(relative_time(now - 30 * 86_400_000, now), "Nov 11");
-        assert_eq!(relative_time(now + 5_000, now), "now");
-        assert_eq!(ago(now - 12_000, now), "12s ago");
-        assert_eq!(clock(now), "13:30:05");
+        let now = FX.now_ms;
+        for case in &FX.relative_time {
+            assert_eq!(
+                relative_time(now - case.age_ms, now),
+                case.expected,
+                "{} ms ago",
+                case.age_ms
+            );
+        }
+        assert_eq!(ago(now - FX.ago.age_ms, now), FX.ago.expected);
+        assert_eq!(clock(now), FX.clock);
     }
 
     #[test]
     fn numbers() {
-        assert_eq!(thousands(0), "0");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(1_234), "1,234");
-        assert_eq!(thousands(65_536), "65,536");
-        assert_eq!(thousands(1_234_567), "1,234,567");
-        assert_eq!(duration_ms(850), "850 ms");
-        assert_eq!(duration_ms(2_400), "2.4 s");
+        for case in &FX.thousands {
+            assert_eq!(thousands(case.n), case.expected);
+        }
+        for case in &FX.duration_ms {
+            assert_eq!(duration_ms(case.ms), case.expected);
+        }
     }
 }
