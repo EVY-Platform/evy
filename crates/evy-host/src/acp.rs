@@ -3,8 +3,8 @@
 //! # Design
 //!
 //! A hand-rolled newline-delimited JSON-RPC 2.0 client over the child's stdio. Outgoing messages
-//! are built from the `agent-client-protocol` v1 schema types (so their shape is the spec's), but
-//! the transport and dispatch are ours, because the ordering contract below needs one task that
+//! are built from the v1 types in `agent-client-protocol-schema`. EVY handles
+//! transport and dispatch because the ordering contract below needs one task that
 //! sees every incoming line in wire order and acts on it before reading the next:
 //!
 //! - In `agent-client-protocol` 5.8, a response is handed to the awaiting task through a oneshot,
@@ -48,8 +48,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::v1::schema::{
+use agent_client_protocol_schema::ProtocolVersion;
+use agent_client_protocol_schema::v1::{
     CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, Implementation,
     InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
     RequestPermissionOutcome, RequestPermissionResponse, SessionNotification, TextContent,

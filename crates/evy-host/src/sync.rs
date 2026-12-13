@@ -1192,6 +1192,7 @@ mod tests {
     }
 
     use super::*;
+    use data_encoding::HEXLOWER;
 
     fn golden() -> serde_json::Value {
         serde_json::from_str(include_str!(
@@ -1209,7 +1210,7 @@ mod tests {
             let name = &frame["name"];
             let decoded: Frame = serde_json::from_str(frame["json"].as_str().unwrap()).unwrap();
             let bytes = encode_frame(&decoded).unwrap();
-            assert_eq!(hex::encode(&bytes), frame["hex"], "{name}");
+            assert_eq!(HEXLOWER.encode(&bytes), frame["hex"], "{name}");
         }
     }
 
@@ -1217,7 +1218,7 @@ mod tests {
     fn protocol_identity_matches_the_recorded_values() {
         let golden = golden();
         assert_eq!(SYNC.alpn, golden["alpn"]);
-        assert_eq!(hex::encode(SYNC.alpn()), golden["alpn_hex"]);
+        assert_eq!(HEXLOWER.encode(SYNC.alpn()), golden["alpn_hex"]);
         assert_eq!(SYNC.max_frame_bytes, golden["max_frame"]);
         let codes = &golden["close_codes"];
         assert_eq!(SYNC.close.normal.code, codes["normal"]);

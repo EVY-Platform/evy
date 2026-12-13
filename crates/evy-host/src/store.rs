@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail};
+use data_encoding::HEXLOWER;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -292,7 +293,7 @@ impl Store {
             h.update(id.as_bytes());
             h.update(b"\n");
         }
-        hex::encode(h.finalize())
+        HEXLOWER.encode(&h.finalize())
     }
 
     /// origin → last contiguous seq held.
