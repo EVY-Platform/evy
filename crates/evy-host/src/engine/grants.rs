@@ -268,20 +268,7 @@ impl PermissionStore {
                AND revoked_at_ms IS NULL AND disconnected_at_ms IS NULL
              ORDER BY issued_at_ms, id",
         )?;
-        let rows = stmt.query_map(params![owner, host], |row| {
-            Ok(StoredGrant {
-                id: row.get(0)?,
-                owner: row.get(1)?,
-                host: row.get(2)?,
-                account: row.get(3)?,
-                account_label: row.get(4)?,
-                category: row.get(5)?,
-                kind: row.get(6)?,
-                selector: row.get(7)?,
-                operation: row.get(8)?,
-                issued_at_ms: row.get(9)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![owner, host], StoredGrant::read)?;
         let mut out = Vec::new();
         for row in rows {
             // A grant whose words the current vocabulary no longer has covers nothing.
@@ -385,24 +372,7 @@ pub(super) fn grant_in(conn: &Connection, id: &str) -> anyhow::Result<Result<Gra
                     issued_at_ms, revoked_at_ms IS NOT NULL, disconnected_at_ms IS NOT NULL
              FROM grants WHERE id = ?1",
             [id],
-            |row| {
-                Ok((
-                    StoredGrant {
-                        id: row.get(0)?,
-                        owner: row.get(1)?,
-                        host: row.get(2)?,
-                        account: row.get(3)?,
-                        account_label: row.get(4)?,
-                        category: row.get(5)?,
-                        kind: row.get(6)?,
-                        selector: row.get(7)?,
-                        operation: row.get(8)?,
-                        issued_at_ms: row.get(9)?,
-                    },
-                    row.get::<_, bool>(10)?,
-                    row.get::<_, bool>(11)?,
-                ))
-            },
+            |row| Ok((StoredGrant::read(row)?, row.get(10)?, row.get(11)?)),
         )
         .optional()?;
     Ok(match row {
@@ -475,6 +445,23 @@ struct StoredGrant {
 }
 
 impl StoredGrant {
+    /// The row's first ten columns: id, owner, host, account, account_label, category, kind,
+    /// selector, operation and issued_at_ms, in that order.
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredGrant> {
+        Ok(StoredGrant {
+            id: row.get(0)?,
+            owner: row.get(1)?,
+            host: row.get(2)?,
+            account: row.get(3)?,
+            account_label: row.get(4)?,
+            category: row.get(5)?,
+            kind: row.get(6)?,
+            selector: row.get(7)?,
+            operation: row.get(8)?,
+            issued_at_ms: row.get(9)?,
+        })
+    }
+
     fn decode(self) -> Option<SavedGrant> {
         let selector = match &self.selector {
             Some(json) => Some(serde_json::from_str(json).ok()?),
