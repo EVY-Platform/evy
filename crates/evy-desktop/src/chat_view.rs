@@ -116,9 +116,9 @@ struct ActiveReply {
 struct OpenRead {
     generation: u64,
     conversation_id: String,
-    /// Pending replies at that moment: a successful answer retires them even if their turn is
-    /// missing (a schedule run that lost to a peer's is filtered out of the saved turns).
-    pending: HashSet<String>,
+    /// Length of the pending prefix this read can retire, including schedule runs filtered out
+    /// of the saved turns. While the read is in flight, this generation only appends replies.
+    pending_count: usize,
 }
 
 pub struct ChatView {
@@ -728,7 +728,7 @@ impl ChatView {
         Some(OpenRead {
             generation: generation?,
             conversation_id: self.open.clone()?,
-            pending: self.pending.iter().map(|p| p.id.clone()).collect(),
+            pending_count: self.pending.len(),
         })
     }
 
@@ -759,8 +759,8 @@ impl ChatView {
         let saved: HashSet<&str> = history.turns.iter().map(|t| t.id.as_str()).collect();
         // Pending when the read was sent: this answer supersedes them. Pending since: only their
         // own saved copy retires them.
-        self.pending
-            .retain(|p| !read.pending.contains(&p.id) && !saved.contains(p.id.as_str()));
+        drop(self.pending.drain(..read.pending_count));
+        self.pending.retain(|p| !saved.contains(p.id.as_str()));
         // The stream is committed once its own id is saved (`StoreChanged` may come before
         // `TurnFinished`). A peer's turn, or an older one of mine, does not end it.
         if self

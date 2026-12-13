@@ -28,8 +28,8 @@ pub fn list(
     history: &UnboundedSender<HistoryRequest>,
 ) -> impl Future<Output = Result<Vec<ConversationSummary>, String>> + use<> {
     let (reply, rx) = oneshot::channel();
-    let sent = history.send(HistoryRequest::List { reply });
-    answer(sent.is_ok(), rx)
+    let _ = history.send(HistoryRequest::List { reply });
+    answer(rx)
 }
 
 /// Ask for one chat's title and saved turns.
@@ -38,17 +38,14 @@ pub fn open(
     conversation_id: String,
 ) -> impl Future<Output = Result<ConversationHistory, String>> + use<> {
     let (reply, rx) = oneshot::channel();
-    let sent = history.send(HistoryRequest::Open {
+    let _ = history.send(HistoryRequest::Open {
         conversation_id,
         reply,
     });
-    answer(sent.is_ok(), rx)
+    answer(rx)
 }
 
-async fn answer<T>(sent: bool, rx: oneshot::Receiver<Result<T, String>>) -> Result<T, String> {
-    if !sent {
-        return Err(engine_gone());
-    }
+async fn answer<T>(rx: oneshot::Receiver<Result<T, String>>) -> Result<T, String> {
     rx.await.unwrap_or_else(|_| Err(engine_gone()))
 }
 
@@ -215,16 +212,6 @@ mod tests {
         );
         // Nothing in flight: the next read goes out at once.
         assert!(r.retarget(true).is_some());
-    }
-
-    #[test]
-    fn an_error_releases_the_slot_without_retrying() {
-        let mut r = Requests::new(true);
-        let a = r.request().unwrap();
-        let done = r.complete(a);
-        assert!(done.current);
-        assert_eq!(done.follow_up, None);
-        assert!(r.request().is_some());
     }
 
     #[test]

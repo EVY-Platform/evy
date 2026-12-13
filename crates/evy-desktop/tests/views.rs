@@ -461,20 +461,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     cx: &mut TestAppContext,
 ) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
-    add_turn(
-        &fx.store,
-        me(),
-        "c1",
-        "t1",
-        "hi",
-        "hello",
-        RuntimeKind::Pi,
-        2_000,
-    );
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    click(cx, "conversation-c1");
+    open_ferry_plans(&fx, cx);
     assert_eq!(open_conversation(&app, cx).as_deref(), Some("c1"));
 
     cx.simulate_input("what next?");
@@ -1277,20 +1264,7 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
 #[gpui::test]
 fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
-    add_turn(
-        &fx.store,
-        me(),
-        "c1",
-        "t1",
-        "hi",
-        "hello",
-        RuntimeKind::Pi,
-        2_000,
-    );
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    click(cx, "conversation-c1");
+    open_ferry_plans(&fx, cx);
 
     // Two prompts before the engine says anything (the snapshot still reads Ready).
     cx.simulate_input("first");

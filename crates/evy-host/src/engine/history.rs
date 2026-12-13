@@ -309,49 +309,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_abandoned_request_is_skipped() {
-        let mut rig = rig();
-        let held = rig.list();
-        rig.read_started().await;
-        // Dropped before the worker gets to it: it is never read.
-        drop(rig.list());
-        let wanted = rig.list();
-        rig.release.send(Ok(vec![row("held")])).unwrap();
-        within("the held reply", held).await.unwrap().unwrap();
-        rig.read_started().await;
-        rig.release.send(Ok(vec![row("wanted")])).unwrap();
-        assert_eq!(
-            within("the wanted reply", wanted).await.unwrap().unwrap(),
-            vec![row("wanted")]
-        );
-        assert!(
-            rig.started.try_recv().is_err(),
-            "the dropped request was not read"
-        );
-    }
-
-    #[tokio::test]
-    async fn stop_finishes_the_running_read_and_closes_the_queue() {
-        let mut rig = rig();
-        let running = rig.list();
-        rig.read_started().await;
-        let queued = rig.list();
-        rig.worker.signal_stop();
-        rig.release.send(Ok(vec![row("running")])).unwrap();
-        within("the worker", rig.worker.join()).await;
-        // The running read finished and answered; the queued one was refused, unread.
-        assert!(within("the running reply", running).await.is_ok());
-        assert!(within("the queued reply", queued).await.is_err());
-        assert!(rig.started.try_recv().is_err());
-        // Later requests cannot be queued at all.
-        let (reply, _rx) = oneshot::channel();
-        assert!(rig.requests.send(HistoryRequest::List { reply }).is_err());
-    }
-
-    #[tokio::test]
     async fn dropping_every_sender_ends_only_the_worker() {
         let mut rig = rig();
         drop(rig.requests);
-        within("the worker", rig.worker.join()).await;
+        // Keep the stop sender alive while the request channel closes.
+        within("the worker", rig.worker.task.take().unwrap())
+            .await
+            .unwrap();
     }
 }

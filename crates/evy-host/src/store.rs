@@ -382,7 +382,13 @@ impl Store {
 
     /// One conversation, if its record is held.
     pub fn conversation(&self, id: &str) -> Result<Option<ConversationRow>> {
-        conversation_in(&self.lock(), id)
+        let conn = self.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT c.id, c.title, c.created_at_ms, c.updated_at_ms,
+                    (SELECT COUNT(*) FROM visible_turns t WHERE t.conversation_id = c.id)
+             FROM conversations c WHERE c.id = ?1",
+        )?;
+        Ok(stmt.query_row([id], conversation_row).optional()?)
     }
 
     /// The chat list the UI shows, most recently updated first.
@@ -562,15 +568,6 @@ fn cursor_in(conn: &Connection, origin: &str) -> Result<u64> {
         |r| r.get(0),
     )?;
     Ok(seq as u64)
-}
-
-fn conversation_in(conn: &Connection, id: &str) -> Result<Option<ConversationRow>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT c.id, c.title, c.created_at_ms, c.updated_at_ms,
-                (SELECT COUNT(*) FROM visible_turns t WHERE t.conversation_id = c.id)
-         FROM conversations c WHERE c.id = ?1",
-    )?;
-    Ok(stmt.query_row([id], conversation_row).optional()?)
 }
 
 fn turn_rows_in(conn: &Connection, conversation_id: &str) -> Result<Vec<TurnRow>> {

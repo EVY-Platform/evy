@@ -95,11 +95,9 @@ impl FakeHistory {
     }
 
     /// Fail the oldest queued request with `message`. Panics if none is queued.
-    pub fn fail(&self, message: &str) -> Asked {
+    pub fn fail(&self, message: &str) {
         let request = pop(&mut self.state.borrow_mut().held, None);
-        let what = asked(&request);
         reject(request, message);
-        what
     }
 
     /// Answer the oldest queued request for `what` (skipping older ones for something else) from
