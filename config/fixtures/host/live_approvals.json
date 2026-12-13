@@ -1160,7 +1160,7 @@
         "A turn Hermes hands to a managed worker subprocess (agent/managed_worker.py) does not pass this process's registry. Not exercised.",
         "Hermes opens the file itself after the claim: confinement holds because nothing in the runtime can create a link while commands are off.",
         "A multi-file (V4A) patch and a cross-profile write are refused, not decided.",
-        "After EVY's claim, Hermes still asks its own one-use edit question: the engine answers it."
+        "Hermes asks its own one-use edit question before EVY's check: the engine answers it, and the owner is asked twice only when the engine can't match the two."
       ]
     },
     {
