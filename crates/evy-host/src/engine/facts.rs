@@ -125,8 +125,9 @@ pub(crate) enum Shell {
     None,
     /// A read-only command confined to the workspace: routine.
     ReadOnly,
-    /// Anything else: asked about every time, never remembered.
-    Command { command: String, folder: String },
+    /// Anything else: asked about every time, never remembered. [`Shown::Command`] holds what
+    /// it runs.
+    Command,
 }
 
 /// What the owner is shown about an operation, besides its details.
@@ -322,11 +323,7 @@ fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str
     let (effect, shell) = if read_only {
         (EffectKind::Read, Shell::ReadOnly)
     } else {
-        let shell = Shell::Command {
-            command: command.to_owned(),
-            folder: folder.clone(),
-        };
-        (EffectKind::Run, shell)
+        (EffectKind::Run, Shell::Command)
     };
     Derived {
         facts: local(&rules.nature, Route::Shell, Some(folder.clone()), effect),
@@ -614,7 +611,7 @@ mod tests {
                 case.name
             );
             assert_eq!(
-                matches!(derived.shell, Shell::Command { .. }),
+                derived.shell == Shell::Command,
                 expect.command,
                 "{}",
                 case.name

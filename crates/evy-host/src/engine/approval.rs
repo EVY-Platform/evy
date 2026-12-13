@@ -242,14 +242,16 @@ impl Approvals {
     }
 }
 
-/// One gate call of this turn.
+/// One gate call of this turn. Its facts live in `op`.
 struct GateOp {
     op: Operation,
     tool: String,
     tool_call_id: String,
-    category: Category,
     assessment: policy::Assessment,
-    derived: Derived,
+    shell: Shell,
+    shown: Shown,
+    /// Text a native challenge for the same effect would carry.
+    fingerprints: Vec<String>,
     state: OpState,
 }
 
@@ -264,8 +266,6 @@ enum OpState {
         /// Checks still to answer, the one asked first.
         pending: VecDeque<Check>,
         authority: Vec<(Kind, Authority)>,
-        /// The question currently asked about it.
-        asked: Option<ApprovalKey>,
     },
     Permitted {
         permit: String,
@@ -321,7 +321,7 @@ fn concerns(request: &PermissionRequest, op: &GateOp) -> bool {
                     request.preview.as_str(),
                     request.title.as_deref().unwrap_or(""),
                 ],
-                &op.derived.fingerprints,
+                &op.fingerprints,
             ))
 }
 
@@ -379,7 +379,7 @@ fn clip(text: &str, max: usize) -> (String, bool) {
 
 /// The kinds a decision needs authority for, as [`policy::decide`] lists them.
 fn required(assessment: &policy::Assessment, shell: &Shell) -> Vec<Kind> {
-    if matches!(shell, Shell::Command { .. }) {
+    if *shell == Shell::Command {
         return vec![Kind::Action];
     }
     let mut kinds = Vec::new();
@@ -632,7 +632,13 @@ impl Core {
             return;
         }
 
-        let op = match Operation::new(new_id(), context, derived.facts.clone(), request.arguments) {
+        let Derived {
+            facts,
+            shell,
+            shown,
+            fingerprints,
+        } = derived;
+        let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op,
             Err(e) => {
                 self.log.warn(
@@ -655,12 +661,13 @@ impl Core {
             return;
         };
         turn.approvals.ops.push(GateOp {
-            category: assessment.category.clone(),
             assessment,
             op,
             tool: request.tool,
             tool_call_id: request.tool_call_id,
-            derived,
+            shell,
+            shown,
+            fingerprints,
             state: OpState::Held { reply },
         });
         if !matches!(turn.approvals.intent, Intent::Pending) {
@@ -709,7 +716,7 @@ impl Core {
         };
         let op = gate.op.clone();
         let assessment = gate.assessment.clone();
-        let shell = gate.derived.shell.clone();
+        let shell = gate.shell.clone();
         let (coverage, spent) = self.coverage(&op);
         let owner = self.owner();
         let saved = self.store().map(|s| s.list(&owner, &self.host_id));
@@ -726,7 +733,7 @@ impl Core {
             && !coverage.mismatch
             && op.source() == TaskSource::Interactive;
         let decision = match &shell {
-            Shell::Command { .. } => {
+            Shell::Command => {
                 if coverage.prohibited {
                     Decision::Deny(Reason::OwnerProhibited)
                 } else if requested && coverage.kinds.contains(&Kind::Action) {
@@ -819,7 +826,7 @@ impl Core {
                             && (g.tool_call_id == gate.tool_call_id
                                 || names(
                                     &g.shown.iter().map(String::as_str).collect::<Vec<_>>(),
-                                    &gate.derived.fingerprints,
+                                    &gate.fingerprints,
                                 ))
                     })?;
                     Some(turn.approvals.native_grants.remove(at))
@@ -867,7 +874,6 @@ impl Core {
                     reply,
                     pending: checks.into(),
                     authority,
-                    asked: waiting.as_ref().map(|(question, _)| question.clone()),
                 };
                 if let Some((question, native)) = waiting {
                     let approvals = &mut turn.approvals;
@@ -933,7 +939,7 @@ impl Core {
         let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return;
         };
-        let (op, category) = (gate.op.clone(), gate.category.clone());
+        let (op, category) = (gate.op.clone(), gate.assessment.category.clone());
         let begun = match self.store() {
             Some(store) if store_ok => {
                 Some(store.begin(&op, &category, &authority, store.policy_version(), now_ms()))
@@ -1052,10 +1058,6 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if let Some(OpState::Asking { asked, .. }) = turn.approvals.op_mut(id).map(|g| &mut g.state)
-        {
-            *asked = Some(key.clone());
-        }
         turn.approvals.questions.push(Question {
             key,
             view,
@@ -1105,7 +1107,7 @@ impl Core {
             value,
         };
         let (template, values, effect): (&QuestionText, Vec<(&str, String)>, Vec<ApprovalFact>) =
-            match (&gate.derived.shown, check.kind) {
+            match (&gate.shown, check.kind) {
                 (Shown::Page { site, url }, Kind::Access) => (
                     &text.questions.page,
                     vec![("site", site.clone())],
@@ -1533,14 +1535,6 @@ impl Core {
         // Gate operations that waited on this question are asked about on their own.
         let linked = approvals.questions.remove(at).linked;
         for id in linked {
-            if let Some(OpState::Asking { asked, .. }) = self
-                .turn
-                .as_mut()
-                .and_then(|t| t.approvals.op_mut(&id))
-                .map(|g| &mut g.state)
-            {
-                *asked = None;
-            }
             self.ask_next(&id);
         }
     }
@@ -1623,10 +1617,7 @@ impl Core {
                 return;
             };
             let OpState::Asking {
-                pending,
-                authority,
-                asked,
-                ..
+                pending, authority, ..
             } = &mut gate.state
             else {
                 return;
@@ -1638,7 +1629,6 @@ impl Core {
                     expires_at_ms: expires,
                 },
             ));
-            *asked = None;
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {
@@ -1928,7 +1918,7 @@ impl Core {
                 .turn
                 .as_ref()
                 .and_then(|t| t.approvals.op(&id))
-                .map(|g| g.category.clone());
+                .map(|g| g.assessment.category.clone());
             self.close_operation(
                 &id,
                 Refuse::Deny(TOOL_FACTS.reasons.withdrawn.clone()),
@@ -1984,7 +1974,7 @@ impl Core {
                     matches!(g.state, OpState::Held { .. } | OpState::Asking { .. }).then(|| {
                         Audit {
                             kind: None,
-                            category: g.category.clone(),
+                            category: g.assessment.category.clone(),
                             source: Source::Policy,
                             verdict: Verdict::Denied,
                             reason: Some(AuditReason::Store(code)),
