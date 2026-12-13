@@ -312,8 +312,7 @@ impl PermissionStore {
     /// transaction. Returns whether the grant was in force.
     pub(crate) fn revoke(&self, id: &GrantId, now_ms: i64) -> Result<bool, StoreUnavailable> {
         let policy_version = self.policy_version;
-        let keep = self.settings.limits.audit_rows;
-        self.transact(|tx| {
+        self.audited(|tx| {
             let Some((kind, category)) = tx
                 .query_row(
                     "SELECT kind, category FROM grants
@@ -335,7 +334,7 @@ impl PermissionStore {
                 category: &category,
                 code: Code::GrantRevoked,
             };
-            ended.record(tx, now_ms, policy_version, keep)?;
+            ended.record(tx, now_ms, policy_version)?;
             Ok(true)
         })
     }
@@ -344,8 +343,7 @@ impl PermissionStore {
     /// operation waiting on one is invalidated. Returns how many grants were in force.
     pub(crate) fn disconnect(&self, account: &str, now_ms: i64) -> Result<usize, StoreUnavailable> {
         let policy_version = self.policy_version;
-        let keep = self.settings.limits.audit_rows;
-        self.transact(|tx| {
+        self.audited(|tx| {
             let grants: Vec<(String, String, String)> = {
                 let mut stmt = tx.prepare_cached(
                     "SELECT id, kind, category FROM grants
@@ -367,7 +365,7 @@ impl PermissionStore {
                     category,
                     code: Code::AccountDisconnected,
                 };
-                ended.record(tx, now_ms, policy_version, keep)?;
+                ended.record(tx, now_ms, policy_version)?;
             }
             Ok(grants.len())
         })
@@ -426,13 +424,7 @@ struct Ended<'a> {
 }
 
 impl Ended<'_> {
-    fn record(
-        &self,
-        tx: &Transaction<'_>,
-        now_ms: i64,
-        policy_version: u32,
-        keep: usize,
-    ) -> anyhow::Result<()> {
+    fn record(&self, tx: &Transaction<'_>, now_ms: i64, policy_version: u32) -> anyhow::Result<()> {
         operations::append(
             tx,
             &operations::Row {
@@ -447,9 +439,8 @@ impl Ended<'_> {
                 reason: Some(AuditReason::Store(self.code)),
                 outcome: AuditOutcome::Revoked,
             },
-            keep,
         )?;
-        operations::invalidate_by_grant(tx, self.id, self.code, now_ms, keep)
+        operations::invalidate_by_grant(tx, self.id, self.code, now_ms)
     }
 }
 

@@ -306,8 +306,8 @@ pub(super) struct Row<'a> {
     pub outcome: AuditOutcome,
 }
 
-/// Append an audit event and drop the oldest beyond the newest `keep`.
-pub(super) fn append(conn: &Connection, row: &Row<'_>, keep: usize) -> anyhow::Result<()> {
+/// Append an audit event, in a transaction that [`PermissionStore::audited`] prunes.
+pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO audit(ts_ms, operation, grant_id, generation, kind, category,
                            policy_version, source, reason, outcome)
@@ -326,12 +326,6 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>, keep: usize) -> anyhow::R
         ],
     )
     .context("appending an audit event")?;
-    let newest = conn.last_insert_rowid();
-    let keep = i64::try_from(keep).unwrap_or(i64::MAX);
-    conn.execute(
-        "DELETE FROM audit WHERE id <= ?1",
-        [newest.saturating_sub(keep)],
-    )?;
     Ok(())
 }
 
@@ -467,7 +461,6 @@ pub(super) fn invalidate_by_grant(
     grant: &str,
     code: Code,
     now_ms: i64,
-    keep: usize,
 ) -> anyhow::Result<()> {
     let ids: Vec<String> = {
         let mut stmt = tx.prepare_cached(
@@ -483,7 +476,7 @@ pub(super) fn invalidate_by_grant(
         let mut row = record.row(now_ms, Source::Grant, AuditOutcome::Revoked);
         row.grant = Some(grant);
         row.reason = Some(AuditReason::Store(code));
-        append(tx, &row, keep)?;
+        append(tx, &row)?;
     }
     Ok(())
 }
@@ -499,8 +492,21 @@ fn class(op: &Operation) -> Kind {
 }
 
 impl PermissionStore {
-    fn keep(&self) -> usize {
-        self.settings().limits.audit_rows
+    /// [`PermissionStore::transact`] for work that appends audit events: the oldest beyond the
+    /// newest `audit_rows` are dropped once, just before the commit.
+    pub(super) fn audited<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> anyhow::Result<T>,
+    ) -> Result<T, StoreUnavailable> {
+        let keep = i64::try_from(self.settings().limits.audit_rows).unwrap_or(i64::MAX);
+        self.transact(|tx| {
+            let value = f(tx)?;
+            tx.execute(
+                "DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?1",
+                [keep],
+            )?;
+            Ok(value)
+        })
     }
 
     /// Record `op` as pending on `authority`, one entry per kind of check it needed (none for
@@ -645,8 +651,7 @@ impl PermissionStore {
         now_ms: i64,
     ) -> Result<DispatchPermit, Refusal> {
         let current = self.policy_version();
-        let keep = self.keep();
-        let outcome = self.transact(|tx| -> anyhow::Result<Result<(), Code>> {
+        let outcome = self.audited(|tx| -> anyhow::Result<Result<(), Code>> {
             let Some(record) = record_in(tx, id)? else {
                 return Ok(Err(Code::UnknownOperation));
             };
@@ -670,7 +675,7 @@ impl PermissionStore {
                 }
                 let mut row = record.row(now_ms, source, outcome);
                 row.reason = Some(AuditReason::Store(code));
-                append(tx, &row, keep)?;
+                append(tx, &row)?;
                 Ok(Err(code))
             };
             if record.digest != digest {
@@ -724,21 +729,16 @@ impl PermissionStore {
                 let mut row = record.row(now_ms, h.source, AuditOutcome::Allowed);
                 row.kind = Some(h.kind);
                 row.grant = h.grant.as_deref();
-                append(tx, &row, keep)?;
+                append(tx, &row)?;
             }
             if held.is_empty() {
                 append(
                     tx,
                     &record.row(now_ms, Source::Policy, AuditOutcome::Allowed),
-                    keep,
                 )?;
             }
             let source = primary(&held, record.kind);
-            append(
-                tx,
-                &record.row(now_ms, source, AuditOutcome::Dispatched),
-                keep,
-            )?;
+            append(tx, &record.row(now_ms, source, AuditOutcome::Dispatched))?;
             Ok(Ok(()))
         })?;
         outcome.map_err(Refusal::Refused)?;
@@ -755,8 +755,7 @@ impl PermissionStore {
         outcome: Outcome,
         now_ms: i64,
     ) -> Result<(), Refusal> {
-        let keep = self.keep();
-        let result = self.transact(|tx| -> anyhow::Result<Result<(), Code>> {
+        let result = self.audited(|tx| -> anyhow::Result<Result<(), Code>> {
             let Some(record) = record_in(tx, id)? else {
                 return Ok(Err(Code::UnknownOperation));
             };
@@ -786,7 +785,7 @@ impl PermissionStore {
                 params![id, word(&state), no_effect, provider_ref, now_ms],
             )?;
             let source = primary(&authorities_in(tx, id)?, record.kind);
-            append(tx, &record.row(now_ms, source, audit), keep)?;
+            append(tx, &record.row(now_ms, source, audit))?;
             Ok(Ok(()))
         })?;
         result.map_err(Refusal::Refused)
@@ -795,8 +794,7 @@ impl PermissionStore {
     /// After a restart: expire every pending operation, spend every one-time authority and mark
     /// every dispatch without a recorded outcome unknown. Nothing is made executable.
     pub(crate) fn recover(&self, now_ms: i64) -> Result<Recovered, StoreUnavailable> {
-        let keep = self.keep();
-        self.transact(|tx| {
+        self.audited(|tx| {
             let mut recovered = Recovered::default();
             for (from, to, outcome) in [
                 (State::Pending, State::Expired, AuditOutcome::Expired),
@@ -807,7 +805,7 @@ impl PermissionStore {
                     set_state(tx, &id, to, now_ms)?;
                     let mut row = record.row(now_ms, Source::Recovery, outcome);
                     row.reason = Some(AuditReason::Store(Code::Restart));
-                    append(tx, &row, keep)?;
+                    append(tx, &row)?;
                     match to {
                         State::Expired => recovered.expired += 1,
                         _ => recovered.unknown += 1,
@@ -839,8 +837,7 @@ impl PermissionStore {
         code: Code,
         now_ms: i64,
     ) -> Result<bool, StoreUnavailable> {
-        let keep = self.keep();
-        self.transact(|tx| {
+        self.audited(|tx| {
             let Some(record) = record_in(tx, id)?.filter(|r| r.state == State::Pending) else {
                 return Ok(false);
             };
@@ -851,7 +848,7 @@ impl PermissionStore {
             };
             let mut row = record.row(now_ms, Source::Policy, outcome);
             row.reason = Some(AuditReason::Store(code));
-            append(tx, &row, keep)?;
+            append(tx, &row)?;
             Ok(true)
         })
     }
@@ -866,8 +863,7 @@ impl PermissionStore {
     ) -> Result<(), StoreUnavailable> {
         let generation = i64::try_from(op.generation()).context("turn generation")?;
         let policy_version = self.policy_version();
-        let keep = self.keep();
-        self.transact(|tx| {
+        self.audited(|tx| {
             append(
                 tx,
                 &Row {
@@ -882,7 +878,6 @@ impl PermissionStore {
                     reason: event.reason,
                     outcome: event.verdict.outcome(),
                 },
-                keep,
             )
         })
     }
@@ -1619,7 +1614,8 @@ mod tests {
                 FX.now_ms,
             )
             .unwrap();
-        assert!(store.history(usize::MAX).unwrap().len() <= FX.audit_rows);
+        // Three events (allowed, dispatched, completed): only the newest two are kept.
+        assert_eq!(store.history(usize::MAX).unwrap().len(), FX.audit_rows);
         store.prune_audit(i64::MAX).unwrap();
         assert!(store.history(usize::MAX).unwrap().is_empty());
         assert_eq!(code(claim(&store, &send)), Code::AlreadyDispatched);
