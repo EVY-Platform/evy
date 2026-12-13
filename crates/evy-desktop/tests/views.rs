@@ -216,7 +216,11 @@ impl Render for FitProbe {
         let requests = self.requests.clone();
         div()
             .size_full()
-            .capture_action(move |_: &FitScreen, _, _| requests.set(requests.get() + 1))
+            .capture_action(move |_: &FitScreen, _, cx| {
+                requests.set(requests.get() + 1);
+                // GPUI's test window panics on native zoom.
+                cx.stop_propagation();
+            })
             .child(self.view.clone())
     }
 }

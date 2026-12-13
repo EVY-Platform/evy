@@ -1,12 +1,9 @@
-//! Double-clicking window chrome fits the window to its current display.
+//! Double-clicking window chrome toggles native window zoom.
 
 use gpui::{
     App, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, px,
 };
-use objc2_app_kit::NSView;
-use objc2_foundation::NSRect;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::FitScreen;
 use crate::settings::current;
@@ -14,7 +11,7 @@ use crate::settings::current;
 pub(crate) trait WindowChrome:
     InteractiveElement + StatefulInteractiveElement + Styled + Sized
 {
-    /// Fit the window on double-click. Interactive children can keep their own mouse handling
+    /// Zoom the window on double-click. Interactive children can keep their own mouse handling
     /// with [`block_mouse_except_scroll`](InteractiveElement::block_mouse_except_scroll).
     fn fit_on_double_click(self) -> Self {
         self.on_click(move |event, window, cx| {
@@ -69,43 +66,3 @@ pub(crate) trait WindowChrome:
 }
 
 impl<T> WindowChrome for T where T: InteractiveElement + StatefulInteractiveElement + Styled {}
-
-#[derive(Default)]
-pub(crate) struct ScreenFit {
-    previous_frame: Option<NSRect>,
-}
-
-impl ScreenFit {
-    pub(crate) fn toggle(&mut self, window: &Window, cx: &App) {
-        if window.is_fullscreen() {
-            return;
-        }
-        let Ok(handle) = HasWindowHandle::window_handle(window) else {
-            return;
-        };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return;
-        };
-        // SAFETY: GPUI's AppKit handle borrows its live NSView on the UI thread.
-        let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-        let Some(native) = view.window() else { return };
-        let Some(screen) = native.screen() else {
-            return;
-        };
-        let current = native.frame();
-        let fitted = screen.visibleFrame();
-        let next = if current == fitted {
-            let Some(previous) = self.previous_frame.take() else {
-                return;
-            };
-            previous
-        } else {
-            self.previous_frame = Some(current);
-            fitted
-        };
-        // AppKit sends resize callbacks synchronously. Run after the GPUI action returns.
-        cx.foreground_executor()
-            .spawn(async move { native.setFrame_display(next, true) })
-            .detach();
-    }
-}

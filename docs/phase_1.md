@@ -16,6 +16,12 @@ EVY works while it is open. When I close EVY on a device, its channel connection
 3. I can start chatting straight away, even offline on a new phone before I pair another device.
 4. I type a request and watch EVY reply, including what it did to get the answer.
 
+### When EVY asks me
+
+EVY can compare flights and draft an email without interrupting me. It asks before reading my bank balance. I can allow that once, let EVY remember or say no. I can withdraw access at any time.
+
+Before sending the email, EVY shows me the message and who will receive it. I confirm each send.
+
 ### Pair another device
 
 I install EVY on a second device the same way:
@@ -41,7 +47,7 @@ Either paired host can ask the other to run a task. A device that only runs the 
 
 ### Link channels
 
-I say "I want to message you on WhatsApp", or email, or ask for something that needs WhatsApp or email. EVY finds the WhatsApp and email accounts I am already signed in to in my browser or apps and links them. If several accounts match, I choose which one to use.
+I ask to message EVY on WhatsApp or by email. EVY finds my signed-in accounts and lets me choose which to link. Linking email lets EVY reply to me. Reading the rest of my inbox needs my permission.
 
 Once linked:
 
@@ -58,7 +64,7 @@ On a new device or phone, or sometimes on my computer, EVY has no signed-in acco
 
 | I ask | What happens |
 | --- | --- |
-| "Summarise the emails I got today." | EVY reads my mailbox and replies with a short summary and the messages that need an answer. |
+| "Summarise the emails I got today." | EVY summarises my inbox and highlights messages that need a reply. |
 | "Is the 6pm flight to Melbourne on time?" | It looks up the schedule on the web and replies with times and the source. |
 | "Quiz me on chapter 4 for my biology test." | It asks one question at a time, marks each answer and keeps the score wherever I answer from. |
 | "Make a five-slide presentation about our surf trip." | It produces a presentation I can open or receive as an attachment. |
@@ -70,12 +76,13 @@ On a new device or phone, or sometimes on my computer, EVY has no signed-in acco
 2. Each Sunday the quiz runs on whichever device has EVY open and online at 9am. If several are available, EVY uses the most capable one.
 3. I list, pause or remove schedules by asking: "what have you got scheduled?", "pause the Sunday quiz", "stop the Sunday quiz".
 4. If EVY was closed on all my devices at 9am, it asks me if I still want the quiz when I next open it.
+5. If a task needs my approval, EVY waits or tells me what it left undone.
 
 ### Use a calendar or notes account
 
 1. I ask for something that needs my calendar or notes, like "What's on Thursday?", or say "connect my calendar".
-2. EVY finds the calendar or notes account I am already signed in to in my browser and answers.
-3. From then on EVY can use that account for anything I ask, including scheduled tasks. "Add my quiz score to my study notes" adds it to my notes.
+2. EVY finds my signed-in account and asks for the access it needs.
+3. I can let EVY remember that choice for later requests and scheduled tasks, like adding my quiz score to my study notes.
 4. I disconnect an account by asking for it.
 
 On a new device or phone, EVY opens the service's sign-in first. I sign in once, with nothing to copy or paste, and EVY picks my request back up.
@@ -102,5 +109,5 @@ For example, I tell EVY my ferry booking code while running Pi, then switch to H
 Everything above happens in conversation. **Settings** is a small fallback with two entries, Agent runtime and **Configure**. It helps when I
 
 - want to check at a glance what is set up: which agent is active, where I can message EVY, my connected accounts, the model in use and what I have spent.
-- want to change detailed settings, such as what EVY may do without asking me.
+- want to review or revoke access in **Configure**.
 - prefer tapping to typing for a one-off change, like switching to Hermes or signing in to my calendar.

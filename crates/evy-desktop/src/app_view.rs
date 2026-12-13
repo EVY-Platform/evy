@@ -24,7 +24,6 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::Enter;
 
 use crate::chat_view::{ChatEvent, ChatView};
-use crate::chrome::ScreenFit;
 use crate::debug_panel::DebugPanel;
 use crate::settings::{DesktopSettings, LayoutSettings, current, desktop};
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -49,7 +48,6 @@ pub struct AppView {
     /// The widths I chose by dragging. [`Self::panel_widths`] is what the window has room for.
     sidebar_width: f32,
     debug_width: f32,
-    screen_fit: ScreenFit,
     shutdown: ShutdownState,
     done: Option<oneshot::Receiver<()>>,
     focus_handle: FocusHandle,
@@ -128,7 +126,6 @@ impl AppView {
             debug_open: false,
             sidebar_width: settings.layout.sidebar.width,
             debug_width: settings.layout.debug_panel.width,
-            screen_fit: ScreenFit::default(),
             shutdown: ShutdownState::Running,
             done: Some(done),
             focus_handle: cx.focus_handle(),
@@ -287,8 +284,10 @@ impl AppView {
         self.chat.update(cx, |chat, cx| chat.open(None, window, cx));
     }
 
-    fn on_fit_screen(&mut self, _: &FitScreen, window: &mut Window, cx: &mut Context<Self>) {
-        self.screen_fit.toggle(window, cx);
+    fn on_fit_screen(&mut self, _: &FitScreen, window: &mut Window, _: &mut Context<Self>) {
+        if !window.is_fullscreen() {
+            window.zoom_window();
+        }
     }
 
     /// The sidebar's width and, while it is open, the debug panel's: the chosen widths, narrowed

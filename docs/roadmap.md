@@ -10,7 +10,7 @@
 | **Service provider** | A shop, driver or other business that fulfils a request. |
 | **Model provider** | A company that runs an AI model on its own servers. |
 | **Marketplace** | A group of buyers and sellers with its own rules. |
-| **Agent runtime** | Pi or Hermes, running the assistant with its own models, tools, approval settings, channels and history. |
+| **Agent runtime** | Pi or Hermes, running the assistant with its own models, tools, channels and history. EVY applies the same access and action checks to both. |
 
 ## Phase 1: Personal intelligence
 
@@ -23,6 +23,7 @@ A user can
 - install EVY on a phone or computer in one click, and pair another device
 - link two channels of their choice (Whatsapp and Email)
 - get tasks done like summarize emails, check flight schedules, quiz the user for a test, design presentation, research
+- use ordinary tools without prompts, remember or revoke access to sensitive information, and review each consequential action before it happens
 - get a simple task done offline, on the device's local model
 - schedule recurring tasks
 - use a connected calendar or notes account in a task

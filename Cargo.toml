@@ -42,9 +42,6 @@ serde-saphyr = "3.0.0"
 # Official `gpui 0.3.0` cannot be mixed with gpui-kit 0.13: do not try.
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-kit = "=0.13.0"
-raw-window-handle = "0.6.2"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSScreen", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSGeometry"] }
 
 # Tests
 axum = "0.8.9"
