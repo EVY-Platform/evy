@@ -37,6 +37,8 @@
 // The permission engine is complete on its own and not yet called from the loop: the engine
 // integration connects it.
 #[allow(dead_code)]
+pub(crate) mod classifier;
+#[allow(dead_code)]
 pub(crate) mod intent;
 #[allow(dead_code)]
 pub(crate) mod policy;
