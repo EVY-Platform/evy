@@ -1,9 +1,10 @@
 //! Root layout: sidebar, a drag divider, chat, and the debug panel, and the engine pumps.
 //!
-//! Built from an [`EngineHandle`] (its fields are public, so tests fabricate one from channels and a
-//! temp store). Driven only by `evy_host::api::Event`s, the `HostSnapshot` watch and `Store` reads.
-//! On `StoreChanged` both the sidebar **and the open conversation** reload from the store; a
-//! streaming reply in progress stays below the stored turns.
+//! Built from an [`EngineHandle`] (its fields are public channel ends, so tests fabricate one with
+//! a fake engine). Driven only by `evy_host::api::Event`s, the `HostSnapshot` watch and replies to
+//! history requests, each pumped independently: the event pump never waits for a read. On
+//! `StoreChanged` and `TurnFinished` both the sidebar **and the open conversation** ask the engine
+//! again; a streaming reply in progress stays below the saved turns.
 //!
 //! Quitting (Cmd-Q, Cmd-W, closing the window; the binary maps SIGINT/SIGTERM to
 //! [`AppView::begin_shutdown`]) sends `Command::Shutdown`, shows "Closing…", awaits `done` (hard
@@ -61,13 +62,21 @@ impl AppView {
             commands,
             events,
             snapshot,
-            store,
+            history,
             done,
         } = handle;
         let initial = snapshot.borrow().clone();
 
-        let sidebar = cx.new(|_| Sidebar::new(store.clone(), initial.name.clone()));
-        let chat = cx.new(|cx| ChatView::new(commands.clone(), store, initial.clone(), window, cx));
+        let sidebar = cx.new(|cx| {
+            Sidebar::new(
+                history.clone(),
+                initial.host_id.clone(),
+                initial.name.clone(),
+                cx,
+            )
+        });
+        let chat =
+            cx.new(|cx| ChatView::new(commands.clone(), history, initial.clone(), window, cx));
         let debug = cx.new(|cx| DebugPanel::new(commands.clone(), initial, window, cx));
 
         let subscriptions = vec![
@@ -220,8 +229,9 @@ impl AppView {
     }
 
     pub fn apply_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
-        self.sidebar
-            .update(cx, |s, cx| s.set_host_name(&snapshot.name, cx));
+        self.sidebar.update(cx, |s, cx| {
+            s.set_host(&snapshot.host_id, &snapshot.name, cx)
+        });
         self.debug
             .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));
         self.chat
@@ -243,7 +253,8 @@ impl AppView {
         }
         self.shutdown = ShutdownState::Closing;
         let _ = self.commands.send(Command::Shutdown);
-        self.chat.update(cx, |chat, cx| chat.set_closing(true, cx));
+        self.chat.update(cx, |chat, cx| chat.set_closing(cx));
+        self.sidebar.update(cx, |s, cx| s.set_closing(cx));
         let done = self.done.take();
         let cap = cx.background_executor().timer(desktop().shutdown.cap);
         self._tasks.push(cx.spawn(async move |this, cx| {

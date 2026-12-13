@@ -1,14 +1,15 @@
-//! The UI contract: commands into the engine, events out of it, and the published [`HostSnapshot`].
+//! The UI contract: commands into the engine, events out of it, the published [`HostSnapshot`]
+//! and [`HistoryRequest`]s for saved chats.
 //!
-//! The desktop app depends only on these types, an [`crate::engine::EngineHandle`] and
-//! [`crate::store::Store`] reads, so view tests can drive it without an engine.
+//! The desktop app depends only on these types and an [`crate::engine::EngineHandle`] made of
+//! channel ends, so view tests can drive it with a fake engine.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::AgentInfo;
 use crate::config::Settings;
@@ -59,6 +60,8 @@ pub enum Event {
     /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime.
     TurnStarted {
         conversation_id: String,
+        /// The id this turn is saved under if it commits; `TurnFinished` carries the same id.
+        turn_id: String,
         user_text: String,
         runtime: RuntimeKind,
         scheduled: bool,
@@ -90,7 +93,9 @@ pub enum Event {
         error: String,
         cancelled: bool,
     },
-    /// Conversations or turns changed (local or synced): reload from the store.
+    /// Conversations or turns changed (local or synced). A refresh signal only: views ask for
+    /// the chat list and the open chat again with [`HistoryRequest`]s. Coalesced, so one signal
+    /// may cover many records.
     StoreChanged,
     Log(LogLine),
 }
@@ -102,6 +107,64 @@ pub struct ToolActivity {
     pub status: Option<String>,
     pub input: Option<serde_json::Value>,
     pub output: Option<serde_json::Value>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Saved history
+// ---------------------------------------------------------------------------------------------
+
+/// Where the engine answers one [`HistoryRequest`]. `Err` is a message for the view; the details
+/// go to the host log.
+pub type Reply<T> = oneshot::Sender<Result<T, String>>;
+
+/// UI → engine queries for saved chats, sent on [`crate::engine::EngineHandle::history`] and
+/// answered in order, off the UI thread. Not part of [`Command`]: it carries channel ends.
+#[derive(Debug)]
+pub enum HistoryRequest {
+    /// Every saved chat, most recently updated first.
+    List {
+        reply: Reply<Vec<ConversationSummary>>,
+    },
+    /// One chat's title and visible turns. A chat not saved yet is not an error: it is empty.
+    Open {
+        conversation_id: String,
+        reply: Reply<ConversationHistory>,
+    },
+}
+
+/// One row of the chat list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConversationSummary {
+    pub id: String,
+    pub title: String,
+    /// Latest of the chat's creation and its turns' completion.
+    pub updated_at_ms: i64,
+    /// Visible turns only.
+    pub turn_count: u64,
+}
+
+/// A saved chat as the chat view shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConversationHistory {
+    pub conversation_id: String,
+    /// `None` until the chat's conversation record is saved.
+    pub title: Option<String>,
+    /// Visible turns in canonical order (`completed_at_ms`, then id).
+    pub turns: Vec<ConversationTurn>,
+}
+
+/// One saved turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConversationTurn {
+    pub id: String,
+    /// Host ID of the host that ran it.
+    pub origin: String,
+    pub user_text: String,
+    pub assistant_text: String,
+    pub runtime: RuntimeKind,
+    /// A schedule ran it, not a message I sent.
+    pub scheduled: bool,
+    pub tool_activity: Vec<ToolActivity>,
 }
 
 /// Runs of one schedule that came due while EVY was closed on every host, waiting for my

@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, anyhow};
 use evy_desktop::app_view::AppView;
+use evy_desktop::chat_view::Row;
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
     ActiveTurn, ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, MissedSchedule,
@@ -32,6 +33,10 @@ use gpui::{
 };
 use gpui_kit::test::TestWindowExt as _;
 use tokio::sync::{mpsc, oneshot, watch};
+
+#[path = "support/history.rs"]
+mod history_support;
+use history_support::FakeHistory;
 
 #[path = "../../test-support/timing.rs"]
 mod timing;
@@ -217,7 +222,9 @@ struct Scene {
     app: Entity<AppView>,
     events: mpsc::UnboundedSender<Event>,
     snapshot: watch::Sender<HostSnapshot>,
+    /// Seeds the fake history responder (only test support reads it).
     store: Arc<Store>,
+    _history: FakeHistory,
     _commands: mpsc::UnboundedReceiver<Command>,
     _done: oneshot::Sender<()>,
     _dir: tempfile::TempDir,
@@ -256,6 +263,7 @@ impl Scene {
     fn stream(&self, conversation: &str, user: &str, runtime: RuntimeKind, chunks: &[&str]) {
         self.send(Event::TurnStarted {
             conversation_id: conversation.into(),
+            turn_id: format!("{conversation}-streaming"),
             user_text: user.into(),
             runtime,
             scheduled: false,
@@ -294,11 +302,12 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let (snapshot_tx, snapshot_rx) = watch::channel(base_snapshot(&store));
     let (done_tx, done_rx) = oneshot::channel();
+    let (history_tx, history) = FakeHistory::start(store.clone(), cx.foreground_executor());
     let handle = EngineHandle {
         commands: commands_tx,
         events: events_rx,
         snapshot: snapshot_rx,
-        store: store.clone(),
+        history: history_tx,
         done: done_rx,
     };
 
@@ -327,6 +336,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         events: events_tx,
         snapshot: snapshot_tx,
         store,
+        _history: history,
         _commands: commands_rx,
         _done: done_tx,
         _dir: dir,
@@ -664,6 +674,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     scene.open_conversation(conversation)?;
     scene.send(Event::TurnStarted {
         conversation_id: conversation.into(),
+        turn_id: format!("{conversation}-scheduled"),
         title: evy_host::record::title_from_prompt(
             &prompt,
             evy_host::config::Settings::defaults()
@@ -856,7 +867,13 @@ mod live {
         app: Entity<AppView>,
         commands: mpsc::UnboundedSender<Command>,
         snapshot: watch::Receiver<HostSnapshot>,
-        store: Arc<Store>,
+    }
+
+    /// A saved reply as the chat view renders it.
+    struct Reply {
+        text: String,
+        runtime: RuntimeKind,
+        from: Option<String>,
     }
 
     impl Live {
@@ -933,10 +950,52 @@ mod live {
                 && s.active_turn.is_none()
         }
 
-        /// Rows in the chat's message list.
-        fn rows(&self, cx: &mut HeadlessAppContext) -> usize {
+        /// The open chat's saved replies, once nothing streams or waits for a read (a row count
+        /// alone could take a streaming or pending pair for a commit).
+        fn replies(&self, cx: &mut HeadlessAppContext) -> Option<Vec<Reply>> {
             let app = self.app.clone();
-            cx.update(|cx| app.read(cx).chat().read(cx).rows().len())
+            cx.update(|cx| {
+                let chat = app.read(cx).chat().read(cx);
+                if chat.is_replying() || chat.has_pending() {
+                    return None;
+                }
+                Some(
+                    chat.rows()
+                        .iter()
+                        .filter_map(|row| match row {
+                            Row::Reply {
+                                text,
+                                runtime,
+                                from,
+                                ..
+                            } => Some(Reply {
+                                text: text.to_string(),
+                                runtime: *runtime,
+                                from: from.as_ref().map(|f| f.to_string()),
+                            }),
+                            _ => None,
+                        })
+                        .collect(),
+                )
+            })
+        }
+
+        fn saved_replies(&self, cx: &mut HeadlessAppContext) -> usize {
+            self.replies(cx).map_or(0, |r| r.len())
+        }
+
+        /// The sidebar's turn count for `conversation`, once the list shows it.
+        fn listed_turns(&self, cx: &mut HeadlessAppContext, conversation: &str) -> u64 {
+            let app = self.app.clone();
+            cx.update(|cx| {
+                app.read(cx)
+                    .sidebar()
+                    .read(cx)
+                    .conversations()
+                    .iter()
+                    .find(|c| c.id == conversation)
+                    .map_or(0, |c| c.turn_count)
+            })
         }
 
         /// Scroll the debug panel's sections down by `by` logical pixels (a real wheel event).
@@ -950,10 +1009,6 @@ mod live {
             })?;
             cx.run_until_parked();
             Ok(())
-        }
-
-        fn turns(&self, conversation: &str) -> usize {
-            self.store.turns(conversation).map(|t| t.len()).unwrap_or(0)
         }
 
         fn connected(&self) -> bool {
@@ -1116,7 +1171,6 @@ mod live {
         for (handle, name) in handles.into_iter().zip(["A", "B"]) {
             let commands = handle.commands.clone();
             let snapshot = handle.snapshot.clone();
-            let store = handle.store.clone();
             let (window, app) = open_window(&mut cx, handle)?;
             hosts.push(Live {
                 name,
@@ -1124,7 +1178,6 @@ mod live {
                 app,
                 commands,
                 snapshot,
-                store,
             });
         }
         let [a, b] = <[Live; 2]>::try_from(hosts).map_err(|_| anyhow!("two hosts"))?;
@@ -1171,7 +1224,7 @@ mod live {
         })?;
         let conv = a.open_conversation(cx).expect("checked");
         wait(cx, "Pi's reply", T.live(), |cx| {
-            a.turns(&conv) == 1 && a.ready_on(RuntimeKind::Pi) && a.rows(cx) == 2
+            a.saved_replies(cx) == 1 && a.ready_on(RuntimeKind::Pi)
         })?;
         a.capture(cx, &out.join("01-pi-reply.png"))?;
 
@@ -1195,18 +1248,19 @@ mod live {
         })?;
         a.type_and_send(cx, &RECALL.ask)?;
         wait(cx, "Hermes's reply", T.live(), |cx| {
-            a.turns(&conv) == 2 && a.ready_on(RuntimeKind::Hermes) && a.rows(cx) == 4
+            a.saved_replies(cx) == 2 && a.ready_on(RuntimeKind::Hermes)
         })?;
-        let turns = a.store.turns(&conv)?;
+        let replies = a.replies(cx).expect("checked");
         println!(
             "screenshots: Hermes replied {:?} (runtimes {:?})",
-            turns[1].assistant_text,
-            turns.iter().map(|t| t.runtime).collect::<Vec<_>>()
+            replies[1].text,
+            replies.iter().map(|r| r.runtime).collect::<Vec<_>>()
         );
-        if !turns[1].assistant_text.contains(&RECALL.code) {
+        if replies[1].runtime != RuntimeKind::Hermes || !replies[1].text.contains(&RECALL.code) {
             bail!(
-                "Hermes did not recall the code: {:?}",
-                turns[1].assistant_text
+                "Hermes did not recall the code: {:?} ({})",
+                replies[1].text,
+                replies[1].runtime
             );
         }
         a.capture(cx, &out.join("03-hermes-continues.png"))?;
@@ -1226,17 +1280,30 @@ mod live {
         a.set_debug_open(cx, false);
 
         // 05 + 06: B (Hermes) continues the synced chat; A shows B's reply tagged with its origin.
-        wait(cx, "B has the chat", T.sync(), |_| b.turns(&conv) == 2)?;
+        wait(cx, "B lists the chat", T.sync(), |cx| {
+            b.listed_turns(cx, &conv) == 2
+        })?;
         b.open(cx, &conv)?;
+        wait(cx, "B shows the synced replies", T.sync(), |cx| {
+            b.saved_replies(cx) == 2
+        })?;
         b.type_and_send(cx, "Thanks! Reply with exactly: noted")?;
         wait(cx, "B's reply", T.live(), |cx| {
-            b.turns(&conv) == 3 && b.ready_on(RuntimeKind::Hermes) && b.rows(cx) == 6
+            b.saved_replies(cx) == 3 && b.ready_on(RuntimeKind::Hermes)
         })?;
-        wait(cx, "A has B's reply", T.sync(), |_| a.turns(&conv) == 3)?;
-        // The store has it; the view reloads on the engine's (coalesced) `StoreChanged`.
+        // A's view asks again on the engine's (coalesced) `StoreChanged` after the sync.
         wait(cx, "A's chat shows B's reply", T.sync(), |cx| {
-            a.rows(cx) == 6
+            a.saved_replies(cx) == 3
         })?;
+        let replies = a.replies(cx).expect("checked");
+        let from_b = &replies[2];
+        if from_b.runtime != RuntimeKind::Hermes || from_b.from.is_none() {
+            bail!(
+                "A shows B's reply without its origin: {} from {:?}",
+                from_b.runtime,
+                from_b.from
+            );
+        }
         a.capture(cx, &out.join("05-host-a.png"))?;
         b.capture(cx, &out.join("06-host-b.png"))?;
         Ok(())

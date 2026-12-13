@@ -1,8 +1,8 @@
 //! EVY host engine (headless; no GPUI).
 //!
-//! The UI contract lives in [`api`]: the app sends [`api::Command`]s, receives [`api::Event`]s and
-//! watches a [`api::HostSnapshot`], all through an [`engine::EngineHandle`] returned by
-//! [`engine::Engine::start`].
+//! The UI contract lives in [`api`]: the app sends [`api::Command`]s, receives [`api::Event`]s,
+//! watches a [`api::HostSnapshot`] and asks for saved chats with [`api::HistoryRequest`]s, all
+//! through an [`engine::EngineHandle`] returned by [`engine::Engine::start`].
 
 pub mod acp;
 pub mod api;

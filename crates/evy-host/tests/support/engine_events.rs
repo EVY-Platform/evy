@@ -26,11 +26,14 @@ impl TurnReply {
     }
 
     /// Reduces the events of one turn: `events[0]` is its `TurnStarted`, the last one its
-    /// `TurnFinished` or `TurnFailed`. Chunks of other conversations are ignored.
+    /// `TurnFinished` or `TurnFailed`. Chunks of other conversations are ignored. A committed
+    /// turn must finish under the id it started with.
     #[track_caller]
     pub fn from_events(conversation_id: &str, events: &[Event]) -> TurnReply {
-        let runtime = match events.first() {
-            Some(Event::TurnStarted { runtime, .. }) => *runtime,
+        let (runtime, started_id) = match events.first() {
+            Some(Event::TurnStarted {
+                runtime, turn_id, ..
+            }) => (*runtime, turn_id.clone()),
             other => panic!("not a TurnStarted: {other:?}"),
         };
         let (mut text, mut thoughts) = (String::new(), 0);
@@ -58,7 +61,14 @@ impl TurnReply {
             thoughts,
         };
         match events.last() {
-            Some(Event::TurnFinished { turn_id, .. }) => reply.turn_id = Some(turn_id.clone()),
+            Some(Event::TurnFinished { turn_id, .. }) => {
+                // The id announced at the start is the id the turn was saved under.
+                assert_eq!(
+                    *turn_id, started_id,
+                    "TurnFinished must carry the id TurnStarted announced"
+                );
+                reply.turn_id = Some(turn_id.clone());
+            }
             Some(Event::TurnFailed {
                 error, cancelled, ..
             }) => {

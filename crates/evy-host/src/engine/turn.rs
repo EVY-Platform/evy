@@ -11,7 +11,8 @@
 //!    | missing, `seen_hash` differs, or dirty | `import_history` under a fresh `evy-<uuid>`, then `session/load`; the mapping is saved only if the load succeeds, then the old session is discarded (best effort) |
 //!
 //!    The plan runs in a spawned [`SessionJob`]; a new or imported session's row is saved clean
-//!    (it holds exactly `base`).
+//!    (it holds exactly `base`). The turn's id is allocated here too: `TurnStarted`, the committed
+//!    turn and `TurnFinished` all carry it, so the UI can tell this turn's saved copy from others.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
 //! 3. Send the prompt; forward chunks to the UI in order.
@@ -40,6 +41,8 @@ use crate::tools::Change;
 /// The active turn (at most one per host).
 pub(super) struct Turn {
     pub conversation_id: String,
+    /// Allocated at admission; `TurnStarted`, the committed `TurnBody` and `TurnFinished` share it.
+    pub turn_id: String,
     pub user_text: String,
     /// The title a new conversation gets from this turn's prompt.
     pub title: String,
@@ -70,6 +73,18 @@ pub(super) enum TurnPhase {
 }
 
 impl Turn {
+    /// The `TurnStarted` for this turn, carrying the id its record is saved under.
+    fn started_event(&self) -> Event {
+        Event::TurnStarted {
+            conversation_id: self.conversation_id.clone(),
+            turn_id: self.turn_id.clone(),
+            user_text: self.user_text.clone(),
+            runtime: self.runtime,
+            scheduled: self.scheduled.is_some(),
+            title: self.title.clone(),
+        }
+    }
+
     /// The chat this turn belongs to, as it is saved if this turn is the first to write there.
     pub fn conversation_body(&self) -> ConversationBody {
         ConversationBody {
@@ -344,12 +359,12 @@ impl Core {
             conn_id,
             result: Err(anyhow::anyhow!("panicked: {panic}")),
         });
-        let is_scheduled = scheduled.is_some();
         let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
-        self.turn = Some(Turn {
-            conversation_id: conversation_id.clone(),
-            title: title.clone(),
-            user_text: text.clone(),
+        let turn = self.turn.insert(Turn {
+            conversation_id,
+            turn_id: new_id(),
+            title,
+            user_text: text,
             runtime: kind,
             started_at_ms: now_ms(),
             base,
@@ -361,14 +376,9 @@ impl Core {
             tool_activity: Vec::new(),
             last_change: None,
         });
-        if !is_scheduled {
-            self.emit(Event::TurnStarted {
-                conversation_id,
-                user_text: text,
-                runtime: kind,
-                scheduled: false,
-                title,
-            });
+        if turn.scheduled.is_none() {
+            let event = turn.started_event();
+            self.emit(event);
         }
     }
 
@@ -440,7 +450,7 @@ impl Core {
             }
             occurrence.prompt_text(&text)
         } else {
-            text.clone()
+            text
         };
         // Dirty before send: if the host dies from here on, the next prompt re-imports.
         if let Err(e) = self
@@ -460,25 +470,17 @@ impl Core {
         self.snap.runtime.session_id = Some(ready.session_id.clone());
         self.tool_server.set_turn(Some(generation));
         let stream = conn.prompt(&ready.session_id, &prompt);
-        if let Some(turn) = self.turn.as_mut() {
-            turn.phase = TurnPhase::Streaming {
-                session_id: ready.session_id,
-                stream,
-            };
-        }
-        if scheduled.is_some() {
-            let title = self
-                .turn
-                .as_ref()
-                .map(|turn| turn.title.clone())
-                .unwrap_or_default();
-            self.emit(Event::TurnStarted {
-                conversation_id,
-                user_text: text,
-                runtime: self.kind,
-                scheduled: true,
-                title,
-            });
+        let turn = self
+            .turn
+            .as_mut()
+            .expect("session prepared for the active turn");
+        turn.phase = TurnPhase::Streaming {
+            session_id: ready.session_id,
+            stream,
+        };
+        if turn.scheduled.is_some() {
+            let event = turn.started_event();
+            self.emit(event);
         }
     }
 
@@ -562,7 +564,7 @@ impl Core {
         };
         let completed_at_ms = now_ms().max(turn.started_at_ms);
         let body = TurnBody {
-            id: new_id(),
+            id: turn.turn_id.clone(),
             conversation_id: turn.conversation_id.clone(),
             parent_turn_id: turn.base.last().cloned(),
             runtime: turn.runtime,

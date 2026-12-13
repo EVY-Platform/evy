@@ -6,25 +6,23 @@
 //! (including a new chat that is not stored yet), the composer offers "Show reply" in place of Stop.
 //! Empty state: "Ask EVY anything."
 //!
-//! State comes only from `Event`s, the `HostSnapshot` and `Store` reads:
-//! - the open conversation's stored turns are re-read on `StoreChanged`, `TurnStarted` and
-//!   `TurnFinished`;
-//! - the active (streaming) reply lives below the stored turns until `TurnFinished`, or until a
-//!   new turn from this host shows up in the store (one turn at a time per host, so that is it).
+//! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
+//! - the open conversation's saved turns are asked for (see [`crate::history`]) when it opens and
+//!   on `StoreChanged`, `TurnStarted` and `TurnFinished`; a reply for another selection is dropped;
+//! - the active (streaming) reply lives below the saved turns until its own turn id is saved.
+//!   If `TurnFinished` comes first, the pair stays as a pending copy until a later read answers.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use evy_host::api::{
-    ChunkKind, Command, Event, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep,
-    ToolActivity,
+    ChunkKind, Command, ConversationHistory, ConversationTurn, Event, HistoryRequest, HostSnapshot,
+    ModelState, PeerStatus, RuntimeState, SwitchStep, ToolActivity,
 };
 use evy_host::runtime::RuntimeKind;
-use evy_host::store::{Store, TurnRow};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, WeakEntity,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::TestSupportExt as _;
@@ -43,6 +41,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
 use crate::format::short_id;
+use crate::history::{self, Requests};
 use crate::settings::{AppAction, DesktopSettings, ThemeSettings, current};
 
 /// Readable width of the message column and composer.
@@ -96,30 +95,46 @@ pub enum ChatEvent {
 /// The turn this host is running, as reported by `TurnStarted` and `Chunk`s.
 struct ActiveReply {
     conversation_id: String,
+    /// The id the engine saves this turn under; its stored copy replaces the stream.
+    turn_id: String,
     user_text: String,
     /// The title the engine derived for a new chat from this prompt.
     title: String,
     runtime: RuntimeKind,
     text: String,
     thinking: bool,
-    /// Turn IDs already stored when the turn started; a new turn from this host that is not in
-    /// here is this turn, committed.
-    baseline: HashSet<String>,
     /// Set by `TurnFailed`: why the reply ended without being stored.
     failure: Option<(String, bool)>,
     scheduled: bool,
     tools: Vec<ToolActivity>,
 }
 
+/// What one open-chat read was asked for, captured when it was sent.
+struct OpenRead {
+    generation: u64,
+    conversation_id: String,
+    /// Length of the pending prefix this read can retire, including schedule runs filtered out
+    /// of the saved turns. While the read is in flight, this generation only appends replies.
+    pending_count: usize,
+}
+
 pub struct ChatView {
     settings: &'static DesktopSettings,
     commands: UnboundedSender<Command>,
-    store: Arc<Store>,
+    history: UnboundedSender<HistoryRequest>,
     snapshot: HostSnapshot,
     open: Option<String>,
-    title: SharedString,
-    turns: Vec<TurnRow>,
+    /// The open chat's title from its last read (`None` until its record is saved).
+    saved_title: Option<String>,
+    turns: Vec<ConversationTurn>,
+    /// Replies of the open chat that finished before a read showed their saved copy.
+    pending: Vec<ConversationTurn>,
     active: Option<ActiveReply>,
+    requests: Requests,
+    /// The read in flight and its follow-ups; dropped on close.
+    loading: Option<Task<()>>,
+    /// Scroll to the end when the first read of a newly opened chat lands.
+    scroll_on_load: bool,
     /// I sent a prompt with no conversation open; the next `TurnStarted` opens its conversation.
     awaiting_new: bool,
     /// A prompt I sent that the engine has not answered with `TurnFinished` or `TurnFailed` yet.
@@ -145,7 +160,7 @@ impl EventEmitter<ChatEvent> for ChatView {}
 impl ChatView {
     pub fn new(
         commands: UnboundedSender<Command>,
-        store: Arc<Store>,
+        history: UnboundedSender<HistoryRequest>,
         snapshot: HostSnapshot,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -172,12 +187,16 @@ impl ChatView {
         ChatView {
             settings,
             commands,
-            store,
+            history,
             snapshot,
             open: None,
-            title: "New chat".into(),
+            saved_title: None,
             turns: Vec::new(),
+            pending: Vec::new(),
             active: None,
+            requests: Requests::new(false),
+            loading: None,
+            scroll_on_load: false,
             awaiting_new: false,
             sending: false,
             notice: None,
@@ -206,8 +225,24 @@ impl ChatView {
         &self.composer
     }
 
+    /// The header title: the saved one, else the one this host's reply gave a new chat.
     pub fn title(&self) -> SharedString {
-        self.title.clone()
+        let title = self.open.as_ref().and_then(|_| {
+            self.saved_title
+                .clone()
+                .or_else(|| self.visible_active().map(|a| a.title.clone()))
+        });
+        title.unwrap_or_else(|| "New chat".into()).into()
+    }
+
+    /// Why the last read of the open chat failed (its rows stay, possibly stale).
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
+    /// Whether a finished reply is still waiting for a read to show its saved copy.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     /// Whether a reply is streaming in the open conversation.
@@ -379,8 +414,8 @@ impl ChatView {
 
     // ---- inputs ---------------------------------------------------------------------------------
 
-    /// A new host ID rereads the chat (which turns are mine changed). A peer rename only relabels
-    /// the cached turns; peer counters and states change nothing here.
+    /// A new host ID asks for the chat again (which turns are mine changed). A peer rename only
+    /// relabels the cached turns.
     pub fn set_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
         let host_changed = snapshot.host_id != self.snapshot.host_id;
         let names_changed = !snapshot.peers.iter().map(peer_name).eq(self
@@ -389,10 +424,12 @@ impl ChatView {
             .iter()
             .map(peer_name));
         self.snapshot = snapshot;
-        if host_changed {
-            self.reload(cx);
-        } else if names_changed {
+        if host_changed || names_changed {
             self.rebuild_rows(cx);
+        }
+        if host_changed {
+            let generation = self.requests.retarget(self.open.is_some());
+            self.dispatch(generation, cx);
         }
         cx.notify();
     }
@@ -402,70 +439,86 @@ impl ChatView {
         cx.notify();
     }
 
-    pub fn set_closing(&mut self, closing: bool, cx: &mut Context<Self>) {
-        self.closing = closing;
+    /// Quitting: stop waiting for history replies and ignore any that still come.
+    pub fn set_closing(&mut self, cx: &mut Context<Self>) {
+        self.closing = true;
+        self.requests.close();
+        self.loading = None;
         cx.notify();
     }
 
-    /// Open a conversation (`None` = a new chat).
+    /// Open a conversation (`None` = a new chat): the sidebar, New chat (button or keyboard) and
+    /// Show reply all come here. Opening the chat already open asks for it again.
     pub fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.open != id;
-        self.open = id;
         self.awaiting_new = false;
         self.notice = None;
-        // A failed reply is not stored; it goes away once I look elsewhere.
-        if self.active.as_ref().is_some_and(|a| {
-            a.failure.is_some() && self.open.as_deref() != Some(&a.conversation_id)
-        }) {
-            self.active = None;
-        }
-        self.reload(cx);
+        self.select(id, cx);
         self.scroller.update(cx, |s, cx| {
             s.reset(self.rows.len(), cx);
             s.scroll_to_end(cx);
         });
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
-        if changed {
-            cx.emit(ChatEvent::OpenChanged(self.open.clone()));
-        }
         cx.notify();
+    }
+
+    /// Make `id` the open chat. Another chat drops the old rows, pending replies and error and
+    /// asks only for the new one. The active reply's buffer stays whichever chat is open.
+    fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.open == id {
+            self.refresh(cx);
+            return;
+        }
+        self.open = id;
+        // A failed reply is not stored; it goes away once I look elsewhere.
+        if self.active.as_ref().is_some_and(|a| {
+            a.failure.is_some() && self.open.as_deref() != Some(&a.conversation_id)
+        }) {
+            self.active = None;
+        }
+        self.turns.clear();
+        self.pending.clear();
+        self.saved_title = None;
+        self.load_error = None;
+        self.scroll_on_load = self.open.is_some();
+        let generation = self.requests.retarget(self.open.is_some());
+        self.dispatch(generation, cx);
+        self.rebuild_rows(cx);
+        cx.emit(ChatEvent::OpenChanged(self.open.clone()));
     }
 
     pub fn apply_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         match event {
             Event::TurnStarted {
                 conversation_id,
+                turn_id,
                 user_text,
                 runtime,
                 scheduled,
                 title,
             } => {
                 let scheduled = *scheduled;
-                let baseline = self
-                    .store
-                    .turn_ids(conversation_id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
                 self.active = Some(ActiveReply {
                     conversation_id: conversation_id.clone(),
+                    turn_id: turn_id.clone(),
                     user_text: user_text.clone(),
                     title: title.clone(),
                     runtime: *runtime,
                     text: String::new(),
                     thinking: false,
-                    baseline,
                     failure: None,
                     scheduled,
                     tools: Vec::new(),
                 });
                 if !scheduled && self.awaiting_new && self.open.is_none() {
                     self.awaiting_new = false;
-                    self.open = Some(conversation_id.clone());
-                    cx.emit(ChatEvent::OpenChanged(self.open.clone()));
+                    self.select(Some(conversation_id.clone()), cx);
+                } else {
+                    if self.open.as_deref() == Some(conversation_id.as_str()) {
+                        self.refresh(cx);
+                    }
+                    self.rebuild_rows(cx);
                 }
-                self.reload(cx);
             }
             Event::ToolActivity {
                 conversation_id,
@@ -514,17 +567,31 @@ impl ChatView {
                 }
             }
             Event::TurnFinished {
-                conversation_id, ..
+                conversation_id,
+                turn_id,
             } => {
                 self.sending = false;
-                if self
+                // Only the turn that finished ends the stream (not an earlier one's late finish).
+                let finished = self
                     .active
-                    .as_ref()
-                    .is_some_and(|a| a.conversation_id == *conversation_id)
+                    .take_if(|a| a.conversation_id == *conversation_id && a.turn_id == *turn_id);
+                if let Some(active) = finished
+                    && self.open.as_deref() == Some(active.conversation_id.as_str())
+                    && !self.turns.iter().any(|t| t.id == active.turn_id)
                 {
-                    self.active = None;
+                    // Saved, but not read yet: keep showing it until a later read answers.
+                    self.pending.push(ConversationTurn {
+                        id: active.turn_id,
+                        origin: self.snapshot.host_id.clone(),
+                        user_text: active.user_text,
+                        assistant_text: active.text,
+                        runtime: active.runtime,
+                        scheduled: active.scheduled,
+                        tool_activity: active.tools,
+                    });
                 }
-                self.reload(cx);
+                self.refresh(cx);
+                self.rebuild_rows(cx);
             }
             Event::TurnFailed {
                 conversation_id,
@@ -544,7 +611,7 @@ impl ChatView {
                 }
                 self.rebuild_rows(cx);
             }
-            Event::StoreChanged => self.reload(cx),
+            Event::StoreChanged => self.refresh(cx),
             Event::Log(_) => {}
         }
         cx.notify();
@@ -588,7 +655,7 @@ impl ChatView {
     pub fn engine_stopped(&mut self, cx: &mut Context<Self>) {
         self.engine_gone = true;
         if let Some(active) = self.active.as_mut().filter(|a| a.failure.is_none()) {
-            active.failure = Some(("EVY closed.".into(), false));
+            active.failure = Some((history::engine_gone(), false));
             self.rebuild_rows(cx);
         }
         cx.notify();
@@ -625,48 +692,81 @@ impl ChatView {
 
     // ---- model ----------------------------------------------------------------------------------
 
-    /// Re-read the open conversation from the store and rebuild the rows.
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        self.load_error = None;
-        self.turns = match &self.open {
-            Some(id) => self.store.turn_rows(id).unwrap_or_else(|e| {
-                self.load_error = Some(format!("{e:#}"));
-                Vec::new()
-            }),
-            None => Vec::new(),
+    /// Ask the engine for the open chat again (nothing for a new chat).
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let generation = self.requests.request();
+        self.dispatch(generation, cx);
+    }
+
+    /// Send the read for `generation` (if any); see [`history::spawn_reads`].
+    fn dispatch(&mut self, generation: Option<u64>, cx: &mut Context<Self>) {
+        let Some(read) = self.next_read(generation) else {
+            return;
         };
-        // The active turn is committed once a new turn from this host is stored for its
-        // conversation (`StoreChanged` may arrive before `TurnFinished`).
-        if let Some(active) = &self.active
-            && active.failure.is_none()
-            && !self.snapshot.host_id.is_empty()
-        {
-            let stored = if self.open.as_deref() == Some(active.conversation_id.as_str()) {
-                self.turns.clone()
-            } else {
-                self.store
-                    .turn_rows(&active.conversation_id)
-                    .unwrap_or_default()
-            };
-            if stored
-                .iter()
-                .any(|t| t.origin == self.snapshot.host_id && !active.baseline.contains(&t.turn.id))
-            {
-                self.active = None;
+        let history = self.history.clone();
+        self.loading = Some(history::spawn_reads(
+            cx,
+            read,
+            move |read: &OpenRead| history::open(&history, read.conversation_id.clone()),
+            Self::apply_history,
+        ));
+    }
+
+    /// What to ask for `generation`: the open chat and the pending replies right now.
+    fn next_read(&self, generation: Option<u64>) -> Option<OpenRead> {
+        Some(OpenRead {
+            generation: generation?,
+            conversation_id: self.open.clone()?,
+            pending_count: self.pending.len(),
+        })
+    }
+
+    /// Apply an answer for the current generation; drop a stale one. Returns the follow-up.
+    fn apply_history(
+        &mut self,
+        read: OpenRead,
+        reply: Result<ConversationHistory, String>,
+        cx: &mut Context<Self>,
+    ) -> Option<OpenRead> {
+        let done = self.requests.complete(read.generation);
+        if done.current {
+            match reply {
+                Ok(history) => self.show_saved(read, history, cx),
+                // The rows I had for this chat stay; the error says they may be stale.
+                Err(e) => {
+                    self.load_error = Some(e);
+                    cx.notify();
+                }
             }
         }
-        self.title = match &self.open {
-            None => "New chat".into(),
-            Some(id) => match self.store.conversation(id).ok().flatten() {
-                Some(row) => row.title.into(),
-                None => self
-                    .visible_active()
-                    .map(|a| a.title.clone())
-                    .unwrap_or_else(|| "New chat".into())
-                    .into(),
-            },
-        };
+        self.next_read(done.follow_up)
+    }
+
+    /// Replace the saved rows with a fresh read of the open chat.
+    fn show_saved(&mut self, read: OpenRead, history: ConversationHistory, cx: &mut Context<Self>) {
+        let saved: HashSet<&str> = history.turns.iter().map(|t| t.id.as_str()).collect();
+        // This answer supersedes replies pending when it was asked; later ones need their own id.
+        drop(self.pending.drain(..read.pending_count));
+        self.pending.retain(|p| !saved.contains(p.id.as_str()));
+        // Only its own saved id ends the stream (`StoreChanged` may come before `TurnFinished`).
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.failure.is_none() && saved.contains(a.turn_id.as_str()))
+        {
+            self.active = None;
+        }
+        self.saved_title = history.title;
+        self.turns = history.turns;
+        self.load_error = None;
         self.rebuild_rows(cx);
+        if std::mem::take(&mut self.scroll_on_load) {
+            self.scroller.update(cx, |s, cx| {
+                s.reset(self.rows.len(), cx);
+                s.scroll_to_end(cx);
+            });
+        }
+        cx.notify();
     }
 
     fn host_label(&self, origin: &str) -> Option<SharedString> {
@@ -683,25 +783,22 @@ impl ChatView {
         Some(name.into())
     }
 
-    /// Two rows per stored turn, then [`Self::active_rows`].
+    /// Two rows per saved turn, two per pending reply, then [`Self::active_rows`].
     fn compute_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::with_capacity(self.turns.len() * 2 + 3);
+        let mut rows = Vec::with_capacity(self.saved_rows_len() + 3);
         for t in &self.turns {
-            rows.push(Row::Mine {
-                key: format!("mine-{}", t.turn.id).into(),
-                text: t.turn.user_text.clone().into(),
-                scheduled: t.turn.scheduled.is_some(),
-            });
-            rows.push(Row::Reply {
-                key: format!("reply-{}", t.turn.id).into(),
-                text: t.turn.assistant_text.clone().into(),
-                runtime: t.turn.runtime,
-                from: self.host_label(&t.origin),
-                tools: t.turn.tool_activity.clone(),
-            });
+            rows.extend(turn_rows(t, self.host_label(&t.origin)));
+        }
+        for p in &self.pending {
+            rows.extend(turn_rows(p, None));
         }
         rows.extend(self.active_rows());
         rows
+    }
+
+    /// Rows before the active reply's: saved turns and pending replies, two each.
+    fn saved_rows_len(&self) -> usize {
+        2 * (self.turns.len() + self.pending.len())
     }
 
     /// The rows after the stored turns: the active reply of the open conversation, if any.
@@ -736,16 +833,15 @@ impl ChatView {
         rows
     }
 
-    /// Recompute every row (open, store changes, turn start and end).
+    /// Recompute every row (open, saved changes, turn start and end).
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
         let rows = self.compute_rows();
         self.replace_rows_from(0, rows, cx);
     }
 
-    /// Recompute only the active reply's rows (a streamed chunk): the stored turns' rows, two per
-    /// turn, are unchanged since the last full rebuild.
+    /// Recompute only the active reply's rows (a streamed chunk).
     fn rebuild_active_rows(&mut self, cx: &mut Context<Self>) {
-        let start = 2 * self.turns.len();
+        let start = self.saved_rows_len();
         if self.rows.len() < start {
             // Out of step (should not happen): rebuild everything.
             return self.rebuild_rows(cx);
@@ -1026,7 +1122,7 @@ impl ChatView {
                             .text_size(t.text.normal)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.palette.foreground)
-                            .child(self.title.clone()),
+                            .child(self.title()),
                     )
                     .child(
                         h_flex()
@@ -1201,6 +1297,24 @@ impl ChatView {
 }
 
 /// What a peer's "from …" tag depends on.
+/// A saved (or pending) turn's two rows: my message and the reply, `from` another host if set.
+fn turn_rows(t: &ConversationTurn, from: Option<SharedString>) -> [Row; 2] {
+    [
+        Row::Mine {
+            key: format!("mine-{}", t.id).into(),
+            text: t.user_text.clone().into(),
+            scheduled: t.scheduled,
+        },
+        Row::Reply {
+            key: format!("reply-{}", t.id).into(),
+            text: t.assistant_text.clone().into(),
+            runtime: t.runtime,
+            from,
+            tools: t.tool_activity.clone(),
+        },
+    ]
+}
+
 fn peer_name(p: &PeerStatus) -> (&str, Option<&str>) {
     (&p.id, p.name.as_deref())
 }
@@ -1268,7 +1382,7 @@ impl Render for ChatView {
                         .block_mouse_except_scroll()
                         .text_size(t.text.small)
                         .text_color(t.palette.red)
-                        .child(format!("I couldn't load this chat: {e}")),
+                        .child(e),
                 )
             })
             .when(!empty, |el| {

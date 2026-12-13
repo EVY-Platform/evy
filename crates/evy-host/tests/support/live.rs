@@ -8,6 +8,7 @@ use std::time::Instant;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{RuntimeKind, container_name};
+use evy_host::store::Store;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -98,6 +99,12 @@ pub fn live_settings() -> Settings {
 /// A host config on [`live_settings`].
 pub fn live_config(name: &str, path: &std::path::Path) -> HostConfig {
     HostConfig::new(name, path).with_settings(live_settings())
+}
+
+/// A second connection to the engine's database, for assertions only.
+pub fn inspect_store(config: &HostConfig) -> Store {
+    Store::open(&config.layout().db(), &config.settings.engine().store)
+        .expect("open the store for inspection")
 }
 
 /// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
