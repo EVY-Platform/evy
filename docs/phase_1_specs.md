@@ -329,7 +329,7 @@ A Sunday quiz I set up in Pi still runs after I switch to Hermes. The host keeps
 
 In Phase 1, the host trusts the model to decide when I’ve asked for a schedule and acts on its tool call. If I ask EVY to summarise an email that mentions a Sunday quiz, it summarises the email. If I ask it to schedule the quiz described in that email, it uses the details there to create the schedule.
 
-The server offers `schedule_create`, `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_remove` and `schedule_run`.
+The server offers `schedule_create`, `schedule_update`, `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_remove` and `schedule_run`.
 
 Each schedule stores when to run, the prompt and where to send the reply. A schedule cannot store a shell command or script.
 Both runtime adapters attach the originating conversation and reply destination to schedule creation. Store the recurrence in its named time zone with a stable schedule ID and revision. Replicate creates, edits, pauses and removal records to paired hosts. Key each occurrence by schedule ID and due instant. Recheck the current revision before dispatch so a queued run from a paused or removed schedule stays stopped.

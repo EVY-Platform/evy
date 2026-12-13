@@ -502,13 +502,22 @@ fn apply_change(
     store: &Store,
     origin: &str,
     change: Change,
-    arguments: Value,
+    mut arguments: Value,
     conversation: &ConversationBody,
 ) -> Result<Value> {
     let now = now_ms();
     Ok(match change {
-        Change::Create => {
-            let input: Create = serde_json::from_value(arguments)?;
+        Change::Create | Change::Update => {
+            let id = if change == Change::Update {
+                let id = arguments
+                    .as_object_mut()
+                    .and_then(|arguments| arguments.remove("id"))
+                    .context("schedule_update requires an id")?;
+                Some(serde_json::from_value::<String>(id).context("id must be a string")?)
+            } else {
+                None
+            };
+            let input: ScheduleInput = serde_json::from_value(arguments)?;
             let recurrence = Recurrence {
                 frequency: input.recurrence,
                 start_local: input.starts_at,
@@ -521,7 +530,7 @@ fn apply_change(
                 .next_after(now.saturating_sub(1))?
                 .ok_or_else(|| anyhow!("The schedule must have a future occurrence."))?;
             let prompt = input.prompt.trim();
-            let schedule = if let Some(id) = input.id {
+            let schedule = if let Some(id) = id {
                 store.update_schedule(origin, &id, recurrence, prompt, now)?
             } else {
                 // The schedule is saved when the tool replies, so the chat it belongs to is
@@ -594,8 +603,7 @@ fn unrun(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Create {
-    id: Option<String>,
+struct ScheduleInput {
     prompt: String,
     starts_at: String,
     time_zone: Option<String>,

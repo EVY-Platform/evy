@@ -2262,14 +2262,21 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
         assert_eq!(json!(saved.status), status);
     }
 
-    let daily = json!({
-        "id": id,
+    let mut daily = json!({
         "prompt": "Quiz me harder",
         "starts_at": "2099-01-04T09:00",
         "time_zone": "Australia/Sydney",
         "recurrence": "daily",
     });
-    let edited = host.call_tool(pi, "schedule_create", daily).await.unwrap();
+    let missing_id = host.call_tool(pi, "schedule_update", daily.clone()).await;
+    assert!(missing_id.unwrap_err().contains("requires an id"));
+    daily["id"] = json!("missing");
+    let unknown_id = host.call_tool(pi, "schedule_update", daily.clone()).await;
+    assert!(unknown_id.unwrap_err().contains("does not exist"));
+    daily["id"] = json!(id);
+    let create_with_id = host.call_tool(pi, "schedule_create", daily.clone()).await;
+    assert!(create_with_id.unwrap_err().contains("unknown field `id`"));
+    let edited = host.call_tool(pi, "schedule_update", daily).await.unwrap();
     assert_eq!(edited["schedule"]["id"], id.as_str());
     assert_eq!(edited["schedule"]["revision"], 6);
     assert_eq!(edited["schedule"]["conversation_id"], chat);
@@ -2329,6 +2336,7 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     for (tool, arguments) in [
         ("schedule_pause", by_id.clone()),
         ("schedule_remove", by_id.clone()),
+        ("schedule_update", by_id.clone()),
         ("schedule_run", by_id),
         ("schedule_create", another),
     ] {

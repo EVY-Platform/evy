@@ -44,6 +44,7 @@ pub(crate) enum Tool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
     Create,
+    Update,
     Run,
     Status(ScheduleStatus),
 }
@@ -303,7 +304,7 @@ struct ToolDefinition {
     tool: Tool,
 }
 
-const TOOL_DEFINITIONS: [ToolDefinition; 7] = [
+const TOOL_DEFINITIONS: [ToolDefinition; 8] = [
     ToolDefinition {
         name: "evy_time",
         description: "Get the current date, local time, IANA time zone and UTC time from EVY.",
@@ -311,32 +312,37 @@ const TOOL_DEFINITIONS: [ToolDefinition; 7] = [
     },
     ToolDefinition {
         name: "schedule_create",
-        description: "When the user asks to schedule a task, save a prompt in this chat. When the user asks to edit a schedule, supply its ID to update it.",
+        description: "Create a new schedule",
         tool: Tool::Change(Change::Create),
     },
     ToolDefinition {
+        name: "schedule_update",
+        description: "Edit an existing schedule by ID.",
+        tool: Tool::Change(Change::Update),
+    },
+    ToolDefinition {
         name: "schedule_list",
-        description: "List EVY schedules and their IDs.",
+        description: "List schedules.",
         tool: Tool::List,
     },
     ToolDefinition {
         name: "schedule_pause",
-        description: "Pause a schedule when the user asks to stop its upcoming runs temporarily.",
+        description: "Pause a schedule.",
         tool: Tool::Change(Change::Status(ScheduleStatus::Paused)),
     },
     ToolDefinition {
         name: "schedule_resume",
-        description: "Resume future occurrences of a paused schedule when the user asks.",
+        description: "Resume future occurrences of a schedule.",
         tool: Tool::Change(Change::Status(ScheduleStatus::Active)),
     },
     ToolDefinition {
         name: "schedule_remove",
-        description: "Remove a schedule when the user asks to delete it.",
+        description: "Remove a schedule.",
         tool: Tool::Change(Change::Status(ScheduleStatus::Removed)),
     },
     ToolDefinition {
         name: "schedule_run",
-        description: "Queue one immediate run of a schedule when the user asks to run it now.",
+        description: "Queue one immediate run of a schedule.",
         tool: Tool::Change(Change::Run),
     },
 ];
@@ -347,18 +353,28 @@ fn tool_list() -> Vec<Value> {
         .map(|definition| {
             let schema = match definition.tool {
                 Tool::Time | Tool::List => json!({"type": "object", "additionalProperties": false}),
-                Tool::Change(Change::Create) => json!({
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "string", "description": "Existing schedule ID when editing. Omit for a new schedule."},
+                Tool::Change(change @ (Change::Create | Change::Update)) => {
+                    let mut properties = json!({
                         "prompt": {"type": "string", "description": "Task for EVY to perform at each occurrence."},
                         "starts_at": {"type": "string", "description": "First due date and time in the given zone, in YYYY-MM-DDTHH:MM[:SS] form, without an offset."},
                         "time_zone": {"type": "string", "description": "IANA time zone, e.g. Australia/Sydney. Omit to use the host's time zone."},
                         "recurrence": {"type": "string", "enum": ["once", "hourly", "daily", "weekly"]},
-                    },
-                    "required": ["prompt", "starts_at", "recurrence"],
-                    "additionalProperties": false,
-                }),
+                    });
+                    let mut required = vec!["prompt", "starts_at", "recurrence"];
+                    if change == Change::Update {
+                        properties["id"] = json!({
+                            "type": "string",
+                            "description": "Existing schedule ID from schedule_list or schedule_create."
+                        });
+                        required.push("id");
+                    }
+                    json!({
+                        "type": "object",
+                        "properties": properties,
+                        "required": required,
+                        "additionalProperties": false,
+                    })
+                }
                 Tool::Change(Change::Run | Change::Status(_)) => json!({
                     "type": "object",
                     "properties": {"id": {"type": "string", "description": "Schedule ID from schedule_create or schedule_list."}},
@@ -400,14 +416,19 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert!(
-            listed["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| {
-                    tool["name"] == "schedule_create" && tool["inputSchema"]["type"] == "object"
-                })
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let schema = |name| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
+        let create = schema("schedule_create");
+        let update = schema("schedule_update");
+        assert!(create["properties"].get("id").is_none());
+        assert_eq!(
+            create["required"],
+            json!(["prompt", "starts_at", "recurrence"])
+        );
+        assert_eq!(update["properties"]["id"]["type"], "string");
+        assert_eq!(
+            update["required"],
+            json!(["prompt", "starts_at", "recurrence", "id"])
         );
     }
 }
