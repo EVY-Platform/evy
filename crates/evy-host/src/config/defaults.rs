@@ -72,7 +72,11 @@ pub(crate) struct DiscoveryResource {
 pub(crate) struct DataDirResource {
     /// Used in place of `HOME` when it is unset.
     pub home_fallback: String,
-    pub relative_to_home: String,
+    /// Under `$HOME`. Each OS keeps its own conventional location.
+    pub relative_to_home: super::os::PerOs<String>,
+    /// Under an absolute `$XDG_DATA_HOME` on Linux: that variable is the base directory, not the
+    /// EVY directory.
+    pub relative_to_data_home: String,
 }
 
 /// File and directory names inside a host data directory.
@@ -330,6 +334,7 @@ pub(crate) enum EnvTarget {
     OllamaContextLength,
     PiContextLength,
     DataDir,
+    DataHome,
     DockerBinary,
     OllamaBinary,
     Home,

@@ -28,7 +28,7 @@
       "label": "qwen3.5:9b",
       "ollama_context": 65536,
       "pi_context": 65536,
-      "data_dir_under_home": "Library/Application Support/EVY/default",
+      "data_dir_under_home": ".local/share/EVY/default",
       "warnings": 0
     }
   },
@@ -202,6 +202,59 @@
       },
       "expect": {
         "data_dir": "/tmp/evy-config-test"
+      }
+    },
+    {
+      "why": "the macOS default data directory is under home",
+      "os": "macos",
+      "env": {
+        "HOME": "/Users/me"
+      },
+      "expect": {
+        "data_dir": "/Users/me/Library/Application Support/EVY/default"
+      }
+    },
+    {
+      "why": "the Linux default data directory is under home",
+      "os": "linux",
+      "env": {
+        "HOME": "/home/me"
+      },
+      "expect": {
+        "data_dir": "/home/me/.local/share/EVY/default"
+      }
+    },
+    {
+      "why": "Linux uses an absolute XDG_DATA_HOME",
+      "os": "linux",
+      "env": {
+        "HOME": "/home/me",
+        "XDG_DATA_HOME": "/srv/xdg"
+      },
+      "expect": {
+        "data_dir": "/srv/xdg/EVY/default"
+      }
+    },
+    {
+      "why": "a relative XDG_DATA_HOME is ignored on Linux",
+      "os": "linux",
+      "env": {
+        "HOME": "/home/me",
+        "XDG_DATA_HOME": "relative/xdg"
+      },
+      "expect": {
+        "data_dir": "/home/me/.local/share/EVY/default"
+      }
+    },
+    {
+      "why": "macOS ignores XDG_DATA_HOME",
+      "os": "macos",
+      "env": {
+        "HOME": "/Users/me",
+        "XDG_DATA_HOME": "/srv/xdg"
+      },
+      "expect": {
+        "data_dir": "/Users/me/Library/Application Support/EVY/default"
       }
     }
   ],

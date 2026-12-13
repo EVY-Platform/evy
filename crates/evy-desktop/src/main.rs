@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 #[derive(Debug, Parser)]
 #[command(name = "evy", version, about = "EVY desktop host")]
 struct Cli {
-    /// Data directory (default: EVY_DATA_DIR, else ~/Library/Application Support/EVY/default).
+    /// Data directory (default: EVY_DATA_DIR, else the per-user data directory).
     #[arg(long)]
     data_dir: Option<PathBuf>,
     /// Display name of this host (window title, shown to peers; default: EVY).

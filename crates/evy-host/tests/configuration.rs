@@ -71,6 +71,9 @@ struct Expect {
 #[derive(Deserialize)]
 struct Accepted {
     why: String,
+    /// Set when the outcome depends on the OS. Absent means the case holds for every OS.
+    #[serde(default)]
+    os: Option<Os>,
     env: BTreeMap<String, String>,
     expect: Expect,
 }
@@ -178,9 +181,16 @@ fn packaged_defaults_match_the_independent_expectations() {
 fn accepted_overrides_resolve_as_documented() {
     let f = fixture();
     for case in &f.accepted {
-        let settings =
-            Settings::resolve(&env(&case.env)).unwrap_or_else(|e| panic!("{}: {e:#}", case.why));
-        check(&settings, &case.expect, f.mcp_port, &case.why);
+        let oses = match case.os {
+            Some(os) => vec![os],
+            None => Os::ALL.to_vec(),
+        };
+        for os in oses {
+            let why = format!("{} ({os:?})", case.why);
+            let settings = Settings::resolve_for(os, &env(&case.env))
+                .unwrap_or_else(|e| panic!("{why}: {e:#}"));
+            check(&settings, &case.expect, f.mcp_port, &why);
+        }
     }
 }
 

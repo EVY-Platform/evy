@@ -1,5 +1,8 @@
 {
-  "default_data_dir_under_home": "Library/Application Support/EVY/default",
+  "default_data_dir_under_home": {
+    "macos": "Library/Application Support/EVY/default",
+    "linux": ".local/share/EVY/default"
+  },
   "secret_key_file": "secret.key",
   "host_id_hex_length": 64,
   "invalid": {

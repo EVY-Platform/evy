@@ -2,7 +2,11 @@
   "name": "EVY",
   "data_dir": {
     "home_fallback": ".",
-    "relative_to_home": "Library/Application Support/EVY/default"
+    "relative_to_home": {
+      "macos": "Library/Application Support/EVY/default",
+      "linux": ".local/share/EVY/default"
+    },
+    "relative_to_data_home": "EVY/default"
   },
   "runtime_fallback": "pi",
   "loopback": "127.0.0.1",

@@ -55,11 +55,11 @@ fn key_file(dir: &Path) -> std::path::PathBuf {
 fn print_id_uses_the_packaged_default_under_home() {
     let tmp = tempfile::tempdir().unwrap();
     let id = printed_id(&evy(tmp.path(), &[], &["--print-id"]));
-    let rel = fixture()["default_data_dir_under_home"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let dir = tmp.path().join(rel);
+    let rel: evy_host::config::PerOs<String> =
+        serde_json::from_value(fixture()["default_data_dir_under_home"].clone()).unwrap();
+    let dir = tmp
+        .path()
+        .join(rel.get(evy_host::config::Os::current().unwrap()));
     assert!(key_file(&dir).is_file());
     assert_eq!(
         printed_id(&evy(tmp.path(), &[], &["--print-id"])),

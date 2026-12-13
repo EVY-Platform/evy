@@ -155,7 +155,8 @@ impl HostSettings {
         &self.name
     }
 
-    /// `EVY_DATA_DIR`, else `$HOME/<packaged relative path>`.
+    /// `EVY_DATA_DIR`, else on Linux an absolute `$XDG_DATA_HOME` plus the packaged suffix, else
+    /// `$HOME` plus the path for this operating system.
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -357,13 +358,7 @@ impl Settings {
 
         let home = env.system_path(EnvTarget::Home);
         let search_path = env.search_path(EnvTarget::SearchPath);
-        let data_dir = match env.path(EnvTarget::DataDir)? {
-            Some(dir) => dir,
-            None => home
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(&HOST.data_dir.home_fallback))
-                .join(&HOST.data_dir.relative_to_home),
-        };
+        let data_dir = data_directory(os, env, home.as_deref())?;
         let tool_bind = SocketAddr::new(HOST.loopback, HOST.tool_server.port);
         let host = HostSettings {
             name: HOST.name.clone(),
@@ -612,12 +607,36 @@ impl Settings {
             EnvTarget::DevBSyncPort => defaults::DEV.port(1).map(|port| port.to_string()),
             EnvTarget::LiveScenes => Some(false.to_string()),
             EnvTarget::DataDir
+            | EnvTarget::DataHome
             | EnvTarget::DockerBinary
             | EnvTarget::OllamaBinary
             | EnvTarget::Home
             | EnvTarget::SearchPath => None,
         }
     }
+}
+
+/// `EVY_DATA_DIR` wins. On Linux an absolute `$XDG_DATA_HOME` is the next choice: a relative value
+/// is not a base directory under the XDG spec, so it is ignored. macOS never reads that variable.
+/// Otherwise `$HOME` (or the packaged fallback) plus the path for `os`.
+fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<PathBuf> {
+    if let Some(dir) = env.path(EnvTarget::DataDir)? {
+        return Ok(dir);
+    }
+    let data_home = match os {
+        Os::Linux => env
+            .system_path(EnvTarget::DataHome)
+            .filter(|dir| dir.is_absolute()),
+        Os::Macos => None,
+    };
+    if let Some(data_home) = data_home {
+        return Ok(data_home.join(&HOST.data_dir.relative_to_data_home));
+    }
+    let base = match home {
+        Some(dir) => dir.to_path_buf(),
+        None => PathBuf::from(&HOST.data_dir.home_fallback),
+    };
+    Ok(base.join(HOST.data_dir.relative_to_home.get(os)))
 }
 
 /// `executable` in each install directory, in order.
