@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
-use crate::api::{ConversationSummary, ConversationTurn};
+use crate::api::{ConversationHistory, ConversationSummary, ConversationTurn};
 use crate::config::StoreSettings;
 use crate::contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
 use crate::record::{ConversationBody, Record, RecordBody, RecordKind, TurnBody, max_body_bytes};
@@ -385,18 +385,27 @@ impl Store {
         conversation_in(&self.lock(), id)
     }
 
-    /// One conversation (if its record is held) and its visible turns in canonical order, read
-    /// under one lock in one read transaction so the title and turns agree.
-    pub(crate) fn conversation_history(
-        &self,
-        id: &str,
-    ) -> Result<(Option<ConversationRow>, Vec<TurnRow>)> {
+    /// The chat list the UI shows, most recently updated first.
+    pub fn history_summaries(&self) -> Result<Vec<ConversationSummary>> {
+        Ok(self.conversations()?.into_iter().map(Into::into).collect())
+    }
+
+    /// One saved chat as the UI shows it: its title (if its record is held) and its visible
+    /// turns in canonical order, read under one lock in one read transaction so they agree.
+    pub fn history(&self, conversation_id: &str) -> Result<ConversationHistory> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
-        let conversation = conversation_in(&tx, id)?;
-        let turns = turn_rows_in(&tx, id)?;
+        let title = tx
+            .prepare_cached("SELECT title FROM conversations WHERE id = ?1")?
+            .query_row([conversation_id], |r| r.get(0))
+            .optional()?;
+        let turns = turn_rows_in(&tx, conversation_id)?;
         tx.finish()?;
-        Ok((conversation, turns))
+        Ok(ConversationHistory {
+            conversation_id: conversation_id.to_owned(),
+            title,
+            turns: turns.into_iter().map(Into::into).collect(),
+        })
     }
 
     /// The conversation's turns in canonical order.

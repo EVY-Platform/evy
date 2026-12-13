@@ -761,15 +761,7 @@ impl Host {
             .turn_rows(conversation_id)
             .unwrap()
             .into_iter()
-            .map(|row| ConversationTurn {
-                id: row.turn.id,
-                origin: row.origin,
-                user_text: row.turn.user_text,
-                assistant_text: row.turn.assistant_text,
-                runtime: row.turn.runtime,
-                scheduled: row.turn.scheduled.is_some(),
-                tool_activity: row.turn.tool_activity,
-            })
+            .map(Into::into)
             .collect()
     }
 
@@ -1928,6 +1920,21 @@ async fn a_planned_stop_during_a_switch_is_not_supervised() {
 // Sync, host death, restart
 // ---------------------------------------------------------------------------------------------
 
+/// Saves a turn under `origin` as if sync had delivered it from that peer.
+fn insert_peer_turn(host: &Host, origin: &str, turn: &TurnBody) {
+    let outcome = host
+        .store
+        .insert_remote(&Record {
+            id: turn.id.clone(),
+            origin: origin.to_owned(),
+            seq: FX.remote_turn.seq,
+            kind: RecordKind::Turn,
+            body: serde_json::to_value(turn).unwrap(),
+        })
+        .unwrap();
+    assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimports_in_order() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1942,17 +1949,7 @@ async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimpor
     // A turn for the same conversation arrives from another host while Pi is answering.
     let other = key_id(&tmp.path().join(&FX.layout.other_host));
     let remote = remote_turn(&conv, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
-    let outcome = host
-        .store
-        .insert_remote(&Record {
-            id: remote.id.clone(),
-            origin: other,
-            seq: FX.remote_turn.seq,
-            kind: RecordKind::Turn,
-            body: serde_json::to_value(&remote).unwrap(),
-        })
-        .unwrap();
-    assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
+    insert_peer_turn(&host, &other, &remote);
     let mine = host.finish(&conv).await;
     mine.ok();
 
@@ -3068,21 +3065,6 @@ async fn two_engines_keep_their_own_operational_settings() {
 // Saved history, through the engine's history queries
 // ---------------------------------------------------------------------------------------------
 
-/// Saves a turn under `origin` as if sync had delivered it from that peer.
-fn insert_peer_turn(host: &Host, origin: &str, turn: &TurnBody) {
-    let outcome = host
-        .store
-        .insert_remote(&Record {
-            id: turn.id.clone(),
-            origin: origin.to_owned(),
-            seq: FX.remote_turn.seq,
-            kind: RecordKind::Turn,
-            body: serde_json::to_value(turn).unwrap(),
-        })
-        .unwrap();
-    assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
-}
-
 /// The chat list is served from the moment the engine starts: while startup is held inside the
 /// runtime's prepare, the saved chats of an earlier run on the same data dir are listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3097,12 +3079,7 @@ async fn history_lists_saved_chats_before_the_runtime_is_ready() {
         .conversations()
         .unwrap()
         .into_iter()
-        .map(|row| ConversationSummary {
-            id: row.id,
-            title: row.title,
-            updated_at_ms: row.updated_at_ms,
-            turn_count: row.turn_count,
-        })
+        .map(Into::into)
         .collect();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].id, told.conversation_id);

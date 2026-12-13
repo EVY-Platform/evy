@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use evy_host::api::{ConversationHistory, HistoryRequest};
+use evy_host::api::HistoryRequest;
 use evy_host::store::Store;
 use gpui::{ForegroundExecutor, Task};
 use tokio::sync::mpsc;
@@ -88,7 +88,7 @@ impl FakeHistory {
     /// Answer the oldest queued request from the store as it is now. Panics if none is queued.
     pub fn release(&self) -> Asked {
         let mut state = self.state.borrow_mut();
-        let request = state.held.pop_front().expect("a held history request");
+        let request = pop(&mut state.held, None);
         let what = asked(&request);
         answer(&state.store, request);
         what
@@ -96,21 +96,9 @@ impl FakeHistory {
 
     /// Fail the oldest queued request with `message`. Panics if none is queued.
     pub fn fail(&self, message: &str) -> Asked {
-        let request = self
-            .state
-            .borrow_mut()
-            .held
-            .pop_front()
-            .expect("a held history request");
+        let request = pop(&mut self.state.borrow_mut().held, None);
         let what = asked(&request);
-        match request {
-            HistoryRequest::List { reply } => {
-                let _ = reply.send(Err(message.to_owned()));
-            }
-            HistoryRequest::Open { reply, .. } => {
-                let _ = reply.send(Err(message.to_owned()));
-            }
-        }
+        reject(request, message);
         what
     }
 
@@ -118,32 +106,13 @@ impl FakeHistory {
     /// the store as it is now. Panics if none is queued.
     pub fn release_first(&self, what: &Asked) {
         let mut state = self.state.borrow_mut();
-        let request = take_first(&mut state.held, what);
+        let request = pop(&mut state.held, Some(what));
         answer(&state.store, request);
     }
 
     /// Fail the oldest queued request for `what` with `message`. Panics if none is queued.
     pub fn fail_first(&self, what: &Asked, message: &str) {
-        let request = take_first(&mut self.state.borrow_mut().held, what);
-        match request {
-            HistoryRequest::List { reply } => {
-                let _ = reply.send(Err(message.to_owned()));
-            }
-            HistoryRequest::Open { reply, .. } => {
-                let _ = reply.send(Err(message.to_owned()));
-            }
-        }
-    }
-
-    /// Drop the oldest queued request unanswered (its reply channel closes).
-    pub fn drop_next(&self) -> Asked {
-        let request = self
-            .state
-            .borrow_mut()
-            .held
-            .pop_front()
-            .expect("a held history request");
-        asked(&request)
+        reject(pop(&mut self.state.borrow_mut().held, Some(what)), message);
     }
 
     /// Every request received so far, in order. Clears the record.
@@ -152,11 +121,12 @@ impl FakeHistory {
     }
 }
 
-fn take_first(held: &mut VecDeque<HistoryRequest>, what: &Asked) -> HistoryRequest {
+/// The oldest queued request (for `what`, if given). Panics if none is queued.
+fn pop(held: &mut VecDeque<HistoryRequest>, what: Option<&Asked>) -> HistoryRequest {
     let at = held
         .iter()
-        .position(|r| asked(r) == *what)
-        .unwrap_or_else(|| panic!("a held {what:?} request"));
+        .position(|r| what.is_none_or(|w| asked(r) == *w))
+        .unwrap_or_else(|| panic!("a held {what:?} history request"));
     held.remove(at).expect("in range")
 }
 
@@ -169,32 +139,29 @@ fn asked(request: &HistoryRequest) -> Asked {
     }
 }
 
-/// Answer as the engine's worker does: the list, or one chat's title and visible turns.
+/// Answer as the engine's worker does, from the same store reads.
 fn answer(store: &Store, request: HistoryRequest) {
     match request {
         HistoryRequest::List { reply } => {
-            let rows = store
-                .conversations()
-                .map(|rows| rows.into_iter().map(Into::into).collect())
-                .map_err(|e| format!("{e:#}"));
-            let _ = reply.send(rows);
+            let _ = reply.send(store.history_summaries().map_err(|e| format!("{e:#}")));
         }
         HistoryRequest::Open {
             conversation_id,
             reply,
         } => {
-            let read = || -> anyhow::Result<ConversationHistory> {
-                Ok(ConversationHistory {
-                    title: store.conversation(&conversation_id)?.map(|c| c.title),
-                    turns: store
-                        .turn_rows(&conversation_id)?
-                        .into_iter()
-                        .map(Into::into)
-                        .collect(),
-                    conversation_id: conversation_id.clone(),
-                })
-            };
-            let _ = reply.send(read().map_err(|e| format!("{e:#}")));
+            let _ = reply.send(
+                store
+                    .history(&conversation_id)
+                    .map_err(|e| format!("{e:#}")),
+            );
         }
+    }
+}
+
+fn reject(request: HistoryRequest, message: &str) {
+    let message = message.to_owned();
+    match request {
+        HistoryRequest::List { reply } => drop(reply.send(Err(message))),
+        HistoryRequest::Open { reply, .. } => drop(reply.send(Err(message))),
     }
 }

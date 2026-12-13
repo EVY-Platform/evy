@@ -38,7 +38,6 @@ pub struct Sidebar {
     requests: Requests,
     /// The read in flight and its follow-ups; dropped on close.
     loading: Option<Task<()>>,
-    closing: bool,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -59,9 +58,8 @@ impl Sidebar {
             selected: None,
             load_error: None,
             loaded: false,
-            requests: Requests::default(),
+            requests: Requests::new(true),
             loading: None,
-            closing: false,
         };
         sidebar.reload(cx);
         sidebar
@@ -77,28 +75,22 @@ impl Sidebar {
 
     /// Ask the engine for the list again (one read in flight at most; see [`Requests`]).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.closing {
-            return;
-        }
-        if let Some(generation) = self.requests.request() {
-            self.dispatch(generation, cx);
-        }
+        let generation = self.requests.request();
+        self.dispatch(generation, cx);
     }
 
-    /// Await the reply off the event pump, apply it, and serve the follow-up it asks for.
-    fn dispatch(&mut self, generation: u64, cx: &mut Context<Self>) {
+    /// Send the read for `generation` (if any); see [`history::spawn_reads`].
+    fn dispatch(&mut self, generation: Option<u64>, cx: &mut Context<Self>) {
+        let Some(generation) = generation else {
+            return;
+        };
         let history = self.history.clone();
-        self.loading = Some(cx.spawn(async move |this, cx| {
-            let mut generation = generation;
-            loop {
-                let reply = history::list(&history).await;
-                let next = this.update(cx, |this, cx| this.apply(generation, reply, cx));
-                match next {
-                    Ok(Some(follow_up)) => generation = follow_up,
-                    _ => return,
-                }
-            }
-        }));
+        self.loading = Some(history::spawn_reads(
+            cx,
+            generation,
+            move |_| history::list(&history),
+            Self::apply,
+        ));
     }
 
     fn apply(
@@ -107,9 +99,6 @@ impl Sidebar {
         reply: Result<Vec<ConversationSummary>, String>,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        if self.closing {
-            return None;
-        }
         let done = self.requests.complete(generation);
         if done.current {
             match reply {
@@ -128,7 +117,7 @@ impl Sidebar {
 
     /// Quitting: stop waiting for replies and ignore any that still come.
     pub fn set_closing(&mut self, cx: &mut Context<Self>) {
-        self.closing = true;
+        self.requests.close();
         self.loading = None;
         cx.notify();
     }
@@ -149,11 +138,8 @@ impl Sidebar {
         }
         if self.host_id != host_id {
             self.host_id = host_id.to_owned();
-            if !self.closing
-                && let Some(generation) = self.requests.retarget(true)
-            {
-                self.dispatch(generation, cx);
-            }
+            let generation = self.requests.retarget(true);
+            self.dispatch(generation, cx);
         }
     }
 

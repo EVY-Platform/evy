@@ -29,7 +29,7 @@ use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ContainerGuard, Dir};
+use support::live::{ContainerGuard, Dir, inspect_store};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_tools.json`.
@@ -151,10 +151,10 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         HostConfig::new(&FX.host_name, &dir.path).with_settings(model.settings.clone());
     config.runtime = Some(RuntimeKind::Pi);
     config.no_relay = true;
-    let (db, store_settings) = (config.layout().db(), config.settings.engine().store.clone());
+    let inspect = config.clone();
     let mut host = Engine::start(config).unwrap();
     // A second connection to the engine's database, for assertions only.
-    let store = Store::open(&db, &store_settings).expect("open the store for inspection");
+    let store = inspect_store(&inspect);
     // The first snapshot already shows the resolved origin and model.
     let expected = model.settings.model();
     assert_eq!(

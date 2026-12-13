@@ -159,6 +159,18 @@ impl Harness {
         });
     }
 
+    /// A schedule run started in `conversation_id` as `turn_id`.
+    fn scheduled_start(&self, conversation_id: &str, turn_id: &str, text: &str) {
+        self.send(Event::TurnStarted {
+            conversation_id: conversation_id.into(),
+            turn_id: turn_id.into(),
+            user_text: text.into(),
+            runtime: RuntimeKind::Pi,
+            scheduled: true,
+            title: text.into(),
+        });
+    }
+
     fn commands(&mut self) -> Vec<Command> {
         let mut out = Vec::new();
         while let Ok(c) = self.commands.try_recv() {
@@ -375,6 +387,47 @@ fn open_conversation(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Optio
     app.read_with(cx, |app, cx| {
         app.chat().read(cx).open_conversation().map(str::to_string)
     })
+}
+
+fn chat<R>(
+    app: &Entity<AppView>,
+    cx: &mut VisualTestContext,
+    f: impl FnOnce(&evy_desktop::chat_view::ChatView) -> R,
+) -> R {
+    app.read_with(cx, |a, cx| f(a.chat().read(cx)))
+}
+
+/// `c1` ("Ferry plans", one turn of mine: "hi" / "hello"), open, with nothing held.
+fn open_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t1",
+        "hi",
+        "hello",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+}
+
+fn message(conversation_id: &str, text: &str) -> Event {
+    Event::Chunk {
+        conversation_id: conversation_id.into(),
+        kind: ChunkKind::Message,
+        text: text.into(),
+    }
+}
+
+fn finished(conversation_id: &str, turn_id: &str) -> Event {
+    Event::TurnFinished {
+        conversation_id: conversation_id.into(),
+        turn_id: turn_id.into(),
+    }
 }
 
 fn click(cx: &mut VisualTestContext, id: &str) {
@@ -849,17 +902,10 @@ fn a_late_finish_for_an_earlier_turn_keeps_the_current_stream(cx: &mut TestAppCo
     cx.simulate_keystrokes("enter");
     fx.commands();
     fx.start_user_turn("c9", "t-current", "ping", RuntimeKind::Pi);
-    fx.send(Event::Chunk {
-        conversation_id: "c9".into(),
-        kind: ChunkKind::Message,
-        text: "po".into(),
-    });
+    fx.send(message("c9", "po"));
     cx.run_until_parked();
     // An earlier turn of the same chat finishes late: the stream is not that turn.
-    fx.send(Event::TurnFinished {
-        conversation_id: "c9".into(),
-        turn_id: "t-earlier".into(),
-    });
+    fx.send(finished("c9", "t-earlier"));
     cx.run_until_parked();
     assert_eq!(summary(&rows(&app, cx)), vec!["me: ping", "streaming: po"]);
     assert!(app.read_with(cx, |a, cx| a.chat().read(cx).is_replying()));
@@ -2038,14 +2084,6 @@ fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(cx: &mut TestAp
 
 // ---- history ordering (held replies) ------------------------------------------------------------
 
-fn chat<R>(
-    app: &Entity<AppView>,
-    cx: &mut VisualTestContext,
-    f: impl FnOnce(&evy_desktop::chat_view::ChatView) -> R,
-) -> R {
-    app.read_with(cx, |a, cx| f(a.chat().read(cx)))
-}
-
 fn title(app: &Entity<AppView>, cx: &mut VisualTestContext) -> String {
     chat(app, cx, |c| c.title().to_string())
 }
@@ -2230,39 +2268,6 @@ fn a_reply_after_new_chat_changes_nothing_and_asks_nothing_more(cx: &mut TestApp
     });
     assert!(fx.history.held().is_empty(), "no read follows New chat");
     assert_eq!(fx.history.take_asked(), vec![open("a"), Asked::List]);
-}
-
-/// `c1` ("Ferry plans", one turn of mine: "hi" / "hello"), open, with nothing held.
-fn open_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
-    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
-    add_turn(
-        &fx.store,
-        me(),
-        "c1",
-        "t1",
-        "hi",
-        "hello",
-        RuntimeKind::Pi,
-        2_000,
-    );
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    click(cx, "conversation-c1");
-}
-
-fn message(conversation_id: &str, text: &str) -> Event {
-    Event::Chunk {
-        conversation_id: conversation_id.into(),
-        kind: ChunkKind::Message,
-        text: text.into(),
-    }
-}
-
-fn finished(conversation_id: &str, turn_id: &str) -> Event {
-    Event::TurnFinished {
-        conversation_id: conversation_id.into(),
-        turn_id: turn_id.into(),
-    }
 }
 
 #[gpui::test]
@@ -2562,14 +2567,7 @@ fn a_scheduled_run_filtered_from_history_retires_its_pending_pair(cx: &mut TestA
     fx.history.take_asked();
 
     // A schedule run here streams and finishes while the read from its start is out.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c1".into(),
-        turn_id: "ts-a".into(),
-        user_text: "daily summary".into(),
-        runtime: RuntimeKind::Pi,
-        scheduled: true,
-        title: "daily summary".into(),
-    });
+    fx.scheduled_start("c1", "ts-a", "daily summary");
     fx.send(message("c1", "Summary from A"));
     fx.send(finished("c1", "ts-a"));
     cx.run_until_parked();
@@ -2841,15 +2839,7 @@ fn leaving_a_reply_reads_only_the_chat_on_screen(cx: &mut TestAppContext) {
     assert_eq!(fx.history.take_asked(), vec![Asked::List, open("b")]);
 
     // A schedule runs in A in the background: B stays open and A is not read.
-    let scheduled = |turn_id: &str| Event::TurnStarted {
-        conversation_id: "a".into(),
-        turn_id: turn_id.into(),
-        user_text: "daily summary".into(),
-        runtime: RuntimeKind::Pi,
-        scheduled: true,
-        title: "daily summary".into(),
-    };
-    fx.send(scheduled("ts1"));
+    fx.scheduled_start("a", "ts1", "daily summary");
     fx.send(message("a", "Summary"));
     cx.run_until_parked();
     assert_eq!(open_conversation(&app, cx).as_deref(), Some("b"));
@@ -2868,7 +2858,7 @@ fn leaving_a_reply_reads_only_the_chat_on_screen(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert_eq!(fx.commands().len(), 1);
     fx.history.take_asked();
-    fx.send(scheduled("ts2"));
+    fx.scheduled_start("a", "ts2", "daily summary");
     fx.send(message("a", "Summary"));
     fx.send(finished("a", "ts2"));
     cx.run_until_parked();

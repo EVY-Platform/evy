@@ -21,7 +21,7 @@ use anyhow::Result;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::api::{ConversationHistory, ConversationSummary, HistoryRequest, LogSink};
+use crate::api::{ConversationHistory, ConversationSummary, HistoryRequest, LogSink, Reply};
 use crate::config::Component;
 use crate::store::Store;
 
@@ -33,16 +33,11 @@ pub(super) trait HistorySource: Send + Sync + 'static {
 
 impl HistorySource for Store {
     fn list(&self) -> Result<Vec<ConversationSummary>> {
-        Ok(self.conversations()?.into_iter().map(Into::into).collect())
+        self.history_summaries()
     }
 
     fn open(&self, conversation_id: &str) -> Result<ConversationHistory> {
-        let (conversation, turns) = self.conversation_history(conversation_id)?;
-        Ok(ConversationHistory {
-            conversation_id: conversation_id.to_owned(),
-            title: conversation.map(|c| c.title),
-            turns: turns.into_iter().map(Into::into).collect(),
-        })
+        self.history(conversation_id)
     }
 }
 
@@ -140,28 +135,49 @@ async fn run(
 }
 
 async fn serve(source: &Arc<dyn HistorySource>, request: HistoryRequest, log: &LogSink) {
+    let source = source.clone();
     match request {
         HistoryRequest::List { reply } => {
-            if reply.is_closed() {
-                return;
-            }
-            let source = source.clone();
-            let result = read(log, "the chat list", move || source.list()).await;
-            let _ = reply.send(result.map_err(|()| "EVY couldn't load the chat list.".to_owned()));
+            answer(
+                reply,
+                log,
+                "the chat list".to_owned(),
+                "EVY couldn't load the chat list.",
+                move || source.list(),
+            )
+            .await
         }
         HistoryRequest::Open {
             conversation_id,
             reply,
         } => {
-            if reply.is_closed() {
-                return;
-            }
-            let source = source.clone();
             let what = format!("chat {conversation_id}");
-            let result = read(log, &what, move || source.open(&conversation_id)).await;
-            let _ = reply.send(result.map_err(|()| "EVY couldn't load this chat.".to_owned()));
+            answer(
+                reply,
+                log,
+                what,
+                "EVY couldn't load this chat.",
+                move || source.open(&conversation_id),
+            )
+            .await
         }
     }
+}
+
+/// Answer `reply` with `f` read on a blocking thread, unless nobody is waiting for it. A failure
+/// is logged with its details as reading `what`, and answered with the plain `failed` message.
+async fn answer<T: Send + 'static>(
+    reply: Reply<T>,
+    log: &LogSink,
+    what: String,
+    failed: &str,
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) {
+    if reply.is_closed() {
+        return;
+    }
+    let result = read(log, &what, f).await;
+    let _ = reply.send(result.map_err(|()| failed.to_owned()));
 }
 
 /// Run `f` on a blocking thread. Failures are logged here with their details.
@@ -292,11 +308,7 @@ mod tests {
         assert!(!message.contains("disk I/O error"), "{message}");
         let logged = within("the log line", rig.logs.recv()).await.unwrap();
         assert!(logged.message.contains("disk I/O error"), "{logged:?}");
-        let third = {
-            let (reply, rx) = oneshot::channel();
-            rig.requests.send(HistoryRequest::List { reply }).unwrap();
-            rx
-        };
+        let third = rig.list();
         rig.read_started().await;
         rig.release.send(Ok(vec![row("third")])).unwrap();
         assert_eq!(
