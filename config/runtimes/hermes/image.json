@@ -1,8 +1,6 @@
 {
   "repository": "evy-runtime-hermes",
   "tag": "{HERMES_VERSION}-{HERMES_COMMIT|short}-mcp",
-  "abbreviation": 8,
-  "digest_abbreviation": 12,
   "baseline_digest": "de981916843550ceb212b0fde65f1b5b6936bc65869feb704bbbff9eb1e0d4f1",
   "inputs": {
     "SQLITE_BUILD_IMAGE": "debian:trixie-slim",
@@ -55,7 +53,7 @@
     "HERMES_USER": "hermes",
     "HERMES_UID": "10000"
   },
-  "entrypoint": ["/usr/bin/tini", "--", "hermes"],
+  "executable": "hermes",
   "command": ["gateway", "run"],
   "versions": {
     "hermes": "{HERMES_VERSION}",

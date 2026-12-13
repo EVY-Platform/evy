@@ -5,10 +5,6 @@
     "model_change": "model_change",
     "message": "message"
   },
-  "roles": {
-    "user": "user",
-    "assistant": "assistant"
-  },
   "content_type": "text",
   "stop_reason": "stop",
   "entry_id": {

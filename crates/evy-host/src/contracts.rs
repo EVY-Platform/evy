@@ -286,7 +286,8 @@ pub struct OllamaPaths {
     pub ps: String,
 }
 
-/// `config/contracts/sessions.json`: how runtime session caches are tied to a model identity.
+/// `config/contracts/sessions.json`: what every runtime's session cache shares: the transcript
+/// roles and how a cache is tied to a model identity.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionsContract {
@@ -294,6 +295,8 @@ pub struct SessionsContract {
     pub identity_setting_prefix: String,
     /// Part of every digest: bump it to invalidate every cached session once.
     pub identity_version: u32,
+    /// The roles of an imported transcript, in Pi's session file and Hermes' import alike.
+    pub roles: Roles,
     /// What each runtime served before identities were recorded.
     pub legacy_identity: BTreeMap<RuntimeKind, LegacyIdentity>,
 }
@@ -307,6 +310,10 @@ pub struct LegacyIdentity {
 
 impl SessionsContract {
     fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.roles.user.is_empty() && self.roles.user != self.roles.assistant,
+            "the user and assistant roles must be distinct and named"
+        );
         for kind in RuntimeKind::ALL {
             ensure!(
                 self.legacy_identity.contains_key(&kind),
@@ -620,7 +627,6 @@ impl DigestId {
 pub struct PiSessionContract {
     pub version: u32,
     pub entry_types: PiEntryTypes,
-    pub roles: Roles,
     pub content_type: String,
     pub stop_reason: String,
     pub entry_id: PiEntryId,
@@ -686,7 +692,6 @@ impl PiSessionContract {
 #[serde(deny_unknown_fields)]
 pub struct HermesSessionContract {
     pub source: String,
-    pub roles: Roles,
     /// `{turn_id}` and `{role}`.
     pub message_uid: DigestId,
     pub layout: HermesLayout,

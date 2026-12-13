@@ -1,6 +1,5 @@
 {
   "source": "acp",
-  "roles": { "user": "user", "assistant": "assistant" },
   "message_uid": { "input": "evy:{turn_id}:{role}", "digest_bytes": 16 },
   "layout": {
     "profiles_dir": "profiles",

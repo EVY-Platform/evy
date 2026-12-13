@@ -190,6 +190,12 @@ pub(crate) struct ImageTemplateResource {
     pub shared_prefix: String,
     pub entrypoint_marker: String,
     pub command_marker: String,
+    /// Characters of a commit that `{NAME|short}` keeps, in tags and displayed versions.
+    pub commit_abbreviation: usize,
+    /// Build digest characters appended to a tag whose inputs differ from its baseline.
+    pub digest_abbreviation: usize,
+    /// Every image's `ENTRYPOINT` starts with this; the image resource adds its `executable`.
+    pub entrypoint_prefix: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

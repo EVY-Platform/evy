@@ -31,7 +31,7 @@ use crate::api::LogSink;
 use crate::config::{
     AcpSettings, DataLayout, DockerSettings, HermesLifecycle, HostConfig, ModelSettings,
 };
-use crate::contracts::{HERMES_SESSION, fill};
+use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -374,7 +374,7 @@ fn check_session_id(session_id: &str, max_bytes: usize) -> Result<()> {
 /// The import script's input: one user and one assistant message per turn, in order, and the
 /// gateway call that imports them (`import` in `config/contracts/hermes-session.json`).
 pub fn import_spec(session_id: &str, turns: &[HistoryTurn]) -> Value {
-    let roles = &HERMES_SESSION.roles;
+    let roles = &SESSIONS.roles;
     let messages: Vec<Value> = turns
         .iter()
         .flat_map(|t| {

@@ -1,6 +1,7 @@
 {
   "identity_setting_prefix": "runtime_identity.",
   "identity_version": 1,
+  "roles": { "user": "user", "assistant": "assistant" },
   "legacy_identity": {
     "pi": { "model": "qwen3.5:2b-mlx", "provider": "ollama" },
     "hermes": { "model": "qwen3.5:2b-mlx", "provider": "custom" }

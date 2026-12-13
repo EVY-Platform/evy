@@ -4,16 +4,18 @@
 //!
 //! The resource's `inputs` are the image's pins and paths. Each is passed to `docker build` as a
 //! `--build-arg` and must be declared, without a default, as an `ARG` in the Dockerfile. A string
-//! may refer to another input as `{NAME}` (or `{NAME|short}` for its first `abbreviation`
-//! characters); a list is joined with spaces; an object is passed as compact JSON. The `tag`,
-//! `entrypoint`, `command`, `versions` and `container` sections use the same references, so the
-//! adapters read their mount paths and the version they display from the same values the image is
-//! built with.
+//! may refer to another input as `{NAME}` (or `{NAME|short}` for its first `commit_abbreviation`
+//! characters, a Docker setting); a list is joined with spaces; an object is passed as compact
+//! JSON. The `tag`, `executable`, `command`, `versions` and `container` sections use the same
+//! references, so the adapters read their mount paths and the version they display from the same
+//! values the image is built with. The `ENTRYPOINT` is the shared `entrypoint_prefix` (the init
+//! process) followed by the image's `executable`.
 //!
 //! Identity: the build digest is SHA-256 over the normalised Dockerfile and the sorted build
 //! arguments. When it equals the recorded `baseline_digest` the image keeps its descriptive tag
 //! (`<repository>:<tag>`), so an unchanged image is found under the tag it was always built with;
-//! any other input set appends the first `digest_abbreviation` digest characters to the tag and
+//! any other input set appends the first `digest_abbreviation` digest characters (a Docker
+//! setting shared by every image) to the tag and
 //! therefore builds a new image. Change an input together with the descriptor (version, commit or
 //! suffix in `tag`) and record the new digest; never record a new baseline under an old tag.
 
@@ -116,13 +118,12 @@ pub fn hermes() -> &'static RuntimeImage<HermesContainer> {
 struct ImageResource<C> {
     repository: String,
     tag: String,
-    abbreviation: usize,
-    digest_abbreviation: usize,
     baseline_digest: String,
     /// Resolved before this struct is read; kept for strictness.
     #[allow(dead_code)]
     inputs: BTreeMap<String, Value>,
-    entrypoint: Vec<String>,
+    /// Appended to the shared `entrypoint_prefix`.
+    executable: String,
     command: Vec<String>,
     versions: BTreeMap<String, String>,
     container: C,
@@ -140,11 +141,14 @@ impl<C: DeserializeOwned> RuntimeImage<C> {
         let object = raw
             .as_object_mut()
             .ok_or_else(|| anyhow!("the image resource must be an object"))?;
-        let abbreviation = object
-            .get("abbreviation")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| anyhow!("the image resource needs a numeric abbreviation"))?
-            as usize;
+        let syntax = template_syntax();
+        let abbreviation = syntax.commit_abbreviation;
+        if abbreviation == 0 {
+            bail!("commit_abbreviation must be positive");
+        }
+        if syntax.digest_abbreviation == 0 || syntax.digest_abbreviation > 64 {
+            bail!("digest_abbreviation must be between 1 and 64");
+        }
         let inputs: BTreeMap<String, Value> = serde_json::from_value(
             object
                 .get("inputs")
@@ -153,7 +157,7 @@ impl<C: DeserializeOwned> RuntimeImage<C> {
         )
         .context("reading the image inputs")?;
         let build_args = resolve_inputs(&inputs, shared, abbreviation)?;
-        for key in ["tag", "entrypoint", "command", "versions", "container"] {
+        for key in ["tag", "executable", "command", "versions", "container"] {
             if let Some(section) = object.get_mut(key) {
                 interpolate_tree(section, &build_args, shared, abbreviation)
                     .with_context(|| format!("resolving the image {key}"))?;
@@ -165,29 +169,25 @@ impl<C: DeserializeOwned> RuntimeImage<C> {
         if resource.repository.is_empty() || resource.tag.is_empty() {
             bail!("the image repository and tag must not be empty");
         }
-        if resource.entrypoint.is_empty() {
-            bail!("the image needs an entrypoint");
+        if resource.executable.is_empty() {
+            bail!("the image needs an executable");
         }
         if !is_hex(&resource.baseline_digest, 64) {
             bail!("baseline_digest must be 64 lowercase hex characters");
         }
-        if resource.abbreviation == 0 {
-            bail!("abbreviation must be positive");
-        }
-        if resource.digest_abbreviation == 0 || resource.digest_abbreviation > 64 {
-            bail!("digest_abbreviation must be between 1 and 64");
-        }
         check_declared_args(template, &build_args)?;
-        let dockerfile = render_template(template, &resource.entrypoint, &resource.command)?;
+        let entrypoint: Vec<String> = syntax
+            .entrypoint_prefix
+            .iter()
+            .cloned()
+            .chain([resource.executable])
+            .collect();
+        let dockerfile = render_template(template, &entrypoint, &resource.command)?;
         let digest = build_digest(&dockerfile, &build_args);
         let descriptor = if digest == resource.baseline_digest {
             resource.tag
         } else {
-            format!(
-                "{}-{}",
-                resource.tag,
-                &digest[..resource.digest_abbreviation]
-            )
+            format!("{}-{}", resource.tag, &digest[..syntax.digest_abbreviation])
         };
         Ok(RuntimeImage {
             tag: format!("{}:{descriptor}", resource.repository),
@@ -542,13 +542,59 @@ mod tests {
         // Derived inputs are resolved from the full ones.
         let want = expected();
         for (image, args) in [("pi", &pi().build_args), ("hermes", &hermes().build_args)] {
-            for (name, value) in want[image]["build_args"].as_object().unwrap() {
-                assert_eq!(&args[name], value, "{image} {name}");
-            }
+            assert_eq!(
+                serde_json::to_value(args).unwrap(),
+                want[image]["build_args"],
+                "{image}"
+            );
         }
         let stamp: Value =
             serde_json::from_str(&hermes().build_args["HERMES_INSTALL_STAMP"]).unwrap();
         assert_eq!(stamp, want["hermes"]["install_stamp"]);
+    }
+
+    /// The packaged images render exactly as recorded: Dockerfile bytes, build arguments,
+    /// entrypoint, digest and tag. Any drift here rebuilds every user's image.
+    #[test]
+    fn packaged_images_render_byte_identically() {
+        let want = expected();
+        for (image, tag, dockerfile, args, digest) in [
+            (
+                "pi",
+                &pi().tag,
+                &pi().dockerfile,
+                &pi().build_args,
+                &pi().digest,
+            ),
+            (
+                "hermes",
+                &hermes().tag,
+                &hermes().dockerfile,
+                &hermes().build_args,
+                &hermes().digest,
+            ),
+        ] {
+            let recorded = &want[image];
+            assert_eq!(tag, &recorded["tag"], "{image}");
+            assert_eq!(digest, &recorded["digest"], "{image}");
+            assert_eq!(
+                hex::encode(Sha256::digest(dockerfile.as_bytes())),
+                recorded["dockerfile_sha256"],
+                "{image}"
+            );
+            assert_eq!(
+                serde_json::to_value(args).unwrap(),
+                recorded["build_args"],
+                "{image}"
+            );
+            assert_eq!(&build_digest(dockerfile, args), digest, "{image}");
+            let entrypoints: Vec<Value> = dockerfile
+                .lines()
+                .filter_map(|l| l.strip_prefix("ENTRYPOINT "))
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(entrypoints, [recorded["entrypoint"].clone()], "{image}");
+        }
     }
 
     #[test]

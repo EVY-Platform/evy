@@ -6,7 +6,13 @@
   "image_template": {
     "shared_prefix": "docker.",
     "entrypoint_marker": "{{entrypoint}}",
-    "command_marker": "{{command}}"
+    "command_marker": "{{command}}",
+    "commit_abbreviation": 8,
+    "digest_abbreviation": 12,
+    "entrypoint_prefix": [
+      "/usr/bin/tini",
+      "--"
+    ]
   },
   "gateway_policy": {
     "additional_aliases": [

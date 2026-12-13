@@ -19,7 +19,7 @@ use std::collections::HashSet;
 
 use serde::Serialize;
 
-use crate::contracts::PI_SESSION;
+use crate::contracts::{PI_SESSION, SESSIONS};
 
 use crate::record::format_utc_ms;
 use crate::runtime::HistoryTurn;
@@ -183,7 +183,7 @@ pub fn render(
                 parent_id: parent,
                 timestamp: format_utc_ms(user_ms),
                 message: Message {
-                    role: &PI_SESSION.roles.user,
+                    role: &SESSIONS.roles.user,
                     content: [TextBlock {
                         kind: &PI_SESSION.content_type,
                         text: &turn.user_text,
@@ -207,7 +207,7 @@ pub fn render(
                 parent_id: user_id,
                 timestamp: format_utc_ms(assistant_ms),
                 message: Message {
-                    role: &PI_SESSION.roles.assistant,
+                    role: &SESSIONS.roles.assistant,
                     content: [TextBlock {
                         kind: &PI_SESSION.content_type,
                         text: &turn.assistant_text,

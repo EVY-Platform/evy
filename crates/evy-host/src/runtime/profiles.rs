@@ -300,6 +300,8 @@ mod tests {
         tool_server: ToolCase,
         /// A model other than the packaged one.
         other_model: String,
+        /// The digest each runtime records for its packaged identity.
+        identity_digests: std::collections::BTreeMap<String, String>,
     }
 
     fn fixture() -> Fixture {
@@ -418,6 +420,17 @@ mod tests {
             pi.digest(RuntimeKind::Pi),
             legacy_identity(RuntimeKind::Pi).digest(RuntimeKind::Pi)
         );
+    }
+
+    /// Stored identity digests never drift, or every cached session would be discarded.
+    #[test]
+    fn identity_digests_match_the_recorded_values() {
+        let want = fixture().identity_digests;
+        let defaults = Settings::defaults();
+        for kind in RuntimeKind::ALL {
+            let digest = identity(kind, defaults.model()).digest(kind);
+            assert_eq!(digest, want[kind.as_str()], "{kind}");
+        }
     }
 
     #[test]
