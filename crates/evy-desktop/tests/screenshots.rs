@@ -995,8 +995,8 @@ fn scene_approval_pi_write(scene: &mut Scene) -> Result<()> {
         risk: ApprovalRisk::Medium,
         category: "file",
         remembers: Some("changes to files in trip-notes"),
-        question: "Can EVY create packing-list.md in your trip notes?",
-        explanation: "It will hold the packing list you asked for. Nothing else in the folder changes.",
+        question: "Can EVY create packing-list.md in my trip notes?",
+        explanation: "It will hold the packing list I asked for. Nothing else in the folder changes.",
         effect: &[
             ("File", "trip-notes/packing-list.md"),
             ("Change", "New file, 7 lines"),
@@ -1044,8 +1044,8 @@ fn scene_approval_hermes_diff(scene: &mut Scene) -> Result<()> {
         risk: ApprovalRisk::High,
         category: "code",
         remembers: None,
-        question: "Can EVY change booking.py in your trip planner?",
-        explanation: "It rewrites how fares are fetched. This change runs your code the next time you book.",
+        question: "Can EVY change booking.py in my trip planner?",
+        explanation: "It rewrites how fares are fetched. This change runs my code the next time you book.",
         effect: &[
             ("File", "trip-planner/booking.py"),
             ("Change", "48 lines added, 16 removed"),
@@ -1079,7 +1079,7 @@ fn scene_approval_options(scene: &mut Scene) -> Result<()> {
         category: "email",
         remembers: Some("email actions for alice@example.com"),
         question: "Send this email to Alice Chen at alice@example.com?",
-        explanation: "You asked for a draft, so sending is a separate step.",
+        explanation: "I asked for a draft, so sending is a separate step.",
         effect: &[
             ("To", "Alice Chen <alice@example.com>"),
             ("Subject", "Naxos on Friday"),
@@ -1103,7 +1103,7 @@ fn scene_approval_options(scene: &mut Scene) -> Result<()> {
         kind: ApprovalKind::Access,
         category: "bank balance",
         remembers: None,
-        question: "Can EVY read the balance of your account ending in 4821?",
+        question: "Can EVY read the balance of my account ending in 4821?",
         details: "Pi · bank.read_balance\naccount: ending in 4821".into(),
         ..send
     };
@@ -1143,8 +1143,8 @@ fn background_schedule(scene: &mut Scene) -> Result<()> {
         risk: ApprovalRisk::Low,
         category: "calendar",
         remembers: Some("reading the Work calendar"),
-        question: "Can EVY read your Work calendar for next week?",
-        explanation: "Your Monday schedule plans the week from it. This only lets EVY read events.",
+        question: "Can EVY read my Work calendar for next week?",
+        explanation: "My Monday schedule plans the week from it. This only lets EVY read events.",
         effect: &[("Calendar", "Work"), ("Dates", "Dec 14 to Dec 20")],
         details: "Pi · calendar.list_events\ncalendar: work\nrange: 2026-12-14..2026-12-20".into(),
         choices: &[
@@ -1246,7 +1246,7 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
             200,
             AuditOutcome::Expired,
             "bank balance",
-            "A question about your bank balance timed out.",
+            "A question about my bank balance timed out.",
         ),
     ]
     .into_iter()

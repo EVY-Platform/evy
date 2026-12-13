@@ -1,26 +1,26 @@
 {
   "questions": {
     "page": {
-      "question": "Can EVY open your signed-in page on {site}?",
-      "explanation": "EVY wants to read this page to carry on with your request. Approving lets it read this page once.",
+      "question": "Can EVY open my signed-in page on {site}?",
+      "explanation": "EVY wants to read this page to carry on with my request. Approving lets it read this page once.",
       "approve": "Allow this read",
-      "remembers": "Reading your signed-in pages on {site}"
+      "remembers": "Reading my signed-in pages on {site}"
     },
     "submit": {
       "question": "Can EVY submit this form on {site}?",
-      "explanation": "Nothing is submitted until you approve. Approving covers this one submission.",
+      "explanation": "Nothing is submitted until I approve. Approving covers this one submission.",
       "approve": "Submit",
       "remembers": "Submitting forms on {site}"
     },
     "send": {
       "question": "Can EVY send this form to {recipients} on {site}?",
-      "explanation": "Nothing is sent until you approve. Approving covers this one submission to these recipients.",
+      "explanation": "Nothing is sent until I approve. Approving covers this one submission to these recipients.",
       "approve": "Send",
       "remembers": "Sending forms on {site}"
     },
     "pay": {
       "question": "Can EVY pay {amount} {currency} on {site}?",
-      "explanation": "Nothing is paid until you approve. Approving covers this one payment of {amount} {currency}, {recurrence}.",
+      "explanation": "Nothing is paid until I approve. Approving covers this one payment of {amount} {currency}, {recurrence}.",
       "approve": "Pay",
       "remembers": "Payments on {site}"
     },
@@ -32,13 +32,13 @@
     },
     "access": {
       "question": "Can EVY look at {subject}?",
-      "explanation": "EVY wants to read this to carry on with your request. Approving lets it read this once.",
+      "explanation": "EVY wants to read this to carry on with my request. Approving lets it read this once.",
       "approve": "Allow this read",
       "remembers": "Looking at {subject}"
     },
     "action": {
       "question": "Can EVY go ahead with an action involving {subject}?",
-      "explanation": "Nothing changes until you approve. Approving covers this one action.",
+      "explanation": "Nothing changes until I approve. Approving covers this one action.",
       "approve": "Allow",
       "remembers": "Actions involving {subject}"
     }
@@ -75,7 +75,7 @@
     "remember": "Allow and remember",
     "decline": "Don't allow"
   },
-  "remember_explanation": "You can also let EVY do this from now on. You can withdraw that at any time.",
+  "remember_explanation": "I can also let EVY do this from now on, and withdraw that at any time.",
   "clipped_explanation": "This step is too long to show in full, so it cannot be approved here.",
   "labels": {
     "site": "Site",
@@ -97,24 +97,24 @@
   },
   "list_separator": ", ",
   "subjects": {
-    "accounts": "your account",
-    "banking": "your banking details",
+    "accounts": "my account",
+    "banking": "my banking details",
     "browsing": "a web page",
-    "calendar": "your calendar",
-    "contacts": "your contacts",
-    "credentials": "your passwords and sign-in details",
-    "dining": "your dining plans",
-    "documents": "your documents",
-    "education": "your education records",
-    "email": "your email",
-    "files": "your files",
-    "health": "your health information",
-    "messaging": "your messages",
-    "photos": "your photos",
-    "shopping": "your shopping",
-    "software": "your software projects",
-    "taxes": "your taxes",
-    "travel": "your travel plans",
+    "calendar": "my calendar",
+    "contacts": "my contacts",
+    "credentials": "my passwords and sign-in details",
+    "dining": "my dining plans",
+    "documents": "my documents",
+    "education": "my education records",
+    "email": "my email",
+    "files": "my files",
+    "health": "my health information",
+    "messaging": "my messages",
+    "photos": "my photos",
+    "shopping": "my shopping",
+    "software": "my software projects",
+    "taxes": "my taxes",
+    "travel": "my travel plans",
     "unknown": "something EVY could not identify"
   },
   "turn_errors": {
