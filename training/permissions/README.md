@@ -51,3 +51,24 @@ training/permissions/artifacts/venv/bin/python training/permissions/evaluate.py 
   --bundle training/permissions/artifacts/candidate/bundle \
   --split validation
 ```
+
+## Rust parity
+
+The host loads the same bundle through the CatBoost 1.2.8 model library, behind the `permission-catboost` Cargo feature (off by default; the default build never needs the library). The library is loaded at runtime and refused unless its SHA-256 is pinned in `config/contracts/permission-classifier.json`. Download it into the Git-ignored artifacts directory and check the digest:
+
+```sh
+mkdir -p training/permissions/artifacts/native
+curl -L -o training/permissions/artifacts/native/libcatboostmodel-darwin-universal2-1.2.8.dylib \
+  https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-darwin-universal2-1.2.8.dylib
+shasum -a 256 training/permissions/artifacts/native/libcatboostmodel-darwin-universal2-1.2.8.dylib
+```
+
+The release publishes no checksum, so the digest in the contract is the one recorded when the file was first downloaded. Then run the parity tests against the exported bundle:
+
+```sh
+cargo test -p evy-host --features permission-catboost classifier -- --nocapture
+```
+
+They read `training/permissions/artifacts/candidate/bundle` and the library above, or `EVY_TEST_PERMISSION_BUNDLE` and `EVY_TEST_CATBOOST_LIBRARY`, and skip with a note when either is absent. They print the largest probability drift per head over every golden vector. Loading refuses a stale contract, a changed threshold, a bad checksum, swapped heads, a dimension mismatch, any drift above `probability_parity_tolerance` or any decision that differs from Python's.
+
+At runtime the `classifier` section of `config/host.json` sets the mode (`off` or `shadow`), the bundle and library paths inside the data directory, and the timeout, queue and file size bounds. Without the feature, or when anything fails to load, `shadow` behaves as `off`.
