@@ -45,7 +45,7 @@ pub(crate) struct HostResource {
     pub install_dirs: InstallDirs,
     pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
-    /// How host rank measures this host's power and memory.
+    /// How host rank measures this host's power, memory and connectivity, one probe set per OS.
     pub host_rank: ProbesResource,
     /// How sync binds a fixed port and finds peers.
     pub sync: DiscoveryResource,
@@ -54,8 +54,9 @@ pub(crate) struct HostResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProbesResource {
-    pub power_probe: super::operational::PowerProbe,
-    pub memory_probe: super::operational::MemoryProbe,
+    pub power_probe: super::os::PerOs<super::operational::PowerProbe>,
+    pub memory_probe: super::os::PerOs<super::operational::MemoryProbe>,
+    pub connectivity_probe: super::os::PerOs<super::operational::ConnectivityProbe>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -378,7 +378,7 @@ impl Settings {
         let mut operational = operational::PACKAGED.clone();
         adjust(&mut operational);
         operational.validate()?;
-        let views = operational.views();
+        let views = operational.views(os);
 
         let home = env.system_path(EnvTarget::Home);
         let search_path = env.search_path(EnvTarget::SearchPath);

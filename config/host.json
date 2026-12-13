@@ -32,22 +32,45 @@
   },
   "host_rank": {
     "power_probe": {
-      "program": "/usr/bin/pmset",
-      "args": [
-        "-g",
-        "batt"
-      ],
-      "plugged_in_marker": "'AC Power'"
+      "macos": {
+        "source": "command",
+        "program": "/usr/bin/pmset",
+        "args": [
+          "-g",
+          "batt"
+        ],
+        "plugged_in_marker": "'AC Power'"
+      },
+      "linux": {
+        "source": "power_supply",
+        "root": "/sys/class/power_supply"
+      }
     },
     "memory_probe": {
-      "program": "/usr/bin/vm_stat",
-      "args": [],
-      "page_size_marker": "page size of ",
-      "available_labels": [
-        "Pages free",
-        "Pages inactive",
-        "Pages speculative"
-      ]
+      "macos": {
+        "source": "command",
+        "program": "/usr/bin/vm_stat",
+        "args": [],
+        "page_size_marker": "page size of ",
+        "available_labels": [
+          "Pages free",
+          "Pages inactive",
+          "Pages speculative"
+        ]
+      },
+      "linux": {
+        "source": "system"
+      }
+    },
+    "connectivity_probe": {
+      "macos": {
+        "source": "system"
+      },
+      "linux": {
+        "source": "default_route",
+        "routes": "/proc/net/route",
+        "interfaces": "/sys/class/net"
+      }
     }
   },
   "sync": {

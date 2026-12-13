@@ -1,6 +1,7 @@
 //! Host capabilities, independent of whether a particular kind of work can run here.
 
 use std::cmp::Reverse;
+use std::path::Path;
 use std::time::Duration;
 
 use frust_connectivity::{Connectivity as Network, Transport};
@@ -9,7 +10,7 @@ use sysinfo::System;
 use tokio::sync::watch;
 
 use crate::config::HostRankSettings;
-use crate::config::operational::MemoryProbe;
+use crate::config::operational::{ConnectivityProbe, MemoryProbe, PowerProbe};
 use crate::record::now_ms;
 
 /// Field order is preference order. Old offers contain only power and memory.
@@ -84,6 +85,15 @@ pub enum Connectivity {
 }
 
 impl Connectivity {
+    fn read(probe: &ConnectivityProbe) -> (Self, Option<NetworkInterface>) {
+        match probe {
+            ConnectivityProbe::System {} => Self::current(),
+            ConnectivityProbe::DefaultRoute { routes, interfaces } => {
+                read_default_route(Path::new(routes), Path::new(interfaces))
+            }
+        }
+    }
+
     fn current() -> (Self, Option<NetworkInterface>) {
         let Some(path) = Network::current() else {
             return (Self::Unknown, None);
@@ -148,9 +158,15 @@ impl Compute {
 }
 
 /// One sampler per engine. Take a CPU baseline before measuring utilisation.
+///
+/// CPU history and the `system` memory probe share one [`System`]: a second one would have no
+/// usage delta, and would report no memory until refreshed.
 pub(crate) async fn monitor(settings: HostRankSettings, tx: watch::Sender<Option<HostRankSample>>) {
-    // Start monitoring before the first CPU sample so the route has time to arrive.
-    let _ = Network::current();
+    // The system probe's first sample is early; start it now so the route can arrive before the
+    // CPU baseline is done. A route-table probe reads the file when the sample is taken.
+    if matches!(&settings.connectivity_probe, ConnectivityProbe::System {}) {
+        let _ = Network::current();
+    }
     let mut cpu = System::new().ok();
     let mut compute = cpu.as_mut().map(Compute::baseline).unwrap_or_default();
     tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
@@ -163,7 +179,7 @@ pub(crate) async fn monitor(settings: HostRankSettings, tx: watch::Sender<Option
         if let Some(usage) = usage {
             compute = compute.with_usage(usage);
         }
-        let sample = measure(&settings, was_enough, compute, usage).await;
+        let sample = measure(&settings, was_enough, compute, usage, cpu.as_mut()).await;
         was_enough = sample.rank.enough_memory;
         if tx.send(Some(sample)).is_err() {
             return;
@@ -177,27 +193,66 @@ async fn measure(
     was_enough: bool,
     compute: Compute,
     usage: Option<f32>,
+    system: Option<&mut System>,
 ) -> HostRankSample {
-    let power = &settings.power_probe;
-    let memory = &settings.memory_probe;
-    let (battery, stats) = tokio::join!(
-        probe(&power.program, &power.args, settings.probe_timeout),
-        probe(&memory.program, &memory.args, settings.probe_timeout)
+    let power_command = match &settings.power_probe {
+        PowerProbe::Command { program, args, .. } => Some((program.as_str(), args.as_slice())),
+        PowerProbe::PowerSupply { .. } => None,
+    };
+    let memory_command = match &settings.memory_probe {
+        MemoryProbe::Command { program, args, .. } => Some((program.as_str(), args.as_slice())),
+        MemoryProbe::System {} => None,
+    };
+    // Command probes stay concurrent, as they were when both were always commands.
+    let (power_out, memory_out) = tokio::join!(
+        async {
+            match power_command {
+                Some((program, args)) => probe(program, args, settings.probe_timeout).await,
+                None => None,
+            }
+        },
+        async {
+            match memory_command {
+                Some((program, args)) => probe(program, args, settings.probe_timeout).await,
+                None => None,
+            }
+        }
     );
-    let available = stats
-        .as_deref()
-        .and_then(|stats| available_memory(stats, memory));
-    let (connectivity, network_interface) = Connectivity::current();
+    let (plugged_in, power_known) = match &settings.power_probe {
+        PowerProbe::Command {
+            plugged_in_marker, ..
+        } => {
+            let power_known = power_out.is_some();
+            let plugged_in =
+                power_out.is_some_and(|line| line.contains(plugged_in_marker.as_str()));
+            (plugged_in, power_known)
+        }
+        PowerProbe::PowerSupply { root } => {
+            let reading = read_power_supply(Path::new(root));
+            (reading.plugged_in, reading.power_known)
+        }
+    };
+    let available = match &settings.memory_probe {
+        MemoryProbe::Command {
+            page_size_marker,
+            available_labels,
+            ..
+        } => memory_out
+            .as_deref()
+            .and_then(|stats| available_memory(stats, page_size_marker, available_labels)),
+        MemoryProbe::System {} => system.and_then(system_memory),
+    };
+    let (connectivity, network_interface) = Connectivity::read(&settings.connectivity_probe);
     HostRankSample {
         network_interface,
         measured_at_ms: now_ms(),
-        power_known: battery.is_some(),
+        power_known,
         available_memory_bytes: available,
         cpu_usage_percent: usage.map(|percent| percent.round() as u8),
         rank: HostRank {
             connectivity,
             compute,
-            plugged_in: battery.is_some_and(|line| line.contains(power.plugged_in_marker.as_str())),
+            plugged_in,
             enough_memory: enough_memory(settings, available, was_enough),
         },
     }
@@ -231,11 +286,15 @@ async fn probe(command: &str, args: &[String], timeout: Duration) -> Option<Stri
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn available_memory(stats: &str, probe: &MemoryProbe) -> Option<u64> {
+fn available_memory(
+    stats: &str,
+    page_size_marker: &str,
+    available_labels: &[String],
+) -> Option<u64> {
     let mut lines = stats.lines();
     let page_size: u64 = lines
         .next()?
-        .split(probe.page_size_marker.as_str())
+        .split(page_size_marker)
         .nth(1)?
         .split_whitespace()
         .next()?
@@ -244,8 +303,7 @@ fn available_memory(stats: &str, probe: &MemoryProbe) -> Option<u64> {
     let pages = lines
         .filter_map(|line| {
             let (label, value) = line.split_once(':')?;
-            probe
-                .available_labels
+            available_labels
                 .iter()
                 .any(|wanted| wanted == label)
                 .then(|| value.trim().trim_end_matches('.').parse::<u64>().ok())
@@ -253,6 +311,119 @@ fn available_memory(stats: &str, probe: &MemoryProbe) -> Option<u64> {
         })
         .sum::<u64>();
     Some(pages.saturating_mul(page_size))
+}
+
+/// Available bytes from the monitor's [`System`], refreshed in place.
+///
+/// Zero stays unknown: a `System` starts empty, and a failed refresh leaves that zero.
+fn system_memory(system: &mut System) -> Option<u64> {
+    system.refresh_memory();
+    known_memory(system.available_memory())
+}
+
+fn known_memory(bytes: u64) -> Option<u64> {
+    (bytes > 0).then_some(bytes)
+}
+
+struct PowerReading {
+    plugged_in: bool,
+    power_known: bool,
+}
+
+/// Mains state from a sysfs `power_supply` class.
+///
+/// Plugged in when any supply other than a battery is online, or when no supply is a system
+/// battery. A battery whose `scope` is `Device` is a peripheral (a mouse, a keyboard). A class
+/// with no supplies is a desktop: plugged in, and known. An unreadable root is unknown.
+fn read_power_supply(root: &Path) -> PowerReading {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return PowerReading {
+            plugged_in: false,
+            power_known: false,
+        };
+    };
+    let mut system_battery = false;
+    let mut external_online = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(kind) = sysfs_line(&path.join("type")) else {
+            continue;
+        };
+        if kind == "Battery" {
+            if sysfs_line(&path.join("scope")).as_deref() != Some("Device") {
+                system_battery = true;
+            }
+        } else if sysfs_line(&path.join("online")).as_deref() == Some("1") {
+            external_online = true;
+        }
+    }
+    PowerReading {
+        plugged_in: external_online || !system_battery,
+        power_known: true,
+    }
+}
+
+fn sysfs_line(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|text| text.trim().to_owned())
+}
+
+/// Interface of the default route, the `00000000` destination with the lowest metric.
+///
+/// A `wireless` directory under that interface is Wi-Fi; any other interface is Ethernet. No
+/// default route, or a table that cannot be read, is [`Connectivity::Unknown`]. The table has no
+/// expensive or constrained flag, so this reading is never [`Connectivity::Metered`].
+fn read_default_route(
+    routes: &Path,
+    interfaces: &Path,
+) -> (Connectivity, Option<NetworkInterface>) {
+    let Ok(table) = std::fs::read_to_string(routes) else {
+        return (Connectivity::Unknown, None);
+    };
+    let Some(iface) = default_interface(&table) else {
+        return (Connectivity::Unknown, None);
+    };
+    if interfaces.join(&iface).join("wireless").is_dir() {
+        (Connectivity::Wifi, Some(NetworkInterface::Wifi))
+    } else {
+        (Connectivity::Ethernet, Some(NetworkInterface::Ethernet))
+    }
+}
+
+fn default_interface(table: &str) -> Option<String> {
+    let mut lines = table.lines().filter(|line| !line.trim().is_empty());
+    let columns: Vec<&str> = lines.next()?.split_whitespace().collect();
+    let iface_at = columns.iter().position(|column| *column == "Iface")?;
+    let dest_at = columns.iter().position(|column| *column == "Destination")?;
+    let metric_at = columns.iter().position(|column| *column == "Metric")?;
+    let mut best: Option<(u64, String)> = None;
+    for line in lines {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (Some(dest), Some(metric_text), Some(iface)) = (
+            fields.get(dest_at).copied(),
+            fields.get(metric_at).copied(),
+            fields.get(iface_at).copied(),
+        ) else {
+            continue;
+        };
+        if dest != "00000000" {
+            continue;
+        }
+        let Ok(metric) = metric_text.parse::<u64>() else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(best_metric, _)| metric < *best_metric)
+        {
+            best = Some((metric, iface.to_owned()));
+        }
+    }
+    best.map(|(_, iface)| iface)
 }
 
 #[cfg(test)]
@@ -266,12 +437,44 @@ mod tests {
         hosts: [String; 3],
         memory: Memory,
         cpu: Cpu,
+        power: Vec<PowerCase>,
+        routes: Vec<RouteCase>,
     }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Memory {
         enough_bytes: u64,
+        /// A `sysinfo` reading of zero: the host's memory is unknown.
+        unknown_bytes: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PowerCase {
+        name: String,
+        unreadable: bool,
+        supplies: Vec<Supply>,
+        plugged_in: bool,
+        power_known: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Supply {
+        name: String,
+        files: std::collections::BTreeMap<String, String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RouteCase {
+        name: String,
+        /// A `/proc/net/route` sample: header, then whitespace-separated rows.
+        table: String,
+        wireless: Vec<String>,
+        connectivity: Connectivity,
+        interface: Option<NetworkInterface>,
     }
 
     #[derive(Deserialize)]
@@ -405,5 +608,93 @@ mod tests {
         assert!(enough_memory(s, Some(s.low_memory_bytes), true));
         assert!(!enough_memory(s, Some(s.low_memory_bytes - 1), true));
         assert!(!enough_memory(s, None, true));
+    }
+
+    #[test]
+    fn each_os_resolves_its_own_host_rank_probes() {
+        use crate::config::{Os, Settings};
+        let probes = &crate::config::defaults::HOST.host_rank;
+        assert!(matches!(
+            probes.power_probe.get(Os::Macos),
+            PowerProbe::Command { .. }
+        ));
+        assert!(matches!(
+            probes.memory_probe.get(Os::Macos),
+            MemoryProbe::Command { .. }
+        ));
+        assert!(matches!(
+            probes.connectivity_probe.get(Os::Macos),
+            ConnectivityProbe::System {}
+        ));
+        assert!(matches!(
+            probes.power_probe.get(Os::Linux),
+            PowerProbe::PowerSupply { .. }
+        ));
+        assert!(matches!(
+            probes.memory_probe.get(Os::Linux),
+            MemoryProbe::System {}
+        ));
+        assert!(matches!(
+            probes.connectivity_probe.get(Os::Linux),
+            ConnectivityProbe::DefaultRoute { .. }
+        ));
+        for os in Os::ALL {
+            let settings = Settings::defaults_for(os);
+            let rank = &settings.engine().host_rank;
+            assert_eq!(&rank.power_probe, probes.power_probe.get(os));
+            assert_eq!(&rank.memory_probe, probes.memory_probe.get(os));
+            assert_eq!(&rank.connectivity_probe, probes.connectivity_probe.get(os));
+        }
+    }
+
+    #[test]
+    fn linux_power_supplies_distinguish_mains_batteries_and_an_unreadable_root() {
+        let root = tempfile::tempdir().unwrap();
+        for case in &FX.power {
+            let path = root.path().join(&case.name);
+            if !case.unreadable {
+                std::fs::create_dir_all(&path).unwrap();
+                for supply in &case.supplies {
+                    let dir = path.join(&supply.name);
+                    std::fs::create_dir(&dir).unwrap();
+                    for (file, contents) in &supply.files {
+                        std::fs::write(dir.join(file), contents).unwrap();
+                    }
+                }
+            }
+            let reading = read_power_supply(&path);
+            assert_eq!(reading.plugged_in, case.plugged_in, "{}", case.name);
+            assert_eq!(reading.power_known, case.power_known, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn linux_default_route_uses_the_lowest_metric_and_the_wireless_directory() {
+        for case in &FX.routes {
+            let dir = tempfile::tempdir().unwrap();
+            let routes = dir.path().join("route");
+            std::fs::write(&routes, &case.table).unwrap();
+            let interfaces = dir.path().join("net");
+            std::fs::create_dir(&interfaces).unwrap();
+            for iface in &case.wireless {
+                std::fs::create_dir_all(interfaces.join(iface).join("wireless")).unwrap();
+            }
+            let (connectivity, interface) = read_default_route(&routes, &interfaces);
+            assert_eq!(connectivity, case.connectivity, "{}", case.name);
+            assert_eq!(interface, case.interface, "{}", case.name);
+        }
+    }
+
+    /// Zero is unknown, including a `System` that has not been refreshed yet. Later samples
+    /// refresh that same `System` instead of allocating another.
+    #[test]
+    fn system_memory_treats_zero_as_unknown_and_reuses_one_system() {
+        assert_eq!(known_memory(FX.memory.unknown_bytes), None);
+        let mut system = System::new().unwrap();
+        assert_eq!(known_memory(system.available_memory()), None);
+        let first = system_memory(&mut system).unwrap();
+        let second = system_memory(&mut system).unwrap();
+        assert!(first > FX.memory.unknown_bytes);
+        assert!(second > FX.memory.unknown_bytes);
     }
 }
