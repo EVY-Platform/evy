@@ -309,7 +309,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><code>runtimes/pi/</code></td><td>Dockerfile, <code>models.json</code>, <code>settings.json</code>, <code>SYSTEM.md</code>. Compiled into the binary with <code>include_str!</code>.</td><td class="n">114</td></tr>
         <tr><td><code>runtimes/hermes/</code></td><td>Dockerfile, <code>config.yaml</code>, <code>import_session.py</code>. Also compiled in.</td><td class="n">109</td></tr>
         <tr><td><code>scripts/dev-two-hosts.sh</code></td><td>Starts hosts A and B on one Mac as mutual peers.</td><td class="n">56</td></tr>
-        <tr><td><code>docs/desktop_host.md</code></td><td>How to run it.</td><td class="n">153</td></tr>
+        <tr><td><a href="../README.md#run-evy"><code>README.md</code></a></td><td>How to run and test the desktop app.</td><td class="n">58</td></tr>
       </tbody>
     </table>
   </div>
@@ -809,7 +809,15 @@ stateDiagram-v2
       </tbody>
     </table>
   </div>
-  <p>The live suites are marked <code>#[ignore]</code> and run with <code>-- --ignored --test-threads=1</code>. See <a href="desktop_host.md">Running the desktop host</a> for prerequisites and suite commands.</p>
+  <h3>Run live tests</h3>
+  <p>Follow the <a href="../README.md#run-evy">README setup instructions</a> and start both Pi and Hermes once to build their Docker images. With Ollama serving <code>qwen3.5:2b-mlx</code>, run the adapter and engine tests one at a time.</p>
+  <div class="scroll">
+    <pre class="tree"><code>cargo test -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1</code></pre>
+  </div>
+  <p>The tools test uses a scripted model on port 11434. Quit EVY and stop Ollama to free the port. Leave Docker running.</p>
+  <div class="scroll">
+    <pre class="tree"><code>cargo test -p evy-host --test live_tools -- --ignored --test-threads=1</code></pre>
+  </div>
 </section>
 
 </div>
