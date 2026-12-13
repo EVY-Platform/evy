@@ -1,0 +1,407 @@
+{
+  "inputs": {
+    "start_local": "2026-12-13T09:00",
+    "time_zone": "Australia/Sydney",
+    "start_ms": 1797112800000,
+    "note": "next_after is pub(crate) Recurrence::next_after; validate is pub(crate) Recurrence::validate"
+  },
+  "recurrence_strings": [
+    "once",
+    "hourly",
+    "daily",
+    "weekly"
+  ],
+  "status_strings": [
+    "active",
+    "paused",
+    "removed"
+  ],
+  "run_state_serde": [
+    "requested",
+    "skipped",
+    "started",
+    "interrupted",
+    {
+      "failed": {
+        "error": "boom"
+      }
+    },
+    {
+      "completed": {
+        "turn_id": "turn-1"
+      }
+    }
+  ],
+  "run_status_codes": {
+    "requested": 0,
+    "skipped": 1,
+    "started": 2,
+    "interrupted": 3,
+    "failed": 4,
+    "completed": 5,
+    "source": "store::schedules::precedence (private); codes verified below"
+  },
+  "run_status_codes_check": [
+    {
+      "state": "requested",
+      "rank": 0
+    },
+    {
+      "state": "skipped",
+      "rank": 1
+    },
+    {
+      "state": "started",
+      "rank": 2
+    },
+    {
+      "state": "interrupted",
+      "rank": 3
+    },
+    {
+      "state": {
+        "failed": {
+          "error": "boom"
+        }
+      },
+      "rank": 4
+    },
+    {
+      "state": {
+        "completed": {
+          "turn_id": "turn-1"
+        }
+      },
+      "rank": 5
+    }
+  ],
+  "scheduled_prompt_text": {
+    "template": "[EVY scheduled run, due <UTC ms ISO>]\\n\\n<text>",
+    "cases": [
+      {
+        "occurrence": {
+          "schedule_id": "sched-1",
+          "due_ms": 1765000000000,
+          "manual_id": null
+        },
+        "text": "Check the news",
+        "output": "[EVY scheduled run, due 2025-12-06T05:46:40.000Z]\n\nCheck the news"
+      },
+      {
+        "occurrence": {
+          "schedule_id": "sched-1",
+          "due_ms": 1765000000000,
+          "manual_id": "m1"
+        },
+        "text": "Line1\nLine2",
+        "output": "[EVY scheduled run, due 2025-12-06T05:46:40.000Z]\n\nLine1\nLine2"
+      }
+    ]
+  },
+  "accepted_datetime_formats": {
+    "chrono_formats": [
+      "%Y-%m-%dT%H:%M:%S%.f",
+      "%Y-%m-%dT%H:%M"
+    ],
+    "cases": [
+      {
+        "input": "2026-12-13T09:00",
+        "accepted": true,
+        "once_next_after_0_ms": 1797112800000
+      },
+      {
+        "input": "2026-12-13T09:00:30",
+        "accepted": true,
+        "once_next_after_0_ms": 1797112830000
+      },
+      {
+        "input": "2026-12-13T09:00:30.5",
+        "accepted": true,
+        "once_next_after_0_ms": 1797112830500
+      },
+      {
+        "input": "2026-12-13T09:00:30.123",
+        "accepted": true,
+        "once_next_after_0_ms": 1797112830123
+      },
+      {
+        "input": "2026-12-13T09:00Z",
+        "accepted": false,
+        "once_next_after_0_ms": null
+      },
+      {
+        "input": "2026-12-13T09:00+10:00",
+        "accepted": false,
+        "once_next_after_0_ms": null
+      },
+      {
+        "input": "2026-12-13 09:00",
+        "accepted": false,
+        "once_next_after_0_ms": null
+      },
+      {
+        "input": "2026-12-13",
+        "accepted": false,
+        "once_next_after_0_ms": null
+      },
+      {
+        "input": "13/12/2026 09:00",
+        "accepted": false,
+        "once_next_after_0_ms": null
+      }
+    ]
+  },
+  "zone_validation": [
+    {
+      "zone": "Australia/Sydney",
+      "accepted": true
+    },
+    {
+      "zone": "UTC",
+      "accepted": true
+    },
+    {
+      "zone": "America/New_York",
+      "accepted": true
+    },
+    {
+      "zone": "Earth/Nowhere",
+      "accepted": false
+    },
+    {
+      "zone": "",
+      "accepted": false
+    }
+  ],
+  "next_occurrence": {
+    "once": {
+      "recurrence": {
+        "frequency": "once",
+        "start_local": "2026-12-13T09:00",
+        "timezone": "Australia/Sydney"
+      },
+      "chain": [
+        {
+          "after_ms": 1797112799999,
+          "next_ms": 1797112800000,
+          "next_utc": "2026-12-12T22:00:00.000Z"
+        },
+        {
+          "after_ms": 1797112800000,
+          "next_ms": null,
+          "next_utc": null
+        }
+      ]
+    },
+    "hourly": {
+      "recurrence": {
+        "frequency": "hourly",
+        "start_local": "2026-12-13T09:00",
+        "timezone": "Australia/Sydney"
+      },
+      "chain": [
+        {
+          "after_ms": 1797112799999,
+          "next_ms": 1797112800000,
+          "next_utc": "2026-12-12T22:00:00.000Z"
+        },
+        {
+          "after_ms": 1797112800000,
+          "next_ms": 1797116400000,
+          "next_utc": "2026-12-12T23:00:00.000Z"
+        },
+        {
+          "after_ms": 1797116400000,
+          "next_ms": 1797120000000,
+          "next_utc": "2026-12-13T00:00:00.000Z"
+        },
+        {
+          "after_ms": 1797120000000,
+          "next_ms": 1797123600000,
+          "next_utc": "2026-12-13T01:00:00.000Z"
+        }
+      ]
+    },
+    "daily": {
+      "recurrence": {
+        "frequency": "daily",
+        "start_local": "2026-12-13T09:00",
+        "timezone": "Australia/Sydney"
+      },
+      "chain": [
+        {
+          "after_ms": 1797112799999,
+          "next_ms": 1797112800000,
+          "next_utc": "2026-12-12T22:00:00.000Z"
+        },
+        {
+          "after_ms": 1797112800000,
+          "next_ms": 1797199200000,
+          "next_utc": "2026-12-13T22:00:00.000Z"
+        },
+        {
+          "after_ms": 1797199200000,
+          "next_ms": 1797285600000,
+          "next_utc": "2026-12-14T22:00:00.000Z"
+        },
+        {
+          "after_ms": 1797285600000,
+          "next_ms": 1797372000000,
+          "next_utc": "2026-12-15T22:00:00.000Z"
+        }
+      ]
+    },
+    "weekly": {
+      "recurrence": {
+        "frequency": "weekly",
+        "start_local": "2026-12-13T09:00",
+        "timezone": "Australia/Sydney"
+      },
+      "chain": [
+        {
+          "after_ms": 1797112799999,
+          "next_ms": 1797112800000,
+          "next_utc": "2026-12-12T22:00:00.000Z"
+        },
+        {
+          "after_ms": 1797112800000,
+          "next_ms": 1797717600000,
+          "next_utc": "2026-12-19T22:00:00.000Z"
+        },
+        {
+          "after_ms": 1797717600000,
+          "next_ms": 1798322400000,
+          "next_utc": "2026-12-26T22:00:00.000Z"
+        },
+        {
+          "after_ms": 1798322400000,
+          "next_ms": 1798927200000,
+          "next_utc": "2027-01-02T22:00:00.000Z"
+        }
+      ]
+    }
+  },
+  "dst_cases": {
+    "fall_back_hourly": {
+      "recurrence": {
+        "frequency": "hourly",
+        "start_local": "2026-10-31T12:30",
+        "timezone": "America/New_York"
+      },
+      "chain_from_ms": 1793510999999,
+      "chain": [
+        {
+          "after_ms": 1793510999999,
+          "next_ms": 1793511000000,
+          "next_utc": "2026-11-01T05:30:00.000Z"
+        },
+        {
+          "after_ms": 1793511000000,
+          "next_ms": 1793514600000,
+          "next_utc": "2026-11-01T06:30:00.000Z"
+        },
+        {
+          "after_ms": 1793514600000,
+          "next_ms": 1793518200000,
+          "next_utc": "2026-11-01T07:30:00.000Z"
+        },
+        {
+          "after_ms": 1793518200000,
+          "next_ms": 1793521800000,
+          "next_utc": "2026-11-01T08:30:00.000Z"
+        }
+      ]
+    },
+    "fall_back_daily": {
+      "recurrence": {
+        "frequency": "daily",
+        "start_local": "2026-11-01T01:30",
+        "timezone": "America/New_York"
+      },
+      "chain": [
+        {
+          "after_ms": 1793510999999,
+          "next_ms": 1793511000000,
+          "next_utc": "2026-11-01T05:30:00.000Z"
+        },
+        {
+          "after_ms": 1793511000000,
+          "next_ms": 1793601000000,
+          "next_utc": "2026-11-02T06:30:00.000Z"
+        },
+        {
+          "after_ms": 1793601000000,
+          "next_ms": 1793687400000,
+          "next_utc": "2026-11-03T06:30:00.000Z"
+        }
+      ]
+    },
+    "spring_gap_daily": {
+      "recurrence": {
+        "frequency": "daily",
+        "start_local": "2026-03-06T02:30",
+        "timezone": "America/New_York"
+      },
+      "chain": [
+        {
+          "after_ms": 1772868600000,
+          "next_ms": 1773037800000,
+          "next_utc": "2026-03-09T06:30:00.000Z"
+        },
+        {
+          "after_ms": 1773037800000,
+          "next_ms": 1773124200000,
+          "next_utc": "2026-03-10T06:30:00.000Z"
+        },
+        {
+          "after_ms": 1773124200000,
+          "next_ms": 1773210600000,
+          "next_utc": "2026-03-11T06:30:00.000Z"
+        },
+        {
+          "after_ms": 1773210600000,
+          "next_ms": 1773297000000,
+          "next_utc": "2026-03-12T06:30:00.000Z"
+        }
+      ]
+    },
+    "spring_gap_once_valid": false
+  },
+  "serialized_samples": {
+    "schedule": {
+      "id": "sched-1",
+      "version": "sched-v1",
+      "revision": 1,
+      "status": "active",
+      "recurrence": {
+        "frequency": "daily",
+        "start_local": "2026-12-13T09:00",
+        "timezone": "Australia/Sydney"
+      },
+      "prompt": "Check the news",
+      "conversation_id": "conv-1",
+      "effective_ms": 1765000000000
+    },
+    "run": {
+      "occurrence": {
+        "schedule_id": "sched-1",
+        "due_ms": 1765000000000,
+        "manual_id": null
+      },
+      "version": "sched-v1",
+      "state": "started",
+      "at_ms": 1765000002000,
+      "host": "aaaa0000"
+    },
+    "occurrence": {
+      "schedule_id": "sched-1",
+      "due_ms": 1765000000000,
+      "manual_id": null
+    },
+    "occurrence_manual": {
+      "schedule_id": "sched-1",
+      "due_ms": 1765000000000,
+      "manual_id": "m1"
+    }
+  }
+}

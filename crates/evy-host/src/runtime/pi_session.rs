@@ -18,7 +18,8 @@
 use std::collections::HashSet;
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+
+use crate::contracts::PI_SESSION;
 
 use crate::record::format_utc_ms;
 use crate::runtime::HistoryTurn;
@@ -123,8 +124,7 @@ impl EntryIds<'_> {
         loop {
             let n = self.next;
             self.next += 1;
-            let digest = Sha256::digest(format!("{}/{n}", self.session_id).as_bytes());
-            let id = hex::encode(&digest[..4]);
+            let id = PI_SESSION.entry_id(self.session_id, n);
             if self.used.insert(id.clone()) {
                 return id;
             }
@@ -144,15 +144,15 @@ pub fn render(
 ) -> String {
     let mut ids = EntryIds {
         session_id,
-        next: 0,
+        next: PI_SESSION.entry_id.first,
         used: HashSet::new(),
     };
     let mut out = String::new();
     push(
         &mut out,
         &Header {
-            kind: "session",
-            version: 3,
+            kind: &PI_SESSION.entry_types.header,
+            version: PI_SESSION.version,
             id: session_id,
             timestamp: format_utc_ms(created_at_ms),
             cwd,
@@ -162,7 +162,7 @@ pub fn render(
     push(
         &mut out,
         &ModelChange {
-            kind: "model_change",
+            kind: &PI_SESSION.entry_types.model_change,
             id: root.clone(),
             parent_id: None,
             timestamp: format_utc_ms(created_at_ms),
@@ -173,19 +173,19 @@ pub fn render(
 
     let mut parent = root;
     for turn in turns {
-        let user_ms = turn.completed_at_ms - 1;
+        let user_ms = turn.completed_at_ms + PI_SESSION.user_offset_ms;
         let user_id = ids.next();
         push(
             &mut out,
             &MessageEntry {
-                kind: "message",
+                kind: &PI_SESSION.entry_types.message,
                 id: user_id.clone(),
                 parent_id: parent,
                 timestamp: format_utc_ms(user_ms),
                 message: Message {
-                    role: "user",
+                    role: &PI_SESSION.roles.user,
                     content: [TextBlock {
-                        kind: "text",
+                        kind: &PI_SESSION.content_type,
                         text: &turn.user_text,
                     }],
                     api: None,
@@ -202,21 +202,21 @@ pub fn render(
         push(
             &mut out,
             &MessageEntry {
-                kind: "message",
+                kind: &PI_SESSION.entry_types.message,
                 id: assistant_id.clone(),
                 parent_id: user_id,
                 timestamp: format_utc_ms(assistant_ms),
                 message: Message {
-                    role: "assistant",
+                    role: &PI_SESSION.roles.assistant,
                     content: [TextBlock {
-                        kind: "text",
+                        kind: &PI_SESSION.content_type,
                         text: &turn.assistant_text,
                     }],
                     api: Some(model.api),
                     provider: Some(model.provider),
                     model: Some(model.model),
                     usage: Some(Usage::default()),
-                    stop_reason: Some("stop"),
+                    stop_reason: Some(&PI_SESSION.stop_reason),
                     timestamp: assistant_ms,
                 },
             },
@@ -360,5 +360,37 @@ mod tests {
         let out = render("evy-e", "/workspace", model("m"), &[], 0);
         assert_eq!(out.lines().count(), 2);
         assert!(out.ends_with('\n'));
+    }
+
+    /// The session file EVY wrote at the starting revision, byte for byte, so imports stay
+    /// loadable by the pinned Pi (`config/fixtures/host/compat/pi_session.json`).
+    #[test]
+    fn session_file_matches_the_recorded_bytes() {
+        let golden: Value = serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/compat/pi_session.json"
+        ))
+        .unwrap();
+        let inputs = &golden["inputs"];
+        let turns: Vec<HistoryTurn> = serde_json::from_value(inputs["turns"].clone()).unwrap();
+        let constants = &golden["constants"];
+        let session_id = inputs["session_id"].as_str().unwrap();
+        let text = render(
+            session_id,
+            inputs["cwd"].as_str().unwrap(),
+            SessionModel {
+                provider: constants["provider"].as_str().unwrap(),
+                api: constants["api"].as_str().unwrap(),
+                model: inputs["model"].as_str().unwrap(),
+            },
+            &turns,
+            inputs["created_at_ms"].as_i64().unwrap(),
+        );
+        assert_eq!(text, golden["jsonl"]);
+        assert_eq!(PI_SESSION.version, constants["header_version"]);
+        let first = PI_SESSION.entry_id.first;
+        let ids: Vec<String> = (first..first + 5)
+            .map(|n| PI_SESSION.entry_id(session_id, n))
+            .collect();
+        assert_eq!(serde_json::json!(ids), golden["entry_ids_first_five"]);
     }
 }

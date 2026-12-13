@@ -13,13 +13,11 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::config::defaults::MCP;
 use crate::config::endpoints::{Gateway, mcp_local_url, mcp_url};
 use crate::config::{Settings, ToolSettings};
+use crate::contracts::{MCP, McpTool, RPC, ToolAction};
 use crate::runtime::RuntimeKind;
 use crate::schedule::ScheduleStatus;
-
-const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 /// One authenticated invocation. The engine binds it to the active turn and owns its effects.
 pub(crate) struct ToolRequest {
@@ -243,14 +241,14 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
-        return rpc_error(Value::Null, -32700, "Invalid JSON");
+        return rpc_error(Value::Null, RPC.codes.parse_error, "Invalid JSON");
     };
     let id = request.get("id");
     let method = request.get("method").and_then(Value::as_str);
-    if request["jsonrpc"] != "2.0" || method.is_none() {
+    if request["jsonrpc"] != RPC.jsonrpc.as_str() || method.is_none() {
         return rpc_error(
             id.cloned().unwrap_or(Value::Null),
-            -32600,
+            RPC.codes.invalid_request,
             "Invalid request",
         );
     }
@@ -258,51 +256,55 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
         return StatusCode::ACCEPTED.into_response();
     };
     if !(id.is_string() || id.is_i64()) {
-        return rpc_error(Value::Null, -32600, "Invalid request ID");
+        return rpc_error(Value::Null, RPC.codes.invalid_request, "Invalid request ID");
     }
 
     let result = match method {
-        Some("initialize") => {
+        Some(m) if m == MCP.methods.initialize => {
             let version = request["params"]["protocolVersion"]
                 .as_str()
-                .filter(|version| PROTOCOLS.contains(version))
-                .unwrap_or(PROTOCOLS[0]);
+                .and_then(|version| MCP.protocols.iter().find(|p| *p == version))
+                .unwrap_or(&MCP.protocols[0]);
             json!({
                 "protocolVersion": version,
                 "serverInfo": {"name": MCP.server_name, "version": crate::APP_VERSION},
                 "capabilities": {"tools": {}},
             })
         }
-        Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools": tool_list()}),
-        Some("tools/call") => {
+        Some(m) if m == MCP.methods.ping => json!({}),
+        Some(m) if m == MCP.methods.tools_list => json!({"tools": tool_list()}),
+        Some(m) if m == MCP.methods.tools_call => {
             let Some(name) = request["params"]["name"].as_str() else {
-                return rpc_error(id, -32602, "Missing tool name");
+                return rpc_error(id, RPC.codes.invalid_params, "Missing tool name");
             };
-            let Some(definition) = TOOL_DEFINITIONS.iter().find(|tool| tool.name == name) else {
-                return rpc_error(id, -32602, "Unknown tool");
+            let Some(definition) = MCP.tools.iter().find(|tool| tool.name == name) else {
+                return rpc_error(id, RPC.codes.invalid_params, "Unknown tool");
             };
             let arguments = request["params"]
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             if !arguments.is_object() {
-                return rpc_error(id, -32602, "Tool arguments must be an object");
+                return rpc_error(
+                    id,
+                    RPC.codes.invalid_params,
+                    "Tool arguments must be an object",
+                );
             }
             match active_turn {
                 Some(generation) => {
-                    call_tool(state, runtime, generation, definition.tool, arguments).await
+                    call_tool(state, runtime, generation, handler(definition), arguments).await
                 }
                 None => tool_result(Err("This tool needs an active EVY turn".into())),
             }
         }
-        _ => return rpc_error(id, -32601, "Method not supported"),
+        _ => return rpc_error(id, RPC.codes.method_not_found, "Method not supported"),
     };
-    Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
+    Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})).into_response()
 }
 
-fn rpc_error(id: Value, code: i32, message: &str) -> Response {
-    Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}))
+fn rpc_error(id: Value, code: i64, message: &str) -> Response {
+    Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "error": {"code": code, "message": message}}))
         .into_response()
 }
 
@@ -332,96 +334,37 @@ async fn call_tool(
 
 fn tool_result(result: Result<Value, String>) -> Value {
     match result {
-        Ok(value) => json!({"content": [{"type": "text", "text": value.to_string()}]}),
-        Err(message) => json!({"isError": true, "content": [{"type": "text", "text": message}]}),
+        Ok(value) => json!({"content": [{"type": MCP.content_type, "text": value.to_string()}]}),
+        Err(message) => {
+            json!({"isError": true, "content": [{"type": MCP.content_type, "text": message}]})
+        }
     }
 }
 
-struct ToolDefinition {
-    name: &'static str,
-    description: &'static str,
-    tool: Tool,
+/// The handler a declaration in `config/contracts/mcp.json` is bound to. The contract declares
+/// each [`ToolAction`] exactly once; which calls may change schedules stays decided here.
+fn handler(tool: &McpTool) -> Tool {
+    match tool.action {
+        ToolAction::Time => Tool::Time,
+        ToolAction::List => Tool::List,
+        ToolAction::Create => Tool::Change(Change::Create),
+        ToolAction::Update => Tool::Change(Change::Update),
+        ToolAction::Run => Tool::Change(Change::Run),
+        ToolAction::Pause => Tool::Change(Change::Status(ScheduleStatus::Paused)),
+        ToolAction::Resume => Tool::Change(Change::Status(ScheduleStatus::Active)),
+        ToolAction::Remove => Tool::Change(Change::Status(ScheduleStatus::Removed)),
+    }
 }
 
-const TOOL_DEFINITIONS: [ToolDefinition; 8] = [
-    ToolDefinition {
-        name: "evy_time",
-        description: "Get the current date, local time, IANA time zone and UTC time from EVY.",
-        tool: Tool::Time,
-    },
-    ToolDefinition {
-        name: "schedule_create",
-        description: "Create a new schedule",
-        tool: Tool::Change(Change::Create),
-    },
-    ToolDefinition {
-        name: "schedule_update",
-        description: "Edit an existing schedule by ID.",
-        tool: Tool::Change(Change::Update),
-    },
-    ToolDefinition {
-        name: "schedule_list",
-        description: "List schedules.",
-        tool: Tool::List,
-    },
-    ToolDefinition {
-        name: "schedule_pause",
-        description: "Pause a schedule.",
-        tool: Tool::Change(Change::Status(ScheduleStatus::Paused)),
-    },
-    ToolDefinition {
-        name: "schedule_resume",
-        description: "Resume future occurrences of a schedule.",
-        tool: Tool::Change(Change::Status(ScheduleStatus::Active)),
-    },
-    ToolDefinition {
-        name: "schedule_remove",
-        description: "Remove a schedule.",
-        tool: Tool::Change(Change::Status(ScheduleStatus::Removed)),
-    },
-    ToolDefinition {
-        name: "schedule_run",
-        description: "Queue one immediate run of a schedule.",
-        tool: Tool::Change(Change::Run),
-    },
-];
-
 fn tool_list() -> Vec<Value> {
-    TOOL_DEFINITIONS
+    MCP.tools
         .iter()
-        .map(|definition| {
-            let schema = match definition.tool {
-                Tool::Time | Tool::List => json!({"type": "object", "additionalProperties": false}),
-                Tool::Change(change @ (Change::Create | Change::Update)) => {
-                    let mut properties = json!({
-                        "prompt": {"type": "string", "description": "Task for EVY to perform at each occurrence."},
-                        "starts_at": {"type": "string", "description": "First due date and time in the given zone, in YYYY-MM-DDTHH:MM[:SS] form, without an offset."},
-                        "time_zone": {"type": "string", "description": "IANA time zone, e.g. Australia/Sydney. Omit to use the host's time zone."},
-                        "recurrence": {"type": "string", "enum": ["once", "hourly", "daily", "weekly"]},
-                    });
-                    let mut required = vec!["prompt", "starts_at", "recurrence"];
-                    if change == Change::Update {
-                        properties["id"] = json!({
-                            "type": "string",
-                            "description": "Existing schedule ID from schedule_list or schedule_create."
-                        });
-                        required.push("id");
-                    }
-                    json!({
-                        "type": "object",
-                        "properties": properties,
-                        "required": required,
-                        "additionalProperties": false,
-                    })
-                }
-                Tool::Change(Change::Run | Change::Status(_)) => json!({
-                    "type": "object",
-                    "properties": {"id": {"type": "string", "description": "Schedule ID from schedule_create or schedule_list."}},
-                    "required": ["id"],
-                    "additionalProperties": false,
-                }),
-            };
-            json!({"name": definition.name, "description": definition.description, "inputSchema": schema})
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": tool.input_schema,
+            })
         })
         .collect()
 }
@@ -469,6 +412,71 @@ mod tests {
         assert_eq!(
             update["required"],
             json!(["prompt", "starts_at", "recurrence", "id"])
+        );
+    }
+
+    /// Every response the tool server gave at the starting revision, byte for byte as JSON
+    /// (`config/fixtures/host/compat/mcp.json`).
+    #[tokio::test]
+    async fn responses_match_the_recorded_protocol() {
+        let golden: Value = serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/compat/mcp.json"
+        ))
+        .unwrap();
+        let settings = crate::config::Settings::defaults();
+        let (server, _requests) = ToolServer::start(&settings).unwrap();
+        let client = reqwest::Client::new();
+        let url = server.local_endpoint(RuntimeKind::Pi).url().to_owned();
+        let requests = golden["inputs"]["requests"].as_object().unwrap();
+        assert_eq!(
+            requests.len(),
+            golden["responses"].as_object().unwrap().len()
+        );
+        for (name, request) in requests {
+            let body = match request {
+                Value::String(raw) => raw.clone(),
+                other => other.to_string(),
+            };
+            let response = client
+                .post(&url)
+                .bearer_auth(&server.tokens.pi)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            let want = &golden["responses"][name];
+            assert_eq!(response.status().as_u16(), want["http_status"], "{name}");
+            let text = response.text().await.unwrap();
+            let mut got: Value = if text.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_str(&text).unwrap()
+            };
+            if let Some(version) = got.pointer_mut("/result/serverInfo/version") {
+                assert_eq!(version, crate::APP_VERSION);
+                *version = want["body"]["result"]["serverInfo"]["version"].clone();
+            }
+            assert_eq!(got, want["body"], "{name}");
+        }
+        let statuses = &golden["http_statuses"];
+        let list = json!({"jsonrpc": RPC.jsonrpc, "method": MCP.methods.tools_list, "id": 1});
+        let unauthorized = client.post(&url).json(&list).send().await.unwrap();
+        assert_eq!(
+            unauthorized.status().as_u16(),
+            statuses["missing_or_wrong_bearer"]
+        );
+        let forbidden = client
+            .post(&url)
+            .bearer_auth(&server.tokens.pi)
+            .header(header::ORIGIN, "https://example.test")
+            .json(&list)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            forbidden.status().as_u16(),
+            statuses["origin_header_present"]
         );
     }
 }

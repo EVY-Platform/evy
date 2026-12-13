@@ -205,7 +205,7 @@ fn start_inner(
     }
 
     let saved = store
-        .get_setting(settings_keys::SELECTED_RUNTIME)?
+        .get_setting(settings_keys::selected_runtime())?
         .and_then(|s| s.parse::<RuntimeKind>().ok());
     let selected = config
         .runtime
@@ -238,7 +238,7 @@ fn start_inner(
     }
     if let Some(kind) = config.runtime
         && saved != Some(kind)
-        && let Err(e) = store.set_setting(settings_keys::SELECTED_RUNTIME, kind.as_str())
+        && let Err(e) = store.set_setting(settings_keys::selected_runtime(), kind.as_str())
     {
         log.warn(
             &config.settings.engine().log_source,
@@ -1150,7 +1150,7 @@ impl Core {
     fn saved_peers(&self) -> Result<Vec<String>> {
         let text = self
             .store
-            .get_setting(settings_keys::PEERS)
+            .get_setting(settings_keys::peers())
             .context("reading saved peers")?;
         Ok(match text {
             Some(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -1165,7 +1165,7 @@ impl Core {
     fn save_peers(&self, peers: &[String]) -> Result<()> {
         let text = serde_json::to_string(peers).expect("strings serialize");
         self.store
-            .set_setting(settings_keys::PEERS, &text)
+            .set_setting(settings_keys::peers(), &text)
             .context("saving peers")
     }
 

@@ -199,7 +199,7 @@ impl Core {
         s.step = SwitchStep::Commit;
         if let Err(e) = self
             .store
-            .set_setting(settings_keys::SELECTED_RUNTIME, to.as_str())
+            .set_setting(settings_keys::selected_runtime(), to.as_str())
         {
             self.log.error(
                 &self.src,

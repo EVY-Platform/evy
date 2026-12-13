@@ -1,6 +1,6 @@
 //! Host-to-host sync over Iroh (owner: Task 4).
 //!
-//! - ALPN [`ALPN`]. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
+//! - ALPN `alpn` in `config/contracts/sync.json`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
 //!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
 //!   [`SyncConfig::static_addrs`] go into a `MemoryLookup`. Never await `endpoint.online()`
 //!   (it never returns with relays disabled).
@@ -20,7 +20,7 @@
 //!     peer's `Hello` cursors, the writer raises it as it sends, and the reader raises it **before**
 //!     inserting a received record. So a record that came from the peer is never sent back to it
 //!     (no echo), even though inserting it announces it on the commit feed.
-//! - Frames are `u32` big-endian length + JSON, max [`MAX_FRAME`].
+//! - Frames are `u32` big-endian length + JSON, at most `max_frame_bytes` (`config/contracts/sync.json`).
 //! - The reader calls `Store::insert_remote`. `Inserted` needs nothing more (the commit feed tells
 //!   the engine and the other sessions). On `Gap` the session ends; the dialer reconnects and both
 //!   sides restart from their durable cursors.
@@ -49,18 +49,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::api::{LogSink, PeerPath, PeerPathKind, PeerState, PeerStatus};
 use crate::config::{HostConfig, Settings, SyncSettings};
+use crate::contracts::{CloseCode, SYNC};
 use crate::record::{Record, now_ms};
 use crate::store::{InsertOutcome, Store};
-
-pub const ALPN: &[u8] = b"evy-sync/0";
-/// Largest frame accepted (a record body is at most 4 MiB, see `record::MAX_BODY_BYTES`).
-pub const MAX_FRAME: usize = 8 * 1024 * 1024;
-
-/// Application close codes.
-const CLOSE_NORMAL: u32 = 0;
-const CLOSE_REFUSED: u32 = 1;
-const CLOSE_ERROR: u32 = 2;
-const REFUSED_REASON: &str = "not allowlisted";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncConfig {
@@ -194,7 +185,7 @@ impl SyncService {
 
         let router = shared.net.as_ref().map(|net| {
             Router::builder(net.endpoint.clone())
-                .accept(ALPN, Acceptor(shared.clone()))
+                .accept(SYNC.alpn(), Acceptor(shared.clone()))
                 .spawn()
         });
 
@@ -367,7 +358,7 @@ async fn bind(secret_key: SecretKey, config: &SyncConfig) -> Result<Net> {
     };
     builder = builder
         .secret_key(secret_key)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![SYNC.alpn().to_vec()])
         .address_lookup(memory.clone());
     if config.mdns {
         builder = builder.address_lookup(
@@ -548,7 +539,7 @@ impl Shared {
             let t0 = Instant::now();
             let attempt = tokio::select! {
                 _ = cancel.cancelled() => return,
-                r = tokio::time::timeout(settings.dial_timeout, net.endpoint.connect(peer, ALPN)) => r,
+                r = tokio::time::timeout(settings.dial_timeout, net.endpoint.connect(peer, SYNC.alpn())) => r,
             };
             let failure = match attempt {
                 Ok(Ok(conn)) => {
@@ -624,7 +615,7 @@ impl Shared {
                     sid
                 }
                 None => {
-                    conn.close(VarInt::from_u32(CLOSE_REFUSED), REFUSED_REASON.as_bytes());
+                    close(&conn, &SYNC.close.refused);
                     return false;
                 }
             }
@@ -643,11 +634,12 @@ impl Shared {
         };
 
         match &result {
-            Ok(()) => conn.close(VarInt::from_u32(CLOSE_NORMAL), b"done"),
-            Err(e) if token.is_cancelled() => {
-                conn.close(VarInt::from_u32(CLOSE_NORMAL), e.to_string().as_bytes())
-            }
-            Err(_) => conn.close(VarInt::from_u32(CLOSE_ERROR), b"sync error"),
+            Ok(()) => close(&conn, &SYNC.close.normal),
+            Err(e) if token.is_cancelled() => conn.close(
+                VarInt::from_u32(SYNC.close.normal.code),
+                e.to_string().as_bytes(),
+            ),
+            Err(_) => close(&conn, &SYNC.close.error),
         }
         let error = result.err().map(|e| format!("{e:#}"));
         self.log.info(
@@ -948,7 +940,7 @@ impl ProtocolHandler for Acceptor {
                     &shared.settings.log_source,
                     format!("refused a connection from {peer}: not on the allowlist"),
                 );
-                conn.close(VarInt::from_u32(CLOSE_REFUSED), REFUSED_REASON.as_bytes());
+                close(&conn, &SYNC.close.refused);
             }
         }
         Ok(())
@@ -1009,29 +1001,46 @@ enum Frame {
     Scheduler(SchedulerOffer),
 }
 
-async fn write_frame(send: &mut SendStream, frame: &Frame) -> Result<()> {
-    let mut buf = vec![0u8; 4];
+/// Close a connection with one of the contract's application codes.
+fn close(conn: &Connection, close: &CloseCode) {
+    conn.close(VarInt::from_u32(close.code), close.reason.as_bytes());
+}
+
+/// A frame as sent: its `u32` big-endian length, then its JSON.
+fn encode_frame(frame: &Frame) -> Result<Vec<u8>> {
+    let prefix = SYNC.length_prefix_bytes;
+    let mut buf = vec![0u8; prefix];
     serde_json::to_writer(&mut buf, frame)?;
-    let len = buf.len() - 4;
-    if len > MAX_FRAME {
-        bail!("frame too large ({len} bytes; the limit is {MAX_FRAME})");
+    let len = buf.len() - prefix;
+    if len > SYNC.max_frame_bytes {
+        bail!(
+            "frame too large ({len} bytes; the limit is {})",
+            SYNC.max_frame_bytes
+        );
     }
-    buf[..4].copy_from_slice(&(len as u32).to_be_bytes());
-    send.write_all(&buf).await?;
+    buf[..prefix].copy_from_slice(&(len as u32).to_be_bytes());
+    Ok(buf)
+}
+
+async fn write_frame(send: &mut SendStream, frame: &Frame) -> Result<()> {
+    send.write_all(&encode_frame(frame)?).await?;
     Ok(())
 }
 
 /// `None` on a clean end of stream.
 async fn read_frame(recv: &mut RecvStream) -> Result<Option<Frame>> {
-    let mut len = [0u8; 4];
+    let mut len = [0u8; size_of::<u32>()];
     match recv.read_exact(&mut len).await {
         Ok(()) => {}
         Err(ReadExactError::FinishedEarly(0)) => return Ok(None),
         Err(e) => return Err(e.into()),
     }
     let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_FRAME {
-        bail!("frame too large ({len} bytes; the limit is {MAX_FRAME})");
+    if len > SYNC.max_frame_bytes {
+        bail!(
+            "frame too large ({len} bytes; the limit is {})",
+            SYNC.max_frame_bytes
+        );
     }
     let mut buf = vec![0u8; len];
     recv.read_exact(&mut buf).await?;
@@ -1091,4 +1100,54 @@ fn selected_path(conn: &Connection) -> Option<PeerPath> {
             addr: format!("{other:?}"),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn golden() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/compat/sync.json"
+        ))
+        .unwrap()
+    }
+
+    /// Every frame type encodes to the bytes peers exchanged at the starting revision, so hosts
+    /// on either side of this change still sync (`config/fixtures/host/compat/sync.json`).
+    #[test]
+    fn frames_match_the_recorded_wire_bytes() {
+        let golden = golden();
+        for frame in golden["frames"].as_array().unwrap() {
+            let name = &frame["name"];
+            let decoded: Frame = serde_json::from_str(frame["json"].as_str().unwrap()).unwrap();
+            let bytes = encode_frame(&decoded).unwrap();
+            assert_eq!(hex::encode(&bytes), frame["hex"], "{name}");
+        }
+    }
+
+    #[test]
+    fn protocol_identity_matches_the_recorded_values() {
+        let golden = golden();
+        assert_eq!(SYNC.alpn, golden["alpn"]);
+        assert_eq!(hex::encode(SYNC.alpn()), golden["alpn_hex"]);
+        assert_eq!(SYNC.max_frame_bytes, golden["max_frame"]);
+        let codes = &golden["close_codes"];
+        assert_eq!(SYNC.close.normal.code, codes["normal"]);
+        assert_eq!(SYNC.close.refused.code, codes["refused"]);
+        assert_eq!(SYNC.close.error.code, codes["error"]);
+        assert_eq!(SYNC.close.refused.reason, golden["refused_reason"]);
+    }
+
+    #[test]
+    fn oversized_frames_are_refused() {
+        let frame = Frame::Hello {
+            host: "x".repeat(SYNC.max_frame_bytes),
+            name: String::new(),
+            cursors: BTreeMap::new(),
+            scheduler: false,
+        };
+        let err = encode_frame(&frame).unwrap_err().to_string();
+        assert!(err.contains("frame too large"), "{err}");
+    }
 }

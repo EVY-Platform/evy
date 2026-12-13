@@ -30,6 +30,7 @@ use super::scheduler::ScheduledTurn;
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
+use crate::contracts::RUNTIMES;
 use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
@@ -197,7 +198,7 @@ impl SessionJob {
 
     /// Import under a fresh id, load it, and only then save the mapping.
     async fn import(&self, old: Option<String>) -> Result<SessionReady> {
-        let session_id = format!("evy-{}", new_id());
+        let session_id = format!("{}{}", RUNTIMES.imported_session_prefix, new_id());
         self.log.info(
             &self.src,
             format!(

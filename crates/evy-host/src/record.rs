@@ -8,15 +8,20 @@
 //! - Turn order within a conversation: `completed_at_ms`, then `id`.
 
 use anyhow::{Context, Result, bail};
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 
 use crate::api::ToolActivity;
+use crate::contracts::{RECORDS, wire_names};
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Occurrence, RunEvent, Schedule};
 
 /// A record body above this size (serialized JSON bytes) is rejected, so every stored record fits
-/// in one sync frame (8 MiB).
-pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// in one sync frame (`max_body_bytes` in `config/contracts/records.json`).
+pub fn max_body_bytes() -> usize {
+    RECORDS.max_body_bytes
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -37,26 +42,30 @@ pub enum RecordKind {
 }
 
 impl RecordKind {
-    /// The value stored in `records.kind`.
+    pub const ALL: [RecordKind; 4] = [
+        RecordKind::Conversation,
+        RecordKind::Turn,
+        RecordKind::Schedule,
+        RecordKind::Run,
+    ];
+
+    /// The value stored in `records.kind`: the variant's serde name.
     pub fn as_str(self) -> &'static str {
-        match self {
-            RecordKind::Conversation => "conversation",
-            RecordKind::Turn => "turn",
-            RecordKind::Schedule => "schedule",
-            RecordKind::Run => "run",
-        }
+        static NAMES: LazyLock<[(RecordKind, &str); 4]> =
+            LazyLock::new(|| wire_names(RecordKind::ALL));
+        NAMES
+            .iter()
+            .find_map(|(kind, name)| (*kind == self).then_some(*name))
+            .expect("every kind is named")
     }
 }
 
 impl std::str::FromStr for RecordKind {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
-        match s {
-            "conversation" => Ok(RecordKind::Conversation),
-            "turn" => Ok(RecordKind::Turn),
-            "schedule" => Ok(RecordKind::Schedule),
-            "run" => Ok(RecordKind::Run),
-            other => bail!("unknown record kind {other:?}"),
+        match RecordKind::ALL.into_iter().find(|kind| kind.as_str() == s) {
+            Some(kind) => Ok(kind),
+            None => bail!("unknown record kind {s:?}"),
         }
     }
 }
@@ -174,7 +183,8 @@ pub fn now_ms() -> i64 {
 }
 
 /// Conversation title derived from its first prompt: first non-empty line, whitespace collapsed,
-/// at most `max_chars` characters (with "…"). Empty input gives "New chat".
+/// at most `max_chars` characters (ending in the contract's truncation marker). Empty input gives
+/// the contract's untitled name.
 pub fn title_from_prompt(text: &str, max_chars: usize) -> String {
     let max = max_chars.max(1);
     let line = text
@@ -184,14 +194,14 @@ pub fn title_from_prompt(text: &str, max_chars: usize) -> String {
         .unwrap_or("");
     let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
-        return "New chat".to_string();
+        return RECORDS.untitled.clone();
     }
     if collapsed.chars().count() <= max {
         return collapsed;
     }
     let mut cut: String = collapsed.chars().take(max - 1).collect();
     cut.truncate(cut.trim_end().len());
-    cut.push('…');
+    cut.push_str(&RECORDS.truncation_marker);
     cut
 }
 
@@ -300,12 +310,12 @@ mod tests {
             title_from_prompt("  \n  hello   world \nmore", 60),
             "hello world"
         );
-        assert_eq!(title_from_prompt("   ", 60), "New chat");
+        assert_eq!(title_from_prompt("   ", 60), RECORDS.untitled);
         let long = "a".repeat(100);
         for max in [7, 60] {
             let t = title_from_prompt(&long, max);
             assert_eq!(t.chars().count(), max);
-            assert!(t.ends_with('…'));
+            assert!(t.ends_with(&RECORDS.truncation_marker));
         }
     }
 
@@ -315,5 +325,32 @@ mod tests {
         assert_eq!(format_utc_ms(951_782_400_000), "2000-02-29T00:00:00.000Z");
         assert_eq!(format_utc_ms(1_796_995_805_042), "2026-12-11T13:30:05.042Z");
         assert_eq!(format_utc_ms(-1), "1969-12-31T23:59:59.999Z");
+    }
+
+    /// Record kinds, titles and timestamps recorded at the starting revision
+    /// (`config/fixtures/host/compat/records.json`).
+    #[test]
+    fn records_match_the_recorded_values() {
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/compat/records.json"
+        ))
+        .unwrap();
+        assert_eq!(max_body_bytes(), golden["max_body_bytes"]);
+        let kinds = golden["record_kinds"].as_array().unwrap();
+        assert_eq!(kinds.len(), RecordKind::ALL.len());
+        for (kind, want) in RecordKind::ALL.into_iter().zip(kinds) {
+            assert_eq!(kind.as_str(), want["as_str"]);
+            assert_eq!(serde_json::to_value(kind).unwrap(), want["serde"]);
+            assert_eq!(kind.as_str().parse::<RecordKind>().unwrap(), kind);
+        }
+        let titles = &golden["title_from_prompt"];
+        let max = titles["max_chars"].as_u64().unwrap() as usize;
+        for case in titles["cases"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            assert_eq!(title_from_prompt(input, max), case["output"], "{input:?}");
+        }
+        for case in golden["format_utc_ms"].as_array().unwrap() {
+            assert_eq!(format_utc_ms(case["ms"].as_i64().unwrap()), case["output"]);
+        }
     }
 }

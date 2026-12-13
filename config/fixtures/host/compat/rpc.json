@@ -1,0 +1,105 @@
+{
+  "inputs": {
+    "sources": [
+      "crates/evy-host/src/acp.rs",
+      "crates/evy-host/src/tools.rs",
+      "crates/evy-host/src/bin/evy-fake-agent.rs"
+    ],
+    "note": "acp.rs holds JSONRPC_METHOD_NOT_FOUND; tools.rs uses literals; evy-fake-agent.rs private consts INVALID_PARAMS/METHOD_NOT_FOUND/RESOURCE_NOT_FOUND/INTERNAL_ERROR (read from source, binary not importable here). Values below for acp.rs come from the real const."
+  },
+  "error_codes": {
+    "parse_error": -32700,
+    "invalid_request": -32600,
+    "method_not_found": -32601,
+    "invalid_params": -32602,
+    "internal_error": -32603,
+    "resource_not_found": -32002
+  },
+  "error_code_usage": {
+    "tools.rs": {
+      "-32700": "Invalid JSON",
+      "-32600": [
+        "Invalid request",
+        "Invalid request ID"
+      ],
+      "-32602": [
+        "Missing tool name",
+        "Unknown tool",
+        "Tool arguments must be an object"
+      ],
+      "-32601": "Method not supported"
+    },
+    "acp.rs": {
+      "-32601": "Method not found: <method>"
+    },
+    "evy-fake-agent.rs": {
+      "-32602": "INVALID_PARAMS",
+      "-32601": "METHOD_NOT_FOUND",
+      "-32002": "RESOURCE_NOT_FOUND (unknown session id)",
+      "-32603": "INTERNAL_ERROR"
+    }
+  },
+  "acp": {
+    "protocol_version": 1,
+    "protocol_version_display": "1",
+    "client_name": "evy-host",
+    "initialize_params": {
+      "protocolVersion": 1,
+      "clientCapabilities": {
+        "fs": {
+          "readTextFile": false,
+          "writeTextFile": false
+        },
+        "terminal": false,
+        "auth": {
+          "terminal": false
+        }
+      },
+      "clientInfo": {
+        "name": "evy-host",
+        "version": "<APP_VERSION>"
+      }
+    },
+    "methods_host_sends": {
+      "requests": [
+        "initialize",
+        "session/new",
+        "session/load",
+        "session/list",
+        "session/close",
+        "session/prompt"
+      ],
+      "notifications": [
+        "session/cancel"
+      ]
+    },
+    "methods_host_handles": {
+      "requests_from_agent": [
+        "session/request_permission"
+      ],
+      "notifications_from_agent": [
+        "session/update"
+      ]
+    },
+    "methods_fake_agent_handles": [
+      "initialize",
+      "session/new",
+      "session/load",
+      "session/list",
+      "session/close",
+      "session/prompt",
+      "session/cancel"
+    ],
+    "new_session_params_example": {
+      "cwd": "/workspace",
+      "mcpServers": []
+    },
+    "cancel_params_example": {
+      "sessionId": "s1"
+    },
+    "close_params_example": {
+      "sessionId": "s1"
+    },
+    "initialize_timeout_secs": 30
+  }
+}

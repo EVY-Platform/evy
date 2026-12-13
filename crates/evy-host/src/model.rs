@@ -50,9 +50,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::api::{LogSink, ModelState, ModelStatus};
-use crate::config::defaults::OLLAMA;
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::{DataLayout, ModelTiming, Settings};
+use crate::contracts::OLLAMA;
 
 /// The engine's view of the model service. Real: [`OllamaManager`]; tests: [`NoopModelManager`].
 #[async_trait]

@@ -818,7 +818,7 @@ fn create_secret_key(path: &Path) -> Result<SecretKey> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, crate::contracts::FILES.private_mode);
         let mut f = opts.open(&tmp)?;
         f.write_all(hex::encode(key.to_bytes()).as_bytes())?;
         f.sync_all()?;

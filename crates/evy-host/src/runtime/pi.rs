@@ -30,6 +30,7 @@ use crate::api::LogSink;
 use crate::config::{
     AcpSettings, DataLayout, DockerSettings, HostConfig, ModelSettings, PiLifecycle,
 };
+use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
@@ -73,15 +74,15 @@ impl PiAdapter {
 
     /// `<pi-home>/agent` (Pi's `PI_CODING_AGENT_DIR`).
     pub fn agent_dir(&self) -> PathBuf {
-        self.layout.pi_home().join("agent")
+        self.layout.pi_home().join(&PI_SESSION.layout.agent_dir)
     }
 
     /// Where `import_history` writes `session_id`.
     pub fn import_path(&self, session_id: &str) -> PathBuf {
         self.agent_dir()
-            .join("sessions")
+            .join(&PI_SESSION.layout.sessions_dir)
             .join(&image::pi().container.import_dir)
-            .join(format!("{session_id}.jsonl"))
+            .join(format!("{session_id}.{}", PI_SESSION.layout.extension))
     }
 
     /// The `docker run` arguments of the ACP child.
@@ -107,22 +108,31 @@ impl PiAdapter {
         let agent = self.agent_dir();
         for dir in [
             agent
-                .join("sessions")
+                .join(&PI_SESSION.layout.sessions_dir)
                 .join(&image::pi().container.import_dir),
             self.layout.pi_workspace(),
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let profile = profiles::render_pi(&self.model, self.tools.as_ref())?;
-        write_atomic(&agent.join("models.json"), profile.models_json.as_bytes())?;
         write_atomic(
-            &agent.join("settings.json"),
+            &agent.join(&PI_SESSION.layout.models),
+            profile.models_json.as_bytes(),
+        )?;
+        write_atomic(
+            &agent.join(&PI_SESSION.layout.settings),
             profile.settings_json.as_bytes(),
         )?;
         // Pi's pinned ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
         // goes in Pi's own profile. The file holds this launch's credential and nothing older.
-        write_atomic_private(&agent.join("mcp.json"), profile.mcp_json.as_bytes())?;
-        write_atomic(&agent.join("SYSTEM.md"), profile.system_md.as_bytes())
+        write_atomic_private(
+            &agent.join(&PI_SESSION.layout.mcp),
+            profile.mcp_json.as_bytes(),
+        )?;
+        write_atomic(
+            &agent.join(&PI_SESSION.layout.system_prompt),
+            profile.system_md.as_bytes(),
+        )
     }
 
     /// Polls until the container is gone or `limit` elapsed; true if it is gone. Each `docker ps`
@@ -174,7 +184,9 @@ fn find_session_files(dir: &Path, session_id: &str, out: &mut Vec<PathBuf>) {
         };
         if kind.is_dir() {
             find_session_files(&path, session_id, out);
-        } else if path.extension().is_some_and(|e| e == "jsonl")
+        } else if path
+            .extension()
+            .is_some_and(|e| *e == *PI_SESSION.layout.extension)
             && entry.file_name().to_string_lossy().contains(session_id)
             && header_id(&path).as_deref() == Some(session_id)
         {
@@ -189,7 +201,7 @@ fn header_id(path: &Path) -> Option<String> {
     let mut first = String::new();
     std::io::BufReader::new(file).read_line(&mut first).ok()?;
     let v: Value = serde_json::from_str(first.trim()).ok()?;
-    (v["type"] == "session")
+    (v["type"] == PI_SESSION.entry_types.header.as_str())
         .then(|| v["id"].as_str().map(str::to_owned))
         .flatten()
 }
@@ -290,7 +302,7 @@ impl RuntimeAdapter for PiAdapter {
         if check_session_id(session_id, self.lifecycle.session_id_bytes).is_err() {
             return;
         }
-        let sessions = self.agent_dir().join("sessions");
+        let sessions = self.agent_dir().join(&PI_SESSION.layout.sessions_dir);
         let import = self.import_path(session_id);
         let id = session_id.to_owned();
         let removed = tokio::task::spawn_blocking(move || {

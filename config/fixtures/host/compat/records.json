@@ -1,0 +1,122 @@
+{
+  "inputs": {
+    "note": "title_from_prompt and format_utc_ms are pure; history_hash is Store::history_hash. new_id is UUID v7 (random), not captured."
+  },
+  "max_body_bytes": 4194304,
+  "record_kinds": [
+    {
+      "as_str": "conversation",
+      "serde": "conversation"
+    },
+    {
+      "as_str": "turn",
+      "serde": "turn"
+    },
+    {
+      "as_str": "schedule",
+      "serde": "schedule"
+    },
+    {
+      "as_str": "run",
+      "serde": "run"
+    }
+  ],
+  "title_from_prompt": {
+    "max_chars": 60,
+    "fallback": "New chat",
+    "cases": [
+      {
+        "input": "",
+        "output": "New chat",
+        "output_chars": 8
+      },
+      {
+        "input": "   \n  ",
+        "output": "New chat",
+        "output_chars": 8
+      },
+      {
+        "input": "Hello world",
+        "output": "Hello world",
+        "output_chars": 11
+      },
+      {
+        "input": "  \n  hello   world \nmore lines",
+        "output": "hello world",
+        "output_chars": 11
+      },
+      {
+        "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "output_chars": 60
+      },
+      {
+        "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "output_chars": 60
+      },
+      {
+        "input": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+        "output": "word word word word word word word word word word word word…",
+        "output_chars": 60
+      },
+      {
+        "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tail",
+        "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…",
+        "output_chars": 59
+      },
+      {
+        "input": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "output": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé…",
+        "output_chars": 60
+      }
+    ]
+  },
+  "format_utc_ms": [
+    {
+      "ms": -1,
+      "output": "1969-12-31T23:59:59.999Z"
+    },
+    {
+      "ms": 0,
+      "output": "1970-01-01T00:00:00.000Z"
+    },
+    {
+      "ms": 951782400000,
+      "output": "2000-02-29T00:00:00.000Z"
+    },
+    {
+      "ms": 1765000000000,
+      "output": "2025-12-06T05:46:40.000Z"
+    },
+    {
+      "ms": 1765000000123,
+      "output": "2025-12-06T05:46:40.123Z"
+    },
+    {
+      "ms": 1796995805042,
+      "output": "2026-12-11T13:30:05.042Z"
+    },
+    {
+      "ms": 4102444800000,
+      "output": "2100-01-01T00:00:00.000Z"
+    }
+  ],
+  "history_hash": {
+    "algorithm": "sha256 hex over each id bytes followed by \\n",
+    "cases": [
+      {
+        "ids": [],
+        "output": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "ids": [
+          "conv-1",
+          "turn-1"
+        ],
+        "output": "fa6606867ea61cf735547e524c313f90b7af9e8237d75623366f81f69c9e6f4a"
+      }
+    ]
+  },
+  "id_derivation": "record id equals the body id (conversation id, turn id, schedule version, run event id); ids are uuid v7 from new_id"
+}

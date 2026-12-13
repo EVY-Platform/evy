@@ -9,7 +9,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use anyhow::{Result, bail};
 use url::{Host, Url};
 
-use super::defaults::{DOCKER, MCP};
+use super::defaults::DOCKER;
+use crate::contracts::MCP;
 
 /// A host name or address a container uses to reach this machine.
 pub type Gateway = Host<String>;

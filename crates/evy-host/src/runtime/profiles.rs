@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
 use crate::config::ModelSettings;
-use crate::config::defaults::SESSIONS;
+use crate::contracts::SESSIONS;
 use crate::runtime::RuntimeKind;
 use crate::tools::ToolEndpoint;
 

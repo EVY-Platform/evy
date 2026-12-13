@@ -1,0 +1,267 @@
+{
+  "inputs": {
+    "origin": "aaaa0000",
+    "t0_ms": 1765000000000,
+    "now_ms": 1765020000000,
+    "old_api_calls": [
+      "Store::open",
+      "Store::commit_turn (x2; second is scheduled)",
+      "Store::set_setting (x3)",
+      "Store::create_schedule (x2)",
+      "Store::set_schedule_status",
+      "Store::request_run",
+      "Store::decline_run",
+      "Store::claim_run",
+      "Store::finish_run"
+    ],
+    "note": "random UUIDs created by the old code (schedule ids/versions, run event ids) were rewritten to 00000000-0000-7000-8000-<12 digit counter>, in order of first appearance in legacy_seed.sql"
+  },
+  "counts": {
+    "conversations": 1,
+    "turns": 2,
+    "settings": 3,
+    "runtime_sessions": 1,
+    "schedules": 2,
+    "schedule_runs": 6,
+    "records": 15
+  },
+  "store_counts": {
+    "conversations": 1,
+    "turns": 2,
+    "records": 15,
+    "runtime_sessions": 1
+  },
+  "conversation": {
+    "id": "conv-1",
+    "title": "Quiz chat",
+    "created_at_ms": 1765000000000,
+    "updated_at_ms": 1765020003000,
+    "turn_count": 2
+  },
+  "turns": [
+    {
+      "id": "turn-1",
+      "conversation_id": "conv-1",
+      "parent_turn_id": null,
+      "runtime": "pi",
+      "model": "model-x",
+      "user_text": "Hello there",
+      "assistant_text": "Hi! How can I help?",
+      "started_at_ms": 1765000005000,
+      "completed_at_ms": 1765000010000
+    },
+    {
+      "id": "turn-2",
+      "conversation_id": "conv-1",
+      "parent_turn_id": null,
+      "runtime": "pi",
+      "model": "model-x",
+      "user_text": "Check the news",
+      "assistant_text": "Nothing new today.",
+      "scheduled": {
+        "schedule_id": "00000000-0000-7000-8000-000000000002",
+        "due_ms": 1765015200000,
+        "manual_id": null
+      },
+      "started_at_ms": 1765020000000,
+      "completed_at_ms": 1765020003000
+    }
+  ],
+  "turn_ids_visible": [
+    "turn-1",
+    "turn-2"
+  ],
+  "settings": {
+    "selected_runtime": "pi",
+    "peers": "[\"bbbb0000\"]",
+    "name": "Laptop"
+  },
+  "runtime_session": {
+    "conversation_id": "conv-1",
+    "runtime": "pi",
+    "session_id": "evy-seed-session-2",
+    "seen_hash": "026701a7484fbf7e76f0939516b7f036600533e6f60a22abfaef0f44df060a0b",
+    "dirty": false
+  },
+  "history_hash_turn_1_2": "026701a7484fbf7e76f0939516b7f036600533e6f60a22abfaef0f44df060a0b",
+  "cursors": {
+    "aaaa0000": 15
+  },
+  "schedule_active": {
+    "id": "00000000-0000-7000-8000-000000000002",
+    "version": "00000000-0000-7000-8000-000000000001",
+    "schedule": {
+      "id": "00000000-0000-7000-8000-000000000002",
+      "version": "00000000-0000-7000-8000-000000000001",
+      "revision": 1,
+      "status": "active",
+      "recurrence": {
+        "frequency": "hourly",
+        "start_local": "2025-12-06T00:00",
+        "timezone": "UTC"
+      },
+      "prompt": "Check the news",
+      "conversation_id": "conv-1",
+      "effective_ms": 1765000000000
+    }
+  },
+  "schedule_paused": {
+    "id": "00000000-0000-7000-8000-000000000004",
+    "version": "00000000-0000-7000-8000-000000000005",
+    "schedule": {
+      "id": "00000000-0000-7000-8000-000000000004",
+      "version": "00000000-0000-7000-8000-000000000005",
+      "revision": 2,
+      "status": "paused",
+      "recurrence": {
+        "frequency": "daily",
+        "start_local": "2026-12-13T09:00",
+        "timezone": "Australia/Sydney"
+      },
+      "prompt": "Water the plants",
+      "conversation_id": "conv-1",
+      "effective_ms": 1765000002000
+    }
+  },
+  "schedules": [
+    {
+      "id": "00000000-0000-7000-8000-000000000002",
+      "version": "00000000-0000-7000-8000-000000000001",
+      "revision": 1,
+      "status": "active",
+      "recurrence": {
+        "frequency": "hourly",
+        "start_local": "2025-12-06T00:00",
+        "timezone": "UTC"
+      },
+      "prompt": "Check the news",
+      "conversation_id": "conv-1",
+      "effective_ms": 1765000000000
+    },
+    {
+      "id": "00000000-0000-7000-8000-000000000004",
+      "version": "00000000-0000-7000-8000-000000000005",
+      "revision": 2,
+      "status": "paused",
+      "recurrence": {
+        "frequency": "daily",
+        "start_local": "2026-12-13T09:00",
+        "timezone": "Australia/Sydney"
+      },
+      "prompt": "Water the plants",
+      "conversation_id": "conv-1",
+      "effective_ms": 1765000002000
+    }
+  ],
+  "runs_by_occurrence": [
+    {
+      "hour_utc": 6,
+      "due_ms": 1765000800000,
+      "state": "requested",
+      "version": "00000000-0000-7000-8000-000000000001",
+      "host": "aaaa0000",
+      "at_ms": 1765020000000
+    },
+    {
+      "hour_utc": 7,
+      "due_ms": 1765004400000,
+      "state": "skipped",
+      "version": "00000000-0000-7000-8000-000000000001",
+      "host": "aaaa0000",
+      "at_ms": 1765020000000
+    },
+    {
+      "hour_utc": 8,
+      "due_ms": 1765008000000,
+      "state": "interrupted",
+      "version": "00000000-0000-7000-8000-000000000001",
+      "host": "aaaa0000",
+      "at_ms": 1765020000001
+    },
+    {
+      "hour_utc": 9,
+      "due_ms": 1765011600000,
+      "state": {
+        "failed": {
+          "error": "boom"
+        }
+      },
+      "version": "00000000-0000-7000-8000-000000000001",
+      "host": "aaaa0000",
+      "at_ms": 1765020000002
+    },
+    {
+      "hour_utc": 10,
+      "due_ms": 1765015200000,
+      "state": {
+        "completed": {
+          "turn_id": "turn-2"
+        }
+      },
+      "version": "00000000-0000-7000-8000-000000000001",
+      "host": "aaaa0000",
+      "at_ms": 1765020003000
+    },
+    {
+      "hour_utc": 11,
+      "due_ms": 1765018800000,
+      "state": "started",
+      "version": "00000000-0000-7000-8000-000000000001",
+      "host": "aaaa0000",
+      "at_ms": 1765020000000
+    }
+  ],
+  "runs_count": 6,
+  "requested_runs": [
+    {
+      "occurrence": {
+        "schedule_id": "00000000-0000-7000-8000-000000000002",
+        "due_ms": 1765000800000,
+        "manual_id": null
+      },
+      "version": "00000000-0000-7000-8000-000000000001",
+      "state": "requested",
+      "at_ms": 1765020000000,
+      "host": "aaaa0000"
+    }
+  ],
+  "open_attempts": [
+    [
+      {
+        "schedule_id": "00000000-0000-7000-8000-000000000002",
+        "due_ms": 1765018800000,
+        "manual_id": null
+      },
+      "00000000-0000-7000-8000-000000000001"
+    ]
+  ],
+  "id_map_note": "ids named 00000000-0000-7000-8000-NNNNNNNNNNNN are synthetic replacements for random uuid v7 values",
+  "schema": {
+    "tables": [
+      "records",
+      "conversations",
+      "turns",
+      "settings",
+      "runtime_sessions",
+      "schedules",
+      "schedule_runs",
+      "schedule_attempts",
+      "schedule_results"
+    ],
+    "views": [
+      "visible_turns"
+    ],
+    "indexes": [
+      "turns_by_conversation",
+      "requested_schedule_runs"
+    ]
+  },
+  "run_rank_by_hour": {
+    "6": 0,
+    "7": 1,
+    "8": 3,
+    "9": 4,
+    "10": 5,
+    "11": 2
+  }
+}

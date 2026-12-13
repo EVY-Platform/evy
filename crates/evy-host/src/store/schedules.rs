@@ -6,27 +6,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
 
 use super::{Store, append_conversation_if_absent, append_in};
+use crate::contracts::{SCHEDULE_QUERIES, STORAGE};
 use crate::record::{ConversationBody, Record, RecordKind, new_id};
 use crate::schedule::{Occurrence, Recurrence, Run, RunEvent, RunState, Schedule, ScheduleStatus};
-
-pub(super) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS schedules (
-    id TEXT PRIMARY KEY, version TEXT NOT NULL, revision INTEGER NOT NULL,
-    removed INTEGER NOT NULL, body TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS schedule_runs (
-    occurrence TEXT PRIMARY KEY, rank INTEGER NOT NULL, event_id TEXT NOT NULL, body TEXT NOT NULL,
-    turn_id TEXT);
-CREATE INDEX IF NOT EXISTS requested_schedule_runs ON schedule_runs(occurrence) WHERE rank=0;
-CREATE TABLE IF NOT EXISTS schedule_attempts (
-    occurrence TEXT NOT NULL, version TEXT NOT NULL, host TEXT NOT NULL, rank INTEGER NOT NULL,
-    PRIMARY KEY (occurrence,version,host));
-CREATE TABLE IF NOT EXISTS schedule_results (
-    turn_id TEXT PRIMARY KEY, occurrence TEXT NOT NULL);
-CREATE VIEW IF NOT EXISTS visible_turns AS
-    SELECT t.* FROM turns t WHERE NOT EXISTS (
-        SELECT 1 FROM schedule_results sr JOIN schedule_runs r ON r.occurrence=sr.occurrence
-        WHERE sr.turn_id=t.id AND r.turn_id IS NOT sr.turn_id);
-";
 
 pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Result<()> {
     ensure!(
@@ -62,19 +44,23 @@ pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Res
 }
 
 /// From here up, the occurrence reached a runtime.
-const STARTED: u8 = 2;
+fn started() -> u8 {
+    STORAGE.run_ranks.started
+}
 
-// The strongest evidence wins. A reported completion is authoritative even when a different
-// partition marked a dispatch interrupted or skipped. Ties use an immutable event ID.
-// The SQL below spells a queued request as the literal `rank=0` so it can use the partial index.
+// The strongest evidence wins (`run_ranks` in storage.json). A reported completion is
+// authoritative even when a different partition marked a dispatch interrupted or skipped. Ties
+// use an immutable event ID. schedule-queries.sql spells a queued request as the literal rank so
+// it can use the partial index.
 fn precedence(state: &RunState) -> u8 {
+    let ranks = &STORAGE.run_ranks;
     match state {
-        RunState::Requested => 0,
-        RunState::Skipped => 1,
-        RunState::Started => STARTED,
-        RunState::Interrupted => 3,
-        RunState::Failed { .. } => 4,
-        RunState::Completed { .. } => 5,
+        RunState::Requested => ranks.requested,
+        RunState::Skipped => ranks.skipped,
+        RunState::Started => ranks.started,
+        RunState::Interrupted => ranks.interrupted,
+        RunState::Failed { .. } => ranks.failed,
+        RunState::Completed { .. } => ranks.completed,
     }
 }
 
@@ -97,18 +83,14 @@ pub(super) fn project_run(tx: &Transaction<'_>, record: &Record, event: &RunEven
     } else {
         None
     };
-    if rank >= STARTED {
+    if rank >= started() {
         tx.execute(
-            "INSERT INTO schedule_attempts (occurrence,version,host,rank) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(occurrence,version,host) DO UPDATE SET rank=MAX(rank,excluded.rank)",
+            &SCHEDULE_QUERIES.upsert_attempt,
             params![occurrence, run.version, run.host, rank],
         )?;
     }
     tx.execute(
-        "INSERT INTO schedule_runs (occurrence,rank,event_id,body,turn_id) VALUES (?1,?2,?3,?4,?5)
-         ON CONFLICT(occurrence) DO UPDATE SET rank=excluded.rank,event_id=excluded.event_id,
-            body=excluded.body,turn_id=excluded.turn_id
-         WHERE (excluded.rank,excluded.event_id) > (schedule_runs.rank,schedule_runs.event_id)",
+        &SCHEDULE_QUERIES.upsert_run,
         params![
             occurrence,
             rank,
@@ -166,12 +148,7 @@ fn save_revision(
     mut schedule: Schedule,
     now: i64,
 ) -> Result<(Schedule, Vec<Record>)> {
-    let queued: Vec<Run> = bodies(
-        tx,
-        "SELECT body FROM schedule_runs
-         WHERE rank=0 AND json_extract(body,'$.occurrence.schedule_id')=?1",
-        [&schedule.id],
-    )?;
+    let queued: Vec<Run> = bodies(tx, &SCHEDULE_QUERIES.queued_for_schedule, [&schedule.id])?;
     let mut records = queued
         .iter()
         .map(|run| {
@@ -284,8 +261,16 @@ pub(super) fn finish_in(
     state: RunState,
     now: i64,
 ) -> Result<Option<Record>> {
-    let open: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM schedule_attempts WHERE occurrence=?1 AND version=?2 AND host=?3 AND rank=?4)",
-        params![serde_json::to_string(occurrence)?,version,origin,STARTED], |row| row.get(0))?;
+    let open: bool = tx.query_row(
+        &SCHEDULE_QUERIES.attempt_open,
+        params![
+            serde_json::to_string(occurrence)?,
+            version,
+            origin,
+            started()
+        ],
+        |row| row.get(0),
+    )?;
     if !open {
         return Ok(None);
     }
@@ -314,25 +299,15 @@ impl Store {
 
     /// Approved missed and manual occurrences that still need dispatch.
     pub fn requested_runs(&self) -> Result<Vec<Run>> {
-        bodies(
-            &self.lock(),
-            "SELECT r.body FROM schedule_runs r JOIN schedules s
-             ON s.id=json_extract(r.body,'$.occurrence.schedule_id')
-                AND s.version=json_extract(r.body,'$.version')
-             WHERE r.rank=0 AND json_extract(s.body,'$.status')='active'
-             ORDER BY r.occurrence",
-            [],
-        )
+        bodies(&self.lock(), &SCHEDULE_QUERIES.requested_runs, [])
     }
 
     /// Includes this host's unsettled attempts even if a partition already reported a stronger
     /// result for the same occurrence. On restart these attempts require an Interrupted event.
     pub(crate) fn open_attempts(&self, origin: &str) -> Result<Vec<(Occurrence, String)>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare_cached(
-            "SELECT occurrence,version FROM schedule_attempts WHERE host=?1 AND rank=?2",
-        )?;
-        let rows = stmt.query_map(params![origin, STARTED], |row| {
+        let mut stmt = conn.prepare_cached(&SCHEDULE_QUERIES.open_attempts)?;
+        let rows = stmt.query_map(params![origin, started()], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         rows.map(|row| {
@@ -799,5 +774,20 @@ mod tests {
         assert_eq!(a.conversation("chat").unwrap().unwrap().turn_count, 1);
         assert_eq!(a.turns("chat").unwrap().len(), 1);
         assert_eq!(a.counts().unwrap().turns, 2); // both audit records survive
+    }
+
+    /// Run precedence recorded at the starting revision: the ranks are stored in SQLite, so a
+    /// change would reorder runs already on disk (`config/fixtures/host/compat/schedules.json`).
+    #[test]
+    fn run_ranks_match_the_recorded_values() {
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/compat/schedules.json"
+        ))
+        .unwrap();
+        for case in golden["run_status_codes_check"].as_array().unwrap() {
+            let state: RunState = serde_json::from_value(case["state"].clone()).unwrap();
+            assert_eq!(precedence(&state), case["rank"], "{case}");
+        }
+        assert_eq!(started(), golden["run_status_codes"]["started"]);
     }
 }

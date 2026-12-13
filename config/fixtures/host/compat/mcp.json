@@ -1,0 +1,433 @@
+{
+  "inputs": {
+    "description": "Each request is POSTed to /mcp with a valid bearer token, no Origin header, and no active turn. serverInfo.version is replaced by <APP_VERSION>.",
+    "requests": {
+      "initialize_2025_06_18": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-06-18"
+        }
+      },
+      "initialize_unknown_version": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "1999-01-01"
+        }
+      },
+      "initialize_no_version": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+      },
+      "ping": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "ping"
+      },
+      "tools_list": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/list"
+      },
+      "invalid_json": "not json",
+      "missing_jsonrpc": {
+        "id": 4,
+        "method": "ping"
+      },
+      "non_string_int_id": {
+        "jsonrpc": "2.0",
+        "id": 1.5,
+        "method": "ping"
+      },
+      "unknown_method": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "nope"
+      },
+      "tools_call_missing_name": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {}
+      },
+      "tools_call_unknown_tool": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "nope"
+        }
+      },
+      "tools_call_non_object_arguments": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+          "name": "evy_time",
+          "arguments": []
+        }
+      },
+      "tools_call_no_active_turn": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+          "name": "evy_time",
+          "arguments": {}
+        }
+      },
+      "notification_without_id": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    }
+  },
+  "constants": {
+    "max_request_bytes": 65536,
+    "supported_protocols": [
+      "2025-11-25",
+      "2025-06-18",
+      "2025-03-26"
+    ],
+    "server_name": "evy-schedule"
+  },
+  "http_statuses": {
+    "missing_or_wrong_bearer": 401,
+    "origin_header_present": 403
+  },
+  "responses": {
+    "initialize_2025_06_18": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": "2025-06-18",
+          "serverInfo": {
+            "name": "evy-schedule",
+            "version": "<APP_VERSION>"
+          },
+          "capabilities": {
+            "tools": {}
+          }
+        }
+      }
+    },
+    "initialize_unknown_version": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "name": "evy-schedule",
+            "version": "<APP_VERSION>"
+          },
+          "capabilities": {
+            "tools": {}
+          }
+        }
+      }
+    },
+    "initialize_no_version": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "name": "evy-schedule",
+            "version": "<APP_VERSION>"
+          },
+          "capabilities": {
+            "tools": {}
+          }
+        }
+      }
+    },
+    "ping": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {}
+      }
+    },
+    "tools_list": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "tools": [
+            {
+              "name": "evy_time",
+              "description": "Get the current date, local time, IANA time zone and UTC time from EVY.",
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "schedule_create",
+              "description": "Create a new schedule",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "description": "Task for EVY to perform at each occurrence."
+                  },
+                  "starts_at": {
+                    "type": "string",
+                    "description": "First due date and time in the given zone, in YYYY-MM-DDTHH:MM[:SS] form, without an offset."
+                  },
+                  "time_zone": {
+                    "type": "string",
+                    "description": "IANA time zone, e.g. Australia/Sydney. Omit to use the host's time zone."
+                  },
+                  "recurrence": {
+                    "type": "string",
+                    "enum": [
+                      "once",
+                      "hourly",
+                      "daily",
+                      "weekly"
+                    ]
+                  }
+                },
+                "required": [
+                  "prompt",
+                  "starts_at",
+                  "recurrence"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "schedule_update",
+              "description": "Edit an existing schedule by ID.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "description": "Task for EVY to perform at each occurrence."
+                  },
+                  "starts_at": {
+                    "type": "string",
+                    "description": "First due date and time in the given zone, in YYYY-MM-DDTHH:MM[:SS] form, without an offset."
+                  },
+                  "time_zone": {
+                    "type": "string",
+                    "description": "IANA time zone, e.g. Australia/Sydney. Omit to use the host's time zone."
+                  },
+                  "recurrence": {
+                    "type": "string",
+                    "enum": [
+                      "once",
+                      "hourly",
+                      "daily",
+                      "weekly"
+                    ]
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "Existing schedule ID from schedule_list or schedule_create."
+                  }
+                },
+                "required": [
+                  "prompt",
+                  "starts_at",
+                  "recurrence",
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "schedule_list",
+              "description": "List schedules.",
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "schedule_pause",
+              "description": "Pause a schedule.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Schedule ID from schedule_create or schedule_list."
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "schedule_resume",
+              "description": "Resume future occurrences of a schedule.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Schedule ID from schedule_create or schedule_list."
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "schedule_remove",
+              "description": "Remove a schedule.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Schedule ID from schedule_create or schedule_list."
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "schedule_run",
+              "description": "Queue one immediate run of a schedule.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Schedule ID from schedule_create or schedule_list."
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
+        }
+      }
+    },
+    "invalid_json": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+          "code": -32700,
+          "message": "Invalid JSON"
+        }
+      }
+    },
+    "missing_jsonrpc": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "error": {
+          "code": -32600,
+          "message": "Invalid request"
+        }
+      }
+    },
+    "non_string_int_id": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+          "code": -32600,
+          "message": "Invalid request ID"
+        }
+      }
+    },
+    "unknown_method": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "error": {
+          "code": -32601,
+          "message": "Method not supported"
+        }
+      }
+    },
+    "tools_call_missing_name": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "error": {
+          "code": -32602,
+          "message": "Missing tool name"
+        }
+      }
+    },
+    "tools_call_unknown_tool": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "error": {
+          "code": -32602,
+          "message": "Unknown tool"
+        }
+      }
+    },
+    "tools_call_non_object_arguments": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "error": {
+          "code": -32602,
+          "message": "Tool arguments must be an object"
+        }
+      }
+    },
+    "tools_call_no_active_turn": {
+      "http_status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "result": {
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "This tool needs an active EVY turn"
+            }
+          ]
+        }
+      }
+    },
+    "notification_without_id": {
+      "http_status": 202,
+      "body": null
+    }
+  }
+}

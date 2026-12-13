@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use evy_host::record::{ConversationBody, MAX_BODY_BYTES, Record, RecordKind, TurnBody};
+use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, max_body_bytes};
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::{
     ConversationRow, InsertOutcome, RuntimeSession, Store, StoreCounts, settings_keys,
@@ -347,28 +347,29 @@ fn settings_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
     assert_eq!(
-        s.get_setting(settings_keys::SELECTED_RUNTIME).unwrap(),
+        s.get_setting(settings_keys::selected_runtime()).unwrap(),
         None
     );
-    s.set_setting(settings_keys::SELECTED_RUNTIME, "hermes")
+    s.set_setting(settings_keys::selected_runtime(), "hermes")
         .unwrap();
-    s.set_setting(settings_keys::PEERS, r#"["x","y"]"#).unwrap();
+    s.set_setting(settings_keys::peers(), r#"["x","y"]"#)
+        .unwrap();
     assert_eq!(
-        s.get_setting(settings_keys::SELECTED_RUNTIME)
+        s.get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("hermes")
     );
-    s.set_setting(settings_keys::SELECTED_RUNTIME, "pi")
+    s.set_setting(settings_keys::selected_runtime(), "pi")
         .unwrap();
     assert_eq!(
-        s.get_setting(settings_keys::SELECTED_RUNTIME)
+        s.get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("pi")
     );
     assert_eq!(
-        s.get_setting(settings_keys::PEERS).unwrap().as_deref(),
+        s.get_setting(settings_keys::peers()).unwrap().as_deref(),
         Some(r#"["x","y"]"#)
     );
 }
@@ -428,7 +429,7 @@ fn reopening_keeps_everything() {
         append_turn(&s, A, &turn("t1", "c1", 10));
         s.insert_remote(&turn_record(B, 1, &turn("t2", "c1", 20)))
             .unwrap();
-        s.set_setting(settings_keys::NAME, "A").unwrap();
+        s.set_setting(settings_keys::name(), "A").unwrap();
         s.put_runtime_session(&session("c1", RuntimeKind::Hermes, "evy-h"))
             .unwrap();
     }
@@ -439,7 +440,7 @@ fn reopening_keeps_everything() {
     assert_eq!(s.cursors().unwrap()[A], 2);
     assert_eq!(s.cursors().unwrap()[B], 1);
     assert_eq!(
-        s.get_setting(settings_keys::NAME).unwrap().as_deref(),
+        s.get_setting(settings_keys::name()).unwrap().as_deref(),
         Some("A")
     );
     assert_eq!(
@@ -548,7 +549,7 @@ fn oversized_body_is_rejected() {
     let s = open(tmp.path());
     append_conv(&s, A, &conv("c1", 1));
     let mut big = turn("t1", "c1", 10);
-    big.assistant_text = "x".repeat(MAX_BODY_BYTES);
+    big.assistant_text = "x".repeat(max_body_bytes());
     let mut rx = s.subscribe();
 
     let err = s
@@ -571,8 +572,8 @@ fn oversized_body_is_rejected() {
     // Just under the limit is fine.
     let mut ok = turn("t2", "c1", 20);
     let overhead = serde_json::to_vec(&ok).unwrap().len();
-    ok.assistant_text = "y".repeat(MAX_BODY_BYTES - overhead + ok.assistant_text.len());
-    assert_eq!(serde_json::to_vec(&ok).unwrap().len(), MAX_BODY_BYTES);
+    ok.assistant_text = "y".repeat(max_body_bytes() - overhead + ok.assistant_text.len());
+    assert_eq!(serde_json::to_vec(&ok).unwrap().len(), max_body_bytes());
     append_turn(&s, A, &ok);
 }
 
@@ -744,7 +745,7 @@ fn commit_turn_failure_leaves_no_partial_rows() {
 fn a_failing_setting_write_is_reported() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    s.set_setting(settings_keys::SELECTED_RUNTIME, "pi")
+    s.set_setting(settings_keys::selected_runtime(), "pi")
         .unwrap();
     let db = rusqlite_conn(tmp.path());
     db.execute_batch(
@@ -755,16 +756,16 @@ fn a_failing_setting_write_is_reported() {
     )
     .unwrap();
     assert!(
-        s.set_setting(settings_keys::SELECTED_RUNTIME, "hermes")
+        s.set_setting(settings_keys::selected_runtime(), "hermes")
             .is_err()
     );
     assert_eq!(
-        s.get_setting(settings_keys::SELECTED_RUNTIME)
+        s.get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("pi")
     );
-    s.set_setting(settings_keys::NAME, "still fine").unwrap();
+    s.set_setting(settings_keys::name(), "still fine").unwrap();
 }
 
 /// A second raw connection to the store's file, for fault injection (integration tests can use

@@ -22,13 +22,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
 use crate::config::{
     AcpSettings, DataLayout, DockerSettings, HermesLifecycle, HostConfig, ModelSettings,
 };
+use crate::contracts::{HERMES_SESSION, fill};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -74,7 +74,7 @@ impl HermesAdapter {
 
     /// `<hermes-data>/profiles/evy/config.yaml`.
     pub fn config_path(&self) -> PathBuf {
-        profile_dir(&self.layout.hermes_data()).join("config.yaml")
+        profile_dir(&self.layout.hermes_data()).join(&HERMES_SESSION.layout.config)
     }
 
     /// Write the EVY-managed profile config and create the mount directories. Overwrites the
@@ -273,7 +273,7 @@ impl HermesAdapter {
         self.layout
             .hermes_data()
             .join(&image::hermes().container.import_dir)
-            .join(format!("{session_id}.json"))
+            .join(import_file_name(session_id))
     }
 
     fn run_spec(&self) -> RunSpec {
@@ -302,7 +302,7 @@ impl Drop for RemoveOnDrop {
 
 fn profile_dir(hermes_data: &Path) -> PathBuf {
     hermes_data
-        .join("profiles")
+        .join(&HERMES_SESSION.layout.profiles_dir)
         .join(&image::hermes().container.profile)
 }
 
@@ -311,31 +311,45 @@ fn acp_exec_spec() -> ExecSpec {
     ExecSpec {
         interactive: true,
         workdir: Some(image::hermes().container.workspace.clone()),
-        args: ["hermes", "-p", &image::hermes().container.profile, "acp"]
-            .map(String::from)
-            .to_vec(),
+        args: HERMES_SESSION
+            .acp_command
+            .iter()
+            .map(|arg| fill(arg, &[("profile", &image::hermes().container.profile)]))
+            .collect(),
         ..ExecSpec::default()
     }
 }
 
-/// The import script run with `python -` (script on stdin) against the profile.
+/// `<session_id>.json`: the import file of a session.
+fn import_file_name(session_id: &str) -> String {
+    format!("{session_id}.{}", HERMES_SESSION.layout.import_extension)
+}
+
+/// The import script run with `python - <import file>` (script on stdin) against the profile.
 fn import_exec_spec(session_id: &str, timeout: Duration) -> ExecSpec {
     let container = &image::hermes().container;
     let data = &container.data;
+    let profiles = &HERMES_SESSION.layout.profiles_dir;
     let profile = &container.profile;
     let import_dir = &container.import_dir;
     ExecSpec {
         interactive: true,
         env: vec![
-            ("HERMES_HOME".into(), format!("{data}/profiles/{profile}")),
-            ("PYTHONPATH".into(), container.python_path.clone()),
             (
-                "IMPORT_FILE".into(),
-                format!("{data}/{import_dir}/{session_id}.json"),
+                HERMES_SESSION.environment.home.clone(),
+                format!("{data}/{profiles}/{profile}"),
+            ),
+            (
+                HERMES_SESSION.environment.python_path.clone(),
+                container.python_path.clone(),
             ),
         ],
         timeout: Some(timeout),
-        args: vec![container.python.clone(), "-".to_string()],
+        args: vec![
+            container.python.clone(),
+            HERMES_SESSION.stdin_script.clone(),
+            format!("{data}/{import_dir}/{}", import_file_name(session_id)),
+        ],
         ..ExecSpec::default()
     }
 }
@@ -354,41 +368,43 @@ fn check_session_id(session_id: &str, max_bytes: usize) -> Result<()> {
     Ok(())
 }
 
-/// The import script's input: one user and one assistant message per turn, in order.
+/// The import script's input: one user and one assistant message per turn, in order, and the
+/// gateway call that imports them (`import` in `config/contracts/hermes-session.json`).
 pub fn import_spec(session_id: &str, turns: &[HistoryTurn]) -> Value {
+    let roles = &HERMES_SESSION.roles;
     let messages: Vec<Value> = turns
         .iter()
         .flat_map(|t| {
             let ts = t.completed_at_ms as f64 / 1000.0;
             [
-                json!({
-                    "role": "user",
-                    "content": t.user_text,
-                    "message_uid": message_uid(&t.turn_id, "user"),
-                    "timestamp": ts,
-                }),
-                json!({
-                    "role": "assistant",
-                    "content": t.assistant_text,
-                    "message_uid": message_uid(&t.turn_id, "assistant"),
-                    "timestamp": ts,
-                }),
+                (&roles.user, &t.user_text),
+                (&roles.assistant, &t.assistant_text),
             ]
+            .map(|(role, content)| {
+                json!({
+                    "role": role,
+                    "content": content,
+                    "message_uid": message_uid(&t.turn_id, role),
+                    "timestamp": ts,
+                })
+            })
         })
         .collect();
     json!({
         "session_id": session_id,
         "cwd": image::hermes().container.workspace,
-        "source": "acp",
+        "source": HERMES_SESSION.source,
         "turns": messages,
+        "import": HERMES_SESSION.import,
     })
 }
 
-/// A Hermes-shaped message uid (32 lowercase hex chars) derived from the canonical turn id and the
-/// role, so the same turn always imports with the same uids.
+/// A Hermes-shaped message uid derived from the canonical turn id and the role, so the same turn
+/// always imports with the same uids (`message_uid` in `config/contracts/hermes-session.json`).
 pub fn message_uid(turn_id: &str, role: &str) -> String {
-    let digest = Sha256::digest(format!("evy:{turn_id}:{role}").as_bytes());
-    hex::encode(&digest[..16])
+    HERMES_SESSION
+        .message_uid
+        .derive(&[("turn_id", turn_id), ("role", role)])
 }
 
 #[cfg(test)]
@@ -556,13 +572,16 @@ mod tests {
             vec![
                 ("HERMES_HOME".to_string(), "/data/profiles/evy".to_string()),
                 ("PYTHONPATH".to_string(), "/opt/hermes".to_string()),
-                (
-                    "IMPORT_FILE".to_string(),
-                    "/data/evy-import/evy-0193.json".to_string()
-                ),
             ]
         );
-        assert_eq!(import.args, ["/opt/hermes/.venv/bin/python", "-"]);
+        assert_eq!(
+            import.args,
+            [
+                "/opt/hermes/.venv/bin/python",
+                "-",
+                "/data/evy-import/evy-0193.json"
+            ]
+        );
         assert_eq!(import.timeout, Some(Duration::from_millis(7)));
     }
 
@@ -695,5 +714,61 @@ esac"#,
         ] {
             assert!(check_session_id(bad, max).is_err(), "{bad:?}");
         }
+    }
+
+    fn golden() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/compat/hermes_session.json"
+        ))
+        .unwrap()
+    }
+
+    /// The history Hermes imports and the uids it keys messages by, as recorded at the starting
+    /// revision (`config/fixtures/host/compat/hermes_session.json`). The gateway call now
+    /// travels in the import file under `import`; everything else is unchanged.
+    #[test]
+    fn import_matches_the_recorded_payload() {
+        let golden = golden();
+        let inputs = &golden["inputs"];
+        let turns: Vec<HistoryTurn> = serde_json::from_value(inputs["turns"].clone()).unwrap();
+        let mut spec = import_spec(inputs["session_id"].as_str().unwrap(), &turns);
+        let call = spec.as_object_mut().unwrap().remove("import").unwrap();
+        assert_eq!(spec, golden["import_spec"]);
+        let recorded = &golden["import_script"]["gateway_call"];
+        assert_eq!(call["method"], recorded["verb"]);
+        assert_eq!(call["operation"], recorded["operation"]);
+        assert_eq!(call["expected_revision"], recorded["expected_revision"]);
+        for case in golden["message_uid"]["cases"].as_array().unwrap() {
+            let uid = message_uid(
+                case["turn_id"].as_str().unwrap(),
+                case["role"].as_str().unwrap(),
+            );
+            assert_eq!(uid, case["output"]);
+        }
+    }
+
+    /// The import now names its file as the script's argument instead of an environment
+    /// variable; the profile environment, interpreter and file location are unchanged.
+    #[test]
+    fn exec_specs_match_the_recorded_commands() {
+        let golden = golden();
+        let acp = acp_exec_spec();
+        assert_eq!(json!(acp.args), golden["acp_exec_spec"]["argv"]);
+        assert_eq!(
+            acp.workdir.as_deref(),
+            golden["acp_exec_spec"]["workdir"].as_str()
+        );
+        let recorded = &golden["import_exec_spec"];
+        let session_id = golden["inputs"]["session_id"].as_str().unwrap();
+        let import = import_exec_spec(session_id, Duration::from_secs(1));
+        let env: Vec<Value> = import.env.iter().map(|(k, v)| json!([k, v])).collect();
+        let recorded_env = recorded["env"].as_array().unwrap();
+        assert_eq!(env, recorded_env[..2]);
+        let mut argv = recorded["argv"].as_array().unwrap().clone();
+        argv.push(recorded_env[2][1].clone());
+        assert_eq!(
+            serde_json::to_value(&import.args).unwrap(),
+            Value::Array(argv)
+        );
     }
 }

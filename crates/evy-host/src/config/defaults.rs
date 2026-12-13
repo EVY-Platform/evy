@@ -15,9 +15,6 @@ pub(crate) const MODEL_JSON: &str = include_str!("../../../../config/model.json"
 pub(crate) const DOCKER_JSON: &str = include_str!("../../../../config/docker.json");
 pub(crate) const ENV_JSON: &str = include_str!("../../../../config/env.json");
 pub(crate) const TOOLS_JSON: &str = include_str!("../../../../config/tools.json");
-pub(crate) const OLLAMA_JSON: &str = include_str!("../../../../config/contracts/ollama.json");
-pub(crate) const MCP_JSON: &str = include_str!("../../../../config/contracts/mcp.json");
-pub(crate) const SESSIONS_JSON: &str = include_str!("../../../../config/contracts/sessions.json");
 
 /// Parse one embedded resource. Panics with the resource name: only a broken build can fail.
 pub(crate) fn embedded<T: DeserializeOwned>(name: &str, text: &str) -> T {
@@ -34,12 +31,6 @@ pub(crate) static ENV: LazyLock<EnvResource> =
     LazyLock::new(|| embedded("config/env.json", ENV_JSON));
 pub(crate) static TOOLS: LazyLock<ToolsResource> =
     LazyLock::new(|| embedded("config/tools.json", TOOLS_JSON));
-pub(crate) static OLLAMA: LazyLock<OllamaContract> =
-    LazyLock::new(|| embedded("config/contracts/ollama.json", OLLAMA_JSON));
-pub(crate) static MCP: LazyLock<McpContract> =
-    LazyLock::new(|| embedded("config/contracts/mcp.json", MCP_JSON));
-pub(crate) static SESSIONS: LazyLock<SessionsContract> =
-    LazyLock::new(|| embedded("config/contracts/sessions.json", SESSIONS_JSON));
 
 /// `config/host.json`.
 #[derive(Debug, Deserialize)]
@@ -195,57 +186,6 @@ pub(crate) struct ToolsResource {
     pub pending_requests: usize,
 }
 
-/// `config/contracts/ollama.json`: the parts of Ollama's native API EVY uses.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OllamaContract {
-    pub paths: OllamaPaths,
-    pub pull_stream: bool,
-    /// The pull progress status that means done.
-    pub pull_success: String,
-    /// The tag a model name without one means.
-    pub implicit_tag: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OllamaPaths {
-    pub version: String,
-    pub tags: String,
-    pub pull: String,
-    pub ps: String,
-}
-
-/// `config/contracts/mcp.json`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct McpContract {
-    /// The server name in both runtime profiles.
-    pub server_name: String,
-    pub scheme: String,
-    pub route: String,
-    pub authorization_scheme: String,
-}
-
-/// `config/contracts/sessions.json`: how runtime session caches are tied to a model identity.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SessionsContract {
-    /// Prefix of the per-runtime key in the local `settings` table.
-    pub identity_setting_prefix: String,
-    /// Part of every digest: bump it to invalidate every cached session once.
-    pub identity_version: u32,
-    /// What each runtime served before identities were recorded.
-    pub legacy_identity: std::collections::BTreeMap<RuntimeKind, LegacyIdentity>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LegacyIdentity {
-    pub model: String,
-    pub provider: String,
-}
-
 /// `config/env.json`: the only environment variables EVY reads.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -331,9 +271,6 @@ mod tests {
         LazyLock::force(&ENV);
         LazyLock::force(&crate::config::operational::PACKAGED);
         LazyLock::force(&TOOLS);
-        LazyLock::force(&OLLAMA);
-        LazyLock::force(&MCP);
-        LazyLock::force(&SESSIONS);
     }
 
     #[test]
@@ -347,12 +284,5 @@ mod tests {
             .unwrap()
             .remove("start_poll_ms");
         assert!(serde_json::from_value::<ModelResource>(model).is_err());
-    }
-
-    #[test]
-    fn every_legacy_identity_names_a_runtime() {
-        for kind in RuntimeKind::ALL {
-            assert!(SESSIONS.legacy_identity.contains_key(&kind), "{kind}");
-        }
     }
 }

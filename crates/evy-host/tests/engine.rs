@@ -740,7 +740,7 @@ async fn hot_swap_keeps_the_conversation_in_both_directions() {
     assert_eq!(fakes.hermes.imports().len(), 1);
     assert_eq!(
         host.store
-            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("hermes")
@@ -935,7 +935,7 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
     assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
     assert_ne!(
         host.store
-            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("hermes")
@@ -992,7 +992,7 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
     assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
     assert_ne!(
         host.store
-            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("hermes")
@@ -1016,7 +1016,7 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
     );
     assert_eq!(
         host.store
-            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("hermes")
@@ -1104,7 +1104,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
     assert_ne!(
         host.store
-            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("hermes")
@@ -1730,7 +1730,7 @@ async fn hermes_with_a_short_served_context_logs_a_warning() {
     assert_eq!(host.snap().model.context_length, Some(32_768));
     assert_eq!(
         host.store
-            .get_setting(settings_keys::SELECTED_RUNTIME)
+            .get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
         Some("hermes"),
@@ -1785,7 +1785,7 @@ async fn peers_are_saved_and_applied_live() {
     let saved: Vec<String> = serde_json::from_str(
         &host
             .store
-            .get_setting(settings_keys::PEERS)
+            .get_setting(settings_keys::peers())
             .unwrap()
             .unwrap(),
     )
@@ -1819,7 +1819,7 @@ async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
     )
     .await;
 
-    let peers_setting = |host: &Host| host.store.get_setting(settings_keys::PEERS).unwrap();
+    let peers_setting = |host: &Host| host.store.get_setting(settings_keys::peers()).unwrap();
     assert_eq!(peers_setting(&host), None);
     host.send(Command::AddPeer("not-a-host-id".into()));
     host.send(Command::AddPeer("   ".into()));
@@ -1961,8 +1961,13 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     })
     .await;
 
-    let saved: Vec<String> =
-        serde_json::from_str(&a.store.get_setting(settings_keys::PEERS).unwrap().unwrap()).unwrap();
+    let saved: Vec<String> = serde_json::from_str(
+        &a.store
+            .get_setting(settings_keys::peers())
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(saved, vec![id_s.clone()]);
 
     let told = a.prompt(None, "hello from A").await;

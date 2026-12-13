@@ -5,13 +5,24 @@ use chrono::{DateTime, Duration, LocalResult, NaiveDateTime, TimeZone as _, Utc}
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+use crate::contracts::SCHEDULES;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Frequency {
     Once,
     Hourly,
     Daily,
     Weekly,
+}
+
+impl Frequency {
+    pub const ALL: [Frequency; 4] = [
+        Frequency::Once,
+        Frequency::Hourly,
+        Frequency::Daily,
+        Frequency::Weekly,
+    ];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -24,8 +35,9 @@ pub struct Recurrence {
 
 impl Recurrence {
     fn parsed(&self) -> Result<(NaiveDateTime, Tz)> {
-        let start = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
-            .into_iter()
+        let start = SCHEDULES
+            .start_formats
+            .iter()
             .find_map(|fmt| NaiveDateTime::parse_from_str(&self.start_local, fmt).ok())
             .context("start_local must be a local ISO date and time, e.g. 2026-12-13T09:00")?;
         let zone: Tz = self.timezone.parse().context("unknown IANA time zone")?;
@@ -54,15 +66,18 @@ impl Recurrence {
                     .timestamp_millis();
                 return Ok((instant > after_ms).then_some(instant));
             }
-            Frequency::Hourly => Duration::hours(1),
-            Frequency::Daily => Duration::days(1),
-            Frequency::Weekly => Duration::weeks(1),
+            recurring => Duration::hours(
+                *SCHEDULES
+                    .interval_hours
+                    .get(&recurring)
+                    .context("no interval for this frequency")?,
+            ),
         };
         let start_ms = start.and_utc().timestamp_millis();
         let interval_ms = interval.num_milliseconds();
-        // Every IANA offset lies strictly inside +/-24h. This bounds the search across a
+        // Every IANA offset lies strictly inside the offset bound. This bounds the search across a
         // fall-back even when the next physical instant has an earlier local clock reading.
-        let offset_bound = Duration::days(1).num_milliseconds();
+        let offset_bound = Duration::hours(SCHEDULES.offset_bound_hours).num_milliseconds();
         let mut n = after_ms
             .saturating_sub(offset_bound)
             .saturating_sub(start_ms)
@@ -137,10 +152,7 @@ impl Occurrence {
     }
 
     pub(crate) fn prompt_text(&self, text: &str) -> String {
-        format!(
-            "[EVY scheduled run, due {}]\n\n{text}",
-            crate::record::format_utc_ms(self.due_ms)
-        )
+        SCHEDULES.prompt(&crate::record::format_utc_ms(self.due_ms), text)
     }
 }
 
@@ -248,5 +260,96 @@ mod tests {
         r.start_local = "2026-11-01T00:00".into();
         r.timezone = "Earth/Nowhere".into();
         assert!(r.validate().is_err());
+    }
+
+    fn golden() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/compat/schedules.json"
+        ))
+        .unwrap()
+    }
+
+    /// Recurrence semantics, prompt text and serialized forms recorded at the starting revision
+    /// (`config/fixtures/host/compat/schedules.json`).
+    #[test]
+    fn schedule_semantics_match_the_recorded_values() {
+        let golden = golden();
+        assert_eq!(
+            serde_json::to_value(Frequency::ALL).unwrap(),
+            golden["recurrence_strings"]
+        );
+        assert_eq!(
+            serde_json::to_value([
+                ScheduleStatus::Active,
+                ScheduleStatus::Paused,
+                ScheduleStatus::Removed
+            ])
+            .unwrap(),
+            golden["status_strings"]
+        );
+        for state in golden["run_state_serde"].as_array().unwrap() {
+            let parsed: RunState = serde_json::from_value(state.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(&parsed).unwrap(), state);
+        }
+        for case in golden["scheduled_prompt_text"]["cases"].as_array().unwrap() {
+            let occurrence: Occurrence =
+                serde_json::from_value(case["occurrence"].clone()).unwrap();
+            assert_eq!(
+                occurrence.prompt_text(case["text"].as_str().unwrap()),
+                case["output"]
+            );
+        }
+        let zone = golden["inputs"]["time_zone"].as_str().unwrap();
+        for case in golden["accepted_datetime_formats"]["cases"]
+            .as_array()
+            .unwrap()
+        {
+            let once = Recurrence {
+                frequency: Frequency::Once,
+                start_local: case["input"].as_str().unwrap().into(),
+                timezone: zone.into(),
+            };
+            assert_eq!(once.validate().is_ok(), case["accepted"], "{case}");
+            let next = once.next_after(0).ok().flatten();
+            assert_eq!(
+                serde_json::json!(next),
+                case["once_next_after_0_ms"],
+                "{case}"
+            );
+        }
+        for case in golden["zone_validation"].as_array().unwrap() {
+            let daily = Recurrence {
+                frequency: Frequency::Daily,
+                start_local: golden["inputs"]["start_local"].as_str().unwrap().into(),
+                timezone: case["zone"].as_str().unwrap().into(),
+            };
+            assert_eq!(daily.validate().is_ok(), case["accepted"], "{case}");
+        }
+        let chains = golden["next_occurrence"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .chain(golden["dst_cases"].as_object().unwrap())
+            .filter(|(_, case)| case.get("chain").is_some());
+        for (name, case) in chains {
+            let recurrence: Recurrence =
+                serde_json::from_value(case["recurrence"].clone()).unwrap();
+            for step in case["chain"].as_array().unwrap() {
+                let next = recurrence
+                    .next_after(step["after_ms"].as_i64().unwrap())
+                    .unwrap();
+                assert_eq!(serde_json::json!(next), step["next_ms"], "{name}: {step}");
+            }
+        }
+        for sample in golden["serialized_samples"].as_object().unwrap().values() {
+            let round_trip = if sample.get("revision").is_some() {
+                serde_json::to_value(serde_json::from_value::<Schedule>(sample.clone()).unwrap())
+            } else if sample.get("state").is_some() {
+                serde_json::to_value(serde_json::from_value::<Run>(sample.clone()).unwrap())
+            } else {
+                serde_json::to_value(serde_json::from_value::<Occurrence>(sample.clone()).unwrap())
+            };
+            assert_eq!(&round_trip.unwrap(), sample);
+        }
     }
 }

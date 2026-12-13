@@ -65,6 +65,7 @@ use agent_client_protocol::v1::schema::{
     ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
 use clap::Parser;
+use evy_host::contracts::{ACP, RPC};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -120,12 +121,6 @@ struct Agent {
     next_request: AtomicU64,
 }
 
-/// JSON-RPC error codes.
-const INVALID_PARAMS: i64 = -32602;
-const METHOD_NOT_FOUND: i64 = -32601;
-const RESOURCE_NOT_FOUND: i64 = -32002;
-const INTERNAL_ERROR: i64 = -32603;
-
 type RpcResult = Result<Value, (i64, String)>;
 
 #[tokio::main]
@@ -176,16 +171,18 @@ fn send(message: &Value) {
 
 fn respond(id: &Value, result: RpcResult) {
     match result {
-        Ok(result) => send(&json!({"jsonrpc": "2.0", "id": id, "result": result})),
+        Ok(result) => send(&json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})),
         Err((code, message)) => send(&json!({
-            "jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message},
+            "jsonrpc": RPC.jsonrpc, "id": id, "error": {"code": code, "message": message},
         })),
     }
 }
 
 fn notify_update(session_id: &str, update: SessionUpdate) {
     let params = SessionNotification::new(session_id.to_owned(), update);
-    send(&json!({"jsonrpc": "2.0", "method": "session/update", "params": to_value(&params)}));
+    send(
+        &json!({"jsonrpc": RPC.jsonrpc, "method": ACP.methods.session_update, "params": to_value(&params)}),
+    );
 }
 
 fn text_chunk(text: &str) -> ContentChunk {
@@ -198,7 +195,7 @@ fn to_value<T: Serialize>(value: &T) -> Value {
 
 fn parse<T: DeserializeOwned>(message: &Value) -> Result<T, (i64, String)> {
     serde_json::from_value(message.get("params").cloned().unwrap_or(Value::Null))
-        .map_err(|e| (INVALID_PARAMS, format!("Invalid params: {e}")))
+        .map_err(|e| (RPC.codes.invalid_params, format!("Invalid params: {e}")))
 }
 
 /// Splits text into word chunks that concatenate back to the text.
@@ -225,16 +222,18 @@ impl Agent {
                     let _ = tx.send(message);
                 }
             }
-            (Some("session/cancel"), None) => match parse::<CancelNotification>(&message) {
-                Ok(n) => {
-                    if let Some(s) = self.sessions.lock().unwrap().get(&*n.session_id.0) {
-                        s.cancel.store(true, Ordering::SeqCst);
+            (Some(method), None) if method == ACP.methods.session_cancel => {
+                match parse::<CancelNotification>(&message) {
+                    Ok(n) => {
+                        if let Some(s) = self.sessions.lock().unwrap().get(&*n.session_id.0) {
+                            s.cancel.store(true, Ordering::SeqCst);
+                        }
                     }
+                    Err((_, e)) => eprintln!("evy-fake-agent: bad session/cancel: {e}"),
                 }
-                Err((_, e)) => eprintln!("evy-fake-agent: bad session/cancel: {e}"),
-            },
+            }
             (Some(method), None) => eprintln!("evy-fake-agent: ignoring notification {method}"),
-            (Some("session/prompt"), Some(id)) => {
+            (Some(method), Some(id)) if method == ACP.methods.session_prompt => {
                 // Set up synchronously so a cancel on the next line is never lost, then stream
                 // in a task so cancels can be read meanwhile.
                 match self.begin_prompt(&message) {
@@ -245,13 +244,22 @@ impl Agent {
                 }
             }
             (Some(method), Some(id)) => {
-                let result = match method {
-                    "initialize" => self.initialize(&message),
-                    "session/new" => self.new_session(&message),
-                    "session/load" => self.load_session(&message).await,
-                    "session/list" => self.list_sessions(&message),
-                    "session/close" if !self.args.no_close => self.close_session(&message),
-                    other => Err((METHOD_NOT_FOUND, format!("Method not found: {other}"))),
+                let m = &ACP.methods;
+                let result = if method == m.initialize {
+                    self.initialize(&message)
+                } else if method == m.session_new {
+                    self.new_session(&message)
+                } else if method == m.session_load {
+                    self.load_session(&message).await
+                } else if method == m.session_list {
+                    self.list_sessions(&message)
+                } else if method == m.session_close && !self.args.no_close {
+                    self.close_session(&message)
+                } else {
+                    Err((
+                        RPC.codes.method_not_found,
+                        format!("Method not found: {method}"),
+                    ))
                 };
                 respond(&id, result);
             }
@@ -269,7 +277,7 @@ impl Agent {
         if !self.args.no_close {
             sessions = sessions.close(SessionCloseCapabilities::new());
         }
-        let response = InitializeResponse::new(ProtocolVersion::V1)
+        let response = InitializeResponse::new(ProtocolVersion::from(ACP.protocol_version))
             .agent_capabilities(
                 AgentCapabilities::new()
                     .load_session(true)
@@ -300,8 +308,12 @@ impl Agent {
     async fn load_session(&self, message: &Value) -> RpcResult {
         let request: LoadSessionRequest = parse(message)?;
         let id = request.session_id.0.to_string();
-        let file = read_session(&self.session_path(&id))
-            .map_err(|e| (RESOURCE_NOT_FOUND, format!("Session {id} not found: {e}")))?;
+        let file = read_session(&self.session_path(&id)).map_err(|e| {
+            (
+                RPC.codes.resource_not_found,
+                format!("Session {id} not found: {e}"),
+            )
+        })?;
         for m in &file.messages {
             if m.role == "user" {
                 notify_update(&id, SessionUpdate::UserMessageChunk(text_chunk(&m.text)));
@@ -325,8 +337,12 @@ impl Agent {
 
     fn list_sessions(&self, message: &Value) -> RpcResult {
         let _request: ListSessionsRequest = parse(message)?;
-        let entries = std::fs::read_dir(&self.args.state_dir)
-            .map_err(|e| (INTERNAL_ERROR, format!("cannot read state dir: {e}")))?;
+        let entries = std::fs::read_dir(&self.args.state_dir).map_err(|e| {
+            (
+                RPC.codes.internal_error,
+                format!("cannot read state dir: {e}"),
+            )
+        })?;
         let open = self.sessions.lock().unwrap();
         let mut sessions = Vec::new();
         for entry in entries.flatten() {
@@ -368,7 +384,7 @@ impl Agent {
             .collect();
         let sessions = self.sessions.lock().unwrap();
         let session = sessions.get(&id).ok_or((
-            RESOURCE_NOT_FOUND,
+            RPC.codes.resource_not_found,
             format!("Session {id} not found (create or load it first)"),
         ))?;
         session.cancel.store(false, Ordering::SeqCst);
@@ -412,7 +428,10 @@ impl Agent {
                 std::process::exit(3);
             }
             "fail" => {
-                return respond(&id, Err((INTERNAL_ERROR, "scripted failure".to_owned())));
+                return respond(
+                    &id,
+                    Err((RPC.codes.internal_error, "scripted failure".to_owned())),
+                );
             }
             "noise" => {
                 let mut out = std::io::stdout().lock();
@@ -449,8 +468,8 @@ impl Agent {
             }
             if i == mid && keyword == "unknown-update" {
                 send(&json!({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
+                    "jsonrpc": RPC.jsonrpc,
+                    "method": ACP.methods.session_update,
                     "params": {"sessionId": session_id, "update": {"sessionUpdate": "_evy_mystery", "detail": 1}},
                 }));
             }
@@ -483,14 +502,17 @@ impl Agent {
                     let snapshot = session.messages.clone();
                     drop(sessions);
                     if let Err((_, e)) = self.persist(&session_id, &snapshot) {
-                        return respond(&id, Err((INTERNAL_ERROR, e)));
+                        return respond(&id, Err((RPC.codes.internal_error, e)));
                     }
                     used as u64
                 }
                 None => {
                     return respond(
                         &id,
-                        Err((INTERNAL_ERROR, "session closed during the turn".into())),
+                        Err((
+                            RPC.codes.internal_error,
+                            "session closed during the turn".into(),
+                        )),
                     );
                 }
             }
@@ -536,9 +558,9 @@ impl Agent {
             ],
         );
         send(&json!({
-            "jsonrpc": "2.0",
+            "jsonrpc": RPC.jsonrpc,
             "id": id,
-            "method": "session/request_permission",
+            "method": ACP.methods.request_permission,
             "params": to_value(&request),
         }));
         match rx.await {
@@ -590,10 +612,15 @@ impl Agent {
         let body = serde_json::to_vec(&SessionFile {
             messages: messages.to_vec(),
         })
-        .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+        .map_err(|e| (RPC.codes.internal_error, e.to_string()))?;
         std::fs::write(&tmp, body)
             .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|e| (INTERNAL_ERROR, format!("cannot save session {id}: {e}")))
+            .map_err(|e| {
+                (
+                    RPC.codes.internal_error,
+                    format!("cannot save session {id}: {e}"),
+                )
+            })
     }
 }
 

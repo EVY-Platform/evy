@@ -63,8 +63,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::api::{LogSink, ToolActivity};
 use crate::config::AcpSettings;
-
-const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+use crate::contracts::{ACP, RPC};
 
 /// What the agent reported in `initialize`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,7 +119,8 @@ pub struct AcpConnection {
     log: LogSink,
 }
 
-static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
+/// Connections opened so far in this process; ids count from `first_connection_id` (acp.json).
+static CONNECTIONS_OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// State shared between the public API (which registers requests) and the dispatcher (which
 /// completes them). Never locked across an `.await`.
@@ -200,7 +200,7 @@ impl AcpConnection {
         let stdout = child.stdout.take().context("child stdout missing")?;
         let stderr = child.stderr.take().context("child stderr missing")?;
 
-        let id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
+        let id = ACP.first_connection_id + CONNECTIONS_OPENED.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 next_request_id: 1,
@@ -243,12 +243,10 @@ impl AcpConnection {
             log,
         };
 
-        let request = InitializeRequest::new(ProtocolVersion::V1)
-            .client_capabilities(ClientCapabilities::default())
-            .client_info(Implementation::new("evy-host", crate::APP_VERSION));
+        let request = initialize_request();
         let result = match tokio::time::timeout(
             settings.initialize_timeout,
-            conn.call("initialize", to_params(&request)?),
+            conn.call(&ACP.methods.initialize, to_params(&request)?),
         )
         .await
         {
@@ -259,10 +257,11 @@ impl AcpConnection {
             ),
         };
         let info = parse_initialize(&result)?;
-        if info.protocol_version != 1 {
+        if info.protocol_version != u32::from(ACP.protocol_version) {
             bail!(
-                "agent {program} speaks ACP protocol version {}, EVY needs 1",
-                info.protocol_version
+                "agent {program} speaks ACP protocol version {}, EVY needs {}",
+                info.protocol_version,
+                ACP.protocol_version
             );
         }
         conn.capabilities = info.capabilities.clone();
@@ -286,7 +285,7 @@ impl AcpConnection {
     pub async fn new_session(&self, cwd: &str) -> Result<String> {
         let result = self
             .call(
-                "session/new",
+                &ACP.methods.session_new,
                 to_params(&NewSessionRequest::new(cwd).mcp_servers(Vec::new()))?,
             )
             .await?;
@@ -304,8 +303,8 @@ impl AcpConnection {
             &LoadSessionRequest::new(session_id.to_owned(), cwd).mcp_servers(Vec::new()),
         )?;
         let (tx, rx) = oneshot::channel();
-        self.send_request("session/load", params, Pending::Load { tx })?;
-        finish_call("session/load", rx.await, &self.shared)?;
+        self.send_request(&ACP.methods.session_load, params, Pending::Load { tx })?;
+        finish_call(&ACP.methods.session_load, rx.await, &self.shared)?;
         Ok(())
     }
 
@@ -315,7 +314,9 @@ impl AcpConnection {
         let mut cursor: Option<String> = None;
         for _ in 0..self.shared.settings.list_pages {
             let request = ListSessionsRequest::new().cursor(cursor.clone());
-            let result = self.call("session/list", to_params(&request)?).await?;
+            let result = self
+                .call(&ACP.methods.session_list, to_params(&request)?)
+                .await?;
             let sessions = result
                 .get("sessions")
                 .and_then(Value::as_array)
@@ -353,7 +354,7 @@ impl AcpConnection {
             return Ok(());
         }
         self.call(
-            "session/close",
+            &ACP.methods.session_close,
             to_params(&CloseSessionRequest::new(session_id.to_owned()))?,
         )
         .await?;
@@ -379,7 +380,7 @@ impl AcpConnection {
             session_id: session_id.to_owned(),
             tx: tx.clone(),
         };
-        if let Err(e) = self.send_request("session/prompt", params, pending) {
+        if let Err(e) = self.send_request(&ACP.methods.session_prompt, params, pending) {
             let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
         }
         rx
@@ -390,8 +391,8 @@ impl AcpConnection {
     pub fn cancel(&self, session_id: &str) {
         match to_params(&CancelNotification::new(session_id.to_owned())) {
             Ok(params) => self.send_line(json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
+                "jsonrpc": RPC.jsonrpc,
+                "method": ACP.methods.session_cancel,
                 "params": params,
             })),
             Err(e) => self.log.error(
@@ -464,7 +465,9 @@ impl AcpConnection {
             state.pending.insert(id, pending);
             id
         };
-        self.send_line(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        self.send_line(
+            json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method, "params": params}),
+        );
         Ok(())
     }
 
@@ -822,7 +825,7 @@ impl Dispatcher {
     }
 
     fn handle_request(&self, method: &str, id: Value, message: &Value) {
-        let response = if method == "session/request_permission" {
+        let response = if method == ACP.methods.request_permission {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
             let session = params
                 .get("sessionId")
@@ -841,23 +844,23 @@ impl Dispatcher {
                 RequestPermissionOutcome::Cancelled,
             ))
             .unwrap_or_else(|_| json!({"outcome": {"outcome": "cancelled"}}));
-            json!({"jsonrpc": "2.0", "id": id, "result": result})
+            json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})
         } else {
             self.log.warn(
                 &self.shared.settings.log_source,
                 format!("agent called unsupported method {method}; answered method not found"),
             );
             json!({
-                "jsonrpc": "2.0",
+                "jsonrpc": RPC.jsonrpc,
                 "id": id,
-                "error": {"code": JSONRPC_METHOD_NOT_FOUND, "message": format!("Method not found: {method}")},
+                "error": {"code": RPC.codes.method_not_found, "message": format!("Method not found: {method}")},
             })
         };
         let _ = self.out.send(Outgoing::Line(response.to_string()));
     }
 
     fn handle_notification(&self, method: &str, message: &Value) {
-        if method != "session/update" {
+        if method != ACP.methods.session_update {
             self.log.debug(
                 &self.shared.settings.log_source,
                 format!("notification {method} ignored"),
@@ -1024,6 +1027,13 @@ fn clip(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
+/// What EVY announces in `initialize` (`config/contracts/acp.json`).
+fn initialize_request() -> InitializeRequest {
+    InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
+        .client_capabilities(ClientCapabilities::default())
+        .client_info(Implementation::new(&ACP.client_name, crate::APP_VERSION))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1093,5 +1103,56 @@ mod tests {
         assert!(c.ends_with('…'));
         assert_eq!(c.chars().count(), 151);
         assert_eq!(clip("short", 301), "short");
+    }
+
+    /// The ACP and JSON-RPC values the host used at the starting revision
+    /// (`config/fixtures/host/compat/rpc.json`).
+    #[test]
+    fn protocol_values_match_the_recorded_ones() {
+        let golden: Value = serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/compat/rpc.json"
+        ))
+        .unwrap();
+        let codes = &golden["error_codes"];
+        let c = &RPC.codes;
+        for (name, code) in [
+            ("parse_error", c.parse_error),
+            ("invalid_request", c.invalid_request),
+            ("method_not_found", c.method_not_found),
+            ("invalid_params", c.invalid_params),
+            ("internal_error", c.internal_error),
+            ("resource_not_found", c.resource_not_found),
+        ] {
+            assert_eq!(code, codes[name], "{name}");
+        }
+        let acp = &golden["acp"];
+        let mut params = to_params(&initialize_request()).unwrap();
+        assert_eq!(params["clientInfo"]["version"], crate::APP_VERSION);
+        params["clientInfo"]["version"] = acp["initialize_params"]["clientInfo"]["version"].clone();
+        assert_eq!(params, acp["initialize_params"]);
+        let m = &ACP.methods;
+        assert_eq!(
+            json!([
+                m.initialize,
+                m.session_new,
+                m.session_load,
+                m.session_list,
+                m.session_close,
+                m.session_prompt
+            ]),
+            acp["methods_host_sends"]["requests"]
+        );
+        assert_eq!(
+            json!([m.session_cancel]),
+            acp["methods_host_sends"]["notifications"]
+        );
+        assert_eq!(
+            json!([m.request_permission]),
+            acp["methods_host_handles"]["requests_from_agent"]
+        );
+        assert_eq!(
+            json!([m.session_update]),
+            acp["methods_host_handles"]["notifications_from_agent"]
+        );
     }
 }

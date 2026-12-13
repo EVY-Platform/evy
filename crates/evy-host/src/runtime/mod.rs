@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::api::LogSink;
+use crate::contracts::{RUNTIMES, fill, wire_names};
 use crate::record::TurnBody;
 
 pub use fake::FakeAdapter;
@@ -40,20 +41,20 @@ pub enum RuntimeKind {
 impl RuntimeKind {
     pub const ALL: [RuntimeKind; 2] = [RuntimeKind::Pi, RuntimeKind::Hermes];
 
-    /// Stable lowercase id: settings values, `runtime_sessions.runtime`, CLI `--runtime`, container suffix.
+    /// Stable lowercase id (the variant's serde name): settings values,
+    /// `runtime_sessions.runtime`, CLI `--runtime`, container suffix.
     pub fn as_str(self) -> &'static str {
-        match self {
-            RuntimeKind::Pi => "pi",
-            RuntimeKind::Hermes => "hermes",
-        }
+        static NAMES: LazyLock<[(RuntimeKind, &str); 2]> =
+            LazyLock::new(|| wire_names(RuntimeKind::ALL));
+        NAMES
+            .iter()
+            .find_map(|(kind, name)| (*kind == self).then_some(*name))
+            .expect("every runtime is named")
     }
 
-    /// Name shown in the UI ("Pi", "Hermes").
+    /// Name shown in the UI (`labels` in `config/contracts/runtimes.json`).
     pub fn display_name(self) -> &'static str {
-        match self {
-            RuntimeKind::Pi => "Pi",
-            RuntimeKind::Hermes => "Hermes",
-        }
+        &RUNTIMES.labels[&self]
     }
 
     /// The other runtime.
@@ -73,21 +74,34 @@ impl fmt::Display for RuntimeKind {
 
 impl std::str::FromStr for RuntimeKind {
     type Err = anyhow::Error;
-    /// Accepts "pi" / "hermes", case-insensitive.
+    /// Accepts a runtime id ([`RuntimeKind::as_str`]), case-insensitive.
     fn from_str(s: &str) -> Result<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "pi" => Ok(RuntimeKind::Pi),
-            "hermes" => Ok(RuntimeKind::Hermes),
-            other => bail!("unknown runtime {other:?} (expected pi or hermes)"),
+        let wanted = s.trim().to_ascii_lowercase();
+        match RuntimeKind::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == wanted)
+        {
+            Some(kind) => Ok(kind),
+            None => bail!(
+                "unknown runtime {wanted:?} (expected {})",
+                RuntimeKind::ALL.map(RuntimeKind::as_str).join(" or ")
+            ),
         }
     }
 }
 
-/// Container name for a runtime on this host: `evy-<first 8 chars of host id>-<kind>`, so two hosts
-/// on one Mac never collide.
+/// Container name for a runtime on this host (`container_name` in
+/// `config/contracts/runtimes.json`), with a shortened host id so two hosts on one Mac never
+/// collide.
 pub fn container_name(host_id: &str, kind: RuntimeKind) -> String {
-    let short: String = host_id.chars().take(8).collect();
-    format!("evy-{short}-{}", kind.as_str())
+    let short: String = host_id
+        .chars()
+        .take(RUNTIMES.container_host_chars)
+        .collect();
+    fill(
+        &RUNTIMES.container_name,
+        &[("host", &short), ("runtime", kind.as_str())],
+    )
 }
 
 /// One canonical turn handed to [`RuntimeAdapter::import_history`], in canonical order.
@@ -109,7 +123,7 @@ impl From<TurnBody> for HistoryTurn {
         if !t.tool_activity.is_empty() {
             // Canonical ACP updates may be partial, and a different runtime can use different
             // model tool IDs. Keep each call and its result together as historical data.
-            assistant_text.push_str("\n\nTool activity recorded in this turn:\n");
+            assistant_text.push_str(&RUNTIMES.tool_history_heading);
             assistant_text.push_str(
                 &serde_json::to_string(&t.tool_activity).expect("tool activity always serializes"),
             );
@@ -144,7 +158,7 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(crate::contracts::FILES.private_mode)
             .open(name)
     })
 }
