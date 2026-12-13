@@ -80,7 +80,7 @@ struct LogLines {
 struct LiveFixture {
     loopback: std::net::IpAddr,
     timeouts_ms: Timeouts,
-    #[serde(deserialize_with = "millis")]
+    #[serde(deserialize_with = "evy_host::config::operational::millis")]
     poll_ms: Duration,
     prompts: Prompts,
 }
@@ -88,19 +88,19 @@ struct LiveFixture {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Timeouts {
-    #[serde(deserialize_with = "millis")]
+    #[serde(deserialize_with = "evy_host::config::operational::millis")]
     ready: Duration,
-    #[serde(deserialize_with = "millis")]
+    #[serde(deserialize_with = "evy_host::config::operational::millis")]
     turn: Duration,
-    #[serde(deserialize_with = "millis")]
+    #[serde(deserialize_with = "evy_host::config::operational::millis")]
     sync: Duration,
-    #[serde(deserialize_with = "millis")]
+    #[serde(deserialize_with = "evy_host::config::operational::millis")]
     shutdown: Duration,
-    #[serde(deserialize_with = "millis")]
+    #[serde(deserialize_with = "evy_host::config::operational::millis")]
     chat_open: Duration,
-    #[serde(deserialize_with = "millis")]
+    #[serde(deserialize_with = "evy_host::config::operational::millis")]
     switch_visible: Duration,
-    #[serde(deserialize_with = "millis")]
+    #[serde(deserialize_with = "evy_host::config::operational::millis")]
     store_counts: Duration,
 }
 
@@ -109,10 +109,6 @@ struct Timeouts {
 struct Prompts {
     plant: String,
     ask: String,
-}
-
-fn millis<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
-    <u64 as serde::Deserialize>::deserialize(d).map(Duration::from_millis)
 }
 
 static FX: LazyLock<Fixture> = LazyLock::new(|| {

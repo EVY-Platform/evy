@@ -1,17 +1,36 @@
 {
   "gateway": "host.docker.internal",
-  "container": { "workspace": "/workspace" },
+  "container": {
+    "workspace": "/workspace"
+  },
+  "image_template": {
+    "shared_prefix": "docker.",
+    "entrypoint_marker": "{{entrypoint}}",
+    "command_marker": "{{command}}"
+  },
   "gateway_policy": {
-    "aliases": ["host.docker.internal", "host.containers.internal"],
+    "aliases": [
+      "host.docker.internal",
+      "host.containers.internal"
+    ],
     "allow_private_addresses": true
   },
   "binary": {
     "executable": "docker",
-    "home_relative_paths": [".kiri/bin/docker"],
-    "fallback_paths": ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]
+    "home_relative_paths": [
+      ".kiri/bin/docker"
+    ],
+    "fallback_paths": [
+      "/usr/local/bin/docker",
+      "/opt/homebrew/bin/docker"
+    ]
   },
-  "cli_environment": { "DOCKER_CLI_HINTS": "false" },
-  "build_environment": { "BUILDKIT_PROGRESS": "plain" },
+  "cli_environment": {
+    "DOCKER_CLI_HINTS": "false"
+  },
+  "build_environment": {
+    "BUILDKIT_PROGRESS": "plain"
+  },
   "timing": {
     "command_timeout_ms": 15000,
     "run_timeout_ms": 60000,

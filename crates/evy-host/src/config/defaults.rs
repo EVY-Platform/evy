@@ -139,6 +139,7 @@ pub(crate) struct DockerResource {
     pub gateway: String,
     /// Container paths every runtime image shares.
     pub container: SharedContainerResource,
+    pub image_template: ImageTemplateResource,
     pub gateway_policy: GatewayPolicyResource,
     pub binary: DockerBinaryResource,
     /// Set on every `docker` invocation.
@@ -150,6 +151,17 @@ pub(crate) struct DockerResource {
     pub build_tail_lines: usize,
     /// A `docker …` command line is shortened to this many bytes in error messages.
     pub describe_chars: usize,
+}
+
+/// How `runtimes/<kind>/Dockerfile` and `image.json` refer to shared values and to the
+/// exec-form instructions Docker cannot expand from build arguments.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageTemplateResource {
+    /// Prefix of an input shared by every image, e.g. `{docker.workspace}`.
+    pub shared_prefix: String,
+    pub entrypoint_marker: String,
+    pub command_marker: String,
 }
 
 #[derive(Debug, Deserialize)]

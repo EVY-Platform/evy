@@ -166,6 +166,36 @@ A contract is a value that other programs or older data depend on: a peer runnin
 
 The compatibility tests compare today's behaviour with the goldens in `config/fixtures/host/compat/`, recorded from the code before the migration. A failure there means peers, stored data or a runtime would see a change. If the change is deliberate, update the golden in the same commit and say why in the message. The import file Hermes receives now carries the gateway call, and the script reads the file path from its argument rather than `IMPORT_FILE`. The tests note both changes.
 
+## Keeping values out of code
+
+Handwritten code, tests included, holds no hand-assigned application value. A value that someone chose belongs to one of three owners:
+
+- A setting in a resource under `config/`, when it may differ per machine or when changing it is a product decision. Examples are a timeout, a port, a model, a size or a colour.
+- A contract under `config/contracts/`, when another program or stored data depends on it.
+- A fixture under `config/fixtures/`, when it is test data: expected values, scenario prompts and replies, synthetic ids, narrowed test timings.
+
+Code may still spell out control flow, indexing, intrinsic arithmetic (such as `* 2`, `- 1` or the 1000 in a seconds conversion), type and API syntax, and diagnostic prose. A fallback literal inside an environment lookup counts as a value, as does `#[arg(default_value = ...)]`.
+
+`cargo test -p evy-host --test constant_policy` enforces the checks that syntax can decide. It walks every Rust source, shell script, Python script and Dockerfile under `crates/`, `scripts/` and `runtimes/`, and reports the path, line and rule for each:
+
+| Rule | Catches |
+| --- | --- |
+| `named-constant` | A literal in a `const`, `static` or associated constant. |
+| `endpoint` | A URL, an IPv4 address or a loopback host in a string. |
+| `duration`, `capacity`, `ui-size` | A duration, channel capacity or GPUI length or colour built from literals only. |
+| `clap-default` | A literal `default_value` or `default_value_t`. |
+| `shell-fallback`, `python-default`, `docker-literal` | `${VAR:-literal}`, `.get(key, literal)` or `getenv(key, literal)`, and an `ARG` with a default, a literal `ENV` or a literal `FROM`. |
+
+The rules, and the examples that pin what each one catches and leaves alone, are in `config/fixtures/host/constant_policy.json`. No file or test module is exempt. To change a rule, add an example for it first.
+
+The checks cannot tell whether a number is an index or a product decision. Review each change with this list:
+
+1. Would anyone ever want this number or string to be different? If so, it is a setting or a fixture, not code.
+2. Does a peer, a database or a runtime rely on it? If so, it is a contract, and a change needs a golden update under `config/fixtures/host/compat/`.
+3. Is it already defined somewhere? Derive it from that definition rather than copying it, for example a URL built from `MODEL.ollama_url`.
+4. Is it test data? Put it in the test's fixture, loaded once into a `Fixture` struct, never inline in the test body.
+5. Does a test need a real socket? Bind port 0 on the fixture's loopback address and keep the listener open, rather than picking a free port.
+
 ## Runtime images
 
 Each runtime image is built from `runtimes/<kind>/Dockerfile`, a build template, and the inputs in `config/runtimes/<kind>/image.json`. Both are embedded in the host binary: EVY sends the Dockerfile to `docker build` on stdin with no build context, and passes every input as a `--build-arg`.

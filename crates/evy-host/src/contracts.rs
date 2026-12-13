@@ -467,11 +467,10 @@ pub struct ScheduleQueries {
 
 impl ScheduleQueries {
     fn parse(text: &str) -> Result<Self> {
-        const MARKER: &str = "-- name:";
         let mut queries = serde_json::Map::new();
         let mut current: Option<(String, String)> = None;
         for line in text.lines() {
-            if let Some(name) = line.strip_prefix(MARKER) {
+            if let Some(name) = line.strip_prefix("-- name:") {
                 if let Some((name, sql)) = current.take() {
                     queries.insert(name, sql.trim().into());
                 }

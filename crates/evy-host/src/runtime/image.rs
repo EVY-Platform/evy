@@ -92,12 +92,14 @@ static HERMES: LazyLock<RuntimeImage<HermesContainer>> = LazyLock::new(|| {
 pub(crate) fn shared_inputs() -> BTreeMap<String, String> {
     let container = &crate::config::defaults::DOCKER.container;
     BTreeMap::from([(
-        format!("{SHARED_PREFIX}workspace"),
+        format!("{}workspace", template_syntax().shared_prefix),
         container.workspace.clone(),
     )])
 }
 
-const SHARED_PREFIX: &str = "docker.";
+fn template_syntax() -> &'static crate::config::defaults::ImageTemplateResource {
+    &crate::config::defaults::DOCKER.image_template
+}
 
 /// The packaged Pi image.
 pub fn pi() -> &'static RuntimeImage<PiContainer> {
@@ -125,10 +127,6 @@ struct ImageResource<C> {
     versions: BTreeMap<String, String>,
     container: C,
 }
-
-/// Template markers for the exec-form instructions Docker cannot expand.
-const ENTRYPOINT_MARKER: &str = "{{entrypoint}}";
-const COMMAND_MARKER: &str = "{{command}}";
 
 impl<C: DeserializeOwned> RuntimeImage<C> {
     /// Resolve `resource` (image.json) against `template` (the Dockerfile).
@@ -391,7 +389,11 @@ fn check_declared_args(template: &str, build_args: &BTreeMap<String, String>) ->
 /// section has a value.
 fn render_template(template: &str, entrypoint: &[String], command: &[String]) -> Result<String> {
     let mut out = template.to_string();
-    for (marker, values) in [(ENTRYPOINT_MARKER, entrypoint), (COMMAND_MARKER, command)] {
+    let markers = template_syntax();
+    for (marker, values) in [
+        (&markers.entrypoint_marker, entrypoint),
+        (&markers.command_marker, command),
+    ] {
         let count = out.matches(marker).count();
         match (count, values.is_empty()) {
             (0, true) => {}

@@ -45,7 +45,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -120,7 +120,7 @@ pub struct AcpConnection {
 }
 
 /// Connections opened so far in this process; ids count from `first_connection_id` (acp.json).
-static CONNECTIONS_OPENED: AtomicU64 = AtomicU64::new(0);
+static CONNECTIONS_OPENED: LazyLock<AtomicU64> = LazyLock::new(AtomicU64::default);
 
 /// State shared between the public API (which registers requests) and the dispatcher (which
 /// completes them). Never locked across an `.await`.

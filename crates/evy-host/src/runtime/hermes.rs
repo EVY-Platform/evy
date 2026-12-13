@@ -840,7 +840,7 @@ mod tests {
         );
         let recorded = &golden["import_exec_spec"];
         let session_id = golden["inputs"]["session_id"].as_str().unwrap();
-        let import = import_exec_spec(session_id, Duration::from_secs(1));
+        let import = import_exec_spec(session_id, FX.exec.import_timeout_ms);
         let env: Vec<Value> = import.env.iter().map(|(k, v)| json!([k, v])).collect();
         let recorded_env = recorded["env"].as_array().unwrap();
         assert_eq!(env, recorded_env[..2]);

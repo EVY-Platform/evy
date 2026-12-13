@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use anyhow::{Result, bail};
 use url::{Host, Url};
 
-use super::defaults::DOCKER;
+use super::defaults::{DOCKER, MODEL};
 use crate::contracts::MCP;
 
 /// A host name or address a container uses to reach this machine.
@@ -110,8 +110,8 @@ fn parse_http(name: &str, value: &str, shape: &str) -> Result<Url> {
 
 /// Parse the host Ollama origin (packaged default or `EVY_OLLAMA_URL`).
 pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
-    let shape = "an origin such as http://127.0.0.1:11434";
-    let mut url = parse_http(name, value, shape)?;
+    let shape = format!("an origin such as {}", MODEL.ollama_url);
+    let mut url = parse_http(name, value, &shape)?;
     if url.path() != "/" {
         bail!("{name} must be an origin without a path ({shape})");
     }
@@ -208,6 +208,13 @@ pub fn derive_container_base(origin: &OllamaOrigin, gateway: &Gateway, api_path:
     url
 }
 
+/// The packaged container base, for messages: the default origin seen through the default gateway.
+fn example_container_base(api_path: &str) -> String {
+    let mut url = Url::parse(&MODEL.ollama_url).expect("the packaged origin parses");
+    let _ = url.set_host(Some(&DOCKER.gateway));
+    format!("{}{api_path}", url.as_str().trim_end_matches('/'))
+}
+
 /// Parse `EVY_DOCKER_OLLAMA_URL`: a complete base ending in the API path. Plain http is accepted
 /// only towards a gateway the policy trusts.
 pub fn parse_container_base(
@@ -216,7 +223,7 @@ pub fn parse_container_base(
     api_path: &str,
     allow_custom: bool,
 ) -> Result<Url> {
-    let shape = format!("a base URL such as http://host.docker.internal:11434{api_path}");
+    let shape = format!("a base URL such as {}", example_container_base(api_path));
     let mut url = parse_http(name, value, &shape)?;
     if url.path().trim_end_matches('/') != api_path {
         bail!("{name} must end in {api_path} ({shape})");
