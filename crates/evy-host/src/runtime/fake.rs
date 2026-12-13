@@ -35,6 +35,7 @@ use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
+use crate::config::{AcpSettings, Settings};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
 };
@@ -74,6 +75,7 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     knobs: Mutex<Knobs>,
+    acp: AcpSettings,
 }
 
 impl FakeAdapter {
@@ -95,7 +97,14 @@ impl FakeAdapter {
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             knobs: Mutex::new(Knobs::default()),
+            acp: Settings::defaults().engine().acp.clone(),
         }
+    }
+
+    /// Connect with these ACP settings instead of the packaged ones.
+    pub fn with_acp(mut self, acp: AcpSettings) -> Self {
+        self.acp = acp;
+        self
     }
 
     fn knobs(&self) -> MutexGuard<'_, Knobs> {
@@ -252,7 +261,7 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.agent_name())
             .arg("--chunk-delay-ms")
             .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string());
-        let (conn, info) = AcpConnection::spawn(cmd, log).await?;
+        let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
         Ok(StartedRuntime { conn, info })
     }
 

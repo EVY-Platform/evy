@@ -26,7 +26,9 @@ use sha2::{Digest, Sha256};
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
-use crate::config::{DataLayout, DockerSettings, HostConfig, ModelSettings};
+use crate::config::{
+    AcpSettings, DataLayout, DockerSettings, HermesLifecycle, HostConfig, ModelSettings,
+};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -36,23 +38,12 @@ use crate::tools::ToolEndpoint;
 
 pub const IMPORT_SCRIPT: &str = include_str!("../../../../runtimes/hermes/import_session.py");
 
-/// How long `start` keeps retrying until ACP answers `initialize` and `session/list`.
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
-/// Pause between readiness attempts.
-const READY_RETRY: Duration = Duration::from_millis(500);
-/// How long a failed readiness attempt's ACP process gets to exit after stdin closes.
-const PROBE_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
-/// `docker stop -t` (graceful: the gateway gets SIGTERM and releases its session locks).
-const STOP_TIMEOUT_SECS: u32 = 10;
-/// Upper bound for one history import (the script talks to the gateway over its socket).
-const IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
-
-const SRC: &str = "hermes";
-
 pub struct HermesAdapter {
     layout: DataLayout,
     model: ModelSettings,
     docker: DockerSettings,
+    lifecycle: HermesLifecycle,
+    acp: AcpSettings,
     container: String,
     tools: Option<ToolEndpoint>,
 }
@@ -65,6 +56,8 @@ impl HermesAdapter {
             layout: config.layout(),
             model: config.settings.model().clone(),
             docker: config.settings.docker().clone(),
+            acp: config.settings.engine().acp.clone(),
+            lifecycle: config.settings.hermes().clone(),
             container: container_name(host_id, RuntimeKind::Hermes),
             tools: None,
         }
@@ -102,11 +95,11 @@ impl HermesAdapter {
     /// One readiness attempt: spawn `hermes -p evy acp` and require `session/list` to answer.
     async fn connect(&self, docker: &Docker, log: &LogSink) -> Result<StartedRuntime> {
         let cmd = docker.exec_command(&self.container, &acp_exec_spec());
-        let (conn, info) = AcpConnection::spawn(cmd, log.clone()).await?;
+        let (conn, info) = AcpConnection::spawn(cmd, log.clone(), &self.acp).await?;
         match conn.list_sessions().await {
             Ok(_) => Ok(StartedRuntime { conn, info }),
             Err(e) => {
-                conn.shutdown(PROBE_SHUTDOWN_GRACE).await;
+                conn.shutdown(self.lifecycle.probe_shutdown_grace).await;
                 Err(e)
             }
         }
@@ -120,7 +113,7 @@ impl HermesAdapter {
     /// [`HermesAdapter::stop_container`] with a given `docker`.
     async fn stop_with(&self, docker: &Docker) -> Result<()> {
         docker
-            .stop(&self.container, STOP_TIMEOUT_SECS)
+            .stop(&self.container, self.lifecycle.stop_timeout_secs)
             .await
             .with_context(|| format!("stopping {}", self.container))?;
         docker.rm_force(&self.container).await
@@ -134,7 +127,7 @@ impl HermesAdapter {
         };
         if let Err(e) = self.stop_with(docker).await {
             log.warn(
-                SRC,
+                &self.lifecycle.log_source,
                 format!(
                     "could not clean up {} after a failed start: {e:#}",
                     self.container
@@ -186,11 +179,13 @@ impl RuntimeAdapter for HermesAdapter {
         let started = Instant::now();
         self.run_gateway(&docker, &log).await?;
         log.info(
-            SRC,
+            &self.lifecycle.log_source,
             format!("started {} (gateway); waiting for ACP", self.container),
         );
 
-        let deadline = started + READY_TIMEOUT;
+        let ready_timeout = self.lifecycle.ready_timeout;
+        let ready_retry = self.lifecycle.ready_retry;
+        let deadline = started + ready_timeout;
         let mut attempts = 0u32;
         loop {
             attempts += 1;
@@ -199,7 +194,7 @@ impl RuntimeAdapter for HermesAdapter {
             let error = match attempt {
                 Ok(Ok(started_runtime)) => {
                     log.info(
-                        SRC,
+                        &self.lifecycle.log_source,
                         format!(
                             "{} ready in {} ms ({attempts} attempt{})",
                             self.container,
@@ -212,19 +207,19 @@ impl RuntimeAdapter for HermesAdapter {
                 Ok(Err(e)) => e,
                 Err(_) => anyhow!("timed out"),
             };
-            if Instant::now() + READY_RETRY >= deadline {
+            if Instant::now() + ready_retry >= deadline {
                 // Leave nothing half-started behind.
                 let _ = self.stop_container().await;
                 bail!(
                     "Hermes did not become ready within {}s ({attempts} attempts): {error:#}",
-                    READY_TIMEOUT.as_secs()
+                    ready_timeout.as_secs()
                 );
             }
             log.debug(
-                SRC,
+                &self.lifecycle.log_source,
                 format!("ACP not ready yet (attempt {attempts}): {error:#}"),
             );
-            tokio::time::sleep(READY_RETRY).await;
+            tokio::time::sleep(ready_retry).await;
         }
     }
 
@@ -255,7 +250,7 @@ impl HermesAdapter {
         session_id: &str,
         turns: &[HistoryTurn],
     ) -> Result<()> {
-        check_session_id(session_id)?;
+        check_session_id(session_id, self.lifecycle.session_id_bytes)?;
         let file = self.import_file(session_id);
         let spec = import_spec(session_id, turns);
         let bytes = serde_json::to_vec(&spec).context("encoding the Hermes import")?;
@@ -265,7 +260,7 @@ impl HermesAdapter {
         docker
             .exec_capture(
                 &self.container,
-                &import_exec_spec(session_id),
+                &import_exec_spec(session_id, self.lifecycle.import_timeout),
                 Some(IMPORT_SCRIPT.as_bytes()),
             )
             .await?
@@ -324,7 +319,7 @@ fn acp_exec_spec() -> ExecSpec {
 }
 
 /// The import script run with `python -` (script on stdin) against the profile.
-fn import_exec_spec(session_id: &str) -> ExecSpec {
+fn import_exec_spec(session_id: &str, timeout: Duration) -> ExecSpec {
     let container = &image::hermes().container;
     let data = &container.data;
     let profile = &container.profile;
@@ -339,16 +334,16 @@ fn import_exec_spec(session_id: &str) -> ExecSpec {
                 format!("{data}/{import_dir}/{session_id}.json"),
             ),
         ],
-        timeout: Some(IMPORT_TIMEOUT),
+        timeout: Some(timeout),
         args: vec![container.python.clone(), "-".to_string()],
         ..ExecSpec::default()
     }
 }
 
 /// Session ids become file names and env values: keep them to a safe alphabet.
-fn check_session_id(session_id: &str) -> Result<()> {
+fn check_session_id(session_id: &str, max_bytes: usize) -> Result<()> {
     let ok = !session_id.is_empty()
-        && session_id.len() <= 128
+        && session_id.len() <= max_bytes
         && !session_id.starts_with('.')
         && session_id
             .chars()
@@ -555,7 +550,7 @@ mod tests {
         assert_eq!(acp.args, ["hermes", "-p", "evy", "acp"]);
         assert_eq!(acp.user, None);
 
-        let import = import_exec_spec("evy-0193");
+        let import = import_exec_spec("evy-0193", Duration::from_millis(7));
         assert_eq!(
             import.env,
             vec![
@@ -568,7 +563,7 @@ mod tests {
             ]
         );
         assert_eq!(import.args, ["/opt/hermes/.venv/bin/python", "-"]);
-        assert!(import.timeout.is_some());
+        assert_eq!(import.timeout, Some(Duration::from_millis(7)));
     }
 
     #[test]
@@ -681,11 +676,24 @@ esac"#,
 
     #[test]
     fn session_ids_are_checked() {
-        for ok in ["evy-0193b7a2-4c1d-7e00-8000-000000000000", "a_b.c"] {
-            check_session_id(ok).unwrap();
+        let max = adapter(Path::new("/d")).lifecycle.session_id_bytes;
+        for ok in [
+            "evy-0193b7a2-4c1d-7e00-8000-000000000000",
+            "a_b.c",
+            &"a".repeat(max),
+        ] {
+            check_session_id(ok, max).unwrap();
         }
-        for bad in ["", "../x", ".hidden", "a/b", "a b", "a\nb"] {
-            assert!(check_session_id(bad).is_err(), "{bad:?}");
+        for bad in [
+            "",
+            "../x",
+            ".hidden",
+            "a/b",
+            "a b",
+            "a\nb",
+            &"a".repeat(max + 1),
+        ] {
+            assert!(check_session_id(bad, max).is_err(), "{bad:?}");
         }
     }
 }

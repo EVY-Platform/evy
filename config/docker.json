@@ -11,5 +11,12 @@
     "fallback_paths": ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"]
   },
   "cli_environment": { "DOCKER_CLI_HINTS": "false" },
-  "build_environment": { "BUILDKIT_PROGRESS": "plain" }
+  "build_environment": { "BUILDKIT_PROGRESS": "plain" },
+  "timing": {
+    "command_timeout_ms": 15000,
+    "run_timeout_ms": 60000,
+    "stop_margin_ms": 15000
+  },
+  "build_tail_lines": 40,
+  "describe_chars": 200
 }

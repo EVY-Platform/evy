@@ -13,5 +13,8 @@
     "home_relative": ".kiri/bin/docker"
   },
   "cli_environment": { "DOCKER_CLI_HINTS": "false" },
-  "build_environment": { "BUILDKIT_PROGRESS": "plain" }
+  "build_environment": { "BUILDKIT_PROGRESS": "plain" },
+  "timing_ms": { "command_timeout": 15000, "run_timeout": 60000, "stop_margin": 15000 },
+  "build_tail_lines": 40,
+  "describe_chars": 200
 }

@@ -27,7 +27,9 @@ use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
-use crate::config::{DataLayout, DockerSettings, HostConfig, ModelSettings};
+use crate::config::{
+    AcpSettings, DataLayout, DockerSettings, HostConfig, ModelSettings, PiLifecycle,
+};
 use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
@@ -36,14 +38,12 @@ use crate::runtime::{
 };
 use crate::tools::ToolEndpoint;
 
-/// How long `stop` waits for `docker run --rm` to remove the container by itself.
-const STOP_WAIT: Duration = Duration::from_secs(5);
-const SRC: &str = "pi";
-
 pub struct PiAdapter {
     layout: DataLayout,
     model: ModelSettings,
     docker: DockerSettings,
+    lifecycle: PiLifecycle,
+    acp: AcpSettings,
     container: String,
     tools: Option<ToolEndpoint>,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
@@ -58,6 +58,8 @@ impl PiAdapter {
             layout: config.layout(),
             model: config.settings.model().clone(),
             docker: config.settings.docker().clone(),
+            acp: config.settings.engine().acp.clone(),
+            lifecycle: config.settings.pi().clone(),
             container: container_name(host_id, RuntimeKind::Pi),
             tools: None,
             log: Mutex::new(LogSink::discard()),
@@ -141,15 +143,15 @@ impl PiAdapter {
             if Instant::now() >= deadline {
                 return Ok(false);
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(self.lifecycle.stop_poll).await;
         }
     }
 }
 
 /// Session ids become file names: refuse anything that could escape the sessions directory.
-fn check_session_id(session_id: &str) -> Result<()> {
+fn check_session_id(session_id: &str, max_bytes: usize) -> Result<()> {
     let ok = !session_id.is_empty()
-        && session_id.len() <= 200
+        && session_id.len() <= max_bytes
         && session_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -230,12 +232,18 @@ impl RuntimeAdapter for PiAdapter {
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         self.write_config()?;
         let cmd = docker.run_interactive_command(&self.run_spec());
-        log.info(SRC, format!("starting container {}", self.container));
-        match crate::acp::AcpConnection::spawn(cmd, log.clone()).await {
+        log.info(
+            &self.lifecycle.log_source,
+            format!("starting container {}", self.container),
+        );
+        match crate::acp::AcpConnection::spawn(cmd, log.clone(), &self.acp).await {
             Ok((conn, info)) => Ok(StartedRuntime { conn, info }),
             Err(e) => {
                 if let Err(rm) = docker.rm_force(&self.container).await {
-                    log.warn(SRC, format!("removing {} failed: {rm:#}", self.container));
+                    log.warn(
+                        &self.lifecycle.log_source,
+                        format!("removing {} failed: {rm:#}", self.container),
+                    );
                 }
                 Err(e.context(format!("starting Pi in {}", self.container)))
             }
@@ -243,7 +251,7 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
-        check_session_id(session_id)?;
+        check_session_id(session_id, self.lifecycle.session_id_bytes)?;
         let path = self.import_path(session_id);
         let provider = profiles::pi_provider();
         let model = pi_session::SessionModel {
@@ -274,9 +282,12 @@ impl RuntimeAdapter for PiAdapter {
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         let log = self.log();
         if let Err(e) = conn.close_session(session_id).await {
-            log.warn(SRC, format!("closing session {session_id} failed: {e:#}"));
+            log.warn(
+                &self.lifecycle.log_source,
+                format!("closing session {session_id} failed: {e:#}"),
+            );
         }
-        if check_session_id(session_id).is_err() {
+        if check_session_id(session_id, self.lifecycle.session_id_bytes).is_err() {
             return;
         }
         let sessions = self.agent_dir().join("sessions");
@@ -300,23 +311,32 @@ impl RuntimeAdapter for PiAdapter {
             Ok(results) => {
                 for r in results {
                     match r {
-                        Ok(f) => log.debug(SRC, format!("discarded {}", f.display())),
-                        Err(e) => log.warn(SRC, format!("discarding {session_id}: {e}")),
+                        Ok(f) => log.debug(
+                            &self.lifecycle.log_source,
+                            format!("discarded {}", f.display()),
+                        ),
+                        Err(e) => log.warn(
+                            &self.lifecycle.log_source,
+                            format!("discarding {session_id}: {e}"),
+                        ),
                     }
                 }
             }
-            Err(e) => log.warn(SRC, format!("discarding {session_id}: {e}")),
+            Err(e) => log.warn(
+                &self.lifecycle.log_source,
+                format!("discarding {session_id}: {e}"),
+            ),
         }
     }
 
     async fn stop(&self) -> Result<()> {
         let docker = Docker::locate(&self.docker)?;
         // The client has exited (or was killed); `--rm` normally removes the container shortly.
-        if self.wait_gone(&docker, STOP_WAIT).await? {
+        if self.wait_gone(&docker, self.lifecycle.stop_wait).await? {
             return Ok(());
         }
         self.log().warn(
-            SRC,
+            &self.lifecycle.log_source,
             format!(
                 "{} still exists after the client exited; removing it",
                 self.container
@@ -324,7 +344,7 @@ impl RuntimeAdapter for PiAdapter {
         );
         if let Err(e) = docker.rm_force(&self.container).await {
             // Racing with `--rm` ("removal already in progress") is fine once it is gone.
-            if !self.wait_gone(&docker, STOP_WAIT).await? {
+            if !self.wait_gone(&docker, self.lifecycle.stop_wait).await? {
                 return Err(e.context(format!("removing {}", self.container)));
             }
         }
@@ -529,10 +549,12 @@ mod tests {
 
     #[test]
     fn session_id_check() {
-        check_session_id("evy-0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b").unwrap();
-        check_session_id("01a26044-392b-7549-a8ed-93a99e41ab76").unwrap();
-        for bad in ["", "a/b", "..", ".hidden", "a b"] {
-            assert!(check_session_id(bad).is_err(), "{bad:?}");
+        let max = adapter().lifecycle.session_id_bytes;
+        check_session_id("evy-0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", max).unwrap();
+        check_session_id("01a26044-392b-7549-a8ed-93a99e41ab76", max).unwrap();
+        check_session_id(&"a".repeat(max), max).unwrap();
+        for bad in ["", "a/b", "..", ".hidden", "a b", &"a".repeat(max + 1)] {
+            assert!(check_session_id(bad, max).is_err(), "{bad:?}");
         }
     }
 }

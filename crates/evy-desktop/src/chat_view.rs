@@ -16,10 +16,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use evy_host::api::{
-    ChunkKind, Command, Event, HostSnapshot, MAX_MISSED_LISTED, ModelState, PeerStatus,
-    RuntimeState, SwitchStep, ToolActivity,
+    ChunkKind, Command, Event, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep,
+    ToolActivity,
 };
-use evy_host::record::title_from_prompt;
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::{Store, TurnRow};
 use gpui::{
@@ -89,6 +88,8 @@ pub enum ChatEvent {
 struct ActiveReply {
     conversation_id: String,
     user_text: String,
+    /// The title the engine derived for a new chat from this prompt.
+    title: String,
     runtime: RuntimeKind,
     text: String,
     thinking: bool,
@@ -423,6 +424,7 @@ impl ChatView {
                 user_text,
                 runtime,
                 scheduled,
+                title,
             } => {
                 let scheduled = *scheduled;
                 let baseline = self
@@ -434,6 +436,7 @@ impl ChatView {
                 self.active = Some(ActiveReply {
                     conversation_id: conversation_id.clone(),
                     user_text: user_text.clone(),
+                    title: title.clone(),
                     runtime: *runtime,
                     text: String::new(),
                     thinking: false,
@@ -643,7 +646,7 @@ impl ChatView {
                 Some(row) => row.title.into(),
                 None => self
                     .visible_active()
-                    .map(|a| title_from_prompt(&a.user_text))
+                    .map(|a| a.title.clone())
                     .unwrap_or_else(|| "New chat".into())
                     .into(),
             },
@@ -869,7 +872,7 @@ impl ChatView {
         let count = group.occurrences.len();
         let message = if count == 1 {
             "A scheduled run was missed while EVY was offline.".into()
-        } else if count < MAX_MISSED_LISTED {
+        } else if !group.capped {
             format!("{count} scheduled runs were missed while EVY was offline.")
         } else {
             "Many scheduled runs were missed while EVY was offline.".into()

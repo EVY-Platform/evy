@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use evy_host::api::{
-    Command, Event, HostSnapshot, LogSink, MAX_MISSED_LISTED, ModelState, ModelStatus, PeerState,
-    RuntimeState, SwitchStep,
+    Command, Event, HostSnapshot, LogSink, ModelState, ModelStatus, PeerState, RuntimeState,
+    SwitchStep,
 };
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::engine::{Engine, EngineHooks, EngineParts};
@@ -2171,7 +2171,14 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
         .await;
     // 121 hours were missed. The question lists the first 100 and nothing runs unasked.
     let group = &snap.missed_schedules[0];
-    assert_eq!(group.occurrences.len(), MAX_MISSED_LISTED);
+    assert_eq!(
+        group.occurrences.len(),
+        evy_host::config::Settings::defaults()
+            .engine()
+            .scheduler
+            .missed_listed
+    );
+    assert!(group.capped);
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
     host.switch(RuntimeKind::Hermes).await;
     let decision = Command::ResolveMissed {
@@ -2426,4 +2433,63 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     assert_eq!(host.store.schedules().unwrap(), [schedule]);
     assert_eq!(host.store.runs().unwrap().len(), 1);
     host.shutdown().await;
+}
+
+/// Two engines in one process, each on its own deliberately small settings: titles, retries and
+/// shutdown follow each host's snapshot and never the other's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_engines_keep_their_own_operational_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = |title_chars: usize, retries: usize, delay_ms: u64| {
+        evy_host::config::Settings::defaults()
+            .with_operational(|o| {
+                o.engine.title_chars = title_chars;
+                o.engine.restart_backoff = vec![Duration::from_millis(delay_ms); retries];
+                o.engine.shutdown_turn_wait = Duration::from_millis(delay_ms * 10);
+            })
+            .unwrap()
+    };
+    let fakes_a = Fakes::new(&tmp.path().join("a"));
+    let fakes_b = Fakes::new(&tmp.path().join("b"));
+    let opts = |name, settings| Opts {
+        name,
+        settings: Some(settings),
+        ..Opts::default()
+    };
+    let (dir_a, dir_b) = (tmp.path().join("a/host"), tmp.path().join("b/host"));
+    let (mut a, mut b) = tokio::join!(
+        Host::ready(&dir_a, &fakes_a, opts("A", settings(6, 2, 10))),
+        Host::ready(&dir_b, &fakes_b, opts("B", settings(40, 3, 20))),
+    );
+
+    let prompt = "tell me a story about the island ferry";
+    let (_, _) = tokio::join!(a.prompt(None, prompt), b.prompt(None, prompt));
+    let title = |host: &Host| {
+        host.seen
+            .iter()
+            .find_map(|e| match e {
+                Event::TurnStarted { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .expect("a started turn")
+    };
+    assert_eq!(title(&a), evy_host::record::title_from_prompt(prompt, 6));
+    assert!(title(&a).chars().count() <= 6);
+    assert_eq!(title(&b), prompt);
+
+    // Every restart fails: each host gives up after its own number of attempts.
+    fakes_a.pi.fail_next_starts(10);
+    fakes_b.pi.fail_next_starts(10);
+    let (_, _) = tokio::join!(a.prompt(None, "crash"), b.prompt(None, "crash"));
+    let failed = |s: &HostSnapshot| matches!(s.runtime.state, RuntimeState::Failed { .. });
+    let (snap_a, snap_b) = tokio::join!(
+        a.wait_snap("A failed", failed),
+        b.wait_snap("B failed", failed)
+    );
+    assert_eq!(snap_a.runtime.restart_count, 2);
+    assert_eq!(snap_b.runtime.restart_count, 3);
+    assert_eq!(fakes_a.pi.starts(), 3);
+    assert_eq!(fakes_b.pi.starts(), 4);
+
+    tokio::join!(a.shutdown(), b.shutdown());
 }

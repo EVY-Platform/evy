@@ -14,14 +14,13 @@ pub(crate) const HOST_JSON: &str = include_str!("../../../../config/host.json");
 pub(crate) const MODEL_JSON: &str = include_str!("../../../../config/model.json");
 pub(crate) const DOCKER_JSON: &str = include_str!("../../../../config/docker.json");
 pub(crate) const ENV_JSON: &str = include_str!("../../../../config/env.json");
-pub(crate) const SYNC_JSON: &str = include_str!("../../../../config/sync.json");
 pub(crate) const TOOLS_JSON: &str = include_str!("../../../../config/tools.json");
 pub(crate) const OLLAMA_JSON: &str = include_str!("../../../../config/contracts/ollama.json");
 pub(crate) const MCP_JSON: &str = include_str!("../../../../config/contracts/mcp.json");
 pub(crate) const SESSIONS_JSON: &str = include_str!("../../../../config/contracts/sessions.json");
 
 /// Parse one embedded resource. Panics with the resource name: only a broken build can fail.
-fn embedded<T: DeserializeOwned>(name: &str, text: &str) -> T {
+pub(crate) fn embedded<T: DeserializeOwned>(name: &str, text: &str) -> T {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e}"))
 }
 
@@ -33,8 +32,6 @@ pub(crate) static DOCKER: LazyLock<DockerResource> =
     LazyLock::new(|| embedded("config/docker.json", DOCKER_JSON));
 pub(crate) static ENV: LazyLock<EnvResource> =
     LazyLock::new(|| embedded("config/env.json", ENV_JSON));
-pub(crate) static SYNC: LazyLock<SyncResource> =
-    LazyLock::new(|| embedded("config/sync.json", SYNC_JSON));
 pub(crate) static TOOLS: LazyLock<ToolsResource> =
     LazyLock::new(|| embedded("config/tools.json", TOOLS_JSON));
 pub(crate) static OLLAMA: LazyLock<OllamaContract> =
@@ -154,6 +151,11 @@ pub(crate) struct DockerResource {
     pub cli_environment: std::collections::BTreeMap<String, String>,
     /// Added for `docker build`.
     pub build_environment: std::collections::BTreeMap<String, String>,
+    pub timing: super::operational::DockerTiming,
+    /// Lines of build output kept for the error message of a failed build.
+    pub build_tail_lines: usize,
+    /// A `docker …` command line is shortened to this many bytes in error messages.
+    pub describe_chars: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -180,14 +182,6 @@ pub(crate) struct GatewayPolicyResource {
     pub aliases: Vec<String>,
     /// Accept private (RFC 1918) and unique-local IPv6 gateway addresses without an opt-in.
     pub allow_private_addresses: bool,
-}
-
-/// `config/sync.json`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SyncResource {
-    /// Address a fixed `--sync-port` binds (all interfaces, so peers can reach it).
-    pub fixed_port_bind: std::net::IpAddr,
 }
 
 /// `config/tools.json`: limits of the MCP tool server.
@@ -335,7 +329,7 @@ mod tests {
         LazyLock::force(&MODEL);
         LazyLock::force(&DOCKER);
         LazyLock::force(&ENV);
-        LazyLock::force(&SYNC);
+        LazyLock::force(&crate::config::operational::PACKAGED);
         LazyLock::force(&TOOLS);
         LazyLock::force(&OLLAMA);
         LazyLock::force(&MCP);

@@ -136,6 +136,10 @@ impl Scene {
             user_text: user.into(),
             runtime,
             scheduled: false,
+            title: evy_host::record::title_from_prompt(
+                user,
+                evy_host::config::Settings::defaults().engine().title_chars,
+            ),
         });
         for chunk in chunks {
             self.send(Event::Chunk {
@@ -156,7 +160,10 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
     cx.update(evy_desktop::init);
 
     let dir = tempfile::tempdir()?;
-    let store = Arc::new(Store::open(&dir.path().join("evy.db"))?);
+    let store = Arc::new(Store::open(
+        &dir.path().join("evy.db"),
+        &evy_host::config::Settings::defaults().engine().store,
+    )?);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let (snapshot_tx, snapshot_rx) = watch::channel(base_snapshot(&store));
@@ -516,6 +523,7 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
                     Occurrence::due("geography-quiz", now - weeks * 7 * 24 * 60 * 60 * 1000)
                 })
                 .collect(),
+            capped: false,
         }];
         snapshot.runtime.state = RuntimeState::Busy;
         snapshot.active_turn = Some(ActiveTurn {
@@ -531,6 +539,10 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     scene.open_conversation(conversation)?;
     scene.send(Event::TurnStarted {
         conversation_id: conversation.into(),
+        title: evy_host::record::title_from_prompt(
+            &prompt,
+            evy_host::config::Settings::defaults().engine().title_chars,
+        ),
         user_text: prompt,
         runtime: RuntimeKind::Pi,
         scheduled: true,

@@ -1,0 +1,14 @@
+{
+  "restart_backoff_ms": [1000, 2000, 4000, 8000, 16000],
+  "refresh_interval_ms": 50,
+  "scheduler_tick_ms": 1000,
+  "missed_listed": 100,
+  "title_chars": 60,
+  "acp_initialize_timeout_ms": 30000,
+  "store_subscribe_capacity": 4096,
+  "sync_dial_timeout_ms": 2000,
+  "sync_page": 200,
+  "pi_stop_wait_ms": 5000,
+  "hermes_ready_timeout_ms": 60000,
+  "hermes_stop_timeout_secs": 10
+}

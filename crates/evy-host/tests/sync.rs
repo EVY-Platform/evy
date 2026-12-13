@@ -28,6 +28,9 @@ struct Host {
     db: PathBuf,
     store: Arc<Store>,
     sync: Option<SyncService>,
+    /// Operational sync settings this host starts with (packaged defaults unless a test
+    /// narrows them).
+    settings: evy_host::config::SyncSettings,
 }
 
 impl Host {
@@ -38,7 +41,9 @@ impl Host {
     fn with_key(name: &str, key: SecretKey) -> Host {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("evy.db");
-        let store = Arc::new(Store::open(&db).unwrap());
+        let store = Arc::new(
+            Store::open(&db, &evy_host::config::Settings::defaults().engine().store).unwrap(),
+        );
         Host {
             name: name.into(),
             id: host_id(&key),
@@ -47,6 +52,7 @@ impl Host {
             db,
             store,
             sync: None,
+            settings: evy_host::config::Settings::defaults().sync().clone(),
         }
     }
 
@@ -55,6 +61,7 @@ impl Host {
         assert!(self.sync.is_none(), "{} already started", self.name);
         let mut config = SyncConfig::local_test(self.name.clone());
         config.peers = peers.iter().map(|p| p.to_string()).collect();
+        config.settings = self.settings.clone();
         let log = if std::env::var_os("EVY_SYNC_TEST_LOG").is_some() {
             LogSink::stderr()
         } else {
@@ -80,7 +87,13 @@ impl Host {
             "shutdown took {:?}",
             t0.elapsed()
         );
-        self.store = Arc::new(Store::open(&self.db).unwrap());
+        self.store = Arc::new(
+            Store::open(
+                &self.db,
+                &evy_host::config::Settings::defaults().engine().store,
+            )
+            .unwrap(),
+        );
     }
 
     fn sync(&self) -> &SyncService {
@@ -231,6 +244,24 @@ fn sorted_keys(n: usize) -> Vec<SecretKey> {
 // ---------------------------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------------------------
+
+/// A catch-up page of one record still converges a backlog: the page size is a tuning knob,
+/// not a correctness bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_one_record_page_still_converges() {
+    let mut a = Host::new("A");
+    let mut b = Host::new("B");
+    a.settings.page = 1;
+    b.settings.page = 1;
+    let c = a.new_conversation("paged");
+    for _ in 0..5 {
+        a.append_turn(&c.id, 100);
+    }
+    start_pair(&mut a, &mut b).await;
+    converge(&a, &b, 6, Duration::from_secs(10)).await;
+    a.stop().await;
+    b.stop().await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn records_from_a_reach_b_backlog_then_live() {

@@ -27,7 +27,7 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 use super::scheduler::ScheduledTurn;
-use super::{Core, Exit, Runtime, SRC, TaskMsg, hook_set};
+use super::{Core, Exit, Runtime, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
 use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_prompt};
@@ -35,13 +35,12 @@ use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
 
-/// The most tool calls one turn shows and stores. Later ones still run.
-const MAX_TOOL_ACTIVITIES: usize = 32;
-
 /// The active turn (at most one per host).
 pub(super) struct Turn {
     pub conversation_id: String,
     pub user_text: String,
+    /// The title a new conversation gets from this turn's prompt.
+    pub title: String,
     pub runtime: RuntimeKind,
     pub started_at_ms: i64,
     /// Ordered canonical turn IDs at admission.
@@ -73,7 +72,7 @@ impl Turn {
     pub fn conversation_body(&self) -> ConversationBody {
         ConversationBody {
             id: self.conversation_id.clone(),
-            title: title_from_prompt(&self.user_text),
+            title: self.title.clone(),
             created_at_ms: self.started_at_ms,
         }
     }
@@ -146,6 +145,8 @@ pub(super) struct SessionJob {
     pub conn: Arc<AcpConnection>,
     pub store: Arc<Store>,
     pub log: LogSink,
+    /// Log source of engine lines.
+    pub src: String,
     pub conversation_id: String,
     pub runtime: RuntimeKind,
     pub cwd: String,
@@ -170,7 +171,7 @@ impl SessionJob {
                     }),
                     Err(e) => {
                         self.log.warn(
-                            SRC,
+                            &self.src,
                             format!("loading {session_id} failed ({e:#}); importing instead"),
                         );
                         self.import(Some(session_id)).await
@@ -198,7 +199,7 @@ impl SessionJob {
     async fn import(&self, old: Option<String>) -> Result<SessionReady> {
         let session_id = format!("evy-{}", new_id());
         self.log.info(
-            SRC,
+            &self.src,
             format!(
                 "importing {} turns of {} into {} session {session_id}",
                 self.history.len(),
@@ -274,7 +275,7 @@ impl Core {
     ) {
         let conversation_id = conversation_id.unwrap_or_else(new_id);
         if let Some(error) = self.admission_error() {
-            self.log.info(SRC, format!("prompt refused: {error}"));
+            self.log.info(&self.src, format!("prompt refused: {error}"));
             self.emit(Event::TurnFailed {
                 conversation_id,
                 error,
@@ -291,7 +292,7 @@ impl Core {
             (Ok(history), Ok(row)) => (history, row),
             (Err(e), _) | (_, Err(e)) => {
                 self.log
-                    .error(SRC, format!("reading {conversation_id}: {e:#}"));
+                    .error(&self.src, format!("reading {conversation_id}: {e:#}"));
                 self.emit(Event::TurnFailed {
                     conversation_id,
                     error: format!("EVY couldn't read this chat: {e:#}"),
@@ -307,7 +308,7 @@ impl Core {
         let conn = running.conn.clone();
         let conn_id = conn.id();
         self.log.info(
-            SRC,
+            &self.src,
             format!(
                 "turn in {conversation_id} on {kind} (connection {conn_id}): {plan:?}, {} turns",
                 base.len()
@@ -320,6 +321,7 @@ impl Core {
             conn,
             store: self.store.clone(),
             log: self.log.clone(),
+            src: self.src.clone(),
             conversation_id: conversation_id.clone(),
             runtime: kind,
             plan,
@@ -341,8 +343,10 @@ impl Core {
             result: Err(anyhow::anyhow!("panicked: {panic}")),
         });
         let is_scheduled = scheduled.is_some();
+        let title = title_from_prompt(&text, self.config.settings.engine().title_chars);
         self.turn = Some(Turn {
             conversation_id: conversation_id.clone(),
+            title: title.clone(),
             user_text: text.clone(),
             runtime: kind,
             started_at_ms: now_ms(),
@@ -361,6 +365,7 @@ impl Core {
                 user_text: text,
                 runtime: kind,
                 scheduled: false,
+                title,
             });
         }
     }
@@ -386,7 +391,7 @@ impl Core {
         let ready = match result {
             Ok(ready) => ready,
             Err(e) => {
-                self.log.warn(SRC, format!("turn not started: {e:#}"));
+                self.log.warn(&self.src, format!("turn not started: {e:#}"));
                 let kind = self.kind;
                 self.finish_turn(TurnEnd::Failed {
                     error: format!("EVY couldn't open this chat in {kind}: {e:#}"),
@@ -440,7 +445,7 @@ impl Core {
             .mark_runtime_session_dirty(&conversation_id, self.kind)
         {
             self.log
-                .error(SRC, format!("marking the session dirty: {e:#}"));
+                .error(&self.src, format!("marking the session dirty: {e:#}"));
             self.finish_turn(TurnEnd::Failed {
                 error: format!("EVY couldn't save this chat: {e:#}"),
                 cancelled: false,
@@ -457,11 +462,17 @@ impl Core {
             };
         }
         if scheduled.is_some() {
+            let title = self
+                .turn
+                .as_ref()
+                .map(|turn| turn.title.clone())
+                .unwrap_or_default();
             self.emit(Event::TurnStarted {
                 conversation_id,
                 user_text: text,
                 runtime: self.kind,
                 scheduled: true,
+                title,
             });
         }
     }
@@ -498,7 +509,9 @@ impl Core {
                     stored.input = activity.input.or_else(|| stored.input.take());
                     stored.output = activity.output.or_else(|| stored.output.take());
                     stored.clone()
-                } else if turn.tool_activity.len() < MAX_TOOL_ACTIVITIES {
+                } else if turn.tool_activity.len()
+                    < self.config.settings.engine().max_tool_activities
+                {
                     turn.tool_activity.push(activity.clone());
                     activity
                 } else {
@@ -575,7 +588,8 @@ impl Core {
                 self.finish_turn(TurnEnd::Committed { turn_id: body.id });
             }
             Err(e) => {
-                self.log.error(SRC, format!("committing the turn: {e:#}"));
+                self.log
+                    .error(&self.src, format!("committing the turn: {e:#}"));
                 self.finish_turn(TurnEnd::Failed {
                     error: format!("EVY couldn't save this reply: {e:#}"),
                     cancelled: false,
@@ -594,7 +608,7 @@ impl Core {
         }
         turn.cancelling = true;
         self.log.info(
-            SRC,
+            &self.src,
             format!("cancelling the turn in {}", turn.conversation_id),
         );
         if let (TurnPhase::Streaming { session_id, .. }, Some(conn)) = (&turn.phase, conn) {
@@ -613,7 +627,7 @@ impl Core {
         match end {
             TurnEnd::Committed { turn_id } => {
                 self.log.info(
-                    SRC,
+                    &self.src,
                     format!("turn {turn_id} committed in {conversation_id}"),
                 );
                 self.emit(Event::TurnFinished {
@@ -637,7 +651,7 @@ impl Core {
                     }
                 }
                 self.log.info(
-                    SRC,
+                    &self.src,
                     format!(
                         "turn in {conversation_id} {}: {error}",
                         if cancelled { "cancelled" } else { "failed" }

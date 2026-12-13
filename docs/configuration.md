@@ -119,15 +119,16 @@ evy: invalid configuration: Pi's context of 131072 tokens exceeds the 65536 toke
 | --- | --- |
 | `config/host.json` | Host name, data directory and its layout, runtime fallback, tool server bind address. |
 | `config/model.json` | Ollama origin, model id and label, context budgets, model manager timings, Ollama executable search. |
-| `config/docker.json` | Default gateway and the gateway policy, Docker executable search and the environment of `docker` invocations. |
+| `config/docker.json` | Default gateway and the gateway policy, the container workspace, Docker executable search, the environment of `docker` invocations, their timeouts and how much of their output a log keeps. |
 | `config/tools.json` | Tool server request limits and queue depth. |
-| `config/sync.json` | Sync settings, such as the address a fixed `--sync-port` binds. |
+| `config/engine.json` | Engine timings: runtime restart backoff, stop and shutdown waits, snapshot refresh, chat title length, tool activity cap. Scheduler tick, grace periods, host ranking thresholds and the power and memory probes. ACP timeouts and payload limits. Store feed capacity and busy timeout. |
+| `config/sync.json` | Sync settings: the address a fixed `--sync-port` binds, mDNS service name, catch-up page size, dial, hello and shutdown timeouts, reconnect backoff. |
 | `config/env.json` | The allowlisted environment variables, their types and the setting each one overrides. |
 | `config/contracts/` | Fixed protocol and storage values that must never vary per machine: MCP route and names, Ollama API paths, session identity metadata. |
-| `config/runtimes/{pi,hermes}/` | Native Pi and Hermes profile templates and Pi's system prompt. They hold no value the settings own: EVY adds the model, URLs, context and tool server when it renders them. `image.json` holds each runtime image's pinned versions, commits, digests, download locations, paths and entrypoint. |
+| `config/runtimes/{pi,hermes}/` | Native Pi and Hermes profile templates and Pi's system prompt. They hold no value the settings own: EVY adds the model, URLs, context and tool server when it renders them. `image.json` holds each runtime image's pinned versions, commits, digests, download locations, paths and entrypoint. `lifecycle.json` holds each runtime's start, stop and import timings and its session id limit. |
 | `config/fixtures/` | Independent expected values for tests. |
 
-The Rust entry point is `crates/evy-host/src/config.rs`. Its `defaults`, `environment` and `endpoints` modules load the resources, read the allowlisted environment and validate and derive URLs. `runtime/profiles.rs` renders the runtime profiles. The resources are embedded at compile time, so a packaged binary never reads them from the working directory.
+The Rust entry point is `crates/evy-host/src/config.rs`. Its `defaults`, `operational`, `environment` and `endpoints` modules load the resources, read the allowlisted environment and validate and derive URLs. `runtime/profiles.rs` renders the runtime profiles. The resources are embedded at compile time, so a packaged binary never reads them from the working directory.
 
 ## Adding a setting
 
@@ -144,6 +145,8 @@ The Rust entry point is `crates/evy-host/src/config.rs`. Its `defaults`, `enviro
 5. Add the expected value to the relevant fixture under `config/fixtures/`.
 
 Never make a protocol identifier, file mode, wire limit or SQL value an environment setting.
+
+Operational values such as timeouts, retry delays, page sizes and buffer capacities live in `engine.json`, `sync.json`, the `timing` section of `docker.json` and each runtime's `lifecycle.json`. They are typed in `config/operational.rs`. Durations are written in milliseconds with an `_ms` suffix. They are packaged defaults, not environment settings: `Settings::validate` refuses zero durations and counts and inconsistent pairs such as a minimum above its maximum, and names the setting at fault. Tests narrow them per host with `Settings::with_operational`.
 
 ## Runtime images
 

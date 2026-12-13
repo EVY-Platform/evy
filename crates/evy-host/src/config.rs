@@ -23,6 +23,7 @@
 pub(crate) mod defaults;
 pub mod endpoints;
 pub mod environment;
+pub mod operational;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -40,6 +41,10 @@ use crate::runtime::RuntimeKind;
 use defaults::{EnvTarget, HOST, MODEL};
 use endpoints::{Gateway, OllamaOrigin};
 pub use environment::Environment;
+pub use operational::{
+    AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, Operational, PiLifecycle,
+    SchedulerSettings, StoreSettings, SyncSettings,
+};
 
 /// Everything a host needs to start. Built by the desktop CLI (or tests).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +114,7 @@ pub struct Settings {
     model: ModelSettings,
     docker: DockerSettings,
     tools: ToolSettings,
+    operational: Operational,
     warnings: Vec<String>,
 }
 
@@ -291,6 +297,11 @@ pub struct DockerCli {
     pub environment: Vec<(String, String)>,
     /// Added for `docker build`.
     pub build_environment: Vec<(String, String)>,
+    pub timing: DockerTiming,
+    /// Lines of build output kept for the error message of a failed build.
+    pub build_tail_lines: usize,
+    /// A `docker …` command line is shortened to this many bytes in error messages.
+    pub describe_chars: usize,
 }
 
 impl DockerSettings {
@@ -387,6 +398,9 @@ impl Settings {
             cli: DockerCli {
                 environment: pairs(&defaults::DOCKER.cli_environment),
                 build_environment: pairs(&defaults::DOCKER.build_environment),
+                timing: operational::PACKAGED.docker.clone(),
+                build_tail_lines: defaults::DOCKER.build_tail_lines,
+                describe_chars: defaults::DOCKER.describe_chars,
             },
         };
 
@@ -463,6 +477,7 @@ impl Settings {
             model,
             docker,
             tools,
+            operational: operational::PACKAGED.clone(),
             warnings,
         };
         settings.validate().map_err(|e| {
@@ -538,7 +553,10 @@ impl Settings {
                 m.pi_context
             );
         }
-        Ok(())
+        if self.docker.cli.build_tail_lines == 0 || self.docker.cli.describe_chars == 0 {
+            bail!("the Docker output limits must be positive");
+        }
+        self.operational.validate()
     }
 
     pub fn host(&self) -> &HostSettings {
@@ -553,6 +571,34 @@ impl Settings {
         &self.docker
     }
 
+    pub fn engine(&self) -> &EngineSettings {
+        &self.operational.engine
+    }
+
+    pub fn sync(&self) -> &SyncSettings {
+        &self.operational.sync
+    }
+
+    pub fn pi(&self) -> &PiLifecycle {
+        &self.operational.pi
+    }
+
+    pub fn hermes(&self) -> &HermesLifecycle {
+        &self.operational.hermes
+    }
+
+    pub fn operational(&self) -> &Operational {
+        &self.operational
+    }
+
+    /// This snapshot with adjusted operational settings (tests and embedders), validated.
+    pub fn with_operational(mut self, adjust: impl FnOnce(&mut Operational)) -> Result<Settings> {
+        adjust(&mut self.operational);
+        self.docker.cli.timing = self.operational.docker.clone();
+        self.validate()?;
+        Ok(self)
+    }
+
     pub fn tools(&self) -> ToolSettings {
         self.tools
     }
@@ -564,7 +610,7 @@ impl Settings {
 
     /// The sync socket for a fixed `--sync-port`.
     pub fn fixed_sync_bind(&self, port: u16) -> SocketAddr {
-        SocketAddr::new(defaults::SYNC.fixed_port_bind, port)
+        SocketAddr::new(self.operational.sync.fixed_port_bind, port)
     }
 
     /// The data directory when `--data-dir` is not given.

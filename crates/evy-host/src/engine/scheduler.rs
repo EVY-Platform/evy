@@ -13,23 +13,15 @@ use tokio::time::Instant;
 
 use super::Core;
 use super::turn::TurnPhase;
-use crate::api::{MAX_MISSED_LISTED, MissedSchedule, ModelState};
+use crate::api::{MissedSchedule, ModelState};
+use crate::config::SchedulerSettings;
+use crate::config::operational::{MemoryProbe, PowerProbe};
 use crate::record::{ConversationBody, format_utc_ms, new_id, now_ms};
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus};
 use crate::store::Store;
 use crate::sync::{SchedulerOffer, SchedulerRank};
 use crate::tools::{Change, Tool, ToolRequest};
-
-const TICK: Duration = Duration::from_secs(1);
-const PEER_STARTUP_GRACE: Duration = Duration::from_secs(4);
-const SETUP_RETRY_DELAY: Duration = Duration::from_secs(3);
-const OFFLINE_GAP_MS: i64 = 60_000;
-/// Available memory that makes a host a good choice, and the lower level at which it stops
-/// being one. A reading near a single limit would flip the rank and restart the election.
-const ENOUGH_MEMORY: u64 = 1 << 30;
-const LOW_MEMORY: u64 = 1 << 29;
-const SOURCE: &str = "scheduler";
 
 pub(super) struct ScheduledTurn {
     pub(super) occurrence: Occurrence,
@@ -68,12 +60,14 @@ pub(super) struct Scheduler {
     rank_refresh: Instant,
     rank_probe: Option<oneshot::Receiver<SchedulerRank>>,
     offer: SchedulerOffer,
+    pub(super) settings: SchedulerSettings,
 }
 
 impl Scheduler {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(settings: &SchedulerSettings) -> Self {
         let wall_time = now_ms();
         Self {
+            settings: settings.clone(),
             tick_at: Instant::now(),
             started: Instant::now(),
             last_tick_ms: wall_time,
@@ -103,12 +97,13 @@ impl Scheduler {
         if self.rank_refresh > Instant::now() {
             return;
         }
-        self.rank_refresh = Instant::now() + Duration::from_secs(30);
+        self.rank_refresh = Instant::now() + self.settings.rank_refresh;
         let (tx, rx) = oneshot::channel();
         self.rank_probe = Some(rx);
         let was_enough = self.rank.enough_memory;
+        let settings = self.settings.clone();
         tokio::spawn(async move {
-            let _ = tx.send(host_rank(was_enough).await);
+            let _ = tx.send(host_rank(&settings, was_enough).await);
         });
     }
 }
@@ -121,8 +116,10 @@ impl Core {
             .store
             .open_attempts(&self.host_id)
             .unwrap_or_else(|error| {
-                self.log
-                    .error(SOURCE, format!("reading runs for recovery: {error:#}"));
+                self.log.error(
+                    &self.scheduler.settings.log_source,
+                    format!("reading runs for recovery: {error:#}"),
+                );
                 Vec::new()
             });
         for (occurrence, version) in open {
@@ -152,7 +149,7 @@ impl Core {
     fn log_run_error(&self, occurrence: &Occurrence, recorded: Result<bool>) {
         if let Err(error) = recorded {
             self.log.error(
-                SOURCE,
+                &self.scheduler.settings.log_source,
                 format!("recording a run for {}: {error:#}", occurrence.schedule_id),
             );
         }
@@ -209,8 +206,8 @@ impl Core {
                     && peer.seen.get(&self.host_id) == Some(&offer.generation)
             })
         };
-        let grace_elapsed =
-            self.snap.peers.is_empty() || self.scheduler.started.elapsed() >= PEER_STARTUP_GRACE;
+        let grace_elapsed = self.snap.peers.is_empty()
+            || self.scheduler.started.elapsed() >= self.scheduler.settings.peer_startup_grace;
         let caught_up = grace_elapsed && peers.iter().all(|(_, offer)| offer.is_some());
         let elected = caught_up
             && winner == Some(self.host_id.as_str())
@@ -230,9 +227,11 @@ impl Core {
     }
 
     pub(super) fn tick_scheduler(&mut self) {
-        self.scheduler.tick_at = Instant::now() + TICK;
+        self.scheduler.tick_at = Instant::now() + self.scheduler.settings.tick;
         let now = now_ms();
-        if now.saturating_sub(self.scheduler.last_tick_ms) > OFFLINE_GAP_MS {
+        if now.saturating_sub(self.scheduler.last_tick_ms)
+            > self.scheduler.settings.offline_gap.as_millis() as i64
+        {
             self.scheduler.open_since_ms = now;
         }
         self.scheduler.last_tick_ms = now;
@@ -245,7 +244,8 @@ impl Core {
         if let Some(message) = &error
             && self.scheduler.scan_error.as_ref() != Some(message)
         {
-            self.log.error(SOURCE, message.clone());
+            self.log
+                .error(&self.scheduler.settings.log_source, message.clone());
         }
         self.scheduler.scan_error = error;
     }
@@ -259,6 +259,7 @@ impl Core {
         } else {
             Vec::new()
         };
+        let missed_listed = self.scheduler.settings.missed_listed;
         let scheduler = &mut self.scheduler;
         if scheduler.live_since != open_since {
             scheduler.live_since = open_since;
@@ -286,13 +287,14 @@ impl Core {
                 schedule,
                 cursor,
                 now.min(open_since.saturating_sub(1)),
-                MAX_MISSED_LISTED,
+                missed_listed,
             )?;
             if election.caught_up && !occurrences.is_empty() {
                 missed.push(MissedSchedule {
                     conversation_id: schedule.conversation_id.clone(),
                     prompt: schedule.prompt.clone(),
                     version: schedule.version.clone(),
+                    capped: occurrences.len() >= missed_listed,
                     occurrences,
                 });
             }
@@ -368,7 +370,10 @@ impl Core {
     pub(super) fn defer_scheduled_setup(&mut self, turn: &ScheduledTurn) -> bool {
         match self.scheduler.setup_retries.entry(turn.occurrence.clone()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert((turn.version.clone(), Instant::now() + SETUP_RETRY_DELAY));
+                entry.insert((
+                    turn.version.clone(),
+                    Instant::now() + self.scheduler.settings.setup_retry,
+                ));
                 true
             }
             std::collections::hash_map::Entry::Occupied(entry) => {
@@ -386,13 +391,13 @@ impl Core {
         };
         if let Err(error) = self.decide_missed(&group.occurrences[0].schedule_id, version, run) {
             self.log.error(
-                SOURCE,
+                &self.scheduler.settings.log_source,
                 format!("recording a missed-run decision: {error:#}"),
             );
         }
     }
 
-    /// The question lists at most [`MAX_MISSED_LISTED`] occurrences. One answer settles every
+    /// The question lists at most [`SchedulerSettings::missed_listed`] occurrences. One answer settles every
     /// missed occurrence, so a long absence asks once: the latest is queued or skipped, and it
     /// takes the older ones with it.
     fn decide_missed(&self, schedule_id: &str, version: &str, run: bool) -> Result<()> {
@@ -614,30 +619,45 @@ fn host_time_zone() -> Option<Tz> {
     iana_time_zone::get_timezone().ok()?.parse().ok()
 }
 
-async fn host_rank(was_enough: bool) -> SchedulerRank {
+async fn host_rank(settings: &SchedulerSettings, was_enough: bool) -> SchedulerRank {
     // The current shipped desktop host is macOS. Unsupported readings have the lowest preference.
+    let PowerProbe {
+        program: power,
+        args: power_args,
+        plugged_in_marker,
+    } = &settings.power_probe;
+    let memory_probe = &settings.memory_probe;
     let (battery, memory) = tokio::join!(
-        probe("/usr/bin/pmset", &["-g", "batt"]),
-        probe("/usr/bin/vm_stat", &[])
+        probe(power, power_args, settings.probe_timeout),
+        probe(
+            &memory_probe.program,
+            &memory_probe.args,
+            settings.probe_timeout
+        )
     );
+    let available = memory
+        .as_deref()
+        .and_then(|stats| available_memory(stats, memory_probe));
     SchedulerRank {
-        plugged_in: battery.is_some_and(|line| line.contains("'AC Power'")),
-        enough_memory: enough_memory(memory.as_deref().and_then(available_memory), was_enough),
+        plugged_in: battery.is_some_and(|line| line.contains(plugged_in_marker.as_str())),
+        enough_memory: enough_memory(settings, available, was_enough),
     }
 }
 
-fn enough_memory(available: Option<u64>, was_enough: bool) -> bool {
+/// A host keeps its preference until memory falls below the low level, so a reading near a
+/// single limit cannot flip the rank and restart the election.
+fn enough_memory(settings: &SchedulerSettings, available: Option<u64>, was_enough: bool) -> bool {
     let needed = if was_enough {
-        LOW_MEMORY
+        settings.low_memory_bytes
     } else {
-        ENOUGH_MEMORY
+        settings.enough_memory_bytes
     };
     available.is_some_and(|bytes| bytes >= needed)
 }
 
-async fn probe(command: &str, args: &[&str]) -> Option<String> {
+async fn probe(command: &str, args: &[String], timeout: Duration) -> Option<String> {
     let output = tokio::time::timeout(
-        Duration::from_secs(2),
+        timeout,
         tokio::process::Command::new(command)
             .args(args)
             .kill_on_drop(true)
@@ -652,11 +672,11 @@ async fn probe(command: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn available_memory(stats: &str) -> Option<u64> {
+fn available_memory(stats: &str, probe: &MemoryProbe) -> Option<u64> {
     let mut lines = stats.lines();
     let page_size: u64 = lines
         .next()?
-        .split("page size of ")
+        .split(probe.page_size_marker.as_str())
         .nth(1)?
         .split_whitespace()
         .next()?
@@ -665,7 +685,10 @@ fn available_memory(stats: &str) -> Option<u64> {
     let pages = lines
         .filter_map(|line| {
             let (label, value) = line.split_once(':')?;
-            matches!(label, "Pages free" | "Pages inactive" | "Pages speculative")
+            probe
+                .available_labels
+                .iter()
+                .any(|wanted| wanted == label)
                 .then(|| value.trim().trim_end_matches('.').parse::<u64>().ok())
                 .flatten()
         })
@@ -708,19 +731,30 @@ mod tests {
 
     #[test]
     fn a_memory_reading_near_the_limit_does_not_flip_the_rank() {
-        let between = Some(ENOUGH_MEMORY - 1);
-        assert!(!enough_memory(between, false));
-        assert!(enough_memory(between, true));
-        assert!(enough_memory(Some(ENOUGH_MEMORY), false));
-        assert!(!enough_memory(Some(LOW_MEMORY - 1), true));
-        assert!(!enough_memory(None, true));
+        // Deliberately small, distinct levels: the check follows the settings it is given.
+        let mut s = crate::config::Settings::defaults()
+            .engine()
+            .scheduler
+            .clone();
+        s.enough_memory_bytes = 1000;
+        s.low_memory_bytes = 400;
+        let between = Some(999);
+        assert!(!enough_memory(&s, between, false));
+        assert!(enough_memory(&s, between, true));
+        assert!(enough_memory(&s, Some(1000), false));
+        assert!(!enough_memory(&s, Some(399), true));
+        assert!(!enough_memory(&s, None, true));
     }
 
     #[test]
     fn unrun_lists_occurrences_without_a_run_and_moves_past_the_leading_ones_with_one() {
         const HOUR: i64 = 3_600_000;
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open(
+            &dir.path().join("db"),
+            &crate::config::Settings::defaults().engine().store,
+        )
+        .unwrap();
         let schedule = store.hourly_fixture();
         let at = |hour: i64| Occurrence::due(&schedule.id, hour * HOUR);
         for hour in [0, 1, 4] {

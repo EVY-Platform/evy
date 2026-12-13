@@ -57,7 +57,13 @@ enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
     App,
     /// `Engine::start_with` the real adapters and Ollama manager, and this sync config.
-    Parts(SyncConfig),
+    Parts(Box<SyncConfig>),
+}
+
+impl Build {
+    fn parts(sync: SyncConfig) -> Build {
+        Build::Parts(Box::new(sync))
+    }
 }
 
 /// A turn as the UI saw it, and how long it took from sending the prompt.
@@ -110,7 +116,7 @@ impl Host {
                     &config.settings,
                     &config.layout(),
                 )));
-                Engine::start_with(config, EngineParts::new(adapters, model, sync))
+                Engine::start_with(config, EngineParts::new(adapters, model, *sync))
                     .expect("engine start")
             }
         };
@@ -379,13 +385,13 @@ async fn synced_pair(a_dir: &Dir, b_dir: &Dir) -> (Host, Host) {
         "A",
         a_dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(sync("A", a_addr, b_dir, b_addr)),
+        Build::parts(sync("A", a_addr, b_dir, b_addr)),
     );
     let mut b = Host::start(
         "B",
         b_dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(sync("B", b_addr, a_dir, a_addr)),
+        Build::parts(sync("B", b_addr, a_dir, a_addr)),
     );
     a.wait_ready(RuntimeKind::Pi).await;
     b.wait_ready(RuntimeKind::Hermes).await;
@@ -550,7 +556,7 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
         "A",
         &dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Hermes).await;
     let told = host.prompt(None, PLANT).await;
@@ -573,7 +579,7 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     drop(host);
 
     // Reopen: the saved selection is Hermes; the conversation continues.
-    let mut host = Host::start("A", &dir, None, Build::Parts(SyncConfig::disabled()));
+    let mut host = Host::start("A", &dir, None, Build::parts(SyncConfig::disabled()));
     host.wait_ready(RuntimeKind::Hermes).await;
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     let recalled = host.prompt(Some(&conv), ASK).await;
@@ -602,7 +608,7 @@ async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
         "A",
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
 
@@ -738,7 +744,7 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
         "A",
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
 
@@ -806,7 +812,7 @@ async fn a_second_switch_while_one_is_running_is_refused() {
         "A",
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
     let told = host.prompt(None, PLANT).await;
@@ -852,7 +858,7 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
         "A",
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
     let told = host.prompt(None, PLANT).await;
@@ -888,12 +894,12 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     let a_sync = peer_sync("A", a_addr, &b_dir.host_id, b_addr);
     let b_sync = peer_sync("B", b_addr, &a_dir.host_id, a_addr);
 
-    let mut a = Host::start("A", &a_dir, Some(RuntimeKind::Pi), Build::Parts(a_sync));
+    let mut a = Host::start("A", &a_dir, Some(RuntimeKind::Pi), Build::parts(a_sync));
     let mut b = Host::start(
         "B",
         &b_dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(b_sync.clone()),
+        Build::parts(b_sync.clone()),
     );
     a.wait_ready(RuntimeKind::Pi).await;
     b.wait_ready(RuntimeKind::Hermes).await;
@@ -911,7 +917,7 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     told.ok();
     let conv = told.conversation_id.clone();
 
-    let mut b = Host::start("B", &b_dir, None, Build::Parts(b_sync));
+    let mut b = Host::start("B", &b_dir, None, Build::parts(b_sync));
     b.wait_ready(RuntimeKind::Hermes).await;
     assert_eq!(b.snapshot.borrow().selected_runtime, RuntimeKind::Hermes);
     wait_turns(&mut b, &conv, 1).await;
@@ -939,7 +945,7 @@ async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
         "A",
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
     let told = host.prompt(None, PLANT).await;
@@ -981,7 +987,7 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
         "A",
         &dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Hermes).await;
     let told = host.prompt(None, PLANT).await;
@@ -1041,7 +1047,7 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
         "A",
         &dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Hermes).await;
     let told = host.prompt(None, PLANT).await;

@@ -53,6 +53,10 @@ impl Fixture {
             user_text: text.into(),
             runtime,
             scheduled: false,
+            title: evy_host::record::title_from_prompt(
+                text,
+                evy_host::config::Settings::defaults().engine().title_chars,
+            ),
         });
     }
 
@@ -109,7 +113,13 @@ fn open_app_with_fit_probe(
 ) -> (Entity<AppView>, &mut VisualTestContext, Fixture) {
     cx.update(evy_desktop::init);
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&dir.path().join("evy.db")).unwrap());
+    let store = Arc::new(
+        Store::open(
+            &dir.path().join("evy.db"),
+            &evy_host::config::Settings::defaults().engine().store,
+        )
+        .unwrap(),
+    );
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let (snapshot_tx, snapshot_rx) = watch::channel(snapshot);

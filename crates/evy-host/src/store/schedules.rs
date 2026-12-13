@@ -572,7 +572,11 @@ mod tests {
     #[test]
     fn one_missed_decision_runs_the_latest_and_a_revision_cancels_it() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open(
+            &dir.path().join("db"),
+            &crate::config::Settings::defaults().engine().store,
+        )
+        .unwrap();
         let s = store.hourly_fixture();
         let early = occurrence(&s, 0);
         let late = occurrence(&s, 3_600_000);
@@ -614,7 +618,11 @@ mod tests {
     #[test]
     fn a_claim_skips_the_older_occurrences_it_stands_in_for() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open(
+            &dir.path().join("db"),
+            &crate::config::Settings::defaults().engine().store,
+        )
+        .unwrap();
         let s = store.hourly_fixture();
         let [first, second, latest] = [0, 3_600_000, 7_200_000].map(|due| occurrence(&s, due));
         let now = 7_200_001;
@@ -650,12 +658,14 @@ mod tests {
     fn only_dispatching_host_can_finish_and_restart_never_redispatches() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
-        let store = Store::open(&path).unwrap();
+        let store =
+            Store::open(&path, &crate::config::Settings::defaults().engine().store).unwrap();
         let s = store.hourly_fixture();
         let due = occurrence(&s, 0);
         assert!(store.claim_run("a", &due, &s.version, &[], 1).unwrap());
         drop(store);
-        let store = Store::open(&path).unwrap();
+        let store =
+            Store::open(&path, &crate::config::Settings::defaults().engine().store).unwrap();
         assert!(!store.claim_run("a", &due, &s.version, &[], 2).unwrap());
         assert!(!store.finish_run("b", &due, &s.version, None, 2).unwrap());
         store
@@ -687,7 +697,11 @@ mod tests {
     #[test]
     fn edits_keep_the_destination_and_paused_state_and_fail_atomically() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open(
+            &dir.path().join("db"),
+            &crate::config::Settings::defaults().engine().store,
+        )
+        .unwrap();
         let s = store.hourly_fixture();
         let paused = store
             .set_schedule_status("a", &s.id, ScheduleStatus::Paused, 1)
@@ -726,7 +740,11 @@ mod tests {
     #[test]
     fn manual_requests_are_independent_and_require_an_explicit_request() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open(
+            &dir.path().join("db"),
+            &crate::config::Settings::defaults().engine().store,
+        )
+        .unwrap();
         let s = store.hourly_fixture();
         let mut manual = occurrence(&s, 0);
         manual.manual_id = Some("manual-request".into());
@@ -746,8 +764,16 @@ mod tests {
     #[test]
     fn partitions_merge_both_attempts_but_only_one_chat_result() {
         let dir = tempfile::tempdir().unwrap();
-        let a = Store::open(&dir.path().join("a")).unwrap();
-        let b = Store::open(&dir.path().join("b")).unwrap();
+        let a = Store::open(
+            &dir.path().join("a"),
+            &crate::config::Settings::defaults().engine().store,
+        )
+        .unwrap();
+        let b = Store::open(
+            &dir.path().join("b"),
+            &crate::config::Settings::defaults().engine().store,
+        )
+        .unwrap();
         let s = a.hourly_fixture();
         let due = occurrence(&s, 0);
         peer_copy(&a, &b, "a");

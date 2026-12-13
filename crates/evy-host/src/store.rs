@@ -20,15 +20,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
+use crate::config::StoreSettings;
 use crate::record::{ConversationBody, MAX_BODY_BYTES, Record, RecordBody, RecordKind, TurnBody};
 use crate::runtime::RuntimeKind;
 use crate::schedule::RunState;
 
 mod schedules;
-
-/// Capacity of the commit feed. A subscriber that falls this far behind gets `Lagged` (sync then
-/// reconnects and resumes from durable cursors; the engine just reloads).
-pub const SUBSCRIBE_CAPACITY: usize = 4096;
 
 /// Keys of the `settings` table.
 pub mod settings_keys {
@@ -125,13 +122,13 @@ impl std::fmt::Debug for Store {
 
 impl Store {
     /// Open (or create) the database at `path`, creating its parent directory if needed.
-    pub fn open(path: &Path) -> Result<Store> {
+    pub fn open(path: &Path, settings: &StoreSettings) -> Result<Store> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(settings.busy_timeout)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -139,7 +136,7 @@ impl Store {
             .context("creating the store schema")?;
         conn.execute_batch(schedules::SCHEMA)
             .context("creating schedule projections")?;
-        let (feed, _) = broadcast::channel(SUBSCRIBE_CAPACITY);
+        let (feed, _) = broadcast::channel(settings.subscribe_capacity);
         Ok(Store {
             conn: Mutex::new(conn),
             feed,

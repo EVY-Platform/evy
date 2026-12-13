@@ -1,3 +1,13 @@
 {
-  "fixed_port_bind": "0.0.0.0"
+  "fixed_port_bind": "0.0.0.0",
+  "log_source": "sync",
+  "mdns_service": "evy-host",
+  "page": 200,
+  "dial_timeout_ms": 2000,
+  "backoff_min_ms": 250,
+  "backoff_max_ms": 5000,
+  "backoff_multiplier": 2,
+  "hello_timeout_ms": 10000,
+  "path_refresh_ms": 1000,
+  "shutdown_grace_ms": 3000
 }

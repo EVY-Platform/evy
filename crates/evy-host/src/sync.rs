@@ -1,7 +1,7 @@
 //! Host-to-host sync over Iroh (owner: Task 4).
 //!
 //! - ALPN [`ALPN`]. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
-//!   [`MDNS_SERVICE`]; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
+//!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
 //!   [`SyncConfig::static_addrs`] go into a `MemoryLookup`. Never await `endpoint.online()`
 //!   (it never returns with relays disabled).
 //! - Allowlist = [`SyncConfig::peers`] (the engine passes `settings.peers` ∪ `--peer`), changed at
@@ -13,7 +13,7 @@
 //!   `Hello { host, name, cursors }` → then a **reader and a writer run concurrently** (two futures
 //!   polled by the session task, so neither side ever waits for the other to stop writing).
 //!   - The writer pages the backlog from the store (records above what the peer holds, per origin,
-//!     [`PAGE`] at a time) and then forwards live commits from the feed. The store is the source of
+//!     a configured page at a time) and then forwards live commits from the feed. The store is the source of
 //!     truth; the feed only says "something new". A live record that is not the next one the peer
 //!     needs (or a lagged feed) makes the writer page from the store again, in-session.
 //!   - Both tasks share the session's view of what the peer holds (`PeerCursors`): it starts at the
@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::address_lookup::MemoryLookup;
@@ -48,35 +48,19 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{LogSink, PeerPath, PeerPathKind, PeerState, PeerStatus};
-use crate::config::HostConfig;
+use crate::config::{HostConfig, Settings, SyncSettings};
 use crate::record::{Record, now_ms};
 use crate::store::{InsertOutcome, Store};
 
 pub const ALPN: &[u8] = b"evy-sync/0";
-pub const MDNS_SERVICE: &str = "evy-host";
 /// Largest frame accepted (a record body is at most 4 MiB, see `record::MAX_BODY_BYTES`).
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
-/// Records read from the store per backlog page.
-pub const PAGE: usize = 200;
-
-/// Per dial attempt. Without a short timeout, reconnecting after the acceptor restarts takes ≈ 3 s.
-const DIAL_TIMEOUT: Duration = Duration::from_secs(2);
-const BACKOFF_MIN: Duration = Duration::from_millis(250);
-const BACKOFF_MAX: Duration = Duration::from_secs(5);
-/// Opening the stream and exchanging `Hello`s.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often a live session refreshes `PeerStatus::path`.
-const PATH_REFRESH: Duration = Duration::from_secs(1);
-/// Upper bound for each step of [`SyncService::shutdown`].
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 /// Application close codes.
 const CLOSE_NORMAL: u32 = 0;
 const CLOSE_REFUSED: u32 = 1;
 const CLOSE_ERROR: u32 = 2;
 const REFUSED_REASON: &str = "not allowlisted";
-
-const LOG: &str = "sync";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncConfig {
@@ -91,10 +75,12 @@ pub struct SyncConfig {
     pub static_addrs: BTreeMap<String, Vec<SocketAddr>>,
     /// `true`: `presets::N0` (relays + n0 DNS). `false`: `presets::Minimal`, relays disabled.
     pub relay: bool,
-    /// Add `MdnsAddressLookup` (service [`MDNS_SERVICE`]).
+    /// Add `MdnsAddressLookup` (service [`SyncSettings::mdns_service`]).
     pub mdns: bool,
     /// Local socket to bind; `None` binds an ephemeral port on all interfaces.
     pub bind_addr: Option<SocketAddr>,
+    /// Timings, paging and the mDNS service name.
+    pub settings: SyncSettings,
 }
 
 impl SyncConfig {
@@ -110,6 +96,7 @@ impl SyncConfig {
             relay: !config.no_relay,
             mdns: true,
             bind_addr: config.sync_bind,
+            settings: config.settings.sync().clone(),
         }
     }
 
@@ -123,6 +110,7 @@ impl SyncConfig {
             relay: false,
             mdns: false,
             bind_addr: None,
+            settings: Settings::defaults().sync().clone(),
         }
     }
 
@@ -137,6 +125,7 @@ impl SyncConfig {
             relay: false,
             mdns: false,
             bind_addr: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+            settings: Settings::defaults().sync().clone(),
         }
     }
 }
@@ -190,14 +179,16 @@ impl SyncService {
             state: Mutex::new(State::default()),
             status,
             scheduler,
+            settings: config.settings.clone(),
         });
 
         for (id, addrs) in &config.static_addrs {
             match parse_id(id) {
                 Ok(peer) => shared.add_addrs(peer, addrs),
-                Err(e) => shared
-                    .log
-                    .warn(LOG, format!("ignoring static address: {e:#}")),
+                Err(e) => shared.log.warn(
+                    &shared.settings.log_source,
+                    format!("ignoring static address: {e:#}"),
+                ),
             }
         }
 
@@ -209,18 +200,21 @@ impl SyncService {
 
         for id in &config.peers {
             match parse_id(id) {
-                Ok(peer) if peer == me => shared
-                    .log
-                    .warn(LOG, "ignoring this host's own ID in the peer list"),
+                Ok(peer) if peer == me => shared.log.warn(
+                    &shared.settings.log_source,
+                    "ignoring this host's own ID in the peer list",
+                ),
                 Ok(peer) => shared.add_peer(peer),
-                Err(e) => shared.log.warn(LOG, format!("ignoring peer: {e:#}")),
+                Err(e) => shared
+                    .log
+                    .warn(&shared.settings.log_source, format!("ignoring peer: {e:#}")),
             }
         }
 
         let service = SyncService { shared, router };
         match &service.shared.net {
             Some(_) => service.shared.log.info(
-                LOG,
+                &service.shared.settings.log_source,
                 format!(
                     "listening on {:?} as {me} (relay {}, mDNS {})",
                     service.bound_addrs(),
@@ -228,7 +222,10 @@ impl SyncService {
                     if config.mdns { "on" } else { "off" },
                 ),
             ),
-            None => service.shared.log.info(LOG, "sync is off"),
+            None => service
+                .shared
+                .log
+                .info(&service.shared.settings.log_source, "sync is off"),
         }
         Ok(service)
     }
@@ -312,20 +309,26 @@ impl SyncService {
         // connections with "host shutting down".
         shared.stop.cancel();
         let mut dialers = std::mem::take(&mut shared.lock().dialers);
-        let drained = tokio::time::timeout(SHUTDOWN_GRACE, async {
+        let drained = tokio::time::timeout(shared.settings.shutdown_grace, async {
             while dialers.join_next().await.is_some() {}
         })
         .await;
         if drained.is_err() {
-            shared.log.warn(LOG, "peer tasks did not stop in time");
+            shared.log.warn(
+                &shared.settings.log_source,
+                "peer tasks did not stop in time",
+            );
             dialers.abort_all();
         }
         if let Some(router) = self.router.take()
-            && tokio::time::timeout(SHUTDOWN_GRACE, router.shutdown())
+            && tokio::time::timeout(shared.settings.shutdown_grace, router.shutdown())
                 .await
                 .is_err()
         {
-            shared.log.warn(LOG, "the endpoint did not close in time");
+            shared.log.warn(
+                &shared.settings.log_source,
+                "the endpoint did not close in time",
+            );
         }
         {
             let mut state = shared.lock();
@@ -335,7 +338,7 @@ impl SyncService {
             }
             shared.publish(&state);
         }
-        shared.log.info(LOG, "stopped");
+        shared.log.info(&shared.settings.log_source, "stopped");
     }
 }
 
@@ -367,7 +370,9 @@ async fn bind(secret_key: SecretKey, config: &SyncConfig) -> Result<Net> {
         .alpns(vec![ALPN.to_vec()])
         .address_lookup(memory.clone());
     if config.mdns {
-        builder = builder.address_lookup(MdnsAddressLookup::builder().service_name(MDNS_SERVICE));
+        builder = builder.address_lookup(
+            MdnsAddressLookup::builder().service_name(&config.settings.mdns_service),
+        );
     }
     if let Some(addr) = config.bind_addr {
         builder = builder
@@ -396,6 +401,7 @@ struct Shared {
     state: Mutex<State>,
     status: watch::Sender<Vec<PeerStatus>>,
     scheduler: watch::Sender<Option<SchedulerOffer>>,
+    settings: SyncSettings,
 }
 
 #[derive(Default)]
@@ -484,7 +490,7 @@ impl Shared {
         self.publish(&state);
         drop(state);
         self.log.info(
-            LOG,
+            &self.settings.log_source,
             format!(
                 "allowlisted {peer} ({})",
                 if dials {
@@ -502,8 +508,10 @@ impl Shared {
             p.cancel.cancel();
             self.publish(&state);
             drop(state);
-            self.log
-                .info(LOG, format!("removed {peer} from the allowlist"));
+            self.log.info(
+                &self.settings.log_source,
+                format!("removed {peer} from the allowlist"),
+            );
         }
     }
 
@@ -533,18 +541,19 @@ impl Shared {
     /// Runs only on the host with the lower ID.
     async fn dial_loop(self: Arc<Self>, peer: EndpointId, epoch: u64, cancel: CancellationToken) {
         let Some(net) = &self.net else { return };
-        let mut backoff = BACKOFF_MIN;
+        let settings = &self.settings;
+        let mut backoff = settings.backoff_min;
         loop {
             self.update(peer, epoch, |s| s.state = PeerState::Connecting);
             let t0 = Instant::now();
             let attempt = tokio::select! {
                 _ = cancel.cancelled() => return,
-                r = tokio::time::timeout(DIAL_TIMEOUT, net.endpoint.connect(peer, ALPN)) => r,
+                r = tokio::time::timeout(settings.dial_timeout, net.endpoint.connect(peer, ALPN)) => r,
             };
             let failure = match attempt {
                 Ok(Ok(conn)) => {
                     self.log.info(
-                        LOG,
+                        &self.settings.log_source,
                         format!(
                             "connected to {} in {} ms",
                             peer.fmt_short(),
@@ -552,14 +561,14 @@ impl Shared {
                         ),
                     );
                     if self.run_session(conn, true, peer, epoch, &cancel).await {
-                        backoff = BACKOFF_MIN;
+                        backoff = settings.backoff_min;
                     }
                     None
                 }
                 Ok(Err(e)) => Some(format!("connect failed: {e}")),
                 Err(_) => Some(format!(
                     "connect timed out after {} s",
-                    DIAL_TIMEOUT.as_secs()
+                    settings.dial_timeout.as_secs()
                 )),
             };
             if let Some(error) = failure {
@@ -573,15 +582,17 @@ impl Shared {
                     s.last_error = Some(error);
                 });
                 if let Some(error) = new_error {
-                    self.log
-                        .debug(LOG, format!("{}: {error}", peer.fmt_short()));
+                    self.log.debug(
+                        &self.settings.log_source,
+                        format!("{}: {error}", peer.fmt_short()),
+                    );
                 }
             }
             tokio::select! {
                 _ = cancel.cancelled() => return,
                 _ = tokio::time::sleep(backoff) => {}
             }
-            backoff = (backoff * 2).min(BACKOFF_MAX);
+            backoff = (backoff * settings.backoff_multiplier).min(settings.backoff_max);
         }
     }
 
@@ -640,7 +651,7 @@ impl Shared {
         }
         let error = result.err().map(|e| format!("{e:#}"));
         self.log.info(
-            LOG,
+            &self.settings.log_source,
             format!(
                 "session with {} ended: {}",
                 peer.fmt_short(),
@@ -695,10 +706,16 @@ impl Shared {
                 .ok_or_else(|| anyhow!("the peer closed the stream before its hello"))?;
             anyhow::Ok((send, recv, theirs))
         };
-        let (mut send, mut recv, hello) = tokio::time::timeout(HELLO_TIMEOUT, handshake)
-            .await
-            .map_err(|_| anyhow!("no hello within {} s", HELLO_TIMEOUT.as_secs()))?
-            .map_err(|e| closed_error(conn, e))?;
+        let (mut send, mut recv, hello) =
+            tokio::time::timeout(self.settings.hello_timeout, handshake)
+                .await
+                .map_err(|_| {
+                    anyhow!(
+                        "no hello within {} s",
+                        self.settings.hello_timeout.as_secs()
+                    )
+                })?
+                .map_err(|e| closed_error(conn, e))?;
         let Frame::Hello {
             host,
             name,
@@ -724,7 +741,7 @@ impl Shared {
         });
         let held: u64 = cursors.values().sum();
         self.log.info(
-            LOG,
+            &self.settings.log_source,
             format!(
                 "syncing with {name} ({}); it holds {held} records",
                 peer.fmt_short()
@@ -736,7 +753,7 @@ impl Shared {
         let reader = self.reader(&mut recv, &known, peer, epoch, sid);
         let closed = conn.closed();
         tokio::pin!(writer, reader, closed);
-        let mut refresh = tokio::time::interval(PATH_REFRESH);
+        let mut refresh = tokio::time::interval(self.settings.path_refresh);
         refresh.tick().await;
         loop {
             tokio::select! {
@@ -794,7 +811,7 @@ impl Shared {
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     // The feed is only a wake-up; the store is the source of truth.
                     self.log.debug(
-                        LOG,
+                        &self.settings.log_source,
                         format!("commit feed lagged by {n}; catching up from the store"),
                     );
                     self.send_missing(send, known, peer, epoch).await?;
@@ -820,8 +837,9 @@ impl Shared {
                     break;
                 }
                 let o = origin.clone();
+                let page_size = self.settings.page;
                 let page = self
-                    .blocking(move |s| s.records_after(&o, held, PAGE))
+                    .blocking(move |s| s.records_after(&o, held, page_size))
                     .await?;
                 if page.is_empty() {
                     break;
@@ -920,14 +938,14 @@ impl ProtocolHandler for Acceptor {
         match shared.allowlisted(peer) {
             Some((epoch, cancel)) => {
                 shared.log.info(
-                    LOG,
+                    &shared.settings.log_source,
                     format!("accepted a connection from {}", peer.fmt_short()),
                 );
                 shared.run_session(conn, false, peer, epoch, &cancel).await;
             }
             None => {
                 shared.log.warn(
-                    LOG,
+                    &shared.settings.log_source,
                     format!("refused a connection from {peer}: not on the allowlist"),
                 );
                 conn.close(VarInt::from_u32(CLOSE_REFUSED), REFUSED_REASON.as_bytes());

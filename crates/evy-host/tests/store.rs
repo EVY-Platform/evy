@@ -14,7 +14,11 @@ const A: &str = "aaaa0000";
 const B: &str = "bbbb0000";
 
 fn open(dir: &Path) -> Store {
-    Store::open(&dir.join("evy.db")).unwrap()
+    Store::open(
+        &dir.join("evy.db"),
+        &evy_host::config::Settings::defaults().engine().store,
+    )
+    .unwrap()
 }
 
 fn conv(id: &str, created: i64) -> ConversationBody {
@@ -867,4 +871,20 @@ fn a_first_launch_with_an_override_invalidates_legacy_sessions() {
             .unwrap()
             .dirty
     );
+}
+
+/// A configured feed capacity of one makes a slow subscriber lag instead of buffering.
+#[test]
+fn configured_subscribe_capacity_bounds_the_feed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = evy_host::config::Settings::defaults()
+        .with_operational(|o| o.engine.store.subscribe_capacity = 1)
+        .unwrap();
+    let s = Store::open(&tmp.path().join("evy.db"), &settings.engine().store).unwrap();
+    let mut rx = s.subscribe();
+    append_conv(&s, A, &conv("c1", 1));
+    append_turn(&s, A, &turn("t1", "c1", 10));
+    append_turn(&s, A, &turn("t2", "c1", 20));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Lagged(2))));
+    assert_eq!(rx.try_recv().unwrap().seq, 3);
 }

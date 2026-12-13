@@ -29,12 +29,19 @@ fn command(state_dir: &Path, extra: &[&str]) -> tokio::process::Command {
     cmd
 }
 
+fn acp_settings() -> evy_host::config::AcpSettings {
+    evy_host::config::Settings::defaults().engine().acp.clone()
+}
+
 async fn spawn(state_dir: &Path, extra: &[&str]) -> Agent {
     let (log, logs) = LogSink::channel();
-    let (conn, info) = timeout(T, AcpConnection::spawn(command(state_dir, extra), log))
-        .await
-        .expect("spawn timed out")
-        .expect("spawn failed");
+    let (conn, info) = timeout(
+        T,
+        AcpConnection::spawn(command(state_dir, extra), log, &acp_settings()),
+    )
+    .await
+    .expect("spawn timed out")
+    .expect("spawn failed");
     Agent { conn, info, logs }
 }
 
@@ -521,11 +528,41 @@ async fn shutdown_kills_a_child_that_ignores_stdin_eof() {
 async fn spawn_fails_cleanly() {
     let (log, _logs) = LogSink::channel();
     let missing = tokio::process::Command::new("/nonexistent/evy-agent");
-    assert!(AcpConnection::spawn(missing, log.clone()).await.is_err());
+    assert!(
+        AcpConnection::spawn(missing, log.clone(), &acp_settings())
+            .await
+            .is_err()
+    );
 
     // A child that exits before answering initialize fails fast (not after the 30 s timeout).
     let started = std::time::Instant::now();
     let exits = tokio::process::Command::new("/usr/bin/true");
-    let err = AcpConnection::spawn(exits, log).await.unwrap_err();
+    let err = AcpConnection::spawn(exits, log, &acp_settings())
+        .await
+        .unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10), "{err:#}");
+}
+
+/// A configured initialize timeout bounds how long a silent agent can stall a spawn.
+#[tokio::test]
+async fn configured_initialize_timeout_bounds_a_silent_agent() {
+    let (log, _logs) = LogSink::channel();
+    let settings = evy_host::config::Settings::defaults()
+        .with_operational(|o| o.engine.acp.initialize_timeout = Duration::from_millis(200))
+        .unwrap();
+    let mut silent = tokio::process::Command::new("/bin/sleep");
+    silent.arg("10");
+    let started = std::time::Instant::now();
+    let err = AcpConnection::spawn(silent, log, &settings.engine().acp)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("did not answer initialize"),
+        "{err:#}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }

@@ -31,18 +31,6 @@ use tokio::process::Command;
 use crate::config::{DockerCli, DockerSettings};
 use crate::runtime::ProgressSink;
 
-/// Lines of build output kept for the error message of a failed build.
-const BUILD_TAIL_LINES: usize = 40;
-/// Client-side bound for `docker ps` and `docker rm -f`: a daemon that accepted the request and
-/// stopped answering turns into an error instead of a hang.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
-/// Client-side bound for `docker run -d`. The image is already local (`prepare` built it); this
-/// only waits for the daemon to create and start the container, so a healthy but slow start
-/// finishes well inside it.
-const RUN_TIMEOUT: Duration = Duration::from_secs(60);
-/// Added to `docker stop -t <secs>`'s own grace period for the client-side bound.
-const STOP_MARGIN: Duration = Duration::from_secs(15);
-
 /// A bind mount: `--mount type=bind,source=<host>,target=<container>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
@@ -178,7 +166,7 @@ impl Docker {
     pub async fn version(&self) -> Result<String> {
         let args = os_args(["version", "--format", "{{.Server.Version}}"]);
         let out = self.capture(&args, None, None).await?;
-        let out = out.check(&describe(&args))?;
+        let out = out.check(&self.describe(&args))?;
         let version = out.stdout.trim();
         if version.is_empty() {
             bail!("`docker version` printed no server version");
@@ -196,7 +184,7 @@ impl Docker {
         } else if out.mentions("no such image") {
             Ok(false)
         } else {
-            out.check(&describe(&args)).map(|_| false)
+            out.check(&self.describe(&args)).map(|_| false)
         }
     }
 
@@ -229,7 +217,8 @@ impl Docker {
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
-        let tail = Mutex::new(VecDeque::with_capacity(BUILD_TAIL_LINES));
+        let limit = self.cli.build_tail_lines;
+        let tail = Mutex::new(VecDeque::with_capacity(limit));
 
         let write = async {
             let result = stdin.write_all(dockerfile.as_bytes()).await;
@@ -238,8 +227,8 @@ impl Docker {
         };
         let (written, (), ()) = tokio::join!(
             write,
-            forward_lines(stdout, progress, &tail),
-            forward_lines(stderr, progress, &tail),
+            forward_lines(stdout, progress, &tail, limit),
+            forward_lines(stderr, progress, &tail, limit),
         );
         let status = child.wait().await.context("waiting for docker build")?;
         let tail = tail.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -262,9 +251,11 @@ impl Docker {
     }
 
     /// `docker run -d --name <name> [-u ..] [-w ..] [-e ..] [--mount ..] [--entrypoint ..]
-    /// <image> [args]` (no `--rm`); returns the container id. Gives up after `RUN_TIMEOUT`.
+    /// <image> [args]` (no `--rm`); returns the container id. Gives up after the configured run
+    /// timeout.
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
-        self.run_detached_within(spec, RUN_TIMEOUT).await
+        self.run_detached_within(spec, self.cli.timing.run_timeout)
+            .await
     }
 
     /// [`Docker::run_detached`], giving up with an error after `limit`.
@@ -319,29 +310,45 @@ impl Docker {
 
     /// `docker stop -t <timeout_secs> <name>`. Ok if the container does not exist. The client
     /// gives up (an error; the daemon keeps stopping the container) after `timeout_secs` plus
-    /// `STOP_MARGIN`.
+    /// the configured stop margin.
     pub async fn stop(&self, name: &str, timeout_secs: u32) -> Result<()> {
         let args = os_args(["stop", "-t", &timeout_secs.to_string(), name]);
-        self.tolerate_missing(&args, stop_limit(timeout_secs)).await
-    }
-
-    /// `docker rm -f <name>`. Ok if the container does not exist. Error after `COMMAND_TIMEOUT`.
-    pub async fn rm_force(&self, name: &str) -> Result<()> {
-        self.tolerate_missing(&os_args(["rm", "-f", name]), COMMAND_TIMEOUT)
+        self.tolerate_missing(&args, self.stop_limit(timeout_secs))
             .await
     }
 
+    /// `docker rm -f <name>`. Ok if the container does not exist. Error after the configured
+    /// command timeout.
+    pub async fn rm_force(&self, name: &str) -> Result<()> {
+        self.tolerate_missing(
+            &os_args(["rm", "-f", name]),
+            self.cli.timing.command_timeout,
+        )
+        .await
+    }
+
     /// Names of all containers (running or not) whose name starts with `prefix`, sorted. Error
-    /// after `COMMAND_TIMEOUT`.
+    /// after the configured command timeout.
     pub async fn ps_names(&self, prefix: &str) -> Result<Vec<String>> {
-        self.ps_names_within(prefix, COMMAND_TIMEOUT).await
+        self.ps_names_within(prefix, self.cli.timing.command_timeout)
+            .await
+    }
+
+    /// Client-side bound for `docker stop -t <timeout_secs>`.
+    fn stop_limit(&self, timeout_secs: u32) -> Duration {
+        Duration::from_secs(timeout_secs.into()) + self.cli.timing.stop_margin
+    }
+
+    /// `docker <args>` for error messages, shortened (env values can be long).
+    fn describe(&self, args: &[OsString]) -> String {
+        describe(args, self.cli.describe_chars)
     }
 
     /// [`Docker::ps_names`], giving up with an error after `limit`.
     pub async fn ps_names_within(&self, prefix: &str, limit: Duration) -> Result<Vec<String>> {
         let args = os_args(["ps", "-a", "--format", "{{.Names}}"]);
         let out = self.capture(&args, None, Some(limit)).await?;
-        let out = out.check(&describe(&args))?;
+        let out = out.check(&self.describe(&args))?;
         let mut names: Vec<String> = out
             .stdout
             .lines()
@@ -400,9 +407,9 @@ impl Docker {
             // On timeout the future (and the child, `kill_on_drop`) is dropped.
             Some(limit) => tokio::time::timeout(limit, run)
                 .await
-                .map_err(|_| anyhow!("`{}` timed out after {limit:?}", describe(args)))?,
+                .map_err(|_| anyhow!("`{}` timed out after {limit:?}", self.describe(args)))?,
         };
-        let output = output.with_context(|| format!("waiting for `{}`", describe(args)))?;
+        let output = output.with_context(|| format!("waiting for `{}`", self.describe(args)))?;
         let out = ExecOutput {
             code: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -412,7 +419,7 @@ impl Docker {
             && out.success()
         {
             // The command exited 0 without reading all of its input.
-            return Err(e).with_context(|| format!("writing stdin to `{}`", describe(args)));
+            return Err(e).with_context(|| format!("writing stdin to `{}`", self.describe(args)));
         }
         Ok(out)
     }
@@ -423,7 +430,7 @@ impl Docker {
         if out.success() || out.mentions("no such container") {
             Ok(())
         } else {
-            out.check(&describe(args)).map(|_| ())
+            out.check(&self.describe(args)).map(|_| ())
         }
     }
 }
@@ -509,11 +516,6 @@ fn mount_arg(mount: &Mount) -> OsString {
     OsString::from_vec(out)
 }
 
-/// Client-side bound for `docker stop -t <timeout_secs>`.
-fn stop_limit(timeout_secs: u32) -> Duration {
-    Duration::from_secs(timeout_secs.into()) + STOP_MARGIN
-}
-
 fn exec_args(container: &str, spec: &ExecSpec) -> Vec<OsString> {
     let mut args = os_args(["exec"]);
     if spec.interactive {
@@ -548,17 +550,16 @@ fn push_common(
     }
 }
 
-/// `docker <args>` for error messages, shortened (env values can be long).
-fn describe(args: &[OsString]) -> String {
-    const MAX: usize = 200;
+/// `docker <args>`, shortened to `max` bytes.
+fn describe(args: &[OsString], max: usize) -> String {
     let joined = args
         .iter()
         .map(|a| a.to_string_lossy())
         .collect::<Vec<_>>()
         .join(" ");
     let mut text = format!("docker {joined}");
-    if text.len() > MAX {
-        let cut = (0..=MAX)
+    if text.len() > max {
+        let cut = (0..=max)
             .rev()
             .find(|&i| text.is_char_boundary(i))
             .unwrap_or(0);
@@ -584,11 +585,12 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Report each non-empty line to `progress` and keep the last [`BUILD_TAIL_LINES`] in `tail`.
+/// Report each non-empty line to `progress` and keep the last `limit` in `tail`.
 async fn forward_lines(
     stream: impl AsyncRead + Unpin,
     progress: &ProgressSink,
     tail: &Mutex<VecDeque<String>>,
+    limit: usize,
 ) {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
@@ -605,7 +607,7 @@ async fn forward_lines(
         }
         progress.report(line);
         let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
-        if tail.len() == BUILD_TAIL_LINES {
+        if tail.len() >= limit {
             tail.pop_front();
         }
         tail.push_back(line.to_string());
@@ -859,10 +861,15 @@ pub(crate) mod tests {
     #[test]
     fn describe_truncates() {
         let long = "x".repeat(500);
-        let text = describe(&os_args(["exec", "-e", &long]));
+        let text = describe(&os_args(["exec", "-e", &long]), 40);
         assert!(text.starts_with("docker exec -e xxx"));
         assert!(text.ends_with('…'));
-        assert!(text.chars().count() <= 201);
+        assert_eq!(text.chars().count(), 41);
+        // The packaged limit.
+        let max = fixture()["describe_chars"].as_u64().unwrap() as usize;
+        assert_eq!(Settings::defaults().docker().cli().describe_chars, max);
+        let text = docker_at("docker").describe(&os_args(["exec", "-e", &long]));
+        assert_eq!(text.chars().count(), max + 1);
     }
 
     // ---- binary lookup ----
@@ -1133,7 +1140,30 @@ esac"#,
         assert!(err.contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
         // `docker stop -t 10` gets its grace period plus a margin.
-        assert_eq!(stop_limit(10), Duration::from_secs(10) + STOP_MARGIN);
+        let margin = Duration::from_millis(fixture()["timing_ms"]["stop_margin"].as_u64().unwrap());
+        assert_eq!(docker.stop_limit(10), Duration::from_secs(10) + margin);
+    }
+
+    /// The configured command timeout bounds the default `rm` and `ps` calls: a host given a
+    /// short limit gives up on a stalled daemon within that limit.
+    #[tokio::test]
+    async fn configured_command_timeout_bounds_default_calls() {
+        let limit = Duration::from_millis(200);
+        let settings = Settings::defaults()
+            .with_operational(|o| o.docker.command_timeout = limit)
+            .unwrap();
+        let (dir, _) = fake_docker("sleep 10");
+        let docker = Docker::with_binary(dir.path().join("docker"), settings.docker());
+        let started = std::time::Instant::now();
+        let err = docker.rm_force("evy-a").await.unwrap_err().to_string();
+        assert!(err.contains("timed out"), "{err}");
+        let err = docker.ps_names("evy-").await.unwrap_err().to_string();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// `docker run -d` of an already-built image: a stalled daemon is an error, and the
@@ -1160,7 +1190,19 @@ esac"#,
             "{err}"
         );
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(RUN_TIMEOUT >= Duration::from_secs(60));
+        let timing = &fixture()["timing_ms"];
+        let cli = Settings::defaults().docker().cli().clone();
+        for (field, value) in [
+            ("command_timeout", cli.timing.command_timeout),
+            ("run_timeout", cli.timing.run_timeout),
+            ("stop_margin", cli.timing.stop_margin),
+        ] {
+            assert_eq!(
+                value.as_millis() as u64,
+                timing[field].as_u64().unwrap(),
+                "{field}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1294,7 +1336,8 @@ fi"##,
         assert!(err.contains("#99 step 99"), "{err}");
         assert!(err.contains("ERROR: failed to solve"), "{err}");
         assert!(!err.contains("#1 step 1\n"), "only the tail: {err}");
-        assert_eq!(err.lines().count(), 1 + BUILD_TAIL_LINES);
+        let tail = fixture()["build_tail_lines"].as_u64().unwrap() as usize;
+        assert_eq!(err.lines().count(), 1 + tail);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("Dockerfile")).unwrap(),
             "FROM scratch\n"

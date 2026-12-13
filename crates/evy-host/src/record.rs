@@ -174,9 +174,9 @@ pub fn now_ms() -> i64 {
 }
 
 /// Conversation title derived from its first prompt: first non-empty line, whitespace collapsed,
-/// at most 60 characters (with "…"). Empty input gives "New chat".
-pub fn title_from_prompt(text: &str) -> String {
-    const MAX: usize = 60;
+/// at most `max_chars` characters (with "…"). Empty input gives "New chat".
+pub fn title_from_prompt(text: &str, max_chars: usize) -> String {
+    let max = max_chars.max(1);
     let line = text
         .lines()
         .map(str::trim)
@@ -186,10 +186,10 @@ pub fn title_from_prompt(text: &str) -> String {
     if collapsed.is_empty() {
         return "New chat".to_string();
     }
-    if collapsed.chars().count() <= MAX {
+    if collapsed.chars().count() <= max {
         return collapsed;
     }
-    let mut cut: String = collapsed.chars().take(MAX - 1).collect();
+    let mut cut: String = collapsed.chars().take(max - 1).collect();
     cut.truncate(cut.trim_end().len());
     cut.push('…');
     cut
@@ -297,14 +297,16 @@ mod tests {
     #[test]
     fn titles() {
         assert_eq!(
-            title_from_prompt("  \n  hello   world \nmore"),
+            title_from_prompt("  \n  hello   world \nmore", 60),
             "hello world"
         );
-        assert_eq!(title_from_prompt("   "), "New chat");
+        assert_eq!(title_from_prompt("   ", 60), "New chat");
         let long = "a".repeat(100);
-        let t = title_from_prompt(&long);
-        assert_eq!(t.chars().count(), 60);
-        assert!(t.ends_with('…'));
+        for max in [7, 60] {
+            let t = title_from_prompt(&long, max);
+            assert_eq!(t.chars().count(), max);
+            assert!(t.ends_with('…'));
+        }
     }
 
     #[test]

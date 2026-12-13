@@ -61,6 +61,8 @@ pub enum Event {
         user_text: String,
         runtime: RuntimeKind,
         scheduled: bool,
+        /// The title a new chat gets from this prompt.
+        title: String,
     },
     ScheduledRunFailed {
         conversation_id: String,
@@ -101,9 +103,6 @@ pub struct ToolActivity {
     pub output: Option<serde_json::Value>,
 }
 
-/// The most missed occurrences one question lists. The answer covers any beyond it too.
-pub const MAX_MISSED_LISTED: usize = 100;
-
 /// Runs of one schedule that came due while EVY was closed on every host, waiting for my
 /// decision to run once now or skip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -111,8 +110,10 @@ pub struct MissedSchedule {
     pub conversation_id: String,
     pub prompt: String,
     pub version: String,
-    /// Oldest first, at most [`MAX_MISSED_LISTED`].
+    /// Oldest first, at most the configured listing limit.
     pub occurrences: Vec<Occurrence>,
+    /// `occurrences` reached the listing limit: there may be more. The answer covers them too.
+    pub capped: bool,
 }
 
 // ---------------------------------------------------------------------------------------------

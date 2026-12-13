@@ -1,0 +1,46 @@
+{
+  "log_source": "engine",
+  "restart_backoff_ms": [1000, 2000, 4000, 8000, 16000],
+  "stop_grace_ms": 5000,
+  "shutdown_turn_wait_ms": 5000,
+  "refresh_interval_ms": 50,
+  "max_tool_activities": 32,
+  "title_chars": 60,
+  "scheduler": {
+    "log_source": "scheduler",
+    "tick_ms": 1000,
+    "peer_startup_grace_ms": 4000,
+    "setup_retry_ms": 3000,
+    "offline_gap_ms": 60000,
+    "rank_refresh_ms": 30000,
+    "missed_listed": 100,
+    "enough_memory_bytes": 1073741824,
+    "low_memory_bytes": 536870912,
+    "probe_timeout_ms": 2000,
+    "power_probe": {
+      "program": "/usr/bin/pmset",
+      "args": ["-g", "batt"],
+      "plugged_in_marker": "'AC Power'"
+    },
+    "memory_probe": {
+      "program": "/usr/bin/vm_stat",
+      "args": [],
+      "page_size_marker": "page size of ",
+      "available_labels": ["Pages free", "Pages inactive", "Pages speculative"]
+    }
+  },
+  "acp": {
+    "log_source": "acp",
+    "agent_log_source": "agent",
+    "initialize_timeout_ms": 30000,
+    "drain_after_exit_ms": 2000,
+    "kill_wait_ms": 5000,
+    "list_pages": 1000,
+    "tool_payload_bytes": 32768,
+    "clip_bytes": 300
+  },
+  "store": {
+    "subscribe_capacity": 4096,
+    "busy_timeout_ms": 5000
+  }
+}
