@@ -1,8 +1,8 @@
 //! Debug panel, cmd-D or the header button, on the right (the layout's debug panel width until I
-//! drag its divider): Host, Host rank, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store (counts,
-//! per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up to the
-//! log cap) as the last section of the same scroll. Renders every `HostSnapshot` field. Jargon is
-//! fine here.
+//! drag its divider): Host, Host rank, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store
+//! (counts, per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up
+//! to the log cap) as the last section of the same scroll. Renders every `HostSnapshot` field.
+//! Jargon is fine here.
 
 use std::collections::VecDeque;
 
@@ -182,7 +182,7 @@ impl DebugPanel {
         .into_any_element()
     }
 
-    fn host_rank_section(&self) -> gpui::Div {
+    fn host_rank_section(&self, now: i64) -> gpui::Div {
         let ui = self.settings;
         let Some(sample) = self.snapshot.host_rank else {
             return section(ui, "Host rank", vec![kv(ui, "status", "Measuring…")]);
@@ -259,11 +259,7 @@ impl DebugPanel {
                 kv(ui, "logical cores", cores),
                 kv(ui, "CPU usage", load),
                 kv(ui, "CPU clock", frequency),
-                kv(
-                    ui,
-                    "sampled",
-                    format!("{} UTC", clock(sample.measured_at_ms)),
-                ),
+                kv(ui, "sampled", timestamp(sample.measured_at_ms, now)),
             ],
         )
     }
@@ -692,7 +688,7 @@ impl Render for DebugPanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .child(self.host_section(now, cx))
-                    .child(self.host_rank_section())
+                    .child(self.host_rank_section(now))
                     .child(self.runtime_section(now, cx))
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))

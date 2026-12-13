@@ -21,6 +21,7 @@ use evy_host::api::{
     SwitchStatus, SwitchStep, ToolActivity,
 };
 use evy_host::engine::EngineHandle;
+use evy_host::host_rank::HostRankSample;
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::{RuntimeDescription, RuntimeKind};
 use evy_host::schedule::Occurrence;
@@ -43,7 +44,7 @@ use timing::{Exceptions, TIMING, Timing};
 struct Fixture {
     ids: Ids,
     windows: Windows,
-    host_rank: evy_host::host_rank::HostRankSample,
+    host_rank: HostRankSample,
     debug_scroll_to_end: f32,
     peer_direct_addr: String,
     log_lines: LogLines,
@@ -386,7 +387,10 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
 fn rich_snapshot(store: &Store) -> HostSnapshot {
     let now = now_ms();
     let mut s = base_snapshot(store);
-    s.host_rank = Some(FX.host_rank);
+    s.host_rank = Some(HostRankSample {
+        measured_at_ms: now - 2_000,
+        ..FX.host_rank
+    });
     s.schedule_rank = ScheduleRank::Ranked {
         position: 1,
         eligible: 2,

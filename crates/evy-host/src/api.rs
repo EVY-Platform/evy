@@ -266,7 +266,7 @@ impl fmt::Debug for LogSink {
 // ---------------------------------------------------------------------------------------------
 
 /// Position in the last scheduling comparison, before peer acknowledgement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ScheduleRank {
     WaitingForPeers,
     NotEligible,

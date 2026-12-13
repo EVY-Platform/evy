@@ -271,8 +271,6 @@ fn start_inner(
     let mut tasks = JoinSet::new();
     let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.map(|rank| HostRankSample {
         rank,
-        measured_at_ms: now_ms(),
-        power_known: true,
         ..Default::default()
     }));
     if parts.hooks.host_rank.is_none() {

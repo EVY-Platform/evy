@@ -156,7 +156,7 @@ impl Core {
                 .map(|sample| sample.rank)
                 .unwrap_or_default()
         });
-        let (winner, position) = scheduler_host(&peers, rank, &self.host_id);
+        let (winner, standing) = scheduler_host(&peers, rank, &self.host_id);
         let offer = &mut self.scheduler.offer;
         if offer.open_since_ms != self.scheduler.open_since_ms
             || offer.rank != rank
@@ -181,7 +181,7 @@ impl Core {
             || self.scheduler.started.elapsed() >= self.scheduler.settings.peer_startup_grace;
         let caught_up = grace_elapsed && peers.iter().all(|(_, offer)| offer.is_some());
         self.snap.schedule_rank = if caught_up || rank.is_none() {
-            position
+            standing
         } else {
             ScheduleRank::WaitingForPeers
         };
@@ -549,7 +549,8 @@ fn apply_change(
     })
 }
 
-/// Old peers ignore the new fields. Match their comparison until all peers understand them.
+/// The winner among eligible hosts, and where this host stands among them. Old peers ignore the
+/// new rank fields, so match their comparison until all peers understand them.
 fn scheduler_host<'a>(
     peers: &'a [(String, Option<SchedulerOffer>)],
     local: Option<HostRank>,
@@ -559,28 +560,21 @@ fn scheduler_host<'a>(
         .iter()
         .all(|(_, offer)| offer.as_ref().is_some_and(|o| o.extended_rank));
     let comparable = |rank: HostRank| if extended { rank } else { rank.legacy() };
-    let remote = peers
-        .iter()
-        .filter_map(|(id, offer)| Some((comparable(offer.as_ref()?.rank?), id.as_str())));
     let local = local.map(|rank| (comparable(rank), id));
-    let mut position = 1;
-    let mut eligible = 1;
-    let candidates = remote.inspect(|&(rank, peer)| {
-        eligible += 1;
-        if local.is_some_and(|(mine, id)| rank.key(peer) > mine.key(id)) {
-            position += 1;
-        }
-    });
-    let winner = select_host(candidates.chain(local));
-    let standing = if local.is_some() {
+    let candidates: Vec<_> = peers
+        .iter()
+        .filter_map(|(peer, offer)| Some((comparable(offer.as_ref()?.rank?), peer.as_str())))
+        .chain(local)
+        .collect();
+    let winner = select_host(candidates.iter().copied());
+    let standing = local.map_or(ScheduleRank::NotEligible, |(mine, _)| {
+        let ahead = |&&(rank, peer): &&(HostRank, &str)| rank.key(peer) > mine.key(id);
         ScheduleRank::Ranked {
-            position,
-            eligible,
+            position: 1 + candidates.iter().filter(ahead).count(),
+            eligible: candidates.len(),
             legacy: !extended,
         }
-    } else {
-        ScheduleRank::NotEligible
-    };
+    });
     (winner, standing)
 }
 

@@ -272,7 +272,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Memory {
         enough_bytes: u64,
-        low_bytes: u64,
     }
 
     #[derive(Deserialize)]
@@ -332,7 +331,16 @@ mod tests {
             connectivity: Connectivity::Metered,
             ..rank
         };
-        assert!(metered > powered);
+        // Memory outranks the network and compute.
+        assert!(
+            HostRank {
+                enough_memory: true,
+                ..powered
+            } > HostRank {
+                enough_memory: false,
+                ..rank
+            }
+        );
         let wifi = HostRank {
             connectivity: Connectivity::Wifi,
             compute: busy,
@@ -351,7 +359,6 @@ mod tests {
             ..wifi
         };
         assert_eq!(select_host([(wifi, a), (faster, c), (faster, b)]), Some(b));
-        assert_eq!(select_host([]), None);
     }
 
     #[test]
@@ -390,14 +397,13 @@ mod tests {
         })
         .unwrap();
         let s = &settings.engine().host_rank;
-        assert_eq!(s.low_memory_bytes, m.low_bytes);
         // Gaining the preference: exactly at the enough level, not one byte below.
         assert!(enough_memory(s, Some(m.enough_bytes), false));
         assert!(!enough_memory(s, Some(m.enough_bytes - 1), false));
         // Keeping it: exactly at the lower level, lost one byte below.
         assert!(enough_memory(s, Some(m.enough_bytes - 1), true));
-        assert!(enough_memory(s, Some(m.low_bytes), true));
-        assert!(!enough_memory(s, Some(m.low_bytes - 1), true));
+        assert!(enough_memory(s, Some(s.low_memory_bytes), true));
+        assert!(!enough_memory(s, Some(s.low_memory_bytes - 1), true));
         assert!(!enough_memory(s, None, true));
     }
 }

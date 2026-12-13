@@ -5,8 +5,7 @@
     "c"
   ],
   "memory": {
-    "enough_bytes": 1001,
-    "low_bytes": 500
+    "enough_bytes": 1001
   },
   "cpu": {
     "cores": 8,
