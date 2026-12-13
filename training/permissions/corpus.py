@@ -8,6 +8,8 @@ from collections import Counter
 from itertools import product
 from pathlib import Path
 
+from features import COLUMNS as FEATURES, project as project_features
+
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 ARTIFACTS = ROOT / "artifacts"
@@ -22,11 +24,6 @@ CATEGORIES = (
 )
 TARGETS = {"access": ACCESS, "action": ACTION, "risk": RISKS, "category": CATEGORIES}
 SPLITS = ("train", "validation", "calibration", "test")
-FEATURES = (
-    "route", "operation", "resource_kind", "document_category",
-    "workspace_relation", "authentication", "destination", "audience_change",
-    "outbound_data", "effect", "reversibility", "scope_size", "payment", "evidence",
-)
 FIELDS = (
     "id", "workflow", "family", "group", "service", "origin", "scenario",
     "features", "basis", "split", *TARGETS,
@@ -61,9 +58,10 @@ def validate(rows):
         features = row["features"]
         if set(features) != set(FEATURES):
             raise ValueError(f"{uid} missing or unexpected features")
-        vector = tuple(features[name] for name in FEATURES)
-        if not all(isinstance(v, str) and re.fullmatch("[a-z_]+", v) for v in vector):
-            raise ValueError(f"{uid} expected categorical tokens")
+        try:
+            vector = tuple(project_features(features))
+        except ValueError as error:
+            raise ValueError(f"{uid} invalid features") from error
         if vector in vectors:
             raise ValueError(f"{uid} has the same inputs as {vectors[vector]}")
         vectors[vector] = uid

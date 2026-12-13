@@ -1,0 +1,4 @@
+# Python 3.12. Direct dependencies for training, calibration and export.
+catboost==1.2.8
+numpy==2.4.2
+scikit-learn==1.7.2
