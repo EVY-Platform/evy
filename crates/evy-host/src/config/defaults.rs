@@ -391,7 +391,7 @@ mod tests {
         overflowing_base_port: u16,
         unsafe_labels: Vec<String>,
         unsafe_root: String,
-        /// The shell the launcher runs under on macOS, and the `PATH` that finds `plutil`.
+        /// The shell the launcher runs under, and the `PATH` that finds `jq`.
         shell: String,
         shell_path: String,
     }
