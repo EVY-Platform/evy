@@ -24,6 +24,7 @@ pub struct Limits {
     pub sync: SyncLimits,
     pub tools: ToolLimits,
     pub approvals: ApprovalLimits,
+    pub permissions: PermissionLimits,
     pub intent: IntentLimits,
     pub docker: DockerLimits,
     /// Longest session id either runtime adapter accepts for a new import (it becomes a file
@@ -114,6 +115,16 @@ pub struct ApprovalLimits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PermissionLimits {
+    /// Audit events kept in the permission store. Older ones are dropped as new ones arrive;
+    /// operation records are kept, so a dropped event never makes an operation run again.
+    pub audit_rows: usize,
+    /// The most audit events one history request returns.
+    pub history_rows: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IntentLimits {
     /// Largest request sent to the local intent model (the owner's text and selections).
     pub max_request_bytes: usize,
@@ -173,6 +184,8 @@ impl Limits {
             ("permission queue", self.tools.pending_permissions),
             ("pending approval limit", self.approvals.max_pending),
             ("approval preview budget", self.approvals.preview_bytes),
+            ("permission audit retention", self.permissions.audit_rows),
+            ("permission history page", self.permissions.history_rows),
             ("intent request limit", self.intent.max_request_bytes),
             ("intent response limit", self.intent.max_response_bytes),
             ("Docker build tail", self.docker.build_tail_lines),

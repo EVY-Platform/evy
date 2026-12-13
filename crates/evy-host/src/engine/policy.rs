@@ -730,7 +730,7 @@ impl Coverage {
 }
 
 /// A narrower scope on a [`Grant`].
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Selector {
     /// Exactly this resource, by canonical identity.

@@ -39,7 +39,11 @@
 #[allow(dead_code)]
 pub(crate) mod classifier;
 #[allow(dead_code)]
+pub(crate) mod grants;
+#[allow(dead_code)]
 pub(crate) mod intent;
+#[allow(dead_code)]
+pub(crate) mod operations;
 #[allow(dead_code)]
 pub(crate) mod policy;
 mod scheduler;

@@ -50,7 +50,8 @@ pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
     AcpSettings, ApprovalSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings,
-    IntentSettings, Operational, PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
+    IntentSettings, Operational, PermissionSettings, PiLifecycle, SchedulerSettings, StoreSettings,
+    SyncSettings,
 };
 pub use timing::Timing;
 
@@ -764,7 +765,7 @@ impl DataLayout {
 }
 
 /// Create a directory only the owner may enter, or tighten one that already exists.
-fn create_private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

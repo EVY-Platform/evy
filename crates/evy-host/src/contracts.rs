@@ -12,6 +12,8 @@ use data_encoding::HEXLOWER;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::api::AuditOutcome;
+use crate::engine::operations::{Code, Source, State};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, Audience, EffectKind, Kind, Reason, Risk, Sensitivity,
 };
@@ -70,6 +72,14 @@ pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
 pub static FILES: LazyLock<FilesContract> = LazyLock::new(|| load(resource!("files.json"), valid));
 pub(crate) static PERMISSIONS: LazyLock<PermissionsContract> =
     LazyLock::new(|| load(resource!("permissions.json"), PermissionsContract::validate));
+pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock::new(|| {
+    load(
+        resource!("permission-store.json"),
+        PermissionStoreContract::validate,
+    )
+});
+/// `config/contracts/permissions.sql`: the permission store's versioned migrations.
+pub(crate) const PERMISSIONS_SQL: &str = resource!("permissions.sql").1;
 
 pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = LazyLock::new(|| {
     load(
@@ -318,6 +328,150 @@ impl PermissionsContract {
         Ok(())
     }
 }
+
+/// `config/contracts/permission-store.json`: the permission store's stored words, side files and
+/// the owner-facing text of its grant list and history.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionStoreContract {
+    pub pragmas: Vec<(String, String)>,
+    /// What `PRAGMA quick_check` answers for an intact database.
+    pub healthy: String,
+    /// Starts the line that opens each migration in `permissions.sql`, followed by its version.
+    pub migration_marker: String,
+    /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
+    pub side_files: Vec<String>,
+    pub states: Vec<State>,
+    pub sources: Vec<Source>,
+    pub outcomes: Vec<AuditOutcome>,
+    /// The store's own reason codes, beside the policy's.
+    pub reasons: Vec<Code>,
+    pub history: HistoryText,
+    pub grants: GrantText,
+}
+
+/// How one audit event reads in the owner's history.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistoryText {
+    /// Each category, and the unknown one, as the owner would name it.
+    pub subjects: BTreeMap<String, String>,
+    /// The first sentence whose outcome matches, and whose source and kind match or are `null`,
+    /// describes an event.
+    pub sentences: Vec<HistorySentence>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistorySentence {
+    pub outcome: AuditOutcome,
+    pub source: Option<Source>,
+    pub kind: Option<Kind>,
+    /// Mentions `{subject}`.
+    pub text: String,
+}
+
+/// How a saved grant reads in the owner's list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantText {
+    /// An account the integration gave no name for.
+    pub unnamed_account: String,
+    pub scopes: ScopeText,
+    /// Each effect a grant can be limited to, as a gerund.
+    pub effects: BTreeMap<EffectKind, String>,
+    /// Mentions `{effect}`.
+    pub effect_only: String,
+    /// Mentions `{scope}` and `{effect}`.
+    pub scope_and_effect: String,
+}
+
+/// Each mentions `{target}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScopeText {
+    pub document: String,
+    pub folder: String,
+    pub domain: String,
+}
+
+impl PermissionStoreContract {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.pragmas.is_empty()
+                && !self.healthy.is_empty()
+                && !self.migration_marker.is_empty()
+                && !self.side_files.is_empty(),
+            "pragmas, the health answer, the migration marker and side files are required"
+        );
+        ensure!(
+            self.states == State::ALL,
+            "states must list every state in order"
+        );
+        ensure!(
+            self.sources == Source::ALL,
+            "sources must list every source in order"
+        );
+        ensure!(
+            self.outcomes == AUDIT_OUTCOMES,
+            "outcomes must list every audit outcome in order"
+        );
+        ensure!(
+            self.reasons == Code::ALL,
+            "reasons must list every code in order"
+        );
+        let vocabulary = &PERMISSIONS.vocabulary;
+        let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();
+        wanted.insert(&vocabulary.unknown_category);
+        ensure!(
+            self.history.subjects.keys().collect::<BTreeSet<_>>() == wanted,
+            "history must name every category and the unknown one"
+        );
+        for sentence in &self.history.sentences {
+            placeholders(&sentence.text, &["subject"])?;
+        }
+        for outcome in AUDIT_OUTCOMES {
+            ensure!(
+                self.history
+                    .sentences
+                    .iter()
+                    .any(|s| s.outcome == outcome && s.source.is_none() && s.kind.is_none()),
+                "the {} outcome needs a sentence for any source and kind",
+                wire_name(&outcome)
+            );
+        }
+        let text = &self.grants;
+        for scope in [
+            &text.scopes.document,
+            &text.scopes.folder,
+            &text.scopes.domain,
+        ] {
+            placeholders(scope, &["target"])?;
+        }
+        placeholders(&text.effect_only, &["effect"])?;
+        placeholders(&text.scope_and_effect, &["scope", "effect"])?;
+        for effect in EffectKind::ALL {
+            ensure!(
+                text.effects.contains_key(&effect) == (effect != EffectKind::Unknown),
+                "grant text must name every known effect"
+            );
+        }
+        Ok(())
+    }
+}
+
+const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
+    AuditOutcome::Requested,
+    AuditOutcome::Allowed,
+    AuditOutcome::Denied,
+    AuditOutcome::Expired,
+    AuditOutcome::Cancelled,
+    AuditOutcome::Revoked,
+    AuditOutcome::Dispatched,
+    AuditOutcome::Completed,
+    AuditOutcome::Failed,
+    AuditOutcome::Unknown,
+];
 
 /// `config/contracts/rpc.json`: JSON-RPC 2.0 values shared by ACP, MCP and the fake agent.
 #[derive(Debug, Deserialize)]
@@ -1103,6 +1257,7 @@ mod tests {
         LazyLock::force(&FILES);
         LazyLock::force(&PERMISSIONS);
         LazyLock::force(&PERMISSION_FEATURES);
+        LazyLock::force(&PERMISSION_STORE);
     }
 
     fn permissions_json() -> serde_json::Value {
