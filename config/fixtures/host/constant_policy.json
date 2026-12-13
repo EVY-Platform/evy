@@ -1,0 +1,317 @@
+{
+  "policy": {
+    "reference_macros": [
+      "include_str",
+      "include_bytes",
+      "env",
+      "concat",
+      "resource"
+    ],
+    "duration_calls": [
+      "from_secs",
+      "from_millis",
+      "from_micros",
+      "from_nanos",
+      "from_secs_f32",
+      "from_secs_f64",
+      "milliseconds",
+      "seconds",
+      "minutes",
+      "hours",
+      "days",
+      "weeks"
+    ],
+    "capacity_calls": [
+      "channel"
+    ],
+    "ui_calls": [
+      "px",
+      "rems",
+      "em",
+      "rgb",
+      "rgba",
+      "hsla",
+      "point",
+      "relative"
+    ],
+    "ui_layout_steps": [
+      "flex_1",
+      "min_w_0",
+      "min_h_0",
+      "flex_shrink_0",
+      "size_0"
+    ],
+    "ui_step_prefixes": [
+      "p",
+      "px",
+      "py",
+      "pt",
+      "pb",
+      "pl",
+      "pr",
+      "m",
+      "mx",
+      "my",
+      "mt",
+      "mb",
+      "ml",
+      "mr",
+      "gap",
+      "gap_x",
+      "gap_y",
+      "w",
+      "h",
+      "size",
+      "rounded",
+      "border",
+      "border_t",
+      "border_b",
+      "border_l",
+      "border_r",
+      "top",
+      "left",
+      "right",
+      "bottom",
+      "min_w",
+      "min_h",
+      "max_w",
+      "max_h",
+      "text",
+      "line_height"
+    ],
+    "scanned_dirs": [
+      "crates",
+      "scripts",
+      "runtimes"
+    ],
+    "skipped_dirs": [
+      "target",
+      ".git",
+      "node_modules"
+    ],
+    "endpoint_markers": [
+      "localhost:",
+      "[::1]"
+    ]
+  },
+  "rust": [
+    {
+      "rule": "named-constant",
+      "source": "const TIMEOUT_MS: u64 = 5000;"
+    },
+    {
+      "rule": "named-constant",
+      "source": "pub(crate) static NAME: &str = \"evy\";"
+    },
+    {
+      "rule": "named-constant",
+      "source": "fn f() { const LIMIT: usize = 4 * 1024; }"
+    },
+    {
+      "rule": "named-constant",
+      "source": "impl Foo { const STEP: f32 = 1.5; }"
+    },
+    {
+      "rule": "named-constant",
+      "source": "static NEXT: AtomicU64 = AtomicU64::new(1);"
+    },
+    {
+      "rule": "named-constant",
+      "source": "static LIMIT: LazyLock<usize> = LazyLock::new(|| 4096);"
+    },
+    {
+      "rule": null,
+      "source": "static HOST: LazyLock<Host> = LazyLock::new(|| embedded(\"config/host.json\", HOST_JSON).expect(\"packaged host is valid\"));"
+    },
+    {
+      "rule": "endpoint",
+      "source": "fn f() -> &'static str { \"http://127.0.0.1:11434\" }"
+    },
+    {
+      "rule": "endpoint",
+      "source": "fn f() { let a = \"0.0.0.0:47102\".parse::<SocketAddr>(); }"
+    },
+    {
+      "rule": "endpoint",
+      "source": "fn f() { connect(\"localhost:8080\"); }"
+    },
+    {
+      "rule": "duration",
+      "source": "fn f() { sleep(Duration::from_secs(5)); }"
+    },
+    {
+      "rule": "duration",
+      "source": "fn f() { let d = std::time::Duration::from_millis(250); }"
+    },
+    {
+      "rule": "duration",
+      "source": "fn f() { let d = chrono::Duration::hours(1); }"
+    },
+    {
+      "rule": "clap-default",
+      "source": "#[derive(Parser)] struct Cli { #[arg(long, default_value = \"x\")] name: String }"
+    },
+    {
+      "rule": "clap-default",
+      "source": "#[derive(Parser)] struct Cli { #[arg(long, default_value_t = 5)] delay: u64 }"
+    },
+    {
+      "rule": "capacity",
+      "source": "fn f() { let (tx, rx) = tokio::sync::mpsc::channel(16); }"
+    },
+    {
+      "rule": "capacity",
+      "source": "fn f() { let (tx, rx) = broadcast::channel::<u8>(4096); }"
+    },
+    {
+      "rule": "ui-size",
+      "source": "fn f() { div().w(px(380.)) }"
+    },
+    {
+      "rule": "ui-size",
+      "source": "fn f() { div().gap(rems(0.5)) }"
+    },
+    {
+      "rule": "ui-size",
+      "source": "fn f() { div().gap_2().px_4() }"
+    },
+    {
+      "rule": "ui-size",
+      "source": "fn f() { div().border_1() }"
+    },
+    {
+      "rule": "ui-size",
+      "source": "fn f() { div().text_size(px(13.)) }"
+    },
+    {
+      "rule": "ui-size",
+      "source": "fn f() { rgb(0x0f1011) }"
+    },
+    {
+      "rule": null,
+      "source": "/// Waits `5 s` for http://127.0.0.1:11434 (a comment).\nfn f() {}"
+    },
+    {
+      "rule": null,
+      "source": "// const OLD: u64 = 5;\nfn f() {}"
+    },
+    {
+      "rule": null,
+      "source": "pub const STORE_SQL: &str = include_str!(\"../../config/contracts/store.sql\");"
+    },
+    {
+      "rule": null,
+      "source": "pub const APP_VERSION: &str = env!(\"CARGO_PKG_VERSION\");"
+    },
+    {
+      "rule": null,
+      "source": "pub const ALL: [Kind; 2] = [Kind::A, Kind::B];"
+    },
+    {
+      "rule": null,
+      "source": "fn f(v: &[u8]) -> u8 { v[0] + v[v.len() - 1] }"
+    },
+    {
+      "rule": null,
+      "source": "fn f(ms: i64) -> f64 { ms as f64 / 1000.0 }"
+    },
+    {
+      "rule": null,
+      "source": "fn f(d: Duration) { sleep(d * 2); sleep(Duration::from_millis(settings.poll_ms)); }"
+    },
+    {
+      "rule": null,
+      "source": "fn f() { div().flex_1().min_w_0().min_h_0().w(px(settings.width)) }"
+    },
+    {
+      "rule": null,
+      "source": "fn f() -> Result<()> { anyhow::bail!(\"expected host:port, e.g. a name\") }"
+    },
+    {
+      "rule": null,
+      "source": "#[derive(Parser)] struct Cli { #[arg(long, default_value_t = PACKAGED.delay)] delay: u64 }"
+    }
+  ],
+  "shell": [
+    {
+      "rule": "shell-fallback",
+      "source": "PORT=${EVY_A_SYNC_PORT:-47101}"
+    },
+    {
+      "rule": "shell-fallback",
+      "source": "DIR=\"${DATA:-target/dev}\""
+    },
+    {
+      "rule": null,
+      "source": "PORT=${EVY_A_SYNC_PORT:-$(config hosts.0.sync_port)}"
+    },
+    {
+      "rule": null,
+      "source": "# PORT=${EVY_A_SYNC_PORT:-47101} in a comment"
+    },
+    {
+      "rule": null,
+      "source": "echo \"${NAME}\""
+    }
+  ],
+  "python": [
+    {
+      "rule": "python-default",
+      "source": "home = os.environ.get(\"HERMES_HOME\", \"/data\")"
+    },
+    {
+      "rule": "python-default",
+      "source": "home = os.getenv(\"HERMES_HOME\", \"/data\")"
+    },
+    {
+      "rule": "python-default",
+      "source": "source = spec.get(\"source\", \"acp\")"
+    },
+    {
+      "rule": null,
+      "source": "home = os.environ[\"HERMES_HOME\"]"
+    },
+    {
+      "rule": null,
+      "source": "cwd = spec.get(\"cwd\")"
+    },
+    {
+      "rule": null,
+      "source": "# spec.get(\"source\", \"acp\") was the old fallback"
+    }
+  ],
+  "dockerfile": [
+    {
+      "rule": "docker-literal",
+      "source": "ARG PI_VERSION=1.8.0"
+    },
+    {
+      "rule": "docker-literal",
+      "source": "ENV NODE_ENV=production"
+    },
+    {
+      "rule": "docker-literal",
+      "source": "ENV PI_HOME /home/node/.pi"
+    },
+    {
+      "rule": "docker-literal",
+      "source": "FROM node:24-slim"
+    },
+    {
+      "rule": null,
+      "source": "ARG PI_VERSION"
+    },
+    {
+      "rule": null,
+      "source": "ENV PI_HOME=${PI_HOME}"
+    },
+    {
+      "rule": null,
+      "source": "FROM ${NODE_IMAGE} AS build"
+    },
+    {
+      "rule": null,
+      "source": "# ARG PI_VERSION=1.8.0 (comment)"
+    }
+  ]
+}

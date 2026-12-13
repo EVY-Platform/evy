@@ -1,0 +1,39 @@
+{
+  "gateway": "host.docker.internal",
+  "container": {
+    "workspace": "/workspace"
+  },
+  "image_template": {
+    "shared_prefix": "docker.",
+    "entrypoint_marker": "{{entrypoint}}",
+    "command_marker": "{{command}}",
+    "commit_abbreviation": 8,
+    "digest_abbreviation": 12,
+    "entrypoint_prefix": [
+      "/usr/bin/tini",
+      "--"
+    ]
+  },
+  "gateway_policy": {
+    "additional_aliases": [
+      "host.containers.internal"
+    ],
+    "allow_private_addresses": true
+  },
+  "binary": {
+    "executable": "docker",
+    "home_relative_dirs": [
+      ".kiri/bin"
+    ],
+    "install_dirs": [
+      "local",
+      "homebrew"
+    ]
+  },
+  "cli_environment": {
+    "DOCKER_CLI_HINTS": "false"
+  },
+  "build_environment": {
+    "BUILDKIT_PROGRESS": "plain"
+  }
+}

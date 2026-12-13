@@ -15,8 +15,9 @@
 
 use anyhow::Result;
 
-use super::{Core, Launch, Runtime, SRC, StartReason, TaskMsg};
+use super::{Core, Launch, Runtime, StartReason, TaskMsg};
 use crate::api::{SwitchStatus, SwitchStep};
+use crate::config::Component;
 use crate::record::now_ms;
 use crate::runtime::{ProgressSink, RuntimeKind, StartedRuntime};
 use crate::store::settings_keys;
@@ -68,13 +69,15 @@ impl Switch {
 impl Core {
     pub(super) fn request_switch(&mut self, to: RuntimeKind) {
         if self.closing.is_some() {
-            self.log
-                .info(SRC, format!("switch to {to} refused: closing"));
+            self.log.info(
+                Component::Engine,
+                format!("switch to {to} refused: closing"),
+            );
             return;
         }
         if let Some(s) = &self.switch {
             self.log.warn(
-                SRC,
+                Component::Engine,
                 format!(
                     "switch to {to} refused: a switch to {} is already running",
                     s.to
@@ -83,13 +86,15 @@ impl Core {
             return;
         }
         if to == self.selected {
-            self.log
-                .info(SRC, format!("{to} is already selected; nothing to switch"));
+            self.log.info(
+                Component::Engine,
+                format!("{to} is already selected; nothing to switch"),
+            );
             return;
         }
         if matches!(self.runtime, Runtime::Starting { .. }) {
             self.log.warn(
-                SRC,
+                Component::Engine,
                 format!(
                     "switch to {to} refused: {} is still starting; try again when it is ready",
                     self.kind
@@ -100,7 +105,7 @@ impl Core {
         let op = self.next_op();
         let from = self.selected;
         self.log.info(
-            SRC,
+            Component::Engine,
             format!("switching from {from} to {to}: preparing {to}"),
         );
         self.switch = Some(Switch {
@@ -139,7 +144,7 @@ impl Core {
                 let to = s.to;
                 if self.turn.is_some() {
                     self.log.info(
-                        SRC,
+                        Component::Engine,
                         format!("{to} is prepared; waiting for the active turn to finish"),
                     );
                 }
@@ -169,8 +174,10 @@ impl Core {
         if let Some(s) = self.switch.as_mut() {
             s.step = SwitchStep::Start;
         }
-        self.log
-            .info(SRC, format!("stopping {from} and starting {to}"));
+        self.log.info(
+            Component::Engine,
+            format!("stopping {from} and starting {to}"),
+        );
         let conn = self.take_conn();
         self.launch(
             to,
@@ -197,10 +204,12 @@ impl Core {
         s.step = SwitchStep::Commit;
         if let Err(e) = self
             .store
-            .set_setting(settings_keys::SELECTED_RUNTIME, to.as_str())
+            .set_setting(settings_keys::selected_runtime(), to.as_str())
         {
-            self.log
-                .error(SRC, format!("saving the runtime selection failed: {e:#}"));
+            self.log.error(
+                Component::Engine,
+                format!("saving the runtime selection failed: {e:#}"),
+            );
             let conn = std::sync::Arc::new(started.conn);
             self.roll_back(Some(conn), format!("saving the selection: {e:#}"));
             return;
@@ -212,7 +221,8 @@ impl Core {
         self.restart_failures = 0;
         self.snap.runtime.restart_count = 0;
         self.set_running(started);
-        self.log.info(SRC, format!("switched from {from} to {to}"));
+        self.log
+            .info(Component::Engine, format!("switched from {from} to {to}"));
         self.context_warned = None;
         self.check_model_context();
     }
@@ -228,7 +238,7 @@ impl Core {
         };
         let (from, to) = (s.from, s.to);
         self.log.error(
-            SRC,
+            Component::Engine,
             format!("switch to {to} failed ({error}); going back to {from}"),
         );
         s.step = SwitchStep::RollBack;
@@ -250,7 +260,8 @@ impl Core {
         match result {
             Ok(started) => self.set_running(started),
             Err(e) => {
-                self.log.error(SRC, format!("going back failed too: {e:#}"));
+                self.log
+                    .error(Component::Engine, format!("going back failed too: {e:#}"));
                 self.runtime = Runtime::Failed {
                     error: format!("{e:#}"),
                 };
@@ -264,7 +275,7 @@ impl Core {
             return;
         };
         self.log.error(
-            SRC,
+            Component::Engine,
             format!("switch to {} failed: {error}; staying on {}", s.to, s.from),
         );
         s.error = Some(error);

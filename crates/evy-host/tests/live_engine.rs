@@ -13,138 +13,103 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{SocketAddr, UdpSocket};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use evy_host::api::{Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeState};
-use evy_host::config::{DataLayout, HostConfig, host_id};
+use evy_host::config::operational::millis;
+use evy_host::contracts::OLLAMA;
 use evy_host::engine::{Engine, EngineHandle, EngineParts};
-use evy_host::model::{MODEL_NAME, OLLAMA_ENDPOINT, OllamaConfig, OllamaManager};
+use evy_host::model::{OllamaConfig, OllamaManager};
 use evy_host::runtime::docker::Docker;
-use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind, container_name};
+use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::store::Store;
 use evy_host::sync::SyncConfig;
+use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
+use support::live::{
+    ADAPTERS, ContainerGuard, Dir, LIVE, RECALL, fixture, live_config, live_settings,
+};
+use support::timing::TIMING;
 
-/// Startup (prepare + start, model load) and switches.
-const READY_TIMEOUT: Duration = Duration::from_secs(240);
-/// One turn on the local model (generous: the first turn after a switch may load the model).
-const TURN_TIMEOUT: Duration = Duration::from_secs(240);
-/// Graceful shutdown (cancel ≤ 5 s, ACP close, `docker stop -t 10`).
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
-/// Sync between two engines on loopback.
-const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+/// `config/fixtures/host/live_engine.json`. Generic waits are the shared test defaults
+/// ([`TIMING`]): startup, switches and turns get the live bound (the first turn after a switch may
+/// load the model), graceful shutdown the shutdown bound, sync the sync bound.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    /// Events shown when a wait times out.
+    tail_events: usize,
+    /// Loopback address with an OS-assigned port, for the sync sockets.
+    loopback: SocketAddr,
+    hosts: Hosts,
+    /// Long enough to still be streaming when the test acts on the first chunk (≈ 10 s at the
+    /// model's ≈ 90 tokens/s).
+    long: String,
+    /// Fewer words than this means the long reply was cut.
+    long_reply_min_words: usize,
+    refused_prompt: String,
+    /// Records read back when checking a turn's origin.
+    records_limit: usize,
+    /// Upper bound of a graceful shutdown during a Hermes turn.
+    #[serde(rename = "shutdown_mid_turn_max_ms", deserialize_with = "millis")]
+    shutdown_mid_turn_max: Duration,
+    /// A recall slower than this suggests a blocked session.
+    #[serde(rename = "recall_max_ms", deserialize_with = "millis")]
+    recall_max: Duration,
+    /// The Ollama runner expected in `/api/ps`.
+    runner: String,
+    /// Command line of the Hermes gateway process, which survives its ACP process.
+    hermes_gateway: String,
+    scripts: Scripts,
+}
 
-const CODE: &str = "ZX-4471";
-const PLANT: &str = "My ferry booking code is ZX-4471. Please remember it.";
-const ASK: &str = "What is my ferry booking code? Reply with just the code.";
-const PONG: &str = "Reply with exactly: pong";
-/// Long enough to still be streaming when the test acts on the first chunk (≈ 10 s at the
-/// model's ≈ 90 tokens/s).
-const LONG: &str = "Write a story of about 800 words about a ferry crossing the sea at night.";
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hosts {
+    a: String,
+    b: String,
+}
+
+/// Shell scripts run with `docker exec <container> sh -c`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scripts {
+    /// `pid: cmdline` of every process (the slim Hermes image has no `ps`).
+    processes: String,
+    /// Kills only the `hermes -p evy acp` process and prints how many it killed. The pattern is
+    /// split so the shell's own command line does not match it.
+    kill_hermes_acp: String,
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    fixture(
+        "live_engine.json",
+        include_str!("../../../config/fixtures/host/live_engine.json"),
+    )
+});
 
 // ---------------------------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------------------------
-
-/// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
-/// host ID and container names before the engine starts).
-struct Dir {
-    _tmp: Option<tempfile::TempDir>,
-    path: PathBuf,
-    host_id: String,
-}
-
-impl Dir {
-    fn new() -> Dir {
-        let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-        let path = tmp.path().join("host");
-        let host_id = host_id(&DataLayout::new(&path).load_or_create_secret_key().unwrap());
-        Dir {
-            _tmp: Some(tmp),
-            path,
-            host_id,
-        }
-    }
-
-    fn containers(&self) -> Vec<String> {
-        RuntimeKind::ALL
-            .iter()
-            .map(|k| container_name(&self.host_id, *k))
-            .collect()
-    }
-}
-
-/// Removes every container of the given hosts on drop (also on panic): Hermes gets a graceful
-/// `docker stop` first so its gateway releases session locks.
-struct ContainerGuard {
-    names: Vec<String>,
-}
-
-impl ContainerGuard {
-    fn new(dirs: &[&Dir]) -> ContainerGuard {
-        ContainerGuard {
-            names: dirs.iter().flat_map(|d| d.containers()).collect(),
-        }
-    }
-
-    /// (g) None of this test's containers is left.
-    async fn assert_none_left(&self) {
-        let docker = Docker::locate().expect("docker");
-        // `docker run --rm` (Pi) may still be removing a container for a moment.
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let mut left = Vec::new();
-            for name in &self.names {
-                left.extend(
-                    docker
-                        .ps_names(name)
-                        .await
-                        .unwrap()
-                        .into_iter()
-                        .filter(|n| n == name),
-                );
-            }
-            if left.is_empty() {
-                eprintln!("no container left of {:?}", self.names);
-                return;
-            }
-            assert!(Instant::now() < deadline, "containers left: {left:?}");
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
-}
-
-impl Drop for ContainerGuard {
-    fn drop(&mut self) {
-        let Ok(docker) = Docker::locate() else {
-            return;
-        };
-        for name in &self.names {
-            if name.ends_with("-hermes") {
-                let _ = std::process::Command::new(docker.binary())
-                    .args(["stop", "-t", "10", name])
-                    .output();
-            }
-            let _ = std::process::Command::new(docker.binary())
-                .args(["rm", "-f", name])
-                .output();
-        }
-    }
-}
 
 /// How the engine is built.
 enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
     App,
     /// `Engine::start_with` the real adapters and Ollama manager, and this sync config.
-    Parts(SyncConfig),
+    Parts(Box<SyncConfig>),
+}
+
+impl Build {
+    fn parts(sync: SyncConfig) -> Build {
+        Build::Parts(Box::new(sync))
+    }
 }
 
 /// A turn as the UI saw it, and how long it took from sending the prompt.
@@ -176,7 +141,7 @@ struct Host {
 
 impl Host {
     fn start(name: &'static str, dir: &Dir, runtime: Option<RuntimeKind>, build: Build) -> Host {
-        let mut config = HostConfig::new(name, &dir.path);
+        let mut config = live_config(name, &dir.path);
         config.runtime = runtime;
         config.no_relay = true;
         let handle: EngineHandle = match build {
@@ -193,8 +158,11 @@ impl Host {
                             as Arc<dyn RuntimeAdapter>,
                     ),
                 ]);
-                let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(&config.layout())));
-                Engine::start_with(config, EngineParts::new(adapters, model, sync))
+                let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(
+                    &config.settings,
+                    &config.layout(),
+                )));
+                Engine::start_with(config, EngineParts::new(adapters, model, *sync))
                     .expect("engine start")
             }
         };
@@ -272,7 +240,7 @@ impl Host {
             .iter()
             .rev()
             .filter(|e| !matches!(e, Event::Chunk { .. }))
-            .take(25)
+            .take(FX.tail_events)
             .map(|e| match e {
                 Event::Log(l) => l.to_string(),
                 other => format!("{other:?}"),
@@ -306,13 +274,13 @@ impl Host {
                 self.snapshot.borrow(),
                 self.tail()
             );
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(TIMING.poll()).await;
         }
     }
 
     async fn wait_ready(&mut self, kind: RuntimeKind) -> Duration {
         let started = Instant::now();
-        self.wait_snap(&format!("{kind} ready"), READY_TIMEOUT, |s| {
+        self.wait_snap(&format!("{kind} ready"), TIMING.live(), |s| {
             s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready && s.switch.is_none()
         })
         .await;
@@ -331,7 +299,7 @@ impl Host {
     /// Waits for the `TurnStarted` of a prompt already sent; returns (conversation, runtime, index).
     async fn wait_started(&mut self) -> (String, RuntimeKind, usize) {
         match self
-            .wait_event("TurnStarted", Duration::from_secs(10), is_admission)
+            .wait_event("TurnStarted", TIMING.timeout(), is_admission)
             .await
         {
             Event::TurnStarted {
@@ -345,7 +313,7 @@ impl Host {
 
     /// Waits for the first message chunk of `conversation_id`.
     async fn wait_chunk(&mut self, conversation_id: &str) {
-        self.wait_event("first chunk", TURN_TIMEOUT, |e| {
+        self.wait_event("first chunk", TIMING.live(), |e| {
             is_message_chunk(e, conversation_id)
         })
         .await;
@@ -353,7 +321,7 @@ impl Host {
 
     /// Waits for the end of the turn that started at event index `start`.
     async fn finish(&mut self, conversation_id: &str, start: usize, began: Instant) -> Reply {
-        self.wait_event("turn end", TURN_TIMEOUT, |e| {
+        self.wait_event("turn end", TIMING.live(), |e| {
             is_turn_end(e, conversation_id)
         })
         .await;
@@ -387,7 +355,7 @@ impl Host {
     async fn switch(&mut self, to: RuntimeKind) -> Duration {
         let started = Instant::now();
         self.send(Command::SwitchRuntime(to));
-        self.wait_snap(&format!("switched to {to}"), READY_TIMEOUT, |s| {
+        self.wait_snap(&format!("switched to {to}"), TIMING.live(), |s| {
             s.selected_runtime == to
                 && s.runtime.kind == to
                 && s.runtime.state == RuntimeState::Ready
@@ -404,9 +372,11 @@ impl Host {
         let started = Instant::now();
         self.send(Command::Shutdown);
         let done = self.done.take().expect("already stopped");
-        timeout(SHUTDOWN_TIMEOUT, done)
+        timeout(TIMING.shutdown(), done)
             .await
-            .unwrap_or_else(|_| panic!("[{}] shutdown took over {SHUTDOWN_TIMEOUT:?}", self.name))
+            .unwrap_or_else(|_| {
+                panic!("[{}] shutdown took over {:?}", self.name, TIMING.shutdown())
+            })
             .expect("engine exited without signalling done");
         self.drain();
         self.commands = None;
@@ -427,22 +397,28 @@ impl Host {
 
 /// `/api/ps` entry for the model, if loaded.
 async fn ollama_ps() -> Option<serde_json::Value> {
-    let body: serde_json::Value = reqwest::get(format!("{OLLAMA_ENDPOINT}/api/ps"))
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
+    let settings = live_settings();
+    let model = settings.model().id();
+    let body: serde_json::Value = reqwest::get(format!(
+        "{}{}",
+        settings.model().ollama().base(),
+        OLLAMA.paths.ps
+    ))
+    .await
+    .ok()?
+    .json()
+    .await
+    .ok()?;
     body["models"]
         .as_array()?
         .iter()
-        .find(|m| m["name"] == MODEL_NAME || m["model"] == MODEL_NAME)
+        .find(|m| m["name"] == model || m["model"] == model)
         .cloned()
 }
 
 /// A loopback address with a port that was free a moment ago.
 fn free_loopback_addr() -> SocketAddr {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let socket = UdpSocket::bind(FX.loopback).unwrap();
     socket.local_addr().unwrap()
 }
 
@@ -457,23 +433,23 @@ async fn synced_pair(a_dir: &Dir, b_dir: &Dir) -> (Host, Host) {
         s
     };
     let mut a = Host::start(
-        "A",
+        &FX.hosts.a,
         a_dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(sync("A", a_addr, b_dir, b_addr)),
+        Build::parts(sync(&FX.hosts.a, a_addr, b_dir, b_addr)),
     );
     let mut b = Host::start(
-        "B",
+        &FX.hosts.b,
         b_dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(sync("B", b_addr, a_dir, a_addr)),
+        Build::parts(sync(&FX.hosts.b, b_addr, a_dir, a_addr)),
     );
     a.wait_ready(RuntimeKind::Pi).await;
     b.wait_ready(RuntimeKind::Hermes).await;
     for (host, peer) in [(&mut a, &b_dir.host_id), (&mut b, &a_dir.host_id)] {
         let peer = peer.clone();
         let snap = host
-            .wait_snap("peer connected", SYNC_TIMEOUT, |s| {
+            .wait_snap("peer connected", TIMING.sync(), |s| {
                 s.peers
                     .iter()
                     .any(|p| p.id == peer && p.state == PeerState::Connected)
@@ -488,7 +464,7 @@ async fn wait_turns(host: &mut Host, conversation_id: &str, n: usize) {
     let started = Instant::now();
     let conv = conversation_id.to_owned();
     let store = host.store.clone();
-    host.wait_snap(&format!("{n} turns in {conv}"), SYNC_TIMEOUT, |_| {
+    host.wait_snap(&format!("{n} turns in {conv}"), TIMING.sync(), |_| {
         store.turns(&conv).map(|t| t.len()).unwrap_or(0) >= n
     })
     .await;
@@ -500,7 +476,7 @@ async fn wait_turns(host: &mut Host, conversation_id: &str, n: usize) {
 }
 
 fn contains_code(text: &str) -> bool {
-    text.contains(CODE)
+    text.contains(&RECALL.code)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -513,25 +489,28 @@ fn contains_code(text: &str) -> bool {
 async fn chat_on_pi() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
-    let mut host = Host::start("A", &dir, None, Build::App);
+    let mut host = Host::start(&FX.hosts.a, &dir, None, Build::App);
     host.wait_ready(RuntimeKind::Pi).await;
     let snap = host.snapshot.borrow().clone();
     eprintln!(
         "agent: {:?}; model: {:?}",
         snap.runtime.agent, snap.model.state
     );
-    assert_eq!(snap.runtime.agent.as_ref().unwrap().name, "pi-acp");
+    assert_eq!(
+        snap.runtime.agent.as_ref().unwrap().name,
+        ADAPTERS.agents.pi
+    );
 
-    let reply = host.prompt(None, PONG).await;
-    assert!(reply.ok().to_lowercase().contains("pong"), "{reply:?}");
+    let reply = host.prompt(None, &LIVE.pong.prompt).await;
+    assert!(LIVE.pong.answered(reply.ok()), "{reply:?}");
     assert_eq!(reply.runtime, RuntimeKind::Pi);
     let turns = host.store.turns(&reply.conversation_id).unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].assistant_text, reply.text);
-    assert_eq!(turns[0].model, MODEL_NAME);
+    assert_eq!(turns[0].model, live_settings().model().id());
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     let snap = host
-        .wait_snap("counts refreshed", Duration::from_secs(5), |s| {
+        .wait_snap("counts refreshed", TIMING.short_timeout(), |s| {
             s.counts.turns == 1
         })
         .await;
@@ -551,13 +530,13 @@ async fn two_hosts_share_the_conversation() {
     let guard = ContainerGuard::new(&[&a_dir, &b_dir]);
     let (mut a, mut b) = synced_pair(&a_dir, &b_dir).await;
 
-    let told = a.prompt(None, PLANT).await;
+    let told = a.prompt(None, &RECALL.plant).await;
     told.ok();
     let conv = told.conversation_id.clone();
     wait_turns(&mut b, &conv, 1).await;
     assert_eq!(b.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
 
-    let on_b = b.prompt(Some(&conv), ASK).await;
+    let on_b = b.prompt(Some(&conv), &RECALL.ask).await;
     assert_eq!(on_b.runtime, RuntimeKind::Hermes);
     assert!(contains_code(on_b.ok()), "{on_b:?}");
 
@@ -567,7 +546,7 @@ async fn two_hosts_share_the_conversation() {
     assert_eq!(on_a[1].runtime, RuntimeKind::Hermes);
     let origins: Vec<String> = a
         .store
-        .records_after(&b_dir.host_id, 0, 10)
+        .records_after(&b_dir.host_id, 0, FX.records_limit)
         .unwrap()
         .iter()
         .map(|r| r.id.clone())
@@ -575,7 +554,7 @@ async fn two_hosts_share_the_conversation() {
     assert!(origins.contains(&on_a[1].id), "B's turn has B as origin");
 
     // A continues after B's turn (its Pi session missed it, so it re-imports).
-    let again = a.prompt(Some(&conv), ASK).await;
+    let again = a.prompt(Some(&conv), &RECALL.ask).await;
     assert!(contains_code(again.ok()), "{again:?}");
     wait_turns(&mut b, &conv, 3).await;
     assert_eq!(a.store.turns(&conv).unwrap(), b.store.turns(&conv).unwrap());
@@ -598,17 +577,20 @@ async fn a_host_quitting_mid_turn_on_the_other_does_not_stop_it() {
     let (mut a, mut b) = synced_pair(&a_dir, &b_dir).await;
 
     let began = Instant::now();
-    b.send_prompt(None, LONG);
+    b.send_prompt(None, &FX.long);
     let (conv, _, start) = b.wait_started().await;
     b.wait_chunk(&conv).await;
     eprintln!("[B] streaming; shutting A down");
     a.shutdown().await;
     let long = b.finish(&conv, start, began).await;
-    assert!(long.ok().split_whitespace().count() > 50, "{long:?}");
+    assert!(
+        long.ok().split_whitespace().count() > FX.long_reply_min_words,
+        "{long:?}"
+    );
     assert!(ollama_ps().await.is_some(), "the model is still served");
 
-    let pong = b.prompt(Some(&conv), PONG).await;
-    assert!(pong.ok().to_lowercase().contains("pong"), "{pong:?}");
+    let pong = b.prompt(Some(&conv), &LIVE.pong.prompt).await;
+    assert!(LIVE.pong.answered(pong.ok()), "{pong:?}");
     let snap = b.snapshot.borrow().clone();
     assert!(
         snap.peers.iter().all(|p| p.state != PeerState::Connected),
@@ -628,22 +610,22 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
-        "A",
+        &FX.hosts.a,
         &dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Hermes).await;
-    let told = host.prompt(None, PLANT).await;
+    let told = host.prompt(None, &RECALL.plant).await;
     told.ok();
     let conv = told.conversation_id.clone();
 
     let began = Instant::now();
-    host.send_prompt(Some(&conv), LONG);
+    host.send_prompt(Some(&conv), &FX.long);
     let (_, _, start) = host.wait_started().await;
     host.wait_chunk(&conv).await;
     let took = host.shutdown().await;
-    assert!(took < Duration::from_secs(30), "shutdown took {took:?}");
+    assert!(took < FX.shutdown_mid_turn_max, "shutdown took {took:?}");
     let cut = host.finish(&conv, start, began).await;
     assert!(
         cut.turn_id.is_none(),
@@ -654,13 +636,18 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     drop(host);
 
     // Reopen: the saved selection is Hermes; the conversation continues.
-    let mut host = Host::start("A", &dir, None, Build::Parts(SyncConfig::disabled()));
+    let mut host = Host::start(
+        &FX.hosts.a,
+        &dir,
+        None,
+        Build::parts(SyncConfig::disabled()),
+    );
     host.wait_ready(RuntimeKind::Hermes).await;
     assert_eq!(host.store.conversations().unwrap().len(), 1);
-    let recalled = host.prompt(Some(&conv), ASK).await;
+    let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
     assert!(contains_code(recalled.ok()), "{recalled:?}");
     assert!(
-        recalled.elapsed < Duration::from_secs(60),
+        recalled.elapsed < FX.recall_max,
         "slow turn after reopening (blocked session?): {:?}",
         recalled.elapsed
     );
@@ -680,10 +667,10 @@ async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
-        "A",
+        &FX.hosts.a,
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
 
@@ -693,7 +680,7 @@ async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
             host.switch(kind).await;
         }
         let began = Instant::now();
-        host.send_prompt(conv.as_deref(), LONG);
+        host.send_prompt(conv.as_deref(), &FX.long);
         let (c, runtime, start) = host.wait_started().await;
         assert_eq!(runtime, kind);
         host.wait_chunk(&c).await;
@@ -702,14 +689,14 @@ async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
             "while {kind} answers: /api/ps model {} runner {} context_length {}",
             ps["name"], ps["runner"], ps["context_length"]
         );
-        assert_eq!(ps["runner"], "mlx", "{ps}");
+        assert_eq!(ps["runner"], FX.runner.as_str(), "{ps}");
         let context = ps["context_length"].as_u64().expect("context_length");
         assert!(context > 0);
         host.finish(&c, start, began).await.ok();
         conv = Some(c);
         let snap = host
-            .wait_snap("model status from /api/ps", Duration::from_secs(15), |s| {
-                s.model.loaded && s.model.runner.as_deref() == Some("mlx")
+            .wait_snap("model status from /api/ps", TIMING.timeout(), |s| {
+                s.model.loaded && s.model.runner.as_deref() == Some(FX.runner.as_str())
             })
             .await;
         eprintln!(
@@ -743,7 +730,7 @@ fn container(host: &Host) -> String {
 }
 
 fn kill_container(name: &str) {
-    let docker = Docker::locate().expect("docker");
+    let docker = Docker::locate(live_settings().docker()).expect("docker");
     let out = std::process::Command::new(docker.binary())
         .args(["kill", name])
         .output()
@@ -758,34 +745,20 @@ fn kill_container(name: &str) {
 
 /// `pid: cmdline` of every process in the container (the slim Hermes image has no `ps`).
 fn container_processes(name: &str) -> String {
-    let docker = Docker::locate().expect("docker");
+    let docker = Docker::locate(live_settings().docker()).expect("docker");
     let out = std::process::Command::new(docker.binary())
-        .args([
-            "exec",
-            name,
-            "sh",
-            "-c",
-            r#"for p in /proc/[0-9]*; do echo "${p#/proc/}: $(tr '\0' ' ' < "$p/cmdline")"; done"#,
-        ])
+        .args(["exec", name, "sh", "-c", &FX.scripts.processes])
         .output()
         .expect("docker exec");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps
-/// running the turn). The pattern is split so the shell's own command line does not match it.
+/// running the turn).
 fn kill_hermes_acp(name: &str) {
-    let docker = Docker::locate().expect("docker");
-    let script = r#"a=acp; n=0
-for p in /proc/[0-9]*; do
-  pid=${p#/proc/}; [ "$pid" = "$$" ] && continue
-  case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
-    *" -p evy $a "*) kill -9 "$pid" && n=$((n+1));;
-  esac
-done
-echo "$n""#;
+    let docker = Docker::locate(live_settings().docker()).expect("docker");
     let out = std::process::Command::new(docker.binary())
-        .args(["exec", name, "sh", "-c", script])
+        .args(["exec", name, "sh", "-c", &FX.scripts.kill_hermes_acp])
         .output()
         .expect("docker exec");
     let killed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -799,7 +772,7 @@ echo "$n""#;
 
 /// Wait until supervision has replaced a killed runtime.
 async fn wait_restarted(host: &mut Host, before: u32) {
-    host.wait_snap("runtime restarted after docker kill", READY_TIMEOUT, |s| {
+    host.wait_snap("runtime restarted after docker kill", TIMING.live(), |s| {
         s.runtime.restart_count > before
             && s.runtime.state == RuntimeState::Ready
             && s.switch.is_none()
@@ -816,28 +789,28 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
-        "A",
+        &FX.hosts.a,
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
 
     let began = Instant::now();
-    host.send_prompt(None, LONG);
+    host.send_prompt(None, &FX.long);
     let (conv, runtime, start) = host.wait_started().await;
     assert_eq!(runtime, RuntimeKind::Pi);
     host.wait_chunk(&conv).await;
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    host.wait_snap("draining", Duration::from_secs(30), |s| {
+    host.wait_snap("draining", TIMING.timeout(), |s| {
         s.runtime.state == RuntimeState::Draining
     })
     .await;
-    host.send_prompt(Some(&conv), "this prompt must be refused");
+    host.send_prompt(Some(&conv), &FX.refused_prompt);
     let refused = host
         .wait_event(
             "refused prompt",
-            Duration::from_secs(10),
+            TIMING.timeout(),
             |e| matches!(e, Event::TurnFailed { conversation_id, .. } if conversation_id == &conv),
         )
         .await;
@@ -860,16 +833,16 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
         "the streaming reply was dropped: {story:?}"
     );
     assert!(
-        story.ok().split_whitespace().count() > 50,
+        story.ok().split_whitespace().count() > FX.long_reply_min_words,
         "short reply, the turn may have been cut: {story:?}"
     );
     assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
     assert_eq!(host.store.turns(&conv).unwrap()[0].runtime, RuntimeKind::Pi);
 
     host.wait_ready(RuntimeKind::Hermes).await;
-    let pong = host.prompt(Some(&conv), PONG).await;
+    let pong = host.prompt(Some(&conv), &LIVE.pong.prompt).await;
     assert_eq!(pong.runtime, RuntimeKind::Hermes);
-    assert!(pong.ok().to_lowercase().contains("pong"), "{pong:?}");
+    assert!(LIVE.pong.answered(pong.ok()), "{pong:?}");
     assert_eq!(host.runtimes(&conv), [RuntimeKind::Pi, RuntimeKind::Hermes]);
 
     host.shutdown().await;
@@ -884,13 +857,13 @@ async fn a_second_switch_while_one_is_running_is_refused() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
-        "A",
+        &FX.hosts.a,
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
-    let told = host.prompt(None, PLANT).await;
+    let told = host.prompt(None, &RECALL.plant).await;
     told.ok();
     let conv = told.conversation_id.clone();
 
@@ -899,7 +872,7 @@ async fn a_second_switch_while_one_is_running_is_refused() {
     let refused = host
         .wait_event(
             "refused switch",
-            Duration::from_secs(10),
+            TIMING.timeout(),
             |e| matches!(e, Event::Log(line) if line.message.contains("refused")),
         )
         .await;
@@ -914,7 +887,7 @@ async fn a_second_switch_while_one_is_running_is_refused() {
     host.wait_ready(RuntimeKind::Hermes).await;
     assert!(host.snapshot.borrow().switch.is_none());
 
-    let recalled = host.prompt(Some(&conv), ASK).await;
+    let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
     assert_eq!(recalled.runtime, RuntimeKind::Hermes);
     assert!(contains_code(recalled.ok()), "{recalled:?}");
 
@@ -930,13 +903,13 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
-        "A",
+        &FX.hosts.a,
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
-    let told = host.prompt(None, PLANT).await;
+    let told = host.prompt(None, &RECALL.plant).await;
     told.ok();
     let conv = told.conversation_id.clone();
 
@@ -944,7 +917,7 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
     let mut replies = Vec::new();
     for to in [RuntimeKind::Hermes, RuntimeKind::Pi, RuntimeKind::Hermes] {
         host.switch(to).await;
-        let recalled = host.prompt(Some(&conv), ASK).await;
+        let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
         assert_eq!(recalled.runtime, to);
         assert!(contains_code(recalled.ok()), "{recalled:?}");
         expected.push(to);
@@ -952,7 +925,7 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
     }
     assert_eq!(host.runtimes(&conv), expected);
     let turns = host.store.turns(&conv).unwrap();
-    assert_eq!(turns[0].user_text, PLANT);
+    assert_eq!(turns[0].user_text, RECALL.plant);
     assert_eq!(turns[2].assistant_text, replies[1], "the stored Pi reply");
 
     host.shutdown().await;
@@ -966,20 +939,25 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
     let guard = ContainerGuard::new(&[&a_dir, &b_dir]);
     let (a_addr, b_addr) = (free_loopback_addr(), free_loopback_addr());
-    let a_sync = peer_sync("A", a_addr, &b_dir.host_id, b_addr);
-    let b_sync = peer_sync("B", b_addr, &a_dir.host_id, a_addr);
+    let a_sync = peer_sync(&FX.hosts.a, a_addr, &b_dir.host_id, b_addr);
+    let b_sync = peer_sync(&FX.hosts.b, b_addr, &a_dir.host_id, a_addr);
 
-    let mut a = Host::start("A", &a_dir, Some(RuntimeKind::Pi), Build::Parts(a_sync));
+    let mut a = Host::start(
+        &FX.hosts.a,
+        &a_dir,
+        Some(RuntimeKind::Pi),
+        Build::parts(a_sync),
+    );
     let mut b = Host::start(
-        "B",
+        &FX.hosts.b,
         &b_dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(b_sync.clone()),
+        Build::parts(b_sync.clone()),
     );
     a.wait_ready(RuntimeKind::Pi).await;
     b.wait_ready(RuntimeKind::Hermes).await;
     let peer = b_dir.host_id.clone();
-    a.wait_snap("B connected", SYNC_TIMEOUT, |s| {
+    a.wait_snap("B connected", TIMING.sync(), |s| {
         s.peers
             .iter()
             .any(|p| p.id == peer && p.state == PeerState::Connected)
@@ -988,17 +966,17 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     b.shutdown().await;
     drop(b);
 
-    let told = a.prompt(None, PLANT).await;
+    let told = a.prompt(None, &RECALL.plant).await;
     told.ok();
     let conv = told.conversation_id.clone();
 
-    let mut b = Host::start("B", &b_dir, None, Build::Parts(b_sync));
+    let mut b = Host::start(&FX.hosts.b, &b_dir, None, Build::parts(b_sync));
     b.wait_ready(RuntimeKind::Hermes).await;
     assert_eq!(b.snapshot.borrow().selected_runtime, RuntimeKind::Hermes);
     wait_turns(&mut b, &conv, 1).await;
     assert_eq!(b.store.turns(&conv).unwrap(), a.store.turns(&conv).unwrap());
 
-    let on_b = b.prompt(Some(&conv), ASK).await;
+    let on_b = b.prompt(Some(&conv), &RECALL.ask).await;
     assert_eq!(on_b.runtime, RuntimeKind::Hermes);
     assert!(contains_code(on_b.ok()), "{on_b:?}");
     wait_turns(&mut a, &conv, 2).await;
@@ -1017,18 +995,18 @@ async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
-        "A",
+        &FX.hosts.a,
         &dir,
         Some(RuntimeKind::Pi),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Pi).await;
-    let told = host.prompt(None, PLANT).await;
+    let told = host.prompt(None, &RECALL.plant).await;
     told.ok();
     let conv = told.conversation_id.clone();
 
     let began = Instant::now();
-    host.send_prompt(Some(&conv), LONG);
+    host.send_prompt(Some(&conv), &FX.long);
     let (_, _, start) = host.wait_started().await;
     host.wait_chunk(&conv).await;
     let restarts = host.snapshot.borrow().runtime.restart_count;
@@ -1042,7 +1020,7 @@ async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
     assert_eq!(host.store.turns(&conv).unwrap().len(), 1);
 
     wait_restarted(&mut host, restarts).await;
-    let recalled = host.prompt(Some(&conv), ASK).await;
+    let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
     assert_eq!(recalled.runtime, RuntimeKind::Pi);
     assert!(contains_code(recalled.ok()), "{recalled:?}");
     assert_eq!(host.store.turns(&conv).unwrap().len(), 2);
@@ -1059,30 +1037,30 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
-        "A",
+        &FX.hosts.a,
         &dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Hermes).await;
-    let told = host.prompt(None, PLANT).await;
+    let told = host.prompt(None, &RECALL.plant).await;
     told.ok();
     let conv = told.conversation_id.clone();
 
     let restarts = host.snapshot.borrow().runtime.restart_count;
     kill_container(&container(&host));
     wait_restarted(&mut host, restarts).await;
-    let after_idle = host.prompt(Some(&conv), ASK).await;
+    let after_idle = host.prompt(Some(&conv), &RECALL.ask).await;
     assert_eq!(after_idle.runtime, RuntimeKind::Hermes);
     assert!(contains_code(after_idle.ok()), "{after_idle:?}");
     assert!(
-        after_idle.elapsed < Duration::from_secs(60),
+        after_idle.elapsed < FX.recall_max,
         "slow turn after an idle kill (blocked session?): {:?}",
         after_idle.elapsed
     );
 
     let began = Instant::now();
-    host.send_prompt(Some(&conv), LONG);
+    host.send_prompt(Some(&conv), &FX.long);
     let (_, _, start) = host.wait_started().await;
     host.wait_chunk(&conv).await;
     let restarts = host.snapshot.borrow().runtime.restart_count;
@@ -1097,11 +1075,11 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     assert_eq!(stored, 2, "the killed turn was stored");
 
     wait_restarted(&mut host, restarts).await;
-    let again = host.prompt(Some(&conv), ASK).await;
+    let again = host.prompt(Some(&conv), &RECALL.ask).await;
     assert_eq!(again.runtime, RuntimeKind::Hermes);
     assert!(contains_code(again.ok()), "{again:?}");
     assert!(
-        again.elapsed < Duration::from_secs(60),
+        again.elapsed < FX.recall_max,
         "slow turn after a mid-turn kill (blocked session?): {:?}",
         again.elapsed
     );
@@ -1119,18 +1097,18 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
-        "A",
+        &FX.hosts.a,
         &dir,
         Some(RuntimeKind::Hermes),
-        Build::Parts(SyncConfig::disabled()),
+        Build::parts(SyncConfig::disabled()),
     );
     host.wait_ready(RuntimeKind::Hermes).await;
-    let told = host.prompt(None, PLANT).await;
+    let told = host.prompt(None, &RECALL.plant).await;
     told.ok();
     let conv = told.conversation_id.clone();
 
     let began = Instant::now();
-    host.send_prompt(Some(&conv), LONG);
+    host.send_prompt(Some(&conv), &FX.long);
     let (_, _, start) = host.wait_started().await;
     host.wait_chunk(&conv).await;
     let name = container(&host);
@@ -1143,7 +1121,7 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
     let after = container_processes(&name);
     eprintln!("processes after:\n{after}");
     assert!(
-        after.contains("gateway run"),
+        after.contains(&FX.hermes_gateway),
         "the gateway should still be running: {after}"
     );
     let cut = host.finish(&conv, start, began).await;
@@ -1155,11 +1133,11 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
     let restarted_at = host.snapshot.borrow().runtime.started_at_ms;
     assert_ne!(restarted_at, started_at, "no new connection");
     eprintln!("restarted {:?} after the kill", began.elapsed());
-    let recalled = host.prompt(Some(&conv), ASK).await;
+    let recalled = host.prompt(Some(&conv), &RECALL.ask).await;
     assert_eq!(recalled.runtime, RuntimeKind::Hermes);
     assert!(contains_code(recalled.ok()), "{recalled:?}");
     assert!(
-        recalled.elapsed < Duration::from_secs(60),
+        recalled.elapsed < FX.recall_max,
         "slow turn after the ACP process died (blocked session?): {:?}",
         recalled.elapsed
     );

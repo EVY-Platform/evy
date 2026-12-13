@@ -17,7 +17,7 @@
 //! - Killing a `docker exec` or `docker run -i` *client* does not stop what runs in the container.
 //!   Always name containers and `rm_force` them before start and on shutdown.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -28,19 +28,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
+use crate::config::{DockerCli, DockerSettings};
 use crate::runtime::ProgressSink;
-
-/// Lines of build output kept for the error message of a failed build.
-const BUILD_TAIL_LINES: usize = 40;
-/// Client-side bound for `docker ps` and `docker rm -f`: a daemon that accepted the request and
-/// stopped answering turns into an error instead of a hang.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
-/// Client-side bound for `docker run -d`. The image is already local (`prepare` built it); this
-/// only waits for the daemon to create and start the container, so a healthy but slow start
-/// finishes well inside it.
-const RUN_TIMEOUT: Duration = Duration::from_secs(60);
-/// Added to `docker stop -t <secs>`'s own grace period for the client-side bound.
-const STOP_MARGIN: Duration = Duration::from_secs(15);
 
 /// A bind mount: `--mount type=bind,source=<host>,target=<container>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,31 +130,32 @@ impl ExecOutput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Docker {
     bin: PathBuf,
+    cli: DockerCli,
 }
 
 impl Docker {
-    /// First existing of: `EVY_DOCKER`, every `PATH` entry, `~/.kiri/bin/docker`,
-    /// `/usr/local/bin/docker`, `/opt/homebrew/bin/docker`. Error if none (the runtime then shows
-    /// `Failed`; the app still opens).
-    pub fn locate() -> Result<Docker> {
-        let candidates = candidates(
-            std::env::var_os("EVY_DOCKER"),
-            std::env::var_os("PATH"),
-            std::env::var_os("HOME").map(PathBuf::from),
-        );
-        pick_executable(&candidates)
-            .map(Docker::with_binary)
+    /// The first executable of [`DockerSettings::binary_candidates`]. Error if none (the runtime
+    /// then shows `Failed`; the app still opens).
+    pub fn locate(settings: &DockerSettings) -> Result<Docker> {
+        let candidates = settings.binary_candidates();
+        pick_executable(candidates)
+            .map(|bin| Docker::with_binary(bin, settings))
             .ok_or_else(|| {
+                let looked: Vec<String> =
+                    candidates.iter().map(|p| p.display().to_string()).collect();
                 anyhow!(
-                    "Docker is not installed (looked at EVY_DOCKER, PATH, ~/.kiri/bin/docker, \
-                     /usr/local/bin/docker and /opt/homebrew/bin/docker)"
+                    "Docker is not installed (looked at {}; set EVY_DOCKER to its path)",
+                    looked.join(", ")
                 )
             })
     }
 
-    /// Use a specific binary (tests).
-    pub fn with_binary(bin: impl Into<PathBuf>) -> Docker {
-        Docker { bin: bin.into() }
+    /// Use a specific binary.
+    pub fn with_binary(bin: impl Into<PathBuf>, settings: &DockerSettings) -> Docker {
+        Docker {
+            bin: bin.into(),
+            cli: settings.cli().clone(),
+        }
     }
 
     pub fn binary(&self) -> &Path {
@@ -176,7 +166,7 @@ impl Docker {
     pub async fn version(&self) -> Result<String> {
         let args = os_args(["version", "--format", "{{.Server.Version}}"]);
         let out = self.capture(&args, None, None).await?;
-        let out = out.check(&describe(&args))?;
+        let out = out.check(&self.describe(&args))?;
         let version = out.stdout.trim();
         if version.is_empty() {
             bail!("`docker version` printed no server version");
@@ -194,11 +184,12 @@ impl Docker {
         } else if out.mentions("no such image") {
             Ok(false)
         } else {
-            out.check(&describe(&args)).map(|_| false)
+            out.check(&self.describe(&args)).map(|_| false)
         }
     }
 
-    /// `docker build -t <tag> -` with `dockerfile` on stdin (no build context). Build output lines
+    /// `docker build -t <tag> --build-arg K=V… -` with `dockerfile` on stdin (no build context).
+    /// Build output lines
     /// are reported to `progress`; the error carries the tail of the output. After a successful
     /// build the image must be in the local image store (a buildx builder without `default-load`
     /// would leave it only in the build cache; that is reported as an error).
@@ -208,13 +199,14 @@ impl Docker {
         &self,
         tag: &str,
         dockerfile: &str,
+        build_inputs: &BTreeMap<String, String>,
         progress: &ProgressSink,
     ) -> Result<()> {
-        let args = build_args(tag);
-        let mut child = self
-            .command(&args)
-            // Line-per-step output from BuildKit; the legacy builder ignores it.
-            .env("BUILDKIT_PROGRESS", "plain")
+        let args = build_args(tag, build_inputs);
+        let mut command = self.command(&args);
+        // e.g. line-per-step output from BuildKit.
+        command.envs(self.cli.build_environment.iter().map(|(k, v)| (k, v)));
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -225,7 +217,8 @@ impl Docker {
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
-        let tail = Mutex::new(VecDeque::with_capacity(BUILD_TAIL_LINES));
+        let limit = self.cli.limits.build_tail_lines;
+        let tail = Mutex::new(VecDeque::with_capacity(limit));
 
         let write = async {
             let result = stdin.write_all(dockerfile.as_bytes()).await;
@@ -234,8 +227,8 @@ impl Docker {
         };
         let (written, (), ()) = tokio::join!(
             write,
-            forward_lines(stdout, progress, &tail),
-            forward_lines(stderr, progress, &tail),
+            forward_lines(stdout, progress, &tail, limit),
+            forward_lines(stderr, progress, &tail, limit),
         );
         let status = child.wait().await.context("waiting for docker build")?;
         let tail = tail.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -258,9 +251,11 @@ impl Docker {
     }
 
     /// `docker run -d --name <name> [-u ..] [-w ..] [-e ..] [--mount ..] [--entrypoint ..]
-    /// <image> [args]` (no `--rm`); returns the container id. Gives up after `RUN_TIMEOUT`.
+    /// <image> [args]` (no `--rm`); returns the container id. Gives up after the configured run
+    /// timeout.
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
-        self.run_detached_within(spec, RUN_TIMEOUT).await
+        self.run_detached_within(spec, self.cli.timing.run_timeout)
+            .await
     }
 
     /// [`Docker::run_detached`], giving up with an error after `limit`.
@@ -315,29 +310,45 @@ impl Docker {
 
     /// `docker stop -t <timeout_secs> <name>`. Ok if the container does not exist. The client
     /// gives up (an error; the daemon keeps stopping the container) after `timeout_secs` plus
-    /// `STOP_MARGIN`.
+    /// the configured stop margin.
     pub async fn stop(&self, name: &str, timeout_secs: u32) -> Result<()> {
         let args = os_args(["stop", "-t", &timeout_secs.to_string(), name]);
-        self.tolerate_missing(&args, stop_limit(timeout_secs)).await
-    }
-
-    /// `docker rm -f <name>`. Ok if the container does not exist. Error after `COMMAND_TIMEOUT`.
-    pub async fn rm_force(&self, name: &str) -> Result<()> {
-        self.tolerate_missing(&os_args(["rm", "-f", name]), COMMAND_TIMEOUT)
+        self.tolerate_missing(&args, self.stop_limit(timeout_secs))
             .await
     }
 
+    /// `docker rm -f <name>`. Ok if the container does not exist. Error after the configured
+    /// command timeout.
+    pub async fn rm_force(&self, name: &str) -> Result<()> {
+        self.tolerate_missing(
+            &os_args(["rm", "-f", name]),
+            self.cli.timing.command_timeout,
+        )
+        .await
+    }
+
     /// Names of all containers (running or not) whose name starts with `prefix`, sorted. Error
-    /// after `COMMAND_TIMEOUT`.
+    /// after the configured command timeout.
     pub async fn ps_names(&self, prefix: &str) -> Result<Vec<String>> {
-        self.ps_names_within(prefix, COMMAND_TIMEOUT).await
+        self.ps_names_within(prefix, self.cli.timing.command_timeout)
+            .await
+    }
+
+    /// Client-side bound for `docker stop -t <timeout_secs>`.
+    fn stop_limit(&self, timeout_secs: u32) -> Duration {
+        Duration::from_secs(timeout_secs.into()) + self.cli.timing.stop_margin
+    }
+
+    /// `docker <args>` for error messages, shortened (env values can be long).
+    fn describe(&self, args: &[OsString]) -> String {
+        describe(args, self.cli.limits.describe_chars)
     }
 
     /// [`Docker::ps_names`], giving up with an error after `limit`.
     pub async fn ps_names_within(&self, prefix: &str, limit: Duration) -> Result<Vec<String>> {
         let args = os_args(["ps", "-a", "--format", "{{.Names}}"]);
         let out = self.capture(&args, None, Some(limit)).await?;
-        let out = out.check(&describe(&args))?;
+        let out = out.check(&self.describe(&args))?;
         let mut names: Vec<String> = out
             .stdout
             .lines()
@@ -353,7 +364,8 @@ impl Docker {
 
     fn command(&self, args: &[OsString]) -> Command {
         let mut cmd = Command::new(&self.bin);
-        cmd.args(args).env("DOCKER_CLI_HINTS", "false");
+        cmd.args(args)
+            .envs(self.cli.environment.iter().map(|(k, v)| (k, v)));
         cmd
     }
 
@@ -395,9 +407,9 @@ impl Docker {
             // On timeout the future (and the child, `kill_on_drop`) is dropped.
             Some(limit) => tokio::time::timeout(limit, run)
                 .await
-                .map_err(|_| anyhow!("`{}` timed out after {limit:?}", describe(args)))?,
+                .map_err(|_| anyhow!("`{}` timed out after {limit:?}", self.describe(args)))?,
         };
-        let output = output.with_context(|| format!("waiting for `{}`", describe(args)))?;
+        let output = output.with_context(|| format!("waiting for `{}`", self.describe(args)))?;
         let out = ExecOutput {
             code: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -407,7 +419,7 @@ impl Docker {
             && out.success()
         {
             // The command exited 0 without reading all of its input.
-            return Err(e).with_context(|| format!("writing stdin to `{}`", describe(args)));
+            return Err(e).with_context(|| format!("writing stdin to `{}`", self.describe(args)));
         }
         Ok(out)
     }
@@ -418,7 +430,7 @@ impl Docker {
         if out.success() || out.mentions("no such container") {
             Ok(())
         } else {
-            out.check(&describe(args)).map(|_| ())
+            out.check(&self.describe(args)).map(|_| ())
         }
     }
 }
@@ -439,8 +451,14 @@ fn os_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<OsString> {
     args.into_iter().map(OsString::from).collect()
 }
 
-fn build_args(tag: &str) -> Vec<OsString> {
-    os_args(["build", "-t", tag, "-"])
+fn build_args(tag: &str, inputs: &BTreeMap<String, String>) -> Vec<OsString> {
+    let mut args = os_args(["build", "-t", tag]);
+    for (name, value) in inputs {
+        args.push("--build-arg".into());
+        args.push(format!("{name}={value}").into());
+    }
+    args.push("-".into());
+    args
 }
 
 fn run_args(spec: &RunSpec, mode: RunMode) -> Vec<OsString> {
@@ -498,11 +516,6 @@ fn mount_arg(mount: &Mount) -> OsString {
     OsString::from_vec(out)
 }
 
-/// Client-side bound for `docker stop -t <timeout_secs>`.
-fn stop_limit(timeout_secs: u32) -> Duration {
-    Duration::from_secs(timeout_secs.into()) + STOP_MARGIN
-}
-
 fn exec_args(container: &str, spec: &ExecSpec) -> Vec<OsString> {
     let mut args = os_args(["exec"]);
     if spec.interactive {
@@ -537,17 +550,16 @@ fn push_common(
     }
 }
 
-/// `docker <args>` for error messages, shortened (env values can be long).
-fn describe(args: &[OsString]) -> String {
-    const MAX: usize = 200;
+/// `docker <args>`, shortened to `max` bytes.
+fn describe(args: &[OsString], max: usize) -> String {
     let joined = args
         .iter()
         .map(|a| a.to_string_lossy())
         .collect::<Vec<_>>()
         .join(" ");
     let mut text = format!("docker {joined}");
-    if text.len() > MAX {
-        let cut = (0..=MAX)
+    if text.len() > max {
+        let cut = (0..=max)
             .rev()
             .find(|&i| text.is_char_boundary(i))
             .unwrap_or(0);
@@ -561,31 +573,6 @@ fn describe(args: &[OsString]) -> String {
 // Binary lookup
 // ---------------------------------------------------------------------------------------------
 
-/// Candidate paths in lookup order.
-fn candidates(
-    evy_docker: Option<OsString>,
-    path: Option<OsString>,
-    home: Option<PathBuf>,
-) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(explicit) = evy_docker.filter(|v| !v.is_empty()) {
-        out.push(PathBuf::from(explicit));
-    }
-    if let Some(path) = path {
-        out.extend(
-            std::env::split_paths(&path)
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .map(|dir| dir.join("docker")),
-        );
-    }
-    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
-        out.push(home.join(".kiri/bin/docker"));
-    }
-    out.push(PathBuf::from("/usr/local/bin/docker"));
-    out.push(PathBuf::from("/opt/homebrew/bin/docker"));
-    out
-}
-
 fn pick_executable(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|p| is_executable(p)).cloned()
 }
@@ -594,15 +581,18 @@ fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     // `metadata` follows symlinks (Kiri's `docker` is one).
     std::fs::metadata(path)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .map(|m| {
+            m.is_file() && m.permissions().mode() & crate::contracts::FILES.executable_bits != 0
+        })
         .unwrap_or(false)
 }
 
-/// Report each non-empty line to `progress` and keep the last [`BUILD_TAIL_LINES`] in `tail`.
+/// Report each non-empty line to `progress` and keep the last `limit` in `tail`.
 async fn forward_lines(
     stream: impl AsyncRead + Unpin,
     progress: &ProgressSink,
     tail: &Mutex<VecDeque<String>>,
+    limit: usize,
 ) {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
@@ -619,7 +609,7 @@ async fn forward_lines(
         }
         progress.report(line);
         let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
-        if tail.len() == BUILD_TAIL_LINES {
+        if tail.len() >= limit {
             tail.pop_front();
         }
         tail.push_back(line.to_string());
@@ -629,6 +619,61 @@ async fn forward_lines(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::config::Settings;
+    use crate::config::environment::Environment;
+    use crate::timing::TIMING;
+
+    /// The `tests` section of `config/fixtures/host/docker.json`: inputs and timings of these
+    /// tests (the rest of that file is the expected packaged settings).
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TestData {
+        /// A fake `docker` body that never answers within the limits below.
+        stall_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        short_limit_ms: Duration,
+        /// Upper bound on how long a call given `short_limit_ms` may take.
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        elapsed_bound_ms: Duration,
+        stop_grace_secs: u32,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        exec_timeout_ms: Duration,
+        describe: Describe,
+        pipe_input: PipeInput,
+        live: Live,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Describe {
+        filler: String,
+        length: usize,
+        limit: usize,
+    }
+
+    /// Larger than a pipe buffer.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PipeInput {
+        line: String,
+        repeat: usize,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Live {
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        slow_exec_timeout_ms: Duration,
+        stop_grace_secs: u32,
+    }
+
+    static TEST_DATA: std::sync::LazyLock<TestData> =
+        std::sync::LazyLock::new(|| serde_json::from_value(fixture()["tests"].clone()).unwrap());
+
+    /// `Docker` with the packaged CLI settings.
+    pub(crate) fn docker_at(bin: impl Into<PathBuf>) -> Docker {
+        Docker::with_binary(bin, Settings::defaults().docker())
+    }
 
     fn strings(args: &[OsString]) -> Vec<String> {
         args.iter()
@@ -739,7 +784,7 @@ pub(crate) mod tests {
 
     #[test]
     fn run_interactive_command_argv() {
-        let docker = Docker::with_binary("/opt/bin/docker");
+        let docker = docker_at("/opt/bin/docker");
         let spec = RunSpec {
             name: "evy-1a2b3c4d-pi".into(),
             image: "evy-runtime-pi:1.8.0-69377cb5".into(),
@@ -774,7 +819,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exec_command_argv() {
-        let docker = Docker::with_binary("docker");
+        let docker = docker_at("docker");
         // The Hermes ACP process.
         let acp = ExecSpec {
             interactive: true,
@@ -806,7 +851,7 @@ pub(crate) mod tests {
                 ("PYTHONPATH".into(), "/opt/hermes".into()),
             ],
             user: Some("hermes".into()),
-            timeout: Some(Duration::from_secs(30)),
+            timeout: Some(TEST_DATA.exec_timeout_ms),
             args: v(&["/opt/hermes/.venv/bin/python", "-"]),
         };
         assert_eq!(
@@ -837,49 +882,112 @@ pub(crate) mod tests {
 
     #[test]
     fn build_argv() {
+        let inputs = BTreeMap::from([
+            ("B_PIN".to_string(), "2".to_string()),
+            ("A_PATH".to_string(), "/x y".to_string()),
+        ]);
         assert_eq!(
-            strings(&build_args("evy-runtime-pi:1.8.0-69377cb5")),
-            v(&["build", "-t", "evy-runtime-pi:1.8.0-69377cb5", "-"])
+            strings(&build_args("evy-runtime-x:1", &inputs)),
+            v(&[
+                "build",
+                "-t",
+                "evy-runtime-x:1",
+                "--build-arg",
+                "A_PATH=/x y",
+                "--build-arg",
+                "B_PIN=2",
+                "-",
+            ])
+        );
+        // The packaged images pass every input, in name order.
+        let pi = crate::runtime::image::pi();
+        let args = strings(&build_args(&pi.tag, &pi.build_args));
+        assert_eq!(
+            args.iter().filter(|a| *a == "--build-arg").count(),
+            pi.build_args.len()
         );
     }
 
     #[test]
     fn describe_truncates() {
-        let long = "x".repeat(500);
-        let text = describe(&os_args(["exec", "-e", &long]));
-        assert!(text.starts_with("docker exec -e xxx"));
+        let d = &TEST_DATA.describe;
+        let long = d.filler.repeat(d.length);
+        let text = describe(&os_args(["exec", "-e", &long]), d.limit);
+        assert!(text.starts_with(&format!("docker exec -e {}", d.filler)));
         assert!(text.ends_with('…'));
-        assert!(text.chars().count() <= 201);
+        assert_eq!(text.chars().count(), d.limit + 1);
+        // The packaged limit.
+        let max = fixture()["describe_chars"].as_u64().unwrap() as usize;
+        assert_eq!(
+            Settings::defaults().docker().cli().limits.describe_chars,
+            max
+        );
+        let text = docker_at("docker").describe(&os_args(["exec", "-e", &long]));
+        assert_eq!(text.chars().count(), max + 1);
     }
 
     // ---- binary lookup ----
 
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../../config/fixtures/host/docker.json")).unwrap()
+    }
+
+    fn paths(v: &serde_json::Value) -> Vec<PathBuf> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| PathBuf::from(p.as_str().unwrap()))
+            .collect()
+    }
+
+    fn env_of(v: &serde_json::Value) -> Environment {
+        Environment::from_pairs(
+            v.as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())),
+        )
+    }
+
+    fn docker_settings(env: Environment) -> DockerSettings {
+        Settings::resolve(&env).unwrap().docker().clone()
+    }
+
     #[test]
     fn candidate_order() {
-        let found = candidates(
-            Some("/custom/docker".into()),
-            Some("/a/bin::/b/bin".into()),
-            Some("/Users/me".into()),
-        );
+        use std::os::unix::ffi::OsStrExt;
+        let want = fixture();
+        let settings = docker_settings(env_of(&want["binary"]["environment"]));
         assert_eq!(
-            found,
-            vec![
-                PathBuf::from("/custom/docker"),
-                PathBuf::from("/a/bin/docker"),
-                PathBuf::from("/b/bin/docker"),
-                PathBuf::from("/Users/me/.kiri/bin/docker"),
-                PathBuf::from("/usr/local/bin/docker"),
-                PathBuf::from("/opt/homebrew/bin/docker"),
-            ]
+            settings.binary_candidates(),
+            paths(&want["binary"]["candidates"])
         );
-        // Unset or empty EVY_DOCKER / HOME / PATH are skipped.
+        // Unset HOME and PATH are skipped.
         assert_eq!(
-            candidates(Some("".into()), None, None),
-            vec![
-                PathBuf::from("/usr/local/bin/docker"),
-                PathBuf::from("/opt/homebrew/bin/docker"),
-            ]
+            docker_settings(Environment::empty()).binary_candidates(),
+            paths(&want["binary"]["default_candidates"])
         );
+        // A path that is not Unicode is kept byte for byte.
+        let raw = std::ffi::OsStr::from_bytes(b"/opt/d\xffcker/docker");
+        let settings = docker_settings(Environment::empty().with("EVY_DOCKER", raw));
+        assert_eq!(settings.binary_candidates()[0].as_os_str(), raw);
+        // An empty EVY_DOCKER is refused rather than silently ignored.
+        assert!(Settings::resolve(&Environment::from_pairs([("EVY_DOCKER", "")])).is_err());
+    }
+
+    #[test]
+    fn cli_environment_comes_from_the_settings() {
+        let want = fixture();
+        let cli = Settings::defaults().docker().cli().clone();
+        let pairs = |v: &serde_json::Value| -> Vec<(String, String)> {
+            v.as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+                .collect()
+        };
+        assert_eq!(cli.environment, pairs(&want["cli_environment"]));
+        assert_eq!(cli.build_environment, pairs(&want["build_environment"]));
     }
 
     #[test]
@@ -893,36 +1001,62 @@ pub(crate) mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
             p
         };
+        let home_relative = fixture()["binary"]["home_relative"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let explicit = make("explicit/docker", 0o755);
         make("path1/docker", 0o644); // not executable
         let on_path = make("path2/docker", 0o755);
-        let kiri = make("home/.kiri/bin/docker", 0o755);
+        let kiri = make(&format!("home/{home_relative}"), 0o755);
         let path = std::env::join_paths([
             dir.path().join("missing"),
             dir.path().join("path1"),
             dir.path().join("path2"),
         ])
         .unwrap();
-        let home = Some(dir.path().join("home"));
+        let home = dir.path().join("home");
 
-        let pick = |evy: Option<OsString>, path: Option<OsString>| {
-            pick_executable(&candidates(evy, path, home.clone()))
+        let pick = |evy: Option<PathBuf>, path: Option<OsString>| {
+            let mut env = Environment::empty().with("HOME", home.clone());
+            if let Some(evy) = evy {
+                env = env.with("EVY_DOCKER", evy);
+            }
+            if let Some(path) = path {
+                env = env.with("PATH", path);
+            }
+            Docker::locate(&docker_settings(env))
+                .ok()
+                .map(|d| d.binary().to_path_buf())
         };
         // EVY_DOCKER wins over PATH.
         assert_eq!(
-            pick(Some(explicit.clone().into()), Some(path.clone())),
+            pick(Some(explicit.clone()), Some(path.clone())),
             Some(explicit)
         );
         // A missing EVY_DOCKER falls through to PATH, skipping a non-executable entry.
         assert_eq!(
-            pick(
-                Some(dir.path().join("nope").into_os_string()),
-                Some(path.clone())
-            ),
+            pick(Some(dir.path().join("nope")), Some(path.clone())),
             Some(on_path)
         );
-        // Nothing on PATH: the Kiri location.
+        // Nothing on PATH: the location below HOME.
         assert_eq!(pick(None, None), Some(kiri));
+    }
+
+    #[test]
+    fn locate_names_every_place_it_looked() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Environment::empty()
+            .with("EVY_DOCKER", dir.path().join("none"))
+            .with("PATH", dir.path().join("bin"));
+        let settings = docker_settings(env);
+        if pick_executable(settings.binary_candidates()).is_some() {
+            return; // a real Docker in a packaged location
+        }
+        let err = Docker::locate(&settings).unwrap_err().to_string();
+        for candidate in settings.binary_candidates() {
+            assert!(err.contains(&candidate.display().to_string()), "{err}");
+        }
     }
 
     // ---- behaviour against a fake `docker` script ----
@@ -939,7 +1073,7 @@ pub(crate) mod tests {
         );
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (dir, Docker::with_binary(script))
+        (dir, docker_at(script))
     }
 
     pub(crate) fn calls(dir: &tempfile::TempDir) -> Vec<String> {
@@ -983,7 +1117,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn missing_binary_is_an_error() {
-        let docker = Docker::with_binary("/definitely/not/here/docker");
+        let docker = docker_at("/definitely/not/here/docker");
         let err = docker.version().await.unwrap_err().to_string();
         assert!(err.contains("/definitely/not/here/docker"), "{err}");
     }
@@ -1048,8 +1182,8 @@ esac"#,
     /// A daemon that accepted the request and never answers: an error, not a hang.
     #[tokio::test]
     async fn stalled_stop_rm_and_ps_give_up() {
-        let (_dir, docker) = fake_docker("sleep 10");
-        let limit = Duration::from_millis(200);
+        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let limit = TEST_DATA.short_limit_ms;
         let started = std::time::Instant::now();
         let err = docker
             .tolerate_missing(&os_args(["rm", "-f", "evy-a"]), limit)
@@ -1063,17 +1197,46 @@ esac"#,
             .unwrap_err()
             .to_string();
         assert!(err.contains("timed out"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-        // `docker stop -t 10` gets its grace period plus a margin.
-        assert_eq!(stop_limit(10), Duration::from_secs(10) + STOP_MARGIN);
+        assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);
+        // `docker stop -t <grace>` gets its grace period plus a margin.
+        let margin = Duration::from_millis(fixture()["timing_ms"]["stop_margin"].as_u64().unwrap());
+        let grace = TEST_DATA.stop_grace_secs;
+        assert_eq!(
+            docker.stop_limit(grace),
+            Duration::from_secs(grace.into()) + margin
+        );
+    }
+
+    /// The configured command timeout bounds the default `rm` and `ps` calls: a host given a
+    /// short limit gives up on a stalled daemon within that limit.
+    #[tokio::test]
+    async fn configured_command_timeout_bounds_default_calls() {
+        let limit = TEST_DATA.short_limit_ms;
+        let settings = Settings::defaults_with(|o| {
+            o.timing.command_timeout = limit;
+            o.timing.poll = limit;
+        })
+        .unwrap();
+        let (dir, _) = fake_docker(&TEST_DATA.stall_script);
+        let docker = Docker::with_binary(dir.path().join("docker"), settings.docker());
+        let started = std::time::Instant::now();
+        let err = docker.rm_force("evy-a").await.unwrap_err().to_string();
+        assert!(err.contains("timed out"), "{err}");
+        let err = docker.ps_names("evy-").await.unwrap_err().to_string();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            started.elapsed() < TEST_DATA.elapsed_bound_ms,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// `docker run -d` of an already-built image: a stalled daemon is an error, and the
     /// production bound is long enough that a slow create does not trip it.
     #[tokio::test]
     async fn stalled_run_detached_gives_up() {
-        let (_dir, docker) = fake_docker("sleep 10");
-        let limit = Duration::from_millis(200);
+        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let limit = TEST_DATA.short_limit_ms;
         let started = std::time::Instant::now();
         let err = docker
             .run_detached_within(
@@ -1091,8 +1254,20 @@ esac"#,
             err.contains("docker run -d --name evy-a img:1") && err.contains("timed out after"),
             "{err}"
         );
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(RUN_TIMEOUT >= Duration::from_secs(60));
+        assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);
+        let timing = &fixture()["timing_ms"];
+        let cli = Settings::defaults().docker().cli().clone();
+        for (field, value) in [
+            ("command_timeout", cli.timing.command_timeout),
+            ("run_timeout", cli.timing.run_timeout),
+            ("stop_margin", cli.timing.stop_margin),
+        ] {
+            assert_eq!(
+                value.as_millis() as u64,
+                timing[field].as_u64().unwrap(),
+                "{field}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1140,7 +1315,10 @@ esac"#,
             ..ExecSpec::default()
         };
         // Larger than a pipe buffer, to prove writing and reading run concurrently.
-        let input = "line of input\n".repeat(20_000);
+        let input = TEST_DATA
+            .pipe_input
+            .line
+            .repeat(TEST_DATA.pipe_input.repeat);
         let out = docker
             .exec_capture("evy-c", &spec, Some(input.as_bytes()))
             .await
@@ -1170,9 +1348,10 @@ esac"#,
 
     #[tokio::test]
     async fn exec_capture_times_out() {
-        let (_dir, docker) = fake_docker("sleep 10");
+        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let limit = TEST_DATA.short_limit_ms;
         let spec = ExecSpec {
-            timeout: Some(Duration::from_millis(200)),
+            timeout: Some(limit),
             args: v(&["hermes", "gateway", "status"]),
             ..ExecSpec::default()
         };
@@ -1182,10 +1361,10 @@ esac"#,
             .await
             .unwrap_err()
             .to_string();
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);
         assert!(
             err.contains("docker exec evy-c hermes gateway status")
-                && err.contains("timed out after 200ms"),
+                && err.contains(&format!("timed out after {limit:?}")),
             "{err}"
         );
     }
@@ -1204,7 +1383,7 @@ fi"##,
         );
         let (sink, mut rx) = ProgressSink::channel();
         let err = docker
-            .build_from_stdin("evy-runtime-x:1", "FROM scratch\n", &sink)
+            .build_from_stdin("evy-runtime-x:1", "FROM scratch\n", &BTreeMap::new(), &sink)
             .await
             .unwrap_err()
             .to_string();
@@ -1214,7 +1393,9 @@ fi"##,
             lines.push(line);
         }
         assert_eq!(lines.len(), 101, "every line reaches the progress sink");
-        assert!(lines.contains(&"BUILDKIT_PROGRESS=plain".to_string()));
+        for (k, val) in &Settings::defaults().docker().cli().build_environment {
+            assert!(lines.contains(&format!("{k}={val}")), "{k}");
+        }
         assert!(lines.contains(&"#1 step 1".to_string()));
 
         assert!(
@@ -1224,7 +1405,8 @@ fi"##,
         assert!(err.contains("#99 step 99"), "{err}");
         assert!(err.contains("ERROR: failed to solve"), "{err}");
         assert!(!err.contains("#1 step 1\n"), "only the tail: {err}");
-        assert_eq!(err.lines().count(), 1 + BUILD_TAIL_LINES);
+        let tail = fixture()["build_tail_lines"].as_u64().unwrap() as usize;
+        assert_eq!(err.lines().count(), 1 + tail);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("Dockerfile")).unwrap(),
             "FROM scratch\n"
@@ -1241,7 +1423,12 @@ fi"##,
 esac"#,
         );
         let err = docker
-            .build_from_stdin("t:1", "FROM scratch\n", &ProgressSink::discard())
+            .build_from_stdin(
+                "t:1",
+                "FROM scratch\n",
+                &BTreeMap::new(),
+                &ProgressSink::discard(),
+            )
             .await
             .unwrap_err()
             .to_string();
@@ -1249,12 +1436,33 @@ esac"#,
 
         std::fs::write(_dir.path().join("loaded"), "").unwrap();
         docker
-            .build_from_stdin("t:1", "FROM scratch\n", &ProgressSink::discard())
+            .build_from_stdin(
+                "t:1",
+                "FROM scratch\n",
+                &BTreeMap::new(),
+                &ProgressSink::discard(),
+            )
             .await
             .unwrap();
     }
 
     // ---- live ----
+
+    /// Removes the tagged images when dropped (after the containers using them).
+    struct RemoveImagesOnDrop {
+        docker: Docker,
+        tags: Vec<String>,
+    }
+
+    impl Drop for RemoveImagesOnDrop {
+        fn drop(&mut self) {
+            for tag in &self.tags {
+                let _ = std::process::Command::new(self.docker.binary())
+                    .args(["image", "rm", tag])
+                    .output();
+            }
+        }
+    }
 
     /// Removes the named containers when dropped, even if the test panics.
     struct RemoveOnDrop {
@@ -1272,27 +1480,46 @@ esac"#,
         }
     }
 
-    /// Builds both runtime images (keeps them) and exercises every helper against a throwaway
-    /// container. Run with: `cargo test -p evy-host --lib docker -- --ignored --nocapture`.
+    /// Builds both runtime images from the packaged resources under isolated test tags, checks
+    /// their versions and mount paths, and exercises every helper against a throwaway container.
+    /// The test tags are removed afterwards; the layers stay in the build cache.
+    /// Run with: `cargo test -p evy-host --lib docker -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "needs Docker; builds the Pi and Hermes runtime images"]
     async fn live_build_run_exec_stop() {
-        use crate::runtime::{hermes, pi};
+        use crate::runtime::image;
         use std::time::Instant;
 
-        let docker = Docker::locate().expect("docker binary");
+        let settings = Settings::resolve(&Environment::from_process()).expect("settings");
+        let docker = Docker::locate(settings.docker()).expect("docker binary");
         let version = docker.version().await.expect("docker daemon");
         eprintln!("docker {} (server {version})", docker.binary().display());
 
+        let test_tag = format!(
+            "test-{}-{}",
+            std::process::id(),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        let pi_tag = format!("{}-{test_tag}", image::pi().tag);
+        let hermes_tag = format!("{}-{test_tag}", image::hermes().tag);
+        let _images = RemoveImagesOnDrop {
+            docker: docker.clone(),
+            tags: vec![pi_tag.clone(), hermes_tag.clone()],
+        };
+
         // Build both images through the same path the adapters use.
-        for (tag, dockerfile) in [
-            (pi::IMAGE_TAG, pi::DOCKERFILE),
-            (hermes::IMAGE_TAG, hermes::DOCKERFILE),
+        for (tag, dockerfile, inputs) in [
+            (&pi_tag, &image::pi().dockerfile, &image::pi().build_args),
+            (
+                &hermes_tag,
+                &image::hermes().dockerfile,
+                &image::hermes().build_args,
+            ),
         ] {
             let (sink, mut rx) = ProgressSink::channel();
             let started = Instant::now();
             docker
-                .build_from_stdin(tag, dockerfile, &sink)
+                .build_from_stdin(tag, dockerfile, inputs, &sink)
                 .await
                 .unwrap_or_else(|e| panic!("{e:#}"));
             drop(sink);
@@ -1308,6 +1535,42 @@ esac"#,
             assert!(docker.image_exists(tag).await.unwrap());
         }
         assert!(!docker.image_exists("evy-test-missing:none").await.unwrap());
+
+        // The images declare the paths the adapters mount and report the pinned versions.
+        let inspect = |tag: &str, format: &str| {
+            let out = std::process::Command::new(docker.binary())
+                .args(["image", "inspect", "--format", format, tag])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let volumes = inspect(&pi_tag, "{{json .Config.Volumes}}");
+        assert!(volumes.contains(&image::pi().container.home), "{volumes}");
+        assert!(
+            volumes.contains(&image::pi().container.workspace),
+            "{volumes}"
+        );
+        assert_eq!(
+            inspect(&hermes_tag, "{{.Config.WorkingDir}}"),
+            image::hermes().container.data
+        );
+        let pi_label = inspect(&pi_tag, "{{json .Config.Labels}}");
+        assert!(pi_label.contains(&image::pi().versions["pi"]), "{pi_label}");
+        let hermes_version = std::process::Command::new(docker.binary())
+            .args(["run", "--rm", &hermes_tag, "--version"])
+            .output()
+            .unwrap();
+        let hermes_version = String::from_utf8_lossy(&hermes_version.stdout);
+        eprintln!("hermes --version: {}", hermes_version.trim());
+        assert!(
+            hermes_version.contains(&image::hermes().versions["hermes"]),
+            "{hermes_version}"
+        );
 
         let unique = format!(
             "{}-{}",
@@ -1327,7 +1590,7 @@ esac"#,
         docker.rm_force(&name).await.unwrap();
         let spec = RunSpec {
             name: name.clone(),
-            image: pi::IMAGE_TAG.into(),
+            image: pi_tag.clone(),
             mounts: vec![Mount::new(mount_dir.path(), "/mnt/evy")],
             env: vec![("EVY_GREETING".into(), "hi there".into())],
             workdir: Some("/mnt/evy".into()),
@@ -1343,7 +1606,7 @@ esac"#,
         let exec = ExecSpec {
             env: vec![("EVY_X".into(), "y".into())],
             workdir: Some("/tmp".into()),
-            timeout: Some(Duration::from_secs(30)),
+            timeout: Some(TEST_DATA.exec_timeout_ms),
             args: v(&[
                 "sh",
                 "-c",
@@ -1385,7 +1648,7 @@ esac"#,
         // Timeout.
         let slow = ExecSpec {
             args: v(&["sleep", "30"]),
-            timeout: Some(Duration::from_millis(500)),
+            timeout: Some(TEST_DATA.live.slow_exec_timeout_ms),
             ..ExecSpec::default()
         };
         let err = docker.exec_capture(&name, &slow, None).await.unwrap_err();
@@ -1393,8 +1656,15 @@ esac"#,
 
         // Stop (sleep ignores SIGTERM as PID 1, so this waits out the timeout), then remove.
         let started = Instant::now();
-        docker.stop(&name, 1).await.unwrap();
-        eprintln!("stop -t 1 took {:.1?}", started.elapsed());
+        docker
+            .stop(&name, TEST_DATA.live.stop_grace_secs)
+            .await
+            .unwrap();
+        eprintln!(
+            "stop -t {} took {:.1?}",
+            TEST_DATA.live.stop_grace_secs,
+            started.elapsed()
+        );
         let out = docker.exec_capture(&name, &fail, None).await.unwrap();
         eprintln!(
             "exec into a stopped container: exit {} ({})",
@@ -1407,7 +1677,10 @@ esac"#,
         assert!(!docker.ps_names("evy-test-").await.unwrap().contains(&name));
         // Both are fine on a container that no longer exists.
         docker.rm_force(&name).await.unwrap();
-        docker.stop(&name, 1).await.unwrap();
+        docker
+            .stop(&name, TEST_DATA.live.stop_grace_secs)
+            .await
+            .unwrap();
         let out = docker.exec_capture(&name, &fail, None).await.unwrap();
         eprintln!(
             "exec into a missing container: exit {} ({})",
@@ -1419,7 +1692,7 @@ esac"#,
         // Interactive run: stdio plumbing through `docker run -i --rm` with `cat` as entrypoint.
         let cat = RunSpec {
             name: cat_name.clone(),
-            image: hermes::IMAGE_TAG.into(),
+            image: hermes_tag.clone(),
             entrypoint: Some("cat".into()),
             ..RunSpec::default()
         };
@@ -1434,7 +1707,7 @@ esac"#,
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(b"hello through docker\n").await.unwrap();
         drop(stdin);
-        let out = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
+        let out = tokio::time::timeout(TIMING.live(), child.wait_with_output())
             .await
             .expect("cat exits after stdin closes")
             .unwrap();
@@ -1448,7 +1721,7 @@ esac"#,
             "hello through docker\n"
         );
         // `--rm` removes it once the client has returned.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TIMING.timeout();
         while docker
             .ps_names(&cat_name)
             .await
@@ -1456,7 +1729,7 @@ esac"#,
             .contains(&cat_name)
         {
             assert!(Instant::now() < deadline, "{cat_name} was not removed");
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(TIMING.poll()).await;
         }
         assert!(
             docker

@@ -8,7 +8,7 @@
 //!   [`Store::subscribe`] fires only after that transaction has committed, in commit order (the
 //!   lock is held until the records are announced, so the feed never reorders seqs).
 //! - `seq` is per origin and contiguous from 1; [`Store::insert_remote`] accepts only the next seq.
-//! - Record bodies over [`MAX_BODY_BYTES`] are rejected, local or remote.
+//! - Record bodies over [`max_body_bytes`](crate::record::max_body_bytes) are rejected, local or remote.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,41 +20,33 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
-use crate::record::{ConversationBody, MAX_BODY_BYTES, Record, RecordBody, RecordKind, TurnBody};
+use crate::config::StoreSettings;
+use crate::contracts::{SCHEDULES_SQL, STORAGE, STORE_SQL};
+use crate::record::{ConversationBody, Record, RecordBody, RecordKind, TurnBody, max_body_bytes};
 use crate::runtime::RuntimeKind;
+use crate::schedule::RunState;
 
-/// Capacity of the commit feed. A subscriber that falls this far behind gets `Lagged` (sync then
-/// reconnects and resumes from durable cursors; the engine just reloads).
-pub const SUBSCRIBE_CAPACITY: usize = 4096;
+mod schedules;
 
-/// Keys of the `settings` table.
+/// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
-    /// `"pi"` or `"hermes"` (`RuntimeKind::as_str`).
-    pub const SELECTED_RUNTIME: &str = "selected_runtime";
-    /// JSON array of allowlisted peer host IDs.
-    pub const PEERS: &str = "peers";
-    /// Host display name.
-    pub const NAME: &str = "name";
-}
+    use crate::contracts::STORAGE;
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS records (
-    id TEXT PRIMARY KEY, origin TEXT NOT NULL, seq INTEGER NOT NULL,
-    kind TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(origin, seq));
-CREATE TABLE IF NOT EXISTS conversations (
-    id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS turns (
-    id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, parent_turn_id TEXT, runtime TEXT NOT NULL,
-    model TEXT NOT NULL, user_text TEXT NOT NULL, assistant_text TEXT NOT NULL,
-    started_at_ms INTEGER NOT NULL, completed_at_ms INTEGER NOT NULL, origin TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS turns_by_conversation ON turns(conversation_id, completed_at_ms, id);
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS runtime_sessions (
-    conversation_id TEXT NOT NULL, runtime TEXT NOT NULL, session_id TEXT NOT NULL,
-    seen_hash TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (conversation_id, runtime));
-";
+    /// A runtime id (`RuntimeKind::as_str`).
+    pub fn selected_runtime() -> &'static str {
+        &STORAGE.settings_keys.selected_runtime
+    }
+
+    /// JSON array of allowlisted peer host IDs.
+    pub fn peers() -> &'static str {
+        &STORAGE.settings_keys.peers
+    }
+
+    /// Host display name.
+    pub fn name() -> &'static str {
+        &STORAGE.settings_keys.name
+    }
+}
 
 /// The native session a runtime holds for a conversation (local only, never synced).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,19 +114,21 @@ impl std::fmt::Debug for Store {
 
 impl Store {
     /// Open (or create) the database at `path`, creating its parent directory if needed.
-    pub fn open(path: &Path) -> Result<Store> {
+    pub fn open(path: &Path, settings: &StoreSettings) -> Result<Store> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.execute_batch(SCHEMA)
+        conn.busy_timeout(settings.busy_timeout)?;
+        for (pragma, value) in &STORAGE.pragmas {
+            conn.pragma_update(None, pragma, value)?;
+        }
+        conn.execute_batch(STORE_SQL)
             .context("creating the store schema")?;
-        let (feed, _) = broadcast::channel(SUBSCRIBE_CAPACITY);
+        conn.execute_batch(SCHEDULES_SQL)
+            .context("creating schedule projections")?;
+        let (feed, _) = broadcast::channel(settings.subscribe_capacity);
         Ok(Store {
             conn: Mutex::new(conn),
             feed,
@@ -181,41 +175,42 @@ impl Store {
         Ok(record)
     }
 
-    /// Atomic turn commit: optional conversation record + turn record + projections +
-    /// runtime-session update.
+    /// Atomic turn commit: conversation record (only if nothing has saved it yet) + turn record +
+    /// projections + runtime-session update.
     ///
     /// `base` is the ordered turn IDs captured at admission. The session row of the turn's
     /// conversation and runtime is set to `session_id` and becomes clean with
     /// `seen_hash = history_hash(base + [turn.id])` only if the conversation's ordered turn IDs are
     /// exactly that after the insert; otherwise it is written dirty. Returns the new records
     /// (conversation first).
+    ///
+    /// A scheduled turn also records its dispatch as completed, so `version` is the schedule
+    /// version this host claimed.
     pub fn commit_turn(
         &self,
         origin: &str,
-        new_conversation: Option<&ConversationBody>,
+        conversation: Option<&ConversationBody>,
         turn: &TurnBody,
         base: &[String],
         session_id: &str,
+        version: Option<&str>,
     ) -> Result<Vec<Record>> {
-        if let Some(c) = new_conversation
+        if turn.scheduled.is_some() != version.is_some() {
+            bail!("scheduled turns require the dispatched schedule version");
+        }
+        if let Some(c) = conversation
             && c.id != turn.conversation_id
         {
             bail!(
-                "new conversation {} is not the turn's conversation {}",
+                "conversation {} is not the turn's conversation {}",
                 c.id,
                 turn.conversation_id
             );
         }
         let (_, records) = self.write(|tx| {
             let mut records = Vec::with_capacity(2);
-            if let Some(c) = new_conversation {
-                records.push(append_in(
-                    tx,
-                    origin,
-                    RecordKind::Conversation,
-                    &c.id,
-                    serde_json::to_value(c)?,
-                )?);
+            if let Some(c) = conversation {
+                records.extend(append_conversation_if_absent(tx, origin, c)?);
             }
             records.push(append_in(
                 tx,
@@ -225,6 +220,19 @@ impl Store {
                 serde_json::to_value(turn)?,
             )?);
 
+            if let Some((occurrence, version)) = turn.scheduled.as_ref().zip(version) {
+                let record = schedules::finish_in(
+                    tx,
+                    origin,
+                    occurrence,
+                    version,
+                    RunState::Completed {
+                        turn_id: turn.id.clone(),
+                    },
+                    turn.completed_at_ms,
+                )?;
+                records.push(record.context("the scheduled dispatch is not open on this host")?);
+            }
             let mut expected = base.to_vec();
             expected.push(turn.id.clone());
             let actual = turn_ids_in(tx, &turn.conversation_id)?;
@@ -337,7 +345,7 @@ impl Store {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT c.id, c.title, c.created_at_ms, c.updated_at_ms,
-                    (SELECT COUNT(*) FROM turns t WHERE t.conversation_id = c.id)
+                    (SELECT COUNT(*) FROM visible_turns t WHERE t.conversation_id = c.id)
              FROM conversations c ORDER BY c.updated_at_ms DESC, c.id DESC",
         )?;
         let rows = stmt.query_map([], conversation_row)?;
@@ -349,7 +357,7 @@ impl Store {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT c.id, c.title, c.created_at_ms, c.updated_at_ms,
-                    (SELECT COUNT(*) FROM turns t WHERE t.conversation_id = c.id)
+                    (SELECT COUNT(*) FROM visible_turns t WHERE t.conversation_id = c.id)
              FROM conversations c WHERE c.id = ?1",
         )?;
         Ok(stmt.query_row([id], conversation_row).optional()?)
@@ -368,26 +376,15 @@ impl Store {
     pub fn turn_rows(&self, conversation_id: &str) -> Result<Vec<TurnRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
-            "SELECT id, conversation_id, parent_turn_id, runtime, model, user_text, assistant_text,
-                    started_at_ms, completed_at_ms, origin
-             FROM turns WHERE conversation_id = ?1 ORDER BY completed_at_ms, id",
+            "SELECT records.body, t.origin FROM visible_turns t JOIN records ON records.id=t.id
+             WHERE t.conversation_id = ?1 ORDER BY t.completed_at_ms, t.id",
         )?;
         let mut rows = stmt.query([conversation_id])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             out.push(TurnRow {
-                turn: TurnBody {
-                    id: r.get(0)?,
-                    conversation_id: r.get(1)?,
-                    parent_turn_id: r.get(2)?,
-                    runtime: r.get::<_, String>(3)?.parse()?,
-                    model: r.get(4)?,
-                    user_text: r.get(5)?,
-                    assistant_text: r.get(6)?,
-                    started_at_ms: r.get(7)?,
-                    completed_at_ms: r.get(8)?,
-                },
-                origin: r.get(9)?,
+                turn: serde_json::from_str(&r.get::<_, String>(0)?)?,
+                origin: r.get(1)?,
             });
         }
         Ok(out)
@@ -462,6 +459,46 @@ impl Store {
         put_session_in(&self.lock(), s)
     }
 
+    /// Record the model identity `digest` that `runtime`'s cached sessions are for. When it
+    /// differs from the recorded one (a missing key counts as `legacy`, the identity before
+    /// identities were recorded), every session of that runtime is marked dirty in the same
+    /// transaction, so none is reused for another model. Local only: settings never sync.
+    /// Returns whether any cached session was invalidated.
+    pub fn reconcile_runtime_identity(
+        &self,
+        runtime: RuntimeKind,
+        key: &str,
+        digest: &str,
+        legacy: &str,
+    ) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let recorded: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let previous = recorded.as_deref().unwrap_or(legacy);
+        let invalidated = if previous == digest {
+            0
+        } else {
+            tx.execute(
+                "UPDATE runtime_sessions SET dirty = 1 WHERE runtime = ?1 AND dirty = 0",
+                params![runtime.as_str()],
+            )?
+        };
+        if recorded.as_deref() != Some(digest) {
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, digest],
+            )
+            .with_context(|| format!("saving setting {key}"))?;
+        }
+        tx.commit().context("committing")?;
+        Ok(invalidated > 0)
+    }
+
     /// Set `dirty` on an existing row; a no-op if there is none.
     pub fn mark_runtime_session_dirty(
         &self,
@@ -497,7 +534,7 @@ fn cursor_in(conn: &Connection, origin: &str) -> Result<u64> {
 
 fn turn_ids_in(conn: &Connection, conversation_id: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id FROM turns WHERE conversation_id = ?1 ORDER BY completed_at_ms, id",
+        "SELECT id FROM visible_turns WHERE conversation_id = ?1 ORDER BY completed_at_ms, id",
     )?;
     let ids = stmt.query_map([conversation_id], |r| r.get(0))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
@@ -519,6 +556,29 @@ fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+/// Multiple operations can establish a new conversation (including a tool before its turn ends).
+fn append_conversation_if_absent(
+    tx: &Transaction<'_>,
+    origin: &str,
+    conversation: &ConversationBody,
+) -> Result<Option<Record>> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)",
+        [&conversation.id],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Ok(None);
+    }
+    Ok(Some(append_in(
+        tx,
+        origin,
+        RecordKind::Conversation,
+        &conversation.id,
+        serde_json::to_value(conversation)?,
+    )?))
 }
 
 /// Next seq for `origin`, then [`insert_in`].
@@ -543,11 +603,12 @@ fn append_in(
 /// Validate, write the record row and apply its projection.
 fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
     let body_text = serde_json::to_string(&record.body)?;
-    if body_text.len() > MAX_BODY_BYTES {
+    if body_text.len() > max_body_bytes() {
         bail!(
-            "record {} is too large ({} bytes; the limit is {MAX_BODY_BYTES})",
+            "record {} is too large ({} bytes; the limit is {})",
             record.id,
-            body_text.len()
+            body_text.len(),
+            max_body_bytes()
         );
     }
     let body = record.decode()?;
@@ -577,6 +638,8 @@ fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
             )
             .with_context(|| format!("projecting conversation {}", c.id))?;
         }
+        RecordBody::Schedule(s) => schedules::project_schedule(tx, &s)?,
+        RecordBody::Run(e) => schedules::project_run(tx, record, &e)?,
         RecordBody::Turn(t) => {
             tx.execute(
                 "INSERT INTO turns(id, conversation_id, parent_turn_id, runtime, model, user_text,
@@ -603,4 +666,128 @@ fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod compat_tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::config::Settings;
+
+    fn golden(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    /// A fresh store has exactly the objects, with the exact SQL, that the starting revision
+    /// created (`config/fixtures/host/compat/storage.json`).
+    #[test]
+    fn fresh_schema_matches_the_recorded_objects() {
+        let golden = golden(include_str!(
+            "../../../config/fixtures/host/compat/storage.json"
+        ));
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &tmp.path().join("evy.db"),
+            &Settings::defaults().engine().store,
+        )
+        .unwrap();
+        let conn = store.lock();
+        let mut stmt = conn
+            .prepare("SELECT name, type, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL")
+            .unwrap();
+        let objects: serde_json::Map<String, Value> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    json!({"type": row.get::<_, String>(1)?, "table": row.get::<_, String>(2)?,
+                           "sql": row.get::<_, String>(3)?}),
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(Value::Object(objects), golden["sqlite_master"]["objects"]);
+        for (pragma, value) in &STORAGE.pragmas {
+            assert_eq!(golden["pragmas"][pragma], value.as_str(), "{pragma}");
+        }
+        let keys = &golden["settings_keys"];
+        assert_eq!(settings_keys::selected_runtime(), keys["SELECTED_RUNTIME"]);
+        assert_eq!(settings_keys::peers(), keys["PEERS"]);
+        assert_eq!(settings_keys::name(), keys["NAME"]);
+    }
+
+    /// A store written by the starting revision reopens with every record, projection, setting,
+    /// session and schedule intact (`config/fixtures/host/compat/legacy_seed.{sql,json}`).
+    #[test]
+    fn legacy_store_reopens_unchanged() {
+        let want = golden(include_str!(
+            "../../../config/fixtures/host/compat/legacy_seed.json"
+        ));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evy.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(include_str!(
+                "../../../config/fixtures/host/compat/legacy_seed.sql"
+            ))
+            .unwrap();
+        let store = Store::open(&path, &Settings::defaults().engine().store).unwrap();
+        let origin = want["inputs"]["origin"].as_str().unwrap();
+
+        let counts = store.counts().unwrap();
+        let expected = &want["store_counts"];
+        assert_eq!(counts.conversations, expected["conversations"]);
+        assert_eq!(counts.turns, expected["turns"]);
+        assert_eq!(counts.records, expected["records"]);
+        assert_eq!(counts.runtime_sessions, expected["runtime_sessions"]);
+
+        let conversation_id = want["conversation"]["id"].as_str().unwrap();
+        let conversation = store.conversation(conversation_id).unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&conversation).unwrap(),
+            want["conversation"]
+        );
+        assert_eq!(json!(store.turns(conversation_id).unwrap()), want["turns"]);
+        let ids = store.turn_ids(conversation_id).unwrap();
+        assert_eq!(json!(ids), want["turn_ids_visible"]);
+        assert_eq!(Store::history_hash(&ids), want["history_hash_turn_1_2"]);
+
+        for (key, value) in want["settings"].as_object().unwrap() {
+            assert_eq!(
+                store.get_setting(key).unwrap().as_deref(),
+                value.as_str(),
+                "{key}"
+            );
+        }
+        let session = &want["runtime_session"];
+        let runtime: RuntimeKind = serde_json::from_value(session["runtime"].clone()).unwrap();
+        let got = store
+            .runtime_session(conversation_id, runtime)
+            .unwrap()
+            .unwrap();
+        assert_eq!(serde_json::to_value(&got).unwrap(), *session);
+        assert_eq!(json!(store.cursors().unwrap()), want["cursors"]);
+
+        assert_eq!(json!(store.schedules().unwrap()), want["schedules"]);
+        let runs = store.runs().unwrap();
+        assert_eq!(runs.len() as u64, want["runs_count"]);
+        for expected in want["runs_by_occurrence"].as_array().unwrap() {
+            let run = runs
+                .iter()
+                .find(|r| r.occurrence.due_ms == expected["due_ms"])
+                .unwrap();
+            assert_eq!(json!(run.state), expected["state"], "{expected}");
+            assert_eq!(run.version, expected["version"]);
+            assert_eq!(run.at_ms, expected["at_ms"]);
+        }
+        assert_eq!(
+            json!(store.requested_runs().unwrap()),
+            want["requested_runs"]
+        );
+        assert_eq!(
+            json!(store.open_attempts(origin).unwrap()),
+            want["open_attempts"]
+        );
+    }
 }

@@ -1,0 +1,46 @@
+{
+  "log_env": "EVY_SYNC_TEST_LOG",
+  "bind": "127.0.0.1:0",
+  "turn": {
+    "model": "qwen3.5:2b-mlx",
+    "duration_ms": 5,
+    "user_text": "question {id}",
+    "filler": "x"
+  },
+  "timing": {
+    "settle_ms": 1500
+  },
+  "shutdown_max_ms": 5000,
+  "bodies": {
+    "small": 10,
+    "medium": 100,
+    "offline": 200
+  },
+  "one_record_page": 1,
+  "large_backlog": {
+    "records": 2000,
+    "body": 4096
+  },
+  "concurrent": {
+    "per_host": 60,
+    "base_body": 50,
+    "pause_every": 3,
+    "pause_ms": 2
+  },
+  "dropped_backlog": {
+    "timing": {
+      "poll_ms": 20
+    },
+    "records": 3000,
+    "body": 4096,
+    "partial": 100
+  },
+  "scheduler": {
+    "open_since_ms": 1,
+    "rounds": 20,
+    "turns_per_round": 25,
+    "body": 64,
+    "offer_generation": "a{round}",
+    "echo_generation": "b0"
+  }
+}

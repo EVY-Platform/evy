@@ -1,0 +1,20 @@
+{
+  "tail_events": 25,
+  "loopback": "127.0.0.1:0",
+  "hosts": {
+    "a": "A",
+    "b": "B"
+  },
+  "long": "Write a story of about 800 words about a ferry crossing the sea at night.",
+  "long_reply_min_words": 50,
+  "refused_prompt": "this prompt must be refused",
+  "records_limit": 10,
+  "shutdown_mid_turn_max_ms": 30000,
+  "recall_max_ms": 60000,
+  "runner": "mlx",
+  "hermes_gateway": "gateway run",
+  "scripts": {
+    "processes": "for p in /proc/[0-9]*; do echo \"${p#/proc/}: $(tr '\\0' ' ' < \"$p/cmdline\")\"; done",
+    "kill_hermes_acp": "a=acp; n=0\nfor p in /proc/[0-9]*; do\n  pid=${p#/proc/}; [ \"$pid\" = \"$$\" ] && continue\n  case \"$(tr '\\0' ' ' < \"$p/cmdline\" 2>/dev/null)\" in\n    *\" -p evy $a \"*) kill -9 \"$pid\" && n=$((n+1));;\n  esac\ndone\necho \"$n\""
+  }
+}

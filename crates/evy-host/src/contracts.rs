@@ -1,0 +1,818 @@
+//! Fixed protocol and storage contracts: values that must be identical on every machine and
+//! across versions (wire identifiers, error codes, frame bounds, record and session formats, SQL
+//! schema and ranks). They live under `config/contracts/`, are embedded at compile time and are
+//! never environment settings. Each is parsed strictly and validated once; the `contracts_*`
+//! unit tests force them all, so a malformed resource fails `cargo test` before it can ship.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use anyhow::{Result, bail, ensure};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::runtime::RuntimeKind;
+use crate::schedule::{Frequency, ScheduleStatus};
+
+macro_rules! resource {
+    ($file:literal) => {
+        (
+            concat!("config/contracts/", $file),
+            include_str!(concat!("../../../config/contracts/", $file)),
+        )
+    };
+}
+
+/// Parse and validate one embedded contract. Panics with its name: only a broken build can fail.
+fn load<T: DeserializeOwned>((name, text): (&str, &str), validate: fn(&T) -> Result<()>) -> T {
+    let value: T = crate::config::defaults::embedded(name, text);
+    validate(&value).unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
+    value
+}
+
+fn valid<T>(_: &T) -> Result<()> {
+    Ok(())
+}
+
+pub static RPC: LazyLock<RpcContract> = LazyLock::new(|| load(resource!("rpc.json"), valid));
+pub static ACP: LazyLock<AcpContract> = LazyLock::new(|| load(resource!("acp.json"), valid));
+pub static MCP: LazyLock<McpContract> =
+    LazyLock::new(|| load(resource!("mcp.json"), McpContract::validate));
+pub static OLLAMA: LazyLock<OllamaContract> =
+    LazyLock::new(|| load(resource!("ollama.json"), valid));
+pub static SESSIONS: LazyLock<SessionsContract> =
+    LazyLock::new(|| load(resource!("sessions.json"), SessionsContract::validate));
+pub static RECORDS: LazyLock<RecordsContract> =
+    LazyLock::new(|| load(resource!("records.json"), RecordsContract::validate));
+pub static SYNC: LazyLock<SyncContract> =
+    LazyLock::new(|| load(resource!("sync.json"), SyncContract::validate));
+pub static STORAGE: LazyLock<StorageContract> =
+    LazyLock::new(|| load(resource!("storage.json"), StorageContract::validate));
+pub static SCHEDULES: LazyLock<SchedulesContract> =
+    LazyLock::new(|| load(resource!("schedules.json"), SchedulesContract::validate));
+pub static RUNTIMES: LazyLock<RuntimesContract> =
+    LazyLock::new(|| load(resource!("runtimes.json"), RuntimesContract::validate));
+pub static PI_SESSION: LazyLock<PiSessionContract> =
+    LazyLock::new(|| load(resource!("pi-session.json"), PiSessionContract::validate));
+pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
+    load(
+        resource!("hermes-session.json"),
+        HermesSessionContract::validate,
+    )
+});
+
+pub static FILES: LazyLock<FilesContract> = LazyLock::new(|| load(resource!("files.json"), valid));
+
+/// `config/contracts/store.sql`: the local store schema, applied on every open.
+pub const STORE_SQL: &str = resource!("store.sql").1;
+/// `config/contracts/schedules.sql`: schedule projections and the queued-run partial index.
+pub const SCHEDULES_SQL: &str = resource!("schedules.sql").1;
+pub static SCHEDULE_QUERIES: LazyLock<ScheduleQueries> = LazyLock::new(|| {
+    let (name, text) = resource!("schedule-queries.sql");
+    let queries = ScheduleQueries::parse(text)
+        .unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
+    queries
+        .validate()
+        .unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
+    queries
+});
+
+/// The wire name serde gives a unit variant (`rename_all` on the enum decides it).
+fn wire_name<T: Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        other => panic!("not a unit variant: {other:?}"),
+    }
+}
+
+/// `(variant, wire name)` for every variant, with the names kept for the process lifetime so
+/// `as_str` can hand out `&'static str`.
+pub(crate) fn wire_names<T: Serialize + Copy, const N: usize>(
+    all: [T; N],
+) -> [(T, &'static str); N] {
+    all.map(|v| (v, &*Box::leak(wire_name(&v).into_boxed_str())))
+}
+
+/// Replace each `{name}` in `template` with its value, in order.
+pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    values
+        .iter()
+        .fold(template.to_owned(), |text, (name, value)| {
+            text.replace(&format!("{{{name}}}"), value)
+        })
+}
+
+fn placeholders(template: &str, names: &[&str]) -> Result<()> {
+    for name in names {
+        ensure!(
+            template.contains(&format!("{{{name}}}")),
+            "{template:?} must mention {{{name}}}"
+        );
+    }
+    Ok(())
+}
+
+/// `config/contracts/files.json`: Unix permission bits, written in octal.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesContract {
+    /// Mode of files holding a secret (the host key, runtime credentials).
+    #[serde(deserialize_with = "octal")]
+    pub private_mode: u32,
+    /// Any of these bits makes a file executable.
+    #[serde(deserialize_with = "octal")]
+    pub executable_bits: u32,
+}
+
+fn octal<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    u32::from_str_radix(&text, 8).map_err(serde::de::Error::custom)
+}
+
+/// `config/contracts/rpc.json`: JSON-RPC 2.0 values shared by ACP, MCP and the fake agent.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RpcContract {
+    pub jsonrpc: String,
+    pub codes: RpcCodes,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RpcCodes {
+    pub parse_error: i64,
+    pub invalid_request: i64,
+    pub method_not_found: i64,
+    pub invalid_params: i64,
+    pub internal_error: i64,
+    pub resource_not_found: i64,
+}
+
+/// `config/contracts/acp.json`: the ACP client identity and the methods EVY speaks.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcpContract {
+    pub client_name: String,
+    pub protocol_version: u16,
+    pub methods: AcpMethods,
+    /// The id of the first connection a process opens (ids appear in logs).
+    pub first_connection_id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcpMethods {
+    pub initialize: String,
+    pub session_new: String,
+    pub session_load: String,
+    pub session_list: String,
+    pub session_close: String,
+    pub session_prompt: String,
+    pub session_cancel: String,
+    pub request_permission: String,
+    pub session_update: String,
+}
+
+/// `config/contracts/mcp.json`: the tool server's identity, route and tool declarations.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpContract {
+    /// The server name in both runtime profiles.
+    pub server_name: String,
+    pub scheme: String,
+    pub route: String,
+    pub authorization_scheme: String,
+    /// Supported protocol versions, preferred first (the fallback for an unknown request).
+    pub protocols: Vec<String>,
+    pub methods: McpMethods,
+    /// Content block type of every tool result.
+    pub content_type: String,
+    pub tools: Vec<McpTool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpMethods {
+    pub initialize: String,
+    pub ping: String,
+    pub tools_list: String,
+    pub tools_call: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpTool {
+    pub name: String,
+    pub description: String,
+    /// The handler this declaration is bound to.
+    pub action: ToolAction,
+    pub input_schema: serde_json::Value,
+}
+
+/// Every tool handler the host implements. Each is declared exactly once in `mcp.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolAction {
+    Time,
+    List,
+    Create,
+    Update,
+    Run,
+    Pause,
+    Resume,
+    Remove,
+}
+
+impl ToolAction {
+    pub const ALL: [ToolAction; 8] = [
+        ToolAction::Time,
+        ToolAction::List,
+        ToolAction::Create,
+        ToolAction::Update,
+        ToolAction::Run,
+        ToolAction::Pause,
+        ToolAction::Resume,
+        ToolAction::Remove,
+    ];
+}
+
+impl McpContract {
+    fn validate(&self) -> Result<()> {
+        ensure!(!self.protocols.is_empty(), "no MCP protocol versions");
+        let mut names = BTreeSet::new();
+        let mut actions = BTreeSet::new();
+        for tool in &self.tools {
+            ensure!(
+                names.insert(&tool.name),
+                "tool {} is declared twice",
+                tool.name
+            );
+            ensure!(
+                actions.insert(tool.action),
+                "{:?} is bound to more than one tool",
+                tool.action
+            );
+            ensure!(
+                tool.input_schema.is_object(),
+                "tool {} has no input schema",
+                tool.name
+            );
+        }
+        for action in ToolAction::ALL {
+            ensure!(actions.contains(&action), "no tool is bound to {action:?}");
+        }
+        Ok(())
+    }
+}
+
+/// `config/contracts/ollama.json`: the parts of Ollama's native API EVY uses.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OllamaContract {
+    pub paths: OllamaPaths,
+    pub pull_stream: bool,
+    /// The pull progress status that means done.
+    pub pull_success: String,
+    /// The tag a model name without one means.
+    pub implicit_tag: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OllamaPaths {
+    pub version: String,
+    pub tags: String,
+    pub pull: String,
+    pub ps: String,
+}
+
+/// `config/contracts/sessions.json`: what every runtime's session cache shares: the transcript
+/// roles and how a cache is tied to a model identity.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionsContract {
+    /// Prefix of the per-runtime key in the local `settings` table.
+    pub identity_setting_prefix: String,
+    /// Part of every digest: bump it to invalidate every cached session once.
+    pub identity_version: u32,
+    /// The roles of an imported transcript, in Pi's session file and Hermes' import alike.
+    pub roles: Roles,
+    /// What each runtime served before identities were recorded.
+    pub legacy_identity: BTreeMap<RuntimeKind, LegacyIdentity>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyIdentity {
+    pub model: String,
+    pub provider: String,
+}
+
+impl SessionsContract {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.roles.user.is_empty() && self.roles.user != self.roles.assistant,
+            "the user and assistant roles must be distinct and named"
+        );
+        for kind in RuntimeKind::ALL {
+            ensure!(
+                self.legacy_identity.contains_key(&kind),
+                "no legacy identity for {kind}"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `config/contracts/records.json`: limits and fixed text of canonical records.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordsContract {
+    /// A record body above this size (serialized JSON bytes) is rejected, so every stored record
+    /// fits in one sync frame.
+    pub max_body_bytes: usize,
+    /// Title of a conversation whose first prompt has no text.
+    pub untitled: String,
+    /// Ends a title cut short.
+    pub truncation_marker: String,
+}
+
+impl RecordsContract {
+    fn validate(&self) -> Result<()> {
+        ensure!(self.max_body_bytes > 0, "max_body_bytes must be positive");
+        ensure!(
+            self.truncation_marker.chars().count() == 1,
+            "truncation_marker must be one character"
+        );
+        ensure!(!self.untitled.is_empty(), "untitled must not be empty");
+        Ok(())
+    }
+}
+
+/// `config/contracts/sync.json`: the peer protocol.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncContract {
+    pub alpn: String,
+    /// Largest frame accepted, which must hold the largest record body.
+    pub max_frame_bytes: usize,
+    /// Big-endian length prefix of every frame.
+    pub length_prefix_bytes: usize,
+    pub close: SyncClose,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncClose {
+    pub normal: CloseCode,
+    pub refused: CloseCode,
+    pub error: CloseCode,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseCode {
+    pub code: u32,
+    pub reason: String,
+}
+
+impl SyncContract {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.length_prefix_bytes == size_of::<u32>(),
+            "frames carry a u32 length prefix"
+        );
+        ensure!(
+            u32::try_from(self.max_frame_bytes).is_ok(),
+            "max_frame_bytes must fit the length prefix"
+        );
+        ensure!(
+            self.max_frame_bytes > RECORDS.max_body_bytes,
+            "a frame must hold the largest record body"
+        );
+        let codes: BTreeSet<_> = [&self.close.normal, &self.close.refused, &self.close.error]
+            .map(|c| c.code)
+            .into();
+        ensure!(codes.len() == 3, "close codes must be distinct");
+        Ok(())
+    }
+
+    pub fn alpn(&self) -> &[u8] {
+        self.alpn.as_bytes()
+    }
+}
+
+/// `config/contracts/storage.json`: connection pragmas, settings keys and run precedence.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageContract {
+    pub pragmas: Vec<(String, String)>,
+    pub settings_keys: SettingsKeys,
+    pub run_ranks: RunRanks,
+}
+
+/// Keys of the local `settings` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsKeys {
+    /// A runtime id (`RuntimeKind::as_str`).
+    pub selected_runtime: String,
+    /// JSON array of allowlisted peer host IDs.
+    pub peers: String,
+    /// Host display name.
+    pub name: String,
+}
+
+/// Precedence of run states: the strongest evidence wins. From `started` up, the occurrence
+/// reached a runtime.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRanks {
+    pub requested: u8,
+    pub skipped: u8,
+    pub started: u8,
+    pub interrupted: u8,
+    pub failed: u8,
+    pub completed: u8,
+}
+
+impl StorageContract {
+    fn validate(&self) -> Result<()> {
+        let r = &self.run_ranks;
+        let order = [
+            r.requested,
+            r.skipped,
+            r.started,
+            r.interrupted,
+            r.failed,
+            r.completed,
+        ];
+        ensure!(
+            order.windows(2).all(|w| w[0] < w[1]),
+            "run ranks must increase from requested to completed"
+        );
+        Ok(())
+    }
+
+    /// The predicate spelling a queued run, which the partial index and queries share.
+    fn queued_predicate(&self) -> String {
+        format!("rank={}", self.run_ranks.requested)
+    }
+}
+
+/// `config/contracts/schedule-queries.sql`: rank-sensitive statements, by `-- name:`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleQueries {
+    pub upsert_attempt: String,
+    pub upsert_run: String,
+    pub queued_for_schedule: String,
+    pub requested_runs: String,
+    pub attempt_open: String,
+    pub open_attempts: String,
+}
+
+impl ScheduleQueries {
+    fn parse(text: &str) -> Result<Self> {
+        let mut queries = serde_json::Map::new();
+        let mut current: Option<(String, String)> = None;
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("-- name:") {
+                if let Some((name, sql)) = current.take() {
+                    queries.insert(name, sql.trim().into());
+                }
+                let name = name.trim().to_owned();
+                if queries.contains_key(&name) {
+                    bail!("query {name} is defined twice");
+                }
+                current = Some((name, String::new()));
+            } else if let Some((_, sql)) = current.as_mut() {
+                sql.push_str(line);
+                sql.push('\n');
+            }
+        }
+        if let Some((name, sql)) = current {
+            queries.insert(name, sql.trim().into());
+        }
+        Ok(serde_json::from_value(serde_json::Value::Object(queries))?)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let queued = STORAGE.queued_predicate();
+        for (name, sql) in [
+            ("schedules.sql", SCHEDULES_SQL),
+            ("queued_for_schedule", self.queued_for_schedule.as_str()),
+            ("requested_runs", self.requested_runs.as_str()),
+        ] {
+            ensure!(
+                sql.contains(&queued),
+                "{name} must spell a queued run as {queued} to use the partial index"
+            );
+        }
+        let active = format!("'{}'", wire_name(&ScheduleStatus::Active));
+        ensure!(
+            self.requested_runs.contains(&active),
+            "requested_runs must filter on the {active} status"
+        );
+        Ok(())
+    }
+}
+
+/// `config/contracts/schedules.json`: fixed schedule semantics.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulesContract {
+    /// The user text a scheduled turn sends: `{due}` (UTC) and the task `{text}`.
+    pub prompt_template: String,
+    /// Accepted `start_local` formats (chrono), tried in order.
+    pub start_formats: Vec<String>,
+    /// Step of each recurring frequency.
+    pub interval_hours: BTreeMap<Frequency, i64>,
+    /// Every IANA offset lies strictly inside this bound.
+    pub offset_bound_hours: i64,
+}
+
+impl SchedulesContract {
+    fn validate(&self) -> Result<()> {
+        placeholders(&self.prompt_template, &["due", "text"])?;
+        ensure!(!self.start_formats.is_empty(), "no start formats");
+        for frequency in Frequency::ALL {
+            let step = self.interval_hours.get(&frequency);
+            match frequency {
+                Frequency::Once => ensure!(step.is_none(), "once has no interval"),
+                _ => ensure!(
+                    step.is_some_and(|h| *h > 0),
+                    "{} needs a positive interval",
+                    wire_name(&frequency)
+                ),
+            }
+        }
+        ensure!(self.offset_bound_hours > 0, "offset bound must be positive");
+        Ok(())
+    }
+
+    pub fn prompt(&self, due: &str, text: &str) -> String {
+        // The task text goes last, so braces in it are never read as placeholders.
+        fill(&self.prompt_template, &[("due", due), ("text", text)])
+    }
+}
+
+/// `config/contracts/runtimes.json`: runtime labels and imported-history text.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimesContract {
+    /// Name shown in the UI.
+    pub labels: BTreeMap<RuntimeKind, String>,
+    /// Prefix of a session id EVY chose for an import.
+    pub imported_session_prefix: String,
+    /// Separates a turn's reply from its recorded tool activity in imported history.
+    pub tool_history_heading: String,
+    /// Container of a runtime on a host: `{host}` (shortened host id) and `{runtime}` (id).
+    pub container_name: String,
+    /// Leading host id characters in a container name, so two hosts on one Mac never collide.
+    pub container_host_chars: usize,
+}
+
+impl RuntimesContract {
+    fn validate(&self) -> Result<()> {
+        for kind in RuntimeKind::ALL {
+            ensure!(self.labels.contains_key(&kind), "no label for {kind:?}");
+        }
+        placeholders(&self.container_name, &["host", "runtime"])?;
+        ensure!(
+            self.container_host_chars > 0,
+            "container_host_chars must be positive"
+        );
+        Ok(())
+    }
+}
+
+/// Text roles of a transcript.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roles {
+    pub user: String,
+    pub assistant: String,
+}
+
+/// An id derived from a SHA-256 digest of a template.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestId {
+    pub input: String,
+    /// Leading digest bytes kept (hex encoded).
+    pub digest_bytes: usize,
+}
+
+impl DigestId {
+    fn validate(&self, names: &[&str]) -> Result<()> {
+        placeholders(&self.input, names)?;
+        ensure!(
+            (1..=32).contains(&self.digest_bytes),
+            "a SHA-256 digest has 1 to 32 usable bytes"
+        );
+        Ok(())
+    }
+
+    pub fn derive(&self, values: &[(&str, &str)]) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(fill(&self.input, values).as_bytes());
+        hex::encode(&digest[..self.digest_bytes])
+    }
+}
+
+/// `config/contracts/pi-session.json`: the Pi v3 session file EVY writes, and Pi's agent layout.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiSessionContract {
+    pub version: u32,
+    pub entry_types: PiEntryTypes,
+    pub content_type: String,
+    pub stop_reason: String,
+    pub entry_id: PiEntryId,
+    /// A user message is stamped this far from its turn's completion.
+    pub user_offset_ms: i64,
+    pub layout: PiLayout,
+    /// Longest session id of a file an earlier version may have written. Such files are still
+    /// found and discarded; new imports use the shared limit in `config/limits.json`.
+    pub legacy_session_id_bytes: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiEntryTypes {
+    pub header: String,
+    pub model_change: String,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiEntryId {
+    /// `{session_id}` and the entry counter `{n}`.
+    pub input: String,
+    pub first: u64,
+    pub digest_bytes: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiLayout {
+    pub agent_dir: String,
+    pub sessions_dir: String,
+    /// Session file extension (without the dot).
+    pub extension: String,
+    pub models: String,
+    pub settings: String,
+    pub mcp: String,
+    pub system_prompt: String,
+}
+
+impl PiSessionContract {
+    fn validate(&self) -> Result<()> {
+        DigestId {
+            input: self.entry_id.input.clone(),
+            digest_bytes: self.entry_id.digest_bytes,
+        }
+        .validate(&["session_id", "n"])
+    }
+
+    /// Entry id number `n` of a session.
+    pub fn entry_id(&self, session_id: &str, n: u64) -> String {
+        DigestId {
+            input: self.entry_id.input.clone(),
+            digest_bytes: self.entry_id.digest_bytes,
+        }
+        .derive(&[("session_id", session_id), ("n", &n.to_string())])
+    }
+}
+
+/// `config/contracts/hermes-session.json`: how EVY drives Hermes and imports history into it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HermesSessionContract {
+    pub source: String,
+    /// `{turn_id}` and `{role}`.
+    pub message_uid: DigestId,
+    pub layout: HermesLayout,
+    /// `{profile}` is the managed profile.
+    pub acp_command: Vec<String>,
+    pub environment: HermesEnvironment,
+    /// Python's argument for a script read from stdin.
+    pub stdin_script: String,
+    pub import: HermesImport,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HermesLayout {
+    pub profiles_dir: String,
+    pub config: String,
+    /// Import file extension (without the dot).
+    pub import_extension: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HermesEnvironment {
+    pub home: String,
+    pub python_path: String,
+}
+
+/// The gateway verb the import script calls, passed to it in the import file.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HermesImport {
+    pub method: String,
+    pub operation: String,
+    pub expected_revision: u64,
+    /// Receipt field listing the imported session ids.
+    pub imported_ids: String,
+}
+
+impl HermesSessionContract {
+    fn validate(&self) -> Result<()> {
+        self.message_uid.validate(&["turn_id", "role"])?;
+        ensure!(
+            self.acp_command.iter().any(|a| a.contains("{profile}")),
+            "acp_command must name the {{profile}}"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contracts_parse_and_validate() {
+        LazyLock::force(&RPC);
+        LazyLock::force(&ACP);
+        LazyLock::force(&MCP);
+        LazyLock::force(&OLLAMA);
+        LazyLock::force(&SESSIONS);
+        LazyLock::force(&RECORDS);
+        LazyLock::force(&SYNC);
+        LazyLock::force(&STORAGE);
+        LazyLock::force(&SCHEDULES);
+        LazyLock::force(&RUNTIMES);
+        LazyLock::force(&PI_SESSION);
+        LazyLock::force(&HERMES_SESSION);
+        LazyLock::force(&SCHEDULE_QUERIES);
+        LazyLock::force(&FILES);
+    }
+
+    fn mcp_json() -> serde_json::Value {
+        serde_json::from_str(resource!("mcp.json").1).unwrap()
+    }
+
+    #[test]
+    fn every_tool_handler_is_declared_exactly_once() {
+        let missing = {
+            let mut v = mcp_json();
+            v["tools"].as_array_mut().unwrap().pop();
+            serde_json::from_value::<McpContract>(v).unwrap()
+        };
+        assert!(missing.validate().unwrap_err().to_string().contains("Run"));
+
+        let duplicated = {
+            let mut v = mcp_json();
+            v["tools"][1]["action"] = "time".into();
+            serde_json::from_value::<McpContract>(v).unwrap()
+        };
+        let err = duplicated.validate().unwrap_err().to_string();
+        assert!(err.contains("more than one"), "{err}");
+
+        let mut unknown = mcp_json();
+        unknown["tools"][0]["action"] = "launch".into();
+        assert!(serde_json::from_value::<McpContract>(unknown).is_err());
+    }
+
+    #[test]
+    fn named_queries_reject_unknown_missing_and_repeated_names() {
+        let text = resource!("schedule-queries.sql").1;
+        assert!(ScheduleQueries::parse(text).is_ok());
+        let extra = format!("{text}\n-- name: surprise\nSELECT 1\n");
+        assert!(ScheduleQueries::parse(&extra).is_err());
+        let repeated = format!("{text}\n-- name: open_attempts\nSELECT 1\n");
+        assert!(ScheduleQueries::parse(&repeated).is_err());
+        let missing = text.replace("-- name: open_attempts", "-- open attempts");
+        assert!(ScheduleQueries::parse(&missing).is_err());
+    }
+
+    #[test]
+    fn queued_runs_share_the_index_predicate() {
+        let mut queries = ScheduleQueries::parse(resource!("schedule-queries.sql").1).unwrap();
+        queries.requested_runs = queries.requested_runs.replace("rank=0", "rank<1");
+        assert!(queries.validate().is_err());
+    }
+
+    #[test]
+    fn templates_fill_in_order() {
+        assert_eq!(
+            SCHEDULES.prompt("2026-01-01T00:00:00.000Z", "say {due}"),
+            "[EVY scheduled run, due 2026-01-01T00:00:00.000Z]\n\nsay {due}"
+        );
+    }
+}

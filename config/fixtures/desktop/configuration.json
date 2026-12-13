@@ -1,0 +1,23 @@
+{
+  "default_data_dir_under_home": "Library/Application Support/EVY/default",
+  "secret_key_file": "secret.key",
+  "host_id_hex_length": 64,
+  "invalid": {
+    "EVY_OLLAMA_URL": "http://0.0.0.0:11434"
+  },
+  "unreachable_model_service": {
+    "EVY_OLLAMA_URL": "http://127.0.0.1:9",
+    "EVY_DOCKER": "/nonexistent/docker",
+    "EVY_OLLAMA": "/nonexistent/ollama"
+  },
+  "shortcut_hints": {
+    "packaged": { "new_chat": "⌘N", "toggle_debug_panel": "⌘D" },
+    "quit": ["cmd-q", "cmd-w"],
+    "remapped": [
+      { "action": "new_chat", "keys": "cmd-shift-n", "hint": "⌘⇧N" },
+      { "action": "new_chat", "keys": "ctrl-alt-n", "hint": "^⌥N" },
+      { "action": "toggle_debug_panel", "keys": "cmd-k cmd-d", "hint": "⌘K ⌘D" },
+      { "action": "toggle_debug_panel", "keys": "ctrl-x shift-tab", "hint": "^X ⇧⇥" }
+    ]
+  }
+}

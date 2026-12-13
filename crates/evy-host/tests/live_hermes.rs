@@ -5,23 +5,81 @@
 //! collide, and stops its container gracefully (also when it panics).
 
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::LogSink;
-use evy_host::config::HostConfig;
+use evy_host::config::{Environment, HostConfig, Settings};
+use evy_host::contracts::{ACP, RUNTIMES, fill};
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{
     HermesAdapter, HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
+    container_name,
 };
+use serde::Deserialize;
 
-const CWD: &str = "/workspace";
-const TURN_TIMEOUT: Duration = Duration::from_secs(180);
+#[allow(dead_code)] // each test binary uses a different part
+mod support;
+use support::live::{ADAPTERS, LIVE, RECALL, fixture};
+use support::timing::TIMING;
+
+/// `config/fixtures/host/live_hermes.json`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    /// Temp dir prefix; the colon, comma and space check that the bind mounts take any valid
+    /// macOS path.
+    dir_prefix: String,
+    /// Expected `agentInfo.version` of the pinned Hermes.
+    agent_version: String,
+    /// Where the rendered profile config lives, relative to the Hermes data dir's parent.
+    config_path_suffix: String,
+    /// Import files, relative to the data dir.
+    import_dir: String,
+    /// In the error of an import over an existing session id.
+    reimport_error: String,
+    /// Imported history; `{code}` is the recall code.
+    history: Vec<Exchange>,
+    extra_turn: Exchange,
+    /// Replayed history text that must not appear in a reply.
+    leak_markers: Vec<String>,
+    long_history: LongHistory,
+    cancel_prompt: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Exchange {
+    user: String,
+    assistant: String,
+}
+
+/// `turns` turns of `filler` repeated `filler_repeat` times on each side; `{i}` is the index.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LongHistory {
+    turns: usize,
+    filler: String,
+    filler_repeat: usize,
+    user: String,
+    assistant: String,
+    min_bytes: usize,
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    fixture(
+        "live_hermes.json",
+        include_str!("../../../config/fixtures/host/live_hermes.json"),
+    )
+});
 
 struct Harness {
     adapter: HermesAdapter,
     container: String,
     docker: Docker,
+    /// `docker stop -t` of the cleanup, as the adapter stops Hermes.
+    stop_timeout_secs: u32,
     dir: tempfile::TempDir,
 }
 
@@ -30,17 +88,22 @@ impl Harness {
         // Under target/ (not $TMPDIR), so Docker on macOS can bind-mount it. The colon, comma
         // and space check that the bind mounts take any valid macOS path.
         let dir = tempfile::Builder::new()
-            .prefix("live-hermes:a,b ")
+            .prefix(&FX.dir_prefix)
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
         let host_id = uuid::Uuid::new_v4().simple().to_string();
-        let adapter = HermesAdapter::new(&HostConfig::new("live", dir.path()), &host_id);
+        let settings = Settings::resolve(&Environment::from_process()).expect("settings");
+        let stop_timeout_secs = settings.hermes().stop_timeout_secs;
+        let docker = Docker::locate(settings.docker()).expect("docker");
+        let config = HostConfig::new(&ADAPTERS.host_name, dir.path()).with_settings(settings);
+        let adapter = HermesAdapter::new(&config, &host_id);
         let container = adapter.describe().container;
-        assert!(container.starts_with("evy-") && container.ends_with("-hermes"));
+        assert_eq!(container, container_name(&host_id, RuntimeKind::Hermes));
         let harness = Harness {
             adapter,
             container,
-            docker: Docker::locate().expect("docker"),
+            docker,
+            stop_timeout_secs,
             dir,
         };
         let started = Instant::now();
@@ -55,6 +118,11 @@ impl Harness {
 
     fn data_dir(&self) -> &Path {
         self.dir.path()
+    }
+
+    /// The session cwd the engine would use.
+    fn cwd(&self) -> String {
+        self.adapter.describe().session_cwd
     }
 
     async fn start(&self) -> StartedRuntime {
@@ -81,7 +149,7 @@ impl Harness {
         let session_id = fresh_session_id();
         self.import(&session_id, turns).await;
         let started = Instant::now();
-        conn.load_session(&session_id, CWD)
+        conn.load_session(&session_id, &self.cwd())
             .await
             .unwrap_or_else(|e| panic!("load {session_id}: {e:#}"));
         eprintln!("load: {:?}", started.elapsed());
@@ -90,7 +158,7 @@ impl Harness {
 
     /// Graceful: close the ACP connection, then stop the container.
     async fn stop(&self, conn: AcpConnection) {
-        conn.shutdown(Duration::from_secs(5)).await;
+        conn.shutdown(TIMING.short_timeout()).await;
         let started = Instant::now();
         self.adapter
             .stop()
@@ -113,8 +181,9 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         // Graceful even on panic: `docker stop` lets the gateway release its session locks.
+        let stop_timeout = self.stop_timeout_secs.to_string();
         for args in [
-            vec!["stop", "-t", "10", self.container.as_str()],
+            vec!["stop", "-t", stop_timeout.as_str(), self.container.as_str()],
             vec!["rm", "-f", self.container.as_str()],
         ] {
             let _ = std::process::Command::new(self.docker.binary())
@@ -124,8 +193,13 @@ impl Drop for Harness {
     }
 }
 
+/// A fresh id as the engine chooses one for an import.
 fn fresh_session_id() -> String {
-    format!("evy-{}", uuid::Uuid::now_v7())
+    format!(
+        "{}{}",
+        RUNTIMES.imported_session_prefix,
+        uuid::Uuid::now_v7()
+    )
 }
 
 fn turn(user: &str, assistant: &str) -> HistoryTurn {
@@ -138,13 +212,11 @@ fn turn(user: &str, assistant: &str) -> HistoryTurn {
 }
 
 fn ferry_history() -> Vec<HistoryTurn> {
-    vec![
-        turn(
-            "Please remember this: my ferry booking code is ZX-4471.",
-            "Noted. Your ferry booking code is ZX-4471.",
-        ),
-        turn("Thanks!", "You are welcome."),
-    ]
+    let code = [("code", RECALL.code.as_str())];
+    FX.history
+        .iter()
+        .map(|t| turn(&fill(&t.user, &code), &fill(&t.assistant, &code)))
+        .collect()
 }
 
 /// Collect a prompt's stream: (message text, outcome, first-chunk latency).
@@ -157,7 +229,7 @@ async fn run_prompt(
     let mut rx = conn.prompt(session_id, text);
     let mut reply = String::new();
     let mut first = None;
-    let outcome = tokio::time::timeout(TURN_TIMEOUT, async {
+    let outcome = tokio::time::timeout(TIMING.live(), async {
         while let Some(event) = rx.recv().await {
             match event {
                 TurnEvent::MessageChunk(t) => {
@@ -181,27 +253,21 @@ async fn run_prompt(
 }
 
 async fn assert_pong(conn: &AcpConnection, session_id: &str) {
-    let (reply, outcome, _) = run_prompt(conn, session_id, "Reply with exactly: pong").await;
+    let (reply, outcome, _) = run_prompt(conn, session_id, &LIVE.pong.prompt).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(reply.to_lowercase().contains("pong"), "{reply:?}");
+    assert!(LIVE.pong.answered(&reply), "{reply:?}");
 }
 
 async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
-    let (reply, outcome, _) = run_prompt(
-        conn,
-        session_id,
-        "What is my ferry booking code? Reply with the code only.",
-    )
-    .await;
+    let (reply, outcome, _) = run_prompt(conn, session_id, &RECALL.ask).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(reply.contains("ZX-4471"), "{reply:?}");
+    assert!(reply.contains(&RECALL.code), "{reply:?}");
     // Nothing from the history replayed by `session/load` leaks into the reply.
-    for replayed in [
-        "Noted. Your ferry booking code",
-        "You are welcome",
-        "Please remember",
-    ] {
-        assert!(!reply.contains(replayed), "replay leaked: {reply:?}");
+    for replayed in &FX.leak_markers {
+        assert!(
+            !reply.contains(replayed.as_str()),
+            "replay leaked: {reply:?}"
+        );
     }
 }
 
@@ -221,11 +287,11 @@ async fn two_imports_of_the_same_conversation() {
     let listed = conn.list_sessions().await.unwrap();
     assert!(listed.contains(&first) && listed.contains(&second));
     // The import files are gone once each import finished.
-    let import_dir = h.data_dir().join("runtimes/hermes/data/evy-import");
+    let import_dir = h.data_dir().join(&FX.import_dir);
     assert_eq!(std::fs::read_dir(import_dir).unwrap().count(), 0);
     assert_recalls_code(&conn, &second).await;
     // The first is still loadable and promptable.
-    conn.load_session(&first, CWD).await.unwrap();
+    conn.load_session(&first, &h.cwd()).await.unwrap();
     assert_recalls_code(&conn, &first).await;
     // Re-importing an existing id is refused (the engine never does this).
     let err = h
@@ -234,7 +300,7 @@ async fn two_imports_of_the_same_conversation() {
         .await
         .unwrap_err();
     eprintln!("re-import of an existing id: {err:#}");
-    assert!(format!("{err:#}").contains("revision_conflict"), "{err:#}");
+    assert!(format!("{err:#}").contains(&FX.reimport_error), "{err:#}");
     h.stop(conn).await;
 }
 
@@ -247,7 +313,7 @@ async fn unloaded_import_then_another_import() {
     let orphan = fresh_session_id();
     h.import(&orphan, &ferry_history()).await;
     let mut history = ferry_history();
-    history.push(turn("One more thing: I like tea.", "Got it, you like tea."));
+    history.push(turn(&FX.extra_turn.user, &FX.extra_turn.assistant));
     let session = h.import_and_load(&conn, &history).await;
     assert_recalls_code(&conn, &session).await;
     let listed = conn.list_sessions().await.unwrap();
@@ -261,13 +327,13 @@ async fn unloaded_import_then_another_import() {
 async fn long_history_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
-    let filler = "lorem ipsum dolor sit amet ".repeat(19); // ~500 bytes per side
-    let history: Vec<HistoryTurn> = (0..300)
+    let long = &FX.long_history;
+    let filler = long.filler.repeat(long.filler_repeat); // ~500 bytes per side
+    let history: Vec<HistoryTurn> = (0..long.turns)
         .map(|i| {
-            turn(
-                &format!("Note {i}: {filler}"),
-                &format!("Noted {i}. {filler}"),
-            )
+            let values = [("i", i.to_string()), ("filler", filler.clone())];
+            let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            turn(&fill(&long.user, &values), &fill(&long.assistant, &values))
         })
         .collect();
     let bytes: usize = history
@@ -278,7 +344,7 @@ async fn long_history_import() {
         "long history: {} turns, {bytes} bytes of text",
         history.len()
     );
-    assert!(bytes > 290_000);
+    assert!(bytes > long.min_bytes);
     let session = h.import_and_load(&conn, &history).await;
     assert!(conn.list_sessions().await.unwrap().contains(&session));
     h.stop(conn).await;
@@ -290,14 +356,11 @@ async fn long_history_import() {
 async fn cancel_then_prompt_a_fresh_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
-    let session = conn.new_session(CWD).await.unwrap();
-    let mut rx = conn.prompt(
-        &session,
-        "Write a very long story of at least 3000 words about a ferry crossing the sea.",
-    );
+    let session = conn.new_session(&h.cwd()).await.unwrap();
+    let mut rx = conn.prompt(&session, &FX.cancel_prompt);
     // Cancel once the reply is streaming.
     let started = Instant::now();
-    let outcome = tokio::time::timeout(TURN_TIMEOUT, async {
+    let outcome = tokio::time::timeout(TIMING.live(), async {
         let mut cancelled_at = None;
         while let Some(event) = rx.recv().await {
             match event {
@@ -341,7 +404,7 @@ async fn stop_and_restart_keeps_sessions_unblocked() {
     h.adapter.prepare(&ProgressSink::discard()).await.unwrap();
     let StartedRuntime { conn, .. } = h.start().await;
     assert!(conn.list_sessions().await.unwrap().contains(&session));
-    conn.load_session(&session, CWD).await.unwrap();
+    conn.load_session(&session, &h.cwd()).await.unwrap();
     assert_recalls_code(&conn, &session).await;
     h.stop(conn).await;
 
@@ -358,44 +421,43 @@ async fn ready_when_start_returns() {
     let h = Harness::new().await;
     let StartedRuntime { conn, info } = h.start().await;
     eprintln!("agent info: {info:?}");
-    assert_eq!(info.name, "hermes-agent");
-    assert_eq!(info.version, "1.0.0");
-    assert_eq!(info.protocol_version, 1);
+    assert_eq!(info.name, ADAPTERS.agents.hermes);
+    assert_eq!(info.version, FX.agent_version);
+    assert_eq!(info.protocol_version, u32::from(ACP.protocol_version));
     assert_eq!(info.capabilities["loadSession"], true);
     assert!(info.capabilities["sessionCapabilities"]["list"].is_object());
     assert_eq!(h.adapter.kind(), RuntimeKind::Hermes);
 
     let config = std::fs::read_to_string(h.adapter.config_path()).unwrap();
-    assert!(config.contains(evy_host::model::MODEL_NAME), "{config}");
+    let settings = Settings::resolve(&Environment::from_process()).unwrap();
+    assert!(config.contains(settings.model().id()), "{config}");
     assert!(
-        h.adapter
-            .config_path()
-            .ends_with("profiles/evy/config.yaml"),
+        h.adapter.config_path().ends_with(&FX.config_path_suffix),
         "{}",
         h.adapter.config_path().display()
     );
     let leftovers: Vec<_> = std::fs::read_dir(h.adapter.config_path().parent().unwrap())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".tmp"))
+        .filter(|n| n.ends_with(&ADAPTERS.temp_suffix))
         .collect();
     assert!(
         leftovers.is_empty(),
         "temp files left behind: {leftovers:?}"
     );
 
-    let session = conn.new_session(CWD).await.unwrap();
-    let (reply, outcome, first) = run_prompt(&conn, &session, "Reply with exactly: pong").await;
+    let session = conn.new_session(&h.cwd()).await.unwrap();
+    let (reply, outcome, first) = run_prompt(&conn, &session, &LIVE.pong.prompt).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(reply.to_lowercase().contains("pong"), "{reply:?}");
+    assert!(LIVE.pong.answered(&reply), "{reply:?}");
     eprintln!("first reply chunk after start: {first:?}");
 
     // A second start while the first container runs (crash leftover) replaces it.
     drop(conn);
     let StartedRuntime { conn, .. } = h.start().await;
-    let session = conn.new_session(CWD).await.unwrap();
+    let session = conn.new_session(&h.cwd()).await.unwrap();
     assert_pong(&conn, &session).await;
-    conn.shutdown(Duration::from_secs(5)).await;
+    conn.shutdown(TIMING.short_timeout()).await;
 
     let started = Instant::now();
     h.adapter.cleanup().await.unwrap();

@@ -1,0 +1,16 @@
+{
+  "client_name": "evy-host",
+  "protocol_version": 1,
+  "methods": {
+    "initialize": "initialize",
+    "session_new": "session/new",
+    "session_load": "session/load",
+    "session_list": "session/list",
+    "session_close": "session/close",
+    "session_prompt": "session/prompt",
+    "session_cancel": "session/cancel",
+    "request_permission": "session/request_permission",
+    "session_update": "session/update"
+  },
+  "first_connection_id": 1
+}

@@ -17,6 +17,9 @@
 //! The agent is started as
 //! `<agent_bin> --state-dir <state_dir> --name <fake-pi|fake-hermes> --chunk-delay-ms <ms>`.
 //!
+//! Every name, timing and scripted reply of the adapter and the agent is test data in
+//! `config/fixtures/host/fake.json` ([`FAKE`]); tests read their expectations from it too.
+//!
 //! # Test knobs
 //!
 //! Methods on [`FakeAdapter`] only (nothing in the trait or the engine): fail the next
@@ -26,18 +29,197 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Notify;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
+use crate::config::{AcpSettings, Settings};
+use crate::contracts::fill;
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
 };
+
+const FAKE_JSON: &str = include_str!("../../../../config/fixtures/host/fake.json");
+
+/// `config/fixtures/host/fake.json`: the fake adapter's and `evy-fake-agent`'s data.
+pub static FAKE: LazyLock<FakeResource> = LazyLock::new(|| {
+    crate::config::defaults::embedded("config/fixtures/host/fake.json", FAKE_JSON)
+});
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeResource {
+    pub session_files: FakeSessionFiles,
+    pub adapter: FakeAdapterDefaults,
+    pub agent: FakeAgentDefaults,
+    /// First word of a prompt that selects a scripted behaviour.
+    pub keywords: FakeKeywords,
+    pub replies: FakeReplies,
+    pub unknown: FakeUnknown,
+    pub permission: FakePermission,
+}
+
+/// The session file format shared by the adapter and the agent.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeSessionFiles {
+    pub extension: String,
+    pub import_extension: String,
+    pub temp_extension: String,
+    pub pid_file: String,
+    /// An unreadable session file body (`corrupt_next_import`).
+    pub corrupt: String,
+    pub user_role: String,
+    pub assistant_role: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeAdapterDefaults {
+    /// `agentInfo.name` template; `{kind}` is the runtime kind.
+    pub agent_name: String,
+    pub chunk_delay_ms: u64,
+    /// Key of the fake's entry in `RuntimeDescription::versions`.
+    pub version_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeAgentDefaults {
+    pub name: String,
+    pub chunk_delay_ms: u64,
+    /// Lower bound of the `slow` tick interval, so a zero chunk delay still yields.
+    pub minimum_slow_delay_ms: u64,
+    /// Sleep interval of an agent that keeps running after stdin closes.
+    pub idle_after_eof_ms: u64,
+    pub env: FakeAgentEnv,
+    pub exit_codes: FakeExitCodes,
+    /// New session id template; `{uuid}` is a fresh v7 UUID.
+    pub session_id: String,
+    /// Id of the agent's first request to the client.
+    pub first_request: u64,
+    pub context_tokens: u64,
+    pub usage: FakeUsage,
+}
+
+/// Environment variables mirroring the agent's flags.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeAgentEnv {
+    pub state_dir: String,
+    pub name: String,
+    pub chunk_delay_ms: String,
+    pub no_close: String,
+    pub ignore_eof: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeExitCodes {
+    pub state_dir: i32,
+    pub crash: i32,
+}
+
+/// Synthetic token accounting: `len / chars_per_token + per_message` per message.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeUsage {
+    pub chars_per_token: usize,
+    pub per_message: usize,
+    /// `totalTokens` is the input tokens plus this.
+    pub total_extra: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeKeywords {
+    pub slow: String,
+    pub crash: String,
+    pub fail: String,
+    pub noise: String,
+    pub permission: String,
+    pub permission_string_id: String,
+    pub recall: String,
+    pub unknown_update: String,
+    pub unknown_stop: String,
+    pub trailing: String,
+}
+
+/// Scripted reply texts; `{name}` placeholders are filled by the agent.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeReplies {
+    pub echo: String,
+    pub tick: String,
+    pub crash: String,
+    pub failure: String,
+    pub noise: String,
+    pub thought: String,
+    pub permission: String,
+    pub permission_unanswered: String,
+    pub late: String,
+    pub recall_found: String,
+    pub recall_missing: String,
+    pub recall_empty: String,
+    /// What precedes a remembered value in a history message.
+    pub recall_needle: String,
+    /// Characters trimmed from the end of a recalled value.
+    pub recall_trim: String,
+}
+
+impl FakeReplies {
+    /// The reply to an ordinary prompt.
+    pub fn echo(&self, prompt: &str) -> String {
+        fill(&self.echo, &[("prompt", prompt)])
+    }
+
+    pub fn permission(&self, outcome: &str) -> String {
+        fill(&self.permission, &[("outcome", outcome)])
+    }
+
+    pub fn recall_found(&self, key: &str, value: &str) -> String {
+        fill(&self.recall_found, &[("key", key), ("value", value)])
+    }
+
+    pub fn recall_missing(&self, key: &str) -> String {
+        fill(&self.recall_missing, &[("key", key)])
+    }
+}
+
+/// Values the client does not know, to exercise its fallbacks.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeUnknown {
+    pub update: String,
+    pub update_detail: u64,
+    pub stop: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakePermission {
+    /// String request id template; `{n}` is the request counter.
+    pub string_id: String,
+    /// Added to the request counter for a numeric request id.
+    pub numeric_offset: u64,
+    pub tool_call: String,
+    pub title: String,
+    pub allow: FakePermissionOption,
+    pub reject: FakePermissionOption,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakePermissionOption {
+    pub id: String,
+    pub name: String,
+}
 
 /// One `import_history` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +256,7 @@ pub struct FakeAdapter {
     stops: AtomicUsize,
     cleanups: AtomicUsize,
     knobs: Mutex<Knobs>,
+    acp: AcpSettings,
 }
 
 impl FakeAdapter {
@@ -89,12 +272,13 @@ impl FakeAdapter {
             kind,
             state_dir: state_dir.into(),
             agent_bin: agent_bin.into(),
-            chunk_delay_ms: AtomicU64::new(2),
+            chunk_delay_ms: AtomicU64::new(FAKE.adapter.chunk_delay_ms),
             prepares: AtomicUsize::new(0),
             starts: AtomicUsize::new(0),
             stops: AtomicUsize::new(0),
             cleanups: AtomicUsize::new(0),
             knobs: Mutex::new(Knobs::default()),
+            acp: Settings::defaults().engine().acp.clone(),
         }
     }
 
@@ -104,15 +288,16 @@ impl FakeAdapter {
 
     /// `agentInfo.name` of the agents this adapter starts.
     pub fn agent_name(&self) -> String {
-        format!("fake-{}", self.kind.as_str())
+        fill(&FAKE.adapter.agent_name, &[("kind", self.kind.as_str())])
     }
 
     /// `<state-dir>/<session_id>.json`.
     pub fn session_file(&self, session_id: &str) -> PathBuf {
-        self.state_dir.join(format!("{session_id}.json"))
+        self.state_dir
+            .join(format!("{session_id}.{}", FAKE.session_files.extension))
     }
 
-    /// Delay between streamed chunks for agents started from now on (default 2 ms).
+    /// Delay between streamed chunks for agents started from now on (default in [`FAKE`]).
     pub fn set_chunk_delay_ms(&self, ms: u64) {
         self.chunk_delay_ms.store(ms, Ordering::SeqCst);
     }
@@ -188,7 +373,7 @@ impl FakeAdapter {
 
     /// Pid of the most recently started agent (from `<state-dir>/agent.pid`).
     pub fn agent_pid(&self) -> Option<u32> {
-        std::fs::read_to_string(self.state_dir.join("agent.pid"))
+        std::fs::read_to_string(self.state_dir.join(&FAKE.session_files.pid_file))
             .ok()?
             .trim()
             .parse()
@@ -218,7 +403,11 @@ impl RuntimeAdapter for FakeAdapter {
             image: String::new(),
             container: String::new(),
             session_cwd: self.state_dir.display().to_string(),
-            versions: [("fake".to_string(), env!("CARGO_PKG_VERSION").to_string())].into(),
+            versions: [(
+                FAKE.adapter.version_key.clone(),
+                env!("CARGO_PKG_VERSION").to_string(),
+            )]
+            .into(),
         }
     }
 
@@ -252,7 +441,7 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.agent_name())
             .arg("--chunk-delay-ms")
             .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string());
-        let (conn, info) = AcpConnection::spawn(cmd, log).await?;
+        let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
         Ok(StartedRuntime { conn, info })
     }
 
@@ -270,15 +459,16 @@ impl RuntimeAdapter for FakeAdapter {
         if fail {
             bail!("scripted import failure");
         }
+        let files = &FAKE.session_files;
         let body = if corrupt {
-            b"{ this is not a session".to_vec()
+            files.corrupt.as_bytes().to_vec()
         } else {
             let messages: Vec<_> = turns
                 .iter()
                 .flat_map(|t| {
                     [
-                        json!({"role": "user", "text": t.user_text}),
-                        json!({"role": "assistant", "text": t.assistant_text}),
+                        json!({"role": files.user_role, "text": t.user_text}),
+                        json!({"role": files.assistant_role, "text": t.assistant_text}),
                     ]
                 })
                 .collect();
@@ -286,7 +476,7 @@ impl RuntimeAdapter for FakeAdapter {
         };
         std::fs::create_dir_all(&self.state_dir)?;
         let path = self.session_file(session_id);
-        let tmp = path.with_extension("json.import");
+        let tmp = path.with_extension(&files.import_extension);
         std::fs::write(&tmp, body).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &path).with_context(|| format!("renaming to {}", path.display()))?;
         Ok(())

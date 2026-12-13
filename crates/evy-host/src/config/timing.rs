@@ -1,0 +1,153 @@
+//! Shared timing: `config/timing.json`. Every duration EVY waits, polls or retries with comes from
+//! one of these values; each is shared by every consumer that makes the same decision, so tuning
+//! one changes all of them together. Each field lists its consumers.
+
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use serde::Deserialize;
+
+use super::operational::millis;
+
+const TIMING_JSON: &str = include_str!("../../../../config/timing.json");
+
+/// The packaged timing.
+pub(crate) static PACKAGED: LazyLock<Timing> =
+    LazyLock::new(|| super::defaults::embedded("config/timing.json", TIMING_JSON));
+
+/// `config/timing.json`. Durations are whole milliseconds (`*_ms`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timing {
+    /// Polling cadence: Pi's container removal check, model start checks, Hermes readiness
+    /// retries and the first sync reconnect delay. At most the grace, command, startup and
+    /// background refresh durations.
+    #[serde(rename = "poll_ms", deserialize_with = "millis")]
+    pub poll: Duration,
+    /// Scheduler tick, sync path refresh and the first engine restart delay.
+    #[serde(rename = "tick_ms", deserialize_with = "millis")]
+    pub tick: Duration,
+    /// Model connect, sync dial and scheduler probe deadline.
+    #[serde(rename = "connect_timeout_ms", deserialize_with = "millis")]
+    pub connect_timeout: Duration,
+    /// Hermes probe exit, sync shutdown, the scheduler's setup retry and how long late ACP
+    /// output is still read after the agent exited.
+    #[serde(rename = "cleanup_retry_ms", deserialize_with = "millis")]
+    pub cleanup_retry: Duration,
+    /// Engine stop and shutdown waits, ACP kill wait, Pi stop wait and how long a host with
+    /// peers waits for their first election offer.
+    #[serde(rename = "grace_ms", deserialize_with = "millis")]
+    pub grace: Duration,
+    /// Model HTTP requests and SQLite's busy timeout.
+    #[serde(rename = "request_timeout_ms", deserialize_with = "millis")]
+    pub request_timeout: Duration,
+    /// Sync hello, tool request body and Hermes `docker stop -t` (whole seconds).
+    #[serde(rename = "bounded_wait_ms", deserialize_with = "millis")]
+    pub bounded_wait: Duration,
+    /// Docker commands and stop margin, and the model's start deadline.
+    #[serde(rename = "command_timeout_ms", deserialize_with = "millis")]
+    pub command_timeout: Duration,
+    /// ACP `initialize` and an MCP tool call's wait for the engine.
+    #[serde(rename = "operation_timeout_ms", deserialize_with = "millis")]
+    pub operation_timeout: Duration,
+    /// `docker run` and Hermes readiness, one deadline across run and retries.
+    #[serde(rename = "startup_timeout_ms", deserialize_with = "millis")]
+    pub startup_timeout: Duration,
+    /// A model pull's read inactivity and one Hermes import's total time.
+    #[serde(rename = "long_operation_timeout_ms", deserialize_with = "millis")]
+    pub long_operation_timeout: Duration,
+    /// Model status polling and the longest sync reconnect delay (sync starts at the poll and
+    /// grows by the backoff multiplier).
+    #[serde(rename = "background_refresh_ms", deserialize_with = "millis")]
+    pub background_refresh: Duration,
+    /// Store counts, cursors, peers and store events are refreshed at most this often.
+    #[serde(rename = "refresh_interval_ms", deserialize_with = "millis")]
+    pub refresh_interval: Duration,
+    /// A gap between scheduler ticks longer than this means the host was asleep or closed.
+    #[serde(rename = "offline_gap_ms", deserialize_with = "millis")]
+    pub offline_gap: Duration,
+    /// How often the host's own rank (power and memory) is measured again.
+    #[serde(rename = "rank_refresh_ms", deserialize_with = "millis")]
+    pub rank_refresh: Duration,
+    /// Growth factor of the engine's restart delays and of sync's reconnect delays.
+    pub backoff_multiplier: u32,
+    /// Supervised restarts of a runtime that keeps stopping, before it is marked failed.
+    pub restart_attempts: u32,
+}
+
+impl Timing {
+    /// The bounded wait in whole seconds, as `docker stop -t` takes it.
+    pub fn bounded_wait_secs(&self) -> u32 {
+        u32::try_from(self.bounded_wait.as_secs()).unwrap_or(u32::MAX)
+    }
+
+    /// The engine's restart delays: `tick × multiplier^attempt` for each zero-based attempt.
+    /// `None` when a delay overflows.
+    pub fn restart_delays(&self) -> Option<Vec<Duration>> {
+        (0..self.restart_attempts)
+            .map(|attempt| {
+                self.backoff_multiplier
+                    .checked_pow(attempt)
+                    .and_then(|factor| self.tick.checked_mul(factor))
+            })
+            .collect()
+    }
+
+    /// Positive durations, whole Docker seconds, ordered polling bounds and restart delays
+    /// that fit.
+    pub(crate) fn validate(&self) -> Result<()> {
+        let durations = [
+            ("poll", self.poll),
+            ("tick", self.tick),
+            ("connect timeout", self.connect_timeout),
+            ("cleanup retry", self.cleanup_retry),
+            ("grace", self.grace),
+            ("request timeout", self.request_timeout),
+            ("bounded wait", self.bounded_wait),
+            ("command timeout", self.command_timeout),
+            ("operation timeout", self.operation_timeout),
+            ("startup timeout", self.startup_timeout),
+            ("long operation timeout", self.long_operation_timeout),
+            ("background refresh", self.background_refresh),
+            ("refresh interval", self.refresh_interval),
+            ("offline gap", self.offline_gap),
+            ("rank refresh", self.rank_refresh),
+        ];
+        for (what, value) in durations {
+            if value.is_zero() {
+                bail!("the {what} must be positive");
+            }
+        }
+        if self.bounded_wait.subsec_nanos() != 0
+            || u32::try_from(self.bounded_wait.as_secs()).is_err()
+        {
+            bail!("the bounded wait must be a whole number of seconds (Docker takes seconds)");
+        }
+        if self.backoff_multiplier == 0 {
+            bail!("the backoff multiplier must be positive");
+        }
+        if self.restart_attempts == 0 {
+            bail!("the restart attempts must be positive");
+        }
+        if self.restart_delays().is_none() {
+            bail!(
+                "the restart delays overflow (check the tick, backoff multiplier and restart attempts)"
+            );
+        }
+        for (bound, what) in [
+            (self.grace, "grace"),
+            (self.command_timeout, "command timeout"),
+            (self.startup_timeout, "startup timeout"),
+            (self.background_refresh, "background refresh"),
+        ] {
+            if self.poll > bound {
+                bail!("the poll must not exceed the {what}");
+            }
+        }
+        if self.tick > self.offline_gap {
+            bail!("the tick must not exceed the offline gap");
+        }
+        Ok(())
+    }
+}

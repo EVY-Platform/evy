@@ -1,20 +1,27 @@
 //! Canonical history records: the append-only log that the store keeps and sync exchanges.
 //!
 //! - IDs are UUID v7 strings ([`new_id`]).
-//! - `Record::id` equals the id inside its body (the conversation id or the turn id). Records are
-//!   create-only, so every entity has exactly one record.
+//! - Each conversation or turn record uses its entity ID. Each schedule revision and run
+//!   transition has its own event ID, so independent hosts can append to the same occurrence.
 //! - `origin` is the host ID of the host that created the record; `seq` is per origin, contiguous
 //!   from 1.
 //! - Turn order within a conversation: `completed_at_ms`, then `id`.
 
 use anyhow::{Context, Result, bail};
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 
+use crate::api::ToolActivity;
+use crate::contracts::{RECORDS, wire_names};
 use crate::runtime::RuntimeKind;
+use crate::schedule::{Occurrence, RunEvent, Schedule};
 
 /// A record body above this size (serialized JSON bytes) is rejected, so every stored record fits
-/// in one sync frame (8 MiB).
-pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// in one sync frame (`max_body_bytes` in `config/contracts/records.json`).
+pub fn max_body_bytes() -> usize {
+    RECORDS.max_body_bytes
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -30,25 +37,35 @@ pub struct Record {
 pub enum RecordKind {
     Conversation,
     Turn,
+    Schedule,
+    Run,
 }
 
 impl RecordKind {
-    /// The value stored in `records.kind`.
+    pub const ALL: [RecordKind; 4] = [
+        RecordKind::Conversation,
+        RecordKind::Turn,
+        RecordKind::Schedule,
+        RecordKind::Run,
+    ];
+
+    /// The value stored in `records.kind`: the variant's serde name.
     pub fn as_str(self) -> &'static str {
-        match self {
-            RecordKind::Conversation => "conversation",
-            RecordKind::Turn => "turn",
-        }
+        static NAMES: LazyLock<[(RecordKind, &str); 4]> =
+            LazyLock::new(|| wire_names(RecordKind::ALL));
+        NAMES
+            .iter()
+            .find_map(|(kind, name)| (*kind == self).then_some(*name))
+            .expect("every kind is named")
     }
 }
 
 impl std::str::FromStr for RecordKind {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
-        match s {
-            "conversation" => Ok(RecordKind::Conversation),
-            "turn" => Ok(RecordKind::Turn),
-            other => bail!("unknown record kind {other:?}"),
+        match RecordKind::ALL.into_iter().find(|kind| kind.as_str() == s) {
+            Some(kind) => Ok(kind),
+            None => bail!("unknown record kind {s:?}"),
         }
     }
 }
@@ -70,6 +87,10 @@ pub struct TurnBody {
     pub model: String,
     pub user_text: String,
     pub assistant_text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_activity: Vec<ToolActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<Occurrence>,
     pub started_at_ms: i64,
     pub completed_at_ms: i64,
 }
@@ -79,6 +100,8 @@ pub struct TurnBody {
 pub enum RecordBody {
     Conversation(ConversationBody),
     Turn(TurnBody),
+    Schedule(Schedule),
+    Run(RunEvent),
 }
 
 impl RecordBody {
@@ -86,6 +109,8 @@ impl RecordBody {
         match self {
             RecordBody::Conversation(c) => &c.id,
             RecordBody::Turn(t) => &t.id,
+            RecordBody::Schedule(s) => &s.version,
+            RecordBody::Run(e) => &e.id,
         }
     }
 
@@ -93,6 +118,8 @@ impl RecordBody {
         match self {
             RecordBody::Conversation(c) => serde_json::to_value(c),
             RecordBody::Turn(t) => serde_json::to_value(t),
+            RecordBody::Schedule(s) => serde_json::to_value(s),
+            RecordBody::Run(e) => serde_json::to_value(e),
         }
         .expect("record bodies always serialize")
     }
@@ -110,6 +137,12 @@ impl Record {
                 serde_json::from_value(self.body.clone())
                     .with_context(|| format!("record {}: bad turn body", self.id))?,
             ),
+            RecordKind::Schedule => RecordBody::Schedule(
+                serde_json::from_value(self.body.clone()).context("invalid schedule event")?,
+            ),
+            RecordKind::Run => RecordBody::Run(
+                serde_json::from_value(self.body.clone()).context("invalid run event")?,
+            ),
         };
         if body.id() != self.id {
             bail!(
@@ -124,16 +157,14 @@ impl Record {
     pub fn conversation(&self) -> Result<ConversationBody> {
         match self.decode()? {
             RecordBody::Conversation(c) => Ok(c),
-            RecordBody::Turn(_) => bail!("record {} is a turn, not a conversation", self.id),
+            _ => bail!("expected a conversation for record {}", self.id),
         }
     }
 
     pub fn turn(&self) -> Result<TurnBody> {
         match self.decode()? {
             RecordBody::Turn(t) => Ok(t),
-            RecordBody::Conversation(_) => {
-                bail!("record {} is a conversation, not a turn", self.id)
-            }
+            _ => bail!("expected a turn for record {}", self.id),
         }
     }
 }
@@ -152,9 +183,10 @@ pub fn now_ms() -> i64 {
 }
 
 /// Conversation title derived from its first prompt: first non-empty line, whitespace collapsed,
-/// at most 60 characters (with "…"). Empty input gives "New chat".
-pub fn title_from_prompt(text: &str) -> String {
-    const MAX: usize = 60;
+/// at most `max_chars` characters (ending in the contract's truncation marker). Empty input gives
+/// the contract's untitled name.
+pub fn title_from_prompt(text: &str, max_chars: usize) -> String {
+    let max = max_chars.max(1);
     let line = text
         .lines()
         .map(str::trim)
@@ -162,14 +194,14 @@ pub fn title_from_prompt(text: &str) -> String {
         .unwrap_or("");
     let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
-        return "New chat".to_string();
+        return RECORDS.untitled.clone();
     }
-    if collapsed.chars().count() <= MAX {
+    if collapsed.chars().count() <= max {
         return collapsed;
     }
-    let mut cut: String = collapsed.chars().take(MAX - 1).collect();
+    let mut cut: String = collapsed.chars().take(max - 1).collect();
     cut.truncate(cut.trim_end().len());
-    cut.push('…');
+    cut.push_str(&RECORDS.truncation_marker);
     cut
 }
 
@@ -205,29 +237,100 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
 
+    /// `config/fixtures/host/record.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        turn: TurnFixture,
+        record: RecordFixture,
+        uuid_version: usize,
+        titles: Titles,
+        utc: Vec<UtcCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TurnFixture {
+        id: String,
+        other_id: String,
+        conversation_id: String,
+        model: String,
+        user_text: String,
+        assistant_text: String,
+        started_at_ms: i64,
+        completed_at_ms: i64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RecordFixture {
+        origin: String,
+        seq: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Titles {
+        max_chars: usize,
+        messy: TitleCase,
+        blank: String,
+        long: LongTitle,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TitleCase {
+        input: String,
+        output: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LongTitle {
+        char: String,
+        length: usize,
+        max_chars: Vec<usize>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct UtcCase {
+        ms: i64,
+        output: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/host/record.json")).unwrap()
+    });
+
     fn turn(id: &str) -> TurnBody {
+        let t = &FX.turn;
         TurnBody {
             id: id.into(),
-            conversation_id: "c".into(),
+            conversation_id: t.conversation_id.clone(),
             parent_turn_id: None,
             runtime: RuntimeKind::Pi,
-            model: "m".into(),
-            user_text: "u".into(),
-            assistant_text: "a".into(),
-            started_at_ms: 1,
-            completed_at_ms: 2,
+            model: t.model.clone(),
+            user_text: t.user_text.clone(),
+            assistant_text: t.assistant_text.clone(),
+            tool_activity: Vec::new(),
+            scheduled: None,
+            started_at_ms: t.started_at_ms,
+            completed_at_ms: t.completed_at_ms,
         }
     }
 
     #[test]
     fn decode_checks_kind_and_id() {
-        let body = RecordBody::Turn(turn("t1"));
+        let body = RecordBody::Turn(turn(&FX.turn.id));
         let ok = Record {
-            id: "t1".into(),
-            origin: "o".into(),
-            seq: 1,
+            id: FX.turn.id.clone(),
+            origin: FX.record.origin.clone(),
+            seq: FX.record.seq,
             kind: RecordKind::Turn,
             body: body.to_value(),
         };
@@ -235,7 +338,7 @@ mod tests {
         assert!(ok.conversation().is_err());
 
         let wrong_id = Record {
-            id: "t2".into(),
+            id: FX.turn.other_id.clone(),
             ..ok.clone()
         };
         assert!(wrong_id.decode().is_err());
@@ -249,7 +352,12 @@ mod tests {
 
     #[test]
     fn kinds_round_trip() {
-        for k in [RecordKind::Conversation, RecordKind::Turn] {
+        for k in [
+            RecordKind::Conversation,
+            RecordKind::Turn,
+            RecordKind::Schedule,
+            RecordKind::Run,
+        ] {
             assert_eq!(k.as_str().parse::<RecordKind>().unwrap(), k);
             assert_eq!(
                 serde_json::to_value(k).unwrap(),
@@ -262,27 +370,59 @@ mod tests {
     fn ids_are_uuid_v7() {
         let id = new_id();
         let parsed = uuid::Uuid::parse_str(&id).unwrap();
-        assert_eq!(parsed.get_version_num(), 7);
+        assert_eq!(parsed.get_version_num(), FX.uuid_version);
     }
 
     #[test]
     fn titles() {
+        let titles = &FX.titles;
         assert_eq!(
-            title_from_prompt("  \n  hello   world \nmore"),
-            "hello world"
+            title_from_prompt(&titles.messy.input, titles.max_chars),
+            titles.messy.output
         );
-        assert_eq!(title_from_prompt("   "), "New chat");
-        let long = "a".repeat(100);
-        let t = title_from_prompt(&long);
-        assert_eq!(t.chars().count(), 60);
-        assert!(t.ends_with('…'));
+        assert_eq!(
+            title_from_prompt(&titles.blank, titles.max_chars),
+            RECORDS.untitled
+        );
+        let long = titles.long.char.repeat(titles.long.length);
+        for &max in &titles.long.max_chars {
+            let t = title_from_prompt(&long, max);
+            assert_eq!(t.chars().count(), max);
+            assert!(t.ends_with(&RECORDS.truncation_marker));
+        }
     }
 
     #[test]
     fn utc_formatting() {
-        assert_eq!(format_utc_ms(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(format_utc_ms(951_782_400_000), "2000-02-29T00:00:00.000Z");
-        assert_eq!(format_utc_ms(1_796_995_805_042), "2026-12-11T13:30:05.042Z");
-        assert_eq!(format_utc_ms(-1), "1969-12-31T23:59:59.999Z");
+        for case in &FX.utc {
+            assert_eq!(format_utc_ms(case.ms), case.output, "{}", case.ms);
+        }
+    }
+
+    /// Record kinds, titles and timestamps recorded at the starting revision
+    /// (`config/fixtures/host/compat/records.json`).
+    #[test]
+    fn records_match_the_recorded_values() {
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/compat/records.json"
+        ))
+        .unwrap();
+        assert_eq!(max_body_bytes(), golden["max_body_bytes"]);
+        let kinds = golden["record_kinds"].as_array().unwrap();
+        assert_eq!(kinds.len(), RecordKind::ALL.len());
+        for (kind, want) in RecordKind::ALL.into_iter().zip(kinds) {
+            assert_eq!(kind.as_str(), want["as_str"]);
+            assert_eq!(serde_json::to_value(kind).unwrap(), want["serde"]);
+            assert_eq!(kind.as_str().parse::<RecordKind>().unwrap(), kind);
+        }
+        let titles = &golden["title_from_prompt"];
+        let max = titles["max_chars"].as_u64().unwrap() as usize;
+        for case in titles["cases"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            assert_eq!(title_from_prompt(input, max), case["output"], "{input:?}");
+        }
+        for case in golden["format_utc_ms"].as_array().unwrap() {
+            assert_eq!(format_utc_ms(case["ms"].as_i64().unwrap()), case["output"]);
+        }
     }
 }

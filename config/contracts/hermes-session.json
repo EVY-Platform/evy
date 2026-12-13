@@ -1,0 +1,18 @@
+{
+  "source": "acp",
+  "message_uid": { "input": "evy:{turn_id}:{role}", "digest_bytes": 16 },
+  "layout": {
+    "profiles_dir": "profiles",
+    "config": "config.yaml",
+    "import_extension": "json"
+  },
+  "acp_command": ["hermes", "-p", "{profile}", "acp"],
+  "environment": { "home": "HERMES_HOME", "python_path": "PYTHONPATH" },
+  "stdin_script": "-",
+  "import": {
+    "method": "session.mutate",
+    "operation": "import",
+    "expected_revision": 0,
+    "imported_ids": "imported_ids"
+  }
+}

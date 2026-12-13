@@ -1,0 +1,30 @@
+{
+  "engine": {
+    "max_tool_activities": 32,
+    "title_chars": 60
+  },
+  "scheduler": {
+    "missed_listed": 100,
+    "enough_memory_bytes": 1073741824
+  },
+  "acp": {
+    "list_pages": 1000,
+    "tool_payload_bytes": 32768,
+    "clip_bytes": 300
+  },
+  "store": {
+    "subscribe_capacity": 4096
+  },
+  "sync": {
+    "page": 200
+  },
+  "tools": {
+    "max_request_bytes": 65536,
+    "pending_requests": 16
+  },
+  "docker": {
+    "build_tail_lines": 40,
+    "describe_chars": 200
+  },
+  "session_id_bytes": 128
+}

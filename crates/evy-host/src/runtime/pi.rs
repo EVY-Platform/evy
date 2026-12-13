@@ -3,62 +3,51 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | build [`IMAGE_TAG`] from [`DOCKERFILE`] if missing; write `models.json`, `settings.json`, `SYSTEM.md` into `<pi-home>/agent/` (EVY-managed, overwritten each start); create the workspace |
-//! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> --mount type=bind,source=<pi-home>,target=/home/node/.pi --mount type=bind,source=<workspace>,target=/workspace <image>` as the ACP child |
+//! | `prepare` | build the [`image::pi`] tag from its Dockerfile template and inputs if missing; render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
+//! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> <image>` with the Pi home and workspace bind-mounted, as the ACP child |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
-//! | `stop` | wait (≤ 5 s) for `--rm` to remove the container after the client exited, then `docker rm -f` |
+//! | `stop` | wait, within the stop timeout, for `--rm` to remove the container after the client exited, then `docker rm -f` |
 //!
-//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` and the disabled
-//! extensions remove all tools; `samplingParams.reasoning_effort: "none"` turns thinking off; the
-//! provider needs a placeholder `apiKey`. Capabilities: `loadSession`,
+//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` excludes native
+//! tools and the managed `mcp.json` supplies EVY's tools. `samplingParams.reasoning_effort: "none"`
+//! turns thinking off; the provider needs a placeholder `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
 //! `*.jsonl` under `agent/sessions/` by the id in its header and replays history as message chunks.
 //! Stop: `session/cancel` and wait for `stopReason: "cancelled"` before closing stdin (closing
 //! stdin mid-turn leaves an unanswered user message in Pi's file).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
-use crate::config::{DataLayout, HostConfig};
-use crate::model::MODEL_NAME;
+use crate::config::{
+    AcpSettings, DataLayout, DockerSettings, HostConfig, ModelSettings, PiLifecycle,
+};
+use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, pi_session, write_atomic,
+    container_name, image, pi_session, profiles, valid_session_id, write_atomic,
+    write_atomic_private,
 };
-
-pub const IMAGE_TAG: &str = "evy-runtime-pi:1.8.0-69377cb5";
-pub const PI_VERSION: &str = "1.8.0";
-pub const PI_ACP_COMMIT: &str = "69377cb5";
-/// Container path of the session cwd and workspace mount.
-pub const WORKSPACE: &str = "/workspace";
-/// Container path of the Pi home mount.
-pub const PI_HOME: &str = "/home/node/.pi";
-
-pub const DOCKERFILE: &str = include_str!("../../../../runtimes/pi/Dockerfile");
-pub const MODELS_JSON: &str = include_str!("../../../../runtimes/pi/models.json");
-pub const SETTINGS_JSON: &str = include_str!("../../../../runtimes/pi/settings.json");
-pub const SYSTEM_MD: &str = include_str!("../../../../runtimes/pi/SYSTEM.md");
-
-/// Subdirectory of `agent/sessions/` that holds imported sessions.
-const IMPORT_DIR: &str = "evy";
-/// How long `stop` waits for `docker run --rm` to remove the container by itself.
-const STOP_WAIT: Duration = Duration::from_secs(5);
-const SRC: &str = "pi";
+use crate::tools::ToolEndpoint;
 
 pub struct PiAdapter {
     layout: DataLayout,
+    model: ModelSettings,
+    docker: DockerSettings,
+    lifecycle: PiLifecycle,
+    acp: AcpSettings,
     container: String,
+    tools: Option<ToolEndpoint>,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
     log: Mutex<LogSink>,
 }
@@ -69,32 +58,65 @@ impl PiAdapter {
     pub fn new(config: &HostConfig, host_id: &str) -> Self {
         PiAdapter {
             layout: config.layout(),
+            model: config.settings.model().clone(),
+            docker: config.settings.docker().clone(),
+            acp: config.settings.engine().acp.clone(),
+            lifecycle: config.settings.pi().clone(),
             container: container_name(host_id, RuntimeKind::Pi),
+            tools: None,
             log: Mutex::new(LogSink::discard()),
         }
     }
 
+    pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
     /// `<pi-home>/agent` (Pi's `PI_CODING_AGENT_DIR`).
     pub fn agent_dir(&self) -> PathBuf {
-        self.layout.pi_home().join("agent")
+        self.layout.pi_home().join(&PI_SESSION.layout.agent_dir)
     }
 
     /// Where `import_history` writes `session_id`.
+    /// Finds the files of a session to discard: the imported file, or else the native file whose
+    /// header names it. A file an earlier version wrote may have an id up to the legacy length,
+    /// longer than a new import may use; any other id finds nothing (`None`).
+    fn session_lookup(&self, session_id: &str) -> Option<impl FnOnce() -> Vec<PathBuf> + use<>> {
+        if !valid_session_id(session_id, self.lifecycle.legacy_session_id_bytes) {
+            return None;
+        }
+        let sessions = self.agent_dir().join(&PI_SESSION.layout.sessions_dir);
+        let import = self.import_path(session_id);
+        let id = session_id.to_owned();
+        Some(move || {
+            let mut files = Vec::new();
+            if import.exists() {
+                files.push(import);
+            } else {
+                // A native session (from `session/new`) lives in Pi's own layout.
+                find_session_files(&sessions, &id, &mut files);
+            }
+            files
+        })
+    }
+
     pub fn import_path(&self, session_id: &str) -> PathBuf {
         self.agent_dir()
-            .join("sessions")
-            .join(IMPORT_DIR)
-            .join(format!("{session_id}.jsonl"))
+            .join(&PI_SESSION.layout.sessions_dir)
+            .join(&image::pi().container.import_dir)
+            .join(format!("{session_id}.{}", PI_SESSION.layout.extension))
     }
 
     /// The `docker run` arguments of the ACP child.
     pub fn run_spec(&self) -> RunSpec {
+        let image = image::pi();
         RunSpec {
             name: self.container.clone(),
-            image: IMAGE_TAG.to_string(),
+            image: image.tag.clone(),
             mounts: vec![
-                Mount::new(self.layout.pi_home(), PI_HOME),
-                Mount::new(self.layout.pi_workspace(), WORKSPACE),
+                Mount::new(self.layout.pi_home(), &image.container.home),
+                Mount::new(self.layout.pi_workspace(), &image.container.workspace),
             ],
             ..RunSpec::default()
         }
@@ -108,14 +130,32 @@ impl PiAdapter {
     fn write_config(&self) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
-            agent.join("sessions").join(IMPORT_DIR),
+            agent
+                .join(&PI_SESSION.layout.sessions_dir)
+                .join(&image::pi().container.import_dir),
             self.layout.pi_workspace(),
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        write_atomic(&agent.join("models.json"), MODELS_JSON.as_bytes())?;
-        write_atomic(&agent.join("settings.json"), SETTINGS_JSON.as_bytes())?;
-        write_atomic(&agent.join("SYSTEM.md"), SYSTEM_MD.as_bytes())
+        let profile = profiles::render_pi(&self.model, self.tools.as_ref())?;
+        write_atomic(
+            &agent.join(&PI_SESSION.layout.models),
+            profile.models_json.as_bytes(),
+        )?;
+        write_atomic(
+            &agent.join(&PI_SESSION.layout.settings),
+            profile.settings_json.as_bytes(),
+        )?;
+        // Pi's pinned ACP adapter ignores `mcpServers` on session requests, so EVY's endpoint
+        // goes in Pi's own profile. The file holds this launch's credential and nothing older.
+        write_atomic_private(
+            &agent.join(&PI_SESSION.layout.mcp),
+            profile.mcp_json.as_bytes(),
+        )?;
+        write_atomic(
+            &agent.join(&PI_SESSION.layout.system_prompt),
+            profile.system_md.as_bytes(),
+        )
     }
 
     /// Polls until the container is gone or `limit` elapsed; true if it is gone. Each `docker ps`
@@ -136,23 +176,9 @@ impl PiAdapter {
             if Instant::now() >= deadline {
                 return Ok(false);
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(self.lifecycle.stop_poll).await;
         }
     }
-}
-
-/// Session ids become file names: refuse anything that could escape the sessions directory.
-fn check_session_id(session_id: &str) -> Result<()> {
-    let ok = !session_id.is_empty()
-        && session_id.len() <= 200
-        && session_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && !session_id.starts_with('.');
-    if !ok {
-        bail!("unsupported session id {session_id:?}");
-    }
-    Ok(())
 }
 
 /// Every `*.jsonl` under `dir` whose header `id` is `session_id`.
@@ -167,7 +193,9 @@ fn find_session_files(dir: &Path, session_id: &str, out: &mut Vec<PathBuf>) {
         };
         if kind.is_dir() {
             find_session_files(&path, session_id, out);
-        } else if path.extension().is_some_and(|e| e == "jsonl")
+        } else if path
+            .extension()
+            .is_some_and(|e| *e == *PI_SESSION.layout.extension)
             && entry.file_name().to_string_lossy().contains(session_id)
             && header_id(&path).as_deref() == Some(session_id)
         {
@@ -182,7 +210,7 @@ fn header_id(path: &Path) -> Option<String> {
     let mut first = String::new();
     std::io::BufReader::new(file).read_line(&mut first).ok()?;
     let v: Value = serde_json::from_str(first.trim()).ok()?;
-    (v["type"] == "session")
+    (v["type"] == PI_SESSION.entry_types.header.as_str())
         .then(|| v["id"].as_str().map(str::to_owned))
         .flatten()
 }
@@ -194,44 +222,46 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
+        let image = image::pi();
         RuntimeDescription {
             kind: RuntimeKind::Pi,
-            image: IMAGE_TAG.to_string(),
+            image: image.tag.clone(),
             container: self.container.clone(),
-            session_cwd: WORKSPACE.to_string(),
-            versions: BTreeMap::from([
-                ("pi".to_string(), PI_VERSION.to_string()),
-                ("pi-acp".to_string(), PI_ACP_COMMIT.to_string()),
-            ]),
+            session_cwd: image.container.workspace.clone(),
+            versions: image.versions.clone(),
         }
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
-        let docker = Docker::locate()?;
+        let docker = Docker::locate(&self.docker)?;
+        let image = image::pi();
         progress.report("checking the Pi image…");
-        if !docker.image_exists(IMAGE_TAG).await? {
-            progress.report("building the Pi image…");
-            docker
-                .build_from_stdin(IMAGE_TAG, DOCKERFILE, progress)
-                .await?;
-        }
+        image
+            .build_if_missing(&docker, progress, "building the Pi image…")
+            .await?;
         progress.report("writing Pi settings…");
         self.write_config()
     }
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
         *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log.clone();
-        let docker = Docker::locate()?;
+        let docker = Docker::locate(&self.docker)?;
         docker.rm_force(&self.container).await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         self.write_config()?;
         let cmd = docker.run_interactive_command(&self.run_spec());
-        log.info(SRC, format!("starting container {}", self.container));
-        match crate::acp::AcpConnection::spawn(cmd, log.clone()).await {
+        log.info(
+            RuntimeKind::Pi.as_str(),
+            format!("starting container {}", self.container),
+        );
+        match crate::acp::AcpConnection::spawn(cmd, log.clone(), &self.acp).await {
             Ok((conn, info)) => Ok(StartedRuntime { conn, info }),
             Err(e) => {
                 if let Err(rm) = docker.rm_force(&self.container).await {
-                    log.warn(SRC, format!("removing {} failed: {rm:#}", self.container));
+                    log.warn(
+                        RuntimeKind::Pi.as_str(),
+                        format!("removing {} failed: {rm:#}", self.container),
+                    );
                 }
                 Err(e.context(format!("starting Pi in {}", self.container)))
             }
@@ -239,9 +269,24 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
-        check_session_id(session_id)?;
+        ensure!(
+            valid_session_id(session_id, self.lifecycle.session_id_bytes),
+            "unsupported session id {session_id:?}"
+        );
         let path = self.import_path(session_id);
-        let contents = pi_session::render(session_id, WORKSPACE, MODEL_NAME, turns, now_ms());
+        let provider = profiles::pi_provider();
+        let model = pi_session::SessionModel {
+            provider: &provider.name,
+            api: &provider.api,
+            model: self.model.id(),
+        };
+        let contents = pi_session::render(
+            session_id,
+            &image::pi().container.workspace,
+            model,
+            turns,
+            now_ms(),
+        );
         tokio::task::spawn_blocking(move || {
             if path.exists() {
                 bail!(
@@ -258,23 +303,16 @@ impl RuntimeAdapter for PiAdapter {
     async fn discard_session(&self, conn: &AcpConnection, session_id: &str) {
         let log = self.log();
         if let Err(e) = conn.close_session(session_id).await {
-            log.warn(SRC, format!("closing session {session_id} failed: {e:#}"));
+            log.warn(
+                RuntimeKind::Pi.as_str(),
+                format!("closing session {session_id} failed: {e:#}"),
+            );
         }
-        if check_session_id(session_id).is_err() {
+        let Some(lookup) = self.session_lookup(session_id) else {
             return;
-        }
-        let sessions = self.agent_dir().join("sessions");
-        let import = self.import_path(session_id);
-        let id = session_id.to_owned();
+        };
         let removed = tokio::task::spawn_blocking(move || {
-            let mut files = Vec::new();
-            if import.exists() {
-                files.push(import);
-            } else {
-                // A native session (from `session/new`) lives in Pi's own layout.
-                find_session_files(&sessions, &id, &mut files);
-            }
-            files
+            lookup()
                 .into_iter()
                 .map(|f| std::fs::remove_file(&f).map(|()| f))
                 .collect::<Vec<_>>()
@@ -284,23 +322,32 @@ impl RuntimeAdapter for PiAdapter {
             Ok(results) => {
                 for r in results {
                     match r {
-                        Ok(f) => log.debug(SRC, format!("discarded {}", f.display())),
-                        Err(e) => log.warn(SRC, format!("discarding {session_id}: {e}")),
+                        Ok(f) => log.debug(
+                            RuntimeKind::Pi.as_str(),
+                            format!("discarded {}", f.display()),
+                        ),
+                        Err(e) => log.warn(
+                            RuntimeKind::Pi.as_str(),
+                            format!("discarding {session_id}: {e}"),
+                        ),
                     }
                 }
             }
-            Err(e) => log.warn(SRC, format!("discarding {session_id}: {e}")),
+            Err(e) => log.warn(
+                RuntimeKind::Pi.as_str(),
+                format!("discarding {session_id}: {e}"),
+            ),
         }
     }
 
     async fn stop(&self) -> Result<()> {
-        let docker = Docker::locate()?;
+        let docker = Docker::locate(&self.docker)?;
         // The client has exited (or was killed); `--rm` normally removes the container shortly.
-        if self.wait_gone(&docker, STOP_WAIT).await? {
+        if self.wait_gone(&docker, self.lifecycle.stop_wait).await? {
             return Ok(());
         }
         self.log().warn(
-            SRC,
+            RuntimeKind::Pi.as_str(),
             format!(
                 "{} still exists after the client exited; removing it",
                 self.container
@@ -308,7 +355,7 @@ impl RuntimeAdapter for PiAdapter {
         );
         if let Err(e) = docker.rm_force(&self.container).await {
             // Racing with `--rm` ("removal already in progress") is fine once it is gone.
-            if !self.wait_gone(&docker, STOP_WAIT).await? {
+            if !self.wait_gone(&docker, self.lifecycle.stop_wait).await? {
                 return Err(e.context(format!("removing {}", self.container)));
             }
         }
@@ -316,144 +363,309 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn cleanup(&self) -> Result<()> {
-        Docker::locate()?.rm_force(&self.container).await
+        Docker::locate(&self.docker)?
+            .rm_force(&self.container)
+            .await
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use serde::Deserialize;
+
     use super::*;
+    use crate::contracts::fill;
+
+    /// `config/fixtures/host/pi.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        host: HostFixture,
+        container: String,
+        mounts: Mounts,
+        import_path: ImportPath,
+        layout: Layout,
+        /// Octal permission bits of the owner-only MCP config.
+        private_mode: String,
+        stale_files: StaleFiles,
+        model_override: ModelOverride,
+        import: Import,
+        native: Native,
+        wait_gone: WaitGone,
+        session_ids: SessionIds,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HostFixture {
+        name: String,
+        data_dir: String,
+        id: String,
+        short_id: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Mounts {
+        home: String,
+        workspace: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ImportPath {
+        session_id: String,
+        path: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Layout {
+        agent: String,
+        sessions: String,
+        workspace: String,
+        mcp: String,
+        system: String,
+        settings: String,
+        models: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StaleFiles {
+        mcp: String,
+        settings: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ModelOverride {
+        variable: String,
+        model: String,
+        session_id: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Import {
+        session_id: String,
+        turn: HistoryTurn,
+        recalled: String,
+        header_prefix: String,
+        cwd_field: String,
+        lines: usize,
+        refused_ids: Vec<String>,
+    }
+
+    /// Pi's own session files; `{sid}` is the session id.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Native {
+        dir: String,
+        session_id: String,
+        file: String,
+        header: String,
+        decoy_file: String,
+        decoy_header: String,
+    }
+
+    /// Fake `docker` scripts and the limits `wait_gone` is given; `{container}` is the adapter's.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WaitGone {
+        stalled_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        stalled_limit_ms: Duration,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        stalled_bound_ms: Duration,
+        down_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        down_limit_ms: Duration,
+        listed_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        listed_limit_ms: Duration,
+        empty_script: String,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        empty_limit_ms: Duration,
+        /// Lists the container while `{marker}` exists in the fake's scratch dir.
+        until_gone_script: String,
+        marker: String,
+        /// When the test removes the marker, after `wait_gone` started.
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        gone_after_ms: Duration,
+        /// Poll cadences compared, smallest first.
+        #[serde(deserialize_with = "crate::config::operational::millis_list")]
+        polls_ms: Vec<Duration>,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        until_gone_limit_ms: Duration,
+        /// Checks allowed beyond one per poll while the container was listed.
+        extra_checks: usize,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SessionIds {
+        valid: Vec<String>,
+        invalid: Vec<String>,
+        /// Repeated up to (and past) the length limit.
+        filler: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../config/fixtures/host/pi.json")).unwrap()
+    });
 
     fn adapter() -> PiAdapter {
-        PiAdapter::new(&HostConfig::new("A", "/d"), "1a2b3c4d5e6f7a8b")
+        let h = &FX.host;
+        PiAdapter::new(&HostConfig::new(&h.name, &h.data_dir), &h.id)
+    }
+
+    /// An adapter writing below `root`.
+    fn adapter_in(root: &Path) -> PiAdapter {
+        PiAdapter::new(&HostConfig::new(&FX.host.name, root), &FX.host.short_id)
     }
 
     #[test]
     fn names_and_description() {
+        let want = &image::expected_images()["pi"];
         let a = adapter();
         let d = a.describe();
         assert_eq!(d.kind, RuntimeKind::Pi);
-        assert_eq!(d.image, "evy-runtime-pi:1.8.0-69377cb5");
-        assert_eq!(d.container, "evy-1a2b3c4d-pi");
-        assert_eq!(d.session_cwd, "/workspace");
-        assert_eq!(d.versions["pi"], "1.8.0");
-        assert_eq!(d.versions["pi-acp"], "69377cb5");
+        assert_eq!(d.image, image::pi().tag);
+        assert_eq!(d.container, FX.container);
+        assert_eq!(d.session_cwd, want["workspace"]);
+        assert_eq!(serde_json::to_value(&d.versions).unwrap(), want["versions"]);
         assert_eq!(a.kind(), RuntimeKind::Pi);
-        // The Dockerfile pins the same versions as the tag.
-        assert!(DOCKERFILE.contains("ARG PI_VERSION=1.8.0"));
-        assert!(DOCKERFILE.contains("ARG PI_ACP_COMMIT=69377cb5"));
     }
 
     #[test]
     fn run_spec_mounts_home_and_workspace() {
+        let want = &image::expected_images()["pi"];
         let spec = adapter().run_spec();
-        assert_eq!(spec.name, "evy-1a2b3c4d-pi");
-        assert_eq!(spec.image, IMAGE_TAG);
+        assert_eq!(spec.name, FX.container);
+        assert_eq!(spec.image, image::pi().tag);
         assert_eq!(
             spec.mounts,
             vec![
-                Mount::new("/d/runtimes/pi/home", "/home/node/.pi"),
-                Mount::new("/d/runtimes/pi/workspace", "/workspace"),
+                Mount::new(&FX.mounts.home, want["home"].as_str().unwrap()),
+                Mount::new(&FX.mounts.workspace, want["workspace"].as_str().unwrap()),
             ]
         );
         assert!(spec.entrypoint.is_none() && spec.args.is_empty() && spec.user.is_none());
         assert_eq!(
-            adapter().import_path("evy-1"),
-            Path::new("/d/runtimes/pi/home/agent/sessions/evy/evy-1.jsonl")
+            adapter().import_path(&FX.import_path.session_id),
+            Path::new(&FX.import_path.path)
         );
     }
 
     #[test]
-    fn shipped_config_names_the_served_model() {
-        let models: Value = serde_json::from_str(MODELS_JSON).unwrap();
-        let provider = &models["providers"][pi_session::PROVIDER];
-        let [model] = provider["models"].as_array().unwrap().as_slice() else {
-            panic!("models.json must declare exactly one model");
-        };
-        assert_eq!(model["id"], MODEL_NAME);
-        assert_eq!(provider["baseUrl"], "http://host.docker.internal:11434/v1");
-        assert!(
-            provider["apiKey"].as_str().is_some_and(|k| !k.is_empty()),
-            "Pi needs a placeholder apiKey"
-        );
-        assert_eq!(
-            provider["models"][0]["samplingParams"]["reasoning_effort"],
-            "none"
-        );
+    fn writes_the_tool_server_into_an_owner_only_mcp_config() {
+        use std::os::unix::fs::PermissionsExt as _;
 
-        let settings: Value = serde_json::from_str(SETTINGS_JSON).unwrap();
-        assert_eq!(settings["defaultModel"], MODEL_NAME);
-        assert_eq!(settings["defaultProvider"], pi_session::PROVIDER);
-        assert_eq!(settings["defaultTools"], serde_json::json!([]));
-        assert_eq!(settings["defaultThinkingLevel"], "off");
-        assert!(SYSTEM_MD.contains("EVY"));
+        let tmp = tempfile::tempdir().unwrap();
+        let endpoint = ToolEndpoint::fixture();
+        let a = adapter_in(tmp.path()).with_tools(endpoint.clone());
+        let path = tmp.path().join(&FX.layout.agent).join(&FX.layout.mcp);
+        // A file left by an earlier launch is replaced, not merged.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &FX.stale_files.mcp).unwrap();
+        a.write_config().unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        let expected = profiles::render_pi(&a.model, Some(&endpoint)).unwrap();
+        assert_eq!(written, expected.mcp_json);
+        let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
+        assert_eq!(
+            path.metadata().unwrap().permissions().mode() & 0o777,
+            private
+        );
     }
 
     #[test]
     fn writes_config_and_dirs() {
         let tmp = tempfile::tempdir().unwrap();
-        let a = PiAdapter::new(&HostConfig::new("A", tmp.path()), "abcdef0123");
+        let l = &FX.layout;
+        let a = adapter_in(tmp.path());
         a.write_config().unwrap();
-        let agent = tmp.path().join("runtimes/pi/home/agent");
-        assert!(agent.join("sessions/evy").is_dir());
-        assert!(tmp.path().join("runtimes/pi/workspace").is_dir());
+        let agent = tmp.path().join(&l.agent);
+        assert!(agent.join(&l.sessions).is_dir());
+        assert!(tmp.path().join(&l.workspace).is_dir());
+        let expected = profiles::render_pi(&a.model, None).unwrap();
         assert_eq!(
-            std::fs::read_to_string(agent.join("SYSTEM.md")).unwrap(),
-            SYSTEM_MD
+            std::fs::read_to_string(agent.join(&l.system)).unwrap(),
+            expected.system_md
         );
         // EVY-managed: overwritten on every start.
-        std::fs::write(agent.join("settings.json"), "{}").unwrap();
+        std::fs::write(agent.join(&l.settings), &FX.stale_files.settings).unwrap();
         a.write_config().unwrap();
         assert_eq!(
-            std::fs::read_to_string(agent.join("settings.json")).unwrap(),
-            SETTINGS_JSON
+            std::fs::read_to_string(agent.join(&l.settings)).unwrap(),
+            expected.settings_json
         );
         assert_eq!(
-            std::fs::read_to_string(agent.join("models.json")).unwrap(),
-            MODELS_JSON
+            std::fs::read_to_string(agent.join(&l.models)).unwrap(),
+            expected.models_json
         );
+    }
+
+    /// Imports record the resolved model, not the packaged one.
+    #[tokio::test]
+    async fn import_records_the_configured_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let o = &FX.model_override;
+        let settings =
+            crate::config::Settings::resolve(&crate::config::Environment::from_pairs([(
+                o.variable.as_str(),
+                o.model.as_str(),
+            )]))
+            .unwrap();
+        let a = PiAdapter::new(
+            &HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings),
+            &FX.host.short_id,
+        );
+        a.import_history(&o.session_id, &[]).await.unwrap();
+        let text = std::fs::read_to_string(a.import_path(&o.session_id)).unwrap();
+        let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(change["modelId"], o.model.as_str());
+        assert_eq!(change["provider"], profiles::pi_provider().name.as_str());
     }
 
     #[tokio::test]
     async fn import_writes_a_new_file_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let a = PiAdapter::new(&HostConfig::new("A", tmp.path()), "abcdef0123");
-        let turns = vec![HistoryTurn {
-            turn_id: "t1".into(),
-            user_text: "my code is ZX-4471".into(),
-            assistant_text: "Noted.".into(),
-            completed_at_ms: 1000,
-        }];
-        a.import_history("evy-s1", &turns).await.unwrap();
-        let text = std::fs::read_to_string(a.import_path("evy-s1")).unwrap();
-        assert!(text.starts_with(r#"{"type":"session","version":3,"id":"evy-s1""#));
-        assert!(text.contains(r#""cwd":"/workspace""#));
-        assert!(text.contains("ZX-4471"));
-        assert_eq!(text.lines().count(), 4);
+        let i = &FX.import;
+        let a = adapter_in(tmp.path());
+        let turns = vec![i.turn.clone()];
+        a.import_history(&i.session_id, &turns).await.unwrap();
+        let text = std::fs::read_to_string(a.import_path(&i.session_id)).unwrap();
+        assert!(text.starts_with(&i.header_prefix));
+        assert!(text.contains(&i.cwd_field));
+        assert!(text.contains(&i.recalled));
+        assert_eq!(text.lines().count(), i.lines);
         // Never rewrites an existing session file.
-        assert!(a.import_history("evy-s1", &turns).await.is_err());
-        assert!(a.import_history("../escape", &turns).await.is_err());
-        assert!(a.import_history("", &turns).await.is_err());
+        assert!(a.import_history(&i.session_id, &turns).await.is_err());
+        for refused in &i.refused_ids {
+            assert!(
+                a.import_history(refused, &turns).await.is_err(),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]
     fn finds_native_session_files_by_header() {
+        let n = &FX.native;
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("--workspace--");
+        let dir = tmp.path().join(&n.dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let sid = "01a26044-392b-7549-a8ed-93a99e41ab76";
-        let native = dir.join(format!("2026-12-10T14-03-33-548Z_{sid}.jsonl"));
-        std::fs::write(
-            &native,
-            format!(
-                "{{\"type\":\"session\",\"version\":3,\"id\":\"{sid}\",\"cwd\":\"/workspace\"}}\n"
-            ),
-        )
-        .unwrap();
+        let sid = n.session_id.as_str();
+        let native = dir.join(fill(&n.file, &[("sid", sid)]));
+        std::fs::write(&native, fill(&n.header, &[("sid", sid)])).unwrap();
         // Same id in the name, different header: not ours.
         std::fs::write(
-            dir.join(format!("x_{sid}.jsonl")),
-            "{\"type\":\"session\",\"id\":\"other\"}\n",
+            dir.join(fill(&n.decoy_file, &[("sid", sid)])),
+            &n.decoy_header,
         )
         .unwrap();
         let mut found = Vec::new();
@@ -466,39 +678,112 @@ mod tests {
     #[tokio::test]
     async fn waiting_for_the_container_is_bounded_by_its_deadline() {
         use crate::runtime::docker::tests::fake_docker;
+        let w = &FX.wait_gone;
         let a = adapter();
-        let (_dir, stalled) = fake_docker("sleep 10");
+        let (_dir, stalled) = fake_docker(&w.stalled_script);
         let started = Instant::now();
-        let gone = a
-            .wait_gone(&stalled, Duration::from_millis(300))
-            .await
-            .unwrap();
+        let gone = a.wait_gone(&stalled, w.stalled_limit_ms).await.unwrap();
         assert!(!gone);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < w.stalled_bound_ms);
 
-        let (_dir, down) = fake_docker("echo 'Cannot connect to the Docker daemon' >&2; exit 1");
-        let err = a
-            .wait_gone(&down, Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let (_dir, down) = fake_docker(&w.down_script);
+        let err = a.wait_gone(&down, w.down_limit_ms).await.unwrap_err();
         assert!(err.to_string().contains("Cannot connect"), "{err:#}");
 
-        let (_dir, listed) = fake_docker("echo evy-1a2b3c4d-pi");
-        assert!(
-            !a.wait_gone(&listed, Duration::from_millis(250))
-                .await
-                .unwrap()
+        let listed_script = fill(&w.listed_script, &[("container", &FX.container)]);
+        let (_dir, listed) = fake_docker(&listed_script);
+        assert!(!a.wait_gone(&listed, w.listed_limit_ms).await.unwrap());
+        let (_dir, empty) = fake_docker(&w.empty_script);
+        assert!(a.wait_gone(&empty, w.empty_limit_ms).await.unwrap());
+    }
+
+    /// New imports take ids up to the shared limit; files an earlier version wrote with ids up to
+    /// the legacy length are still found and discarded; longer ids find nothing. Pi itself
+    /// reopens a session by the id in its file header, so reopening checks no length.
+    #[tokio::test]
+    async fn session_id_lengths_for_import_and_discard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = adapter_in(tmp.path());
+        let id = |len: usize| FX.session_ids.filler.repeat(len);
+        let new = a.lifecycle.session_id_bytes;
+        let legacy = a.lifecycle.legacy_session_id_bytes;
+        assert!(new < legacy);
+        a.import_history(&id(new), &[]).await.unwrap();
+        assert!(a.import_history(&id(new + 1), &[]).await.is_err());
+        // Files an earlier version wrote, up to the legacy length and one byte past it.
+        for len in [new + 1, legacy, legacy + 1] {
+            std::fs::write(a.import_path(&id(len)), b"").unwrap();
+        }
+        for len in [new, new + 1, legacy] {
+            let lookup = a.session_lookup(&id(len)).expect("a findable id");
+            assert_eq!(lookup(), vec![a.import_path(&id(len))], "{len} bytes");
+        }
+        assert!(a.session_lookup(&id(legacy + 1)).is_none());
+        // Nothing was deleted or rewritten by looking.
+        for len in [new + 1, legacy, legacy + 1] {
+            assert!(a.import_path(&id(len)).exists(), "{len} bytes");
+        }
+    }
+
+    /// `stop` checks Docker once per configured poll while the container is still listed: a
+    /// larger poll means fewer `docker ps` calls for the same wait.
+    #[tokio::test]
+    async fn waiting_for_the_container_checks_docker_once_per_poll() {
+        use crate::runtime::docker::tests::{calls, fake_docker};
+        let w = &FX.wait_gone;
+        let h = &FX.host;
+        let script = fill(
+            &w.until_gone_script,
+            &[("marker", &w.marker), ("container", &FX.container)],
         );
-        let (_dir, empty) = fake_docker("true");
-        assert!(a.wait_gone(&empty, Duration::from_secs(5)).await.unwrap());
+        let mut counts = Vec::new();
+        for &poll in &w.polls_ms {
+            let settings =
+                crate::config::Settings::defaults_with(|o| o.timing.poll = poll).unwrap();
+            let a = PiAdapter::new(
+                &HostConfig::new(&h.name, &h.data_dir).with_settings(settings),
+                &h.id,
+            );
+            assert_eq!(a.lifecycle.stop_poll, poll);
+            let (dir, docker) = fake_docker(&script);
+            let marker = dir.path().join(&w.marker);
+            std::fs::write(&marker, "").unwrap();
+            let started = Instant::now();
+            let (gone, ()) = tokio::join!(a.wait_gone(&docker, w.until_gone_limit_ms), async {
+                tokio::time::sleep(w.gone_after_ms).await;
+                std::fs::remove_file(&marker).unwrap();
+            });
+            assert!(gone.unwrap(), "poll {poll:?}");
+            assert!(started.elapsed() >= w.gone_after_ms);
+            let checks = calls(&dir).len();
+            // Polls are at least `poll` apart, so the listed period allows at most one check per
+            // poll (plus the first and the one that finds it gone). At least one check saw it
+            // listed and one saw it gone.
+            let most = usize::try_from(w.gone_after_ms.as_millis() / poll.as_millis()).unwrap()
+                + w.extra_checks;
+            assert!(
+                checks > 1 && checks <= most,
+                "poll {poll:?}: {checks} checks, at most {most}"
+            );
+            counts.push(checks);
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] > pair[1]),
+            "a larger poll checks less often: {counts:?}"
+        );
     }
 
     #[test]
     fn session_id_check() {
-        check_session_id("evy-0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b").unwrap();
-        check_session_id("01a26044-392b-7549-a8ed-93a99e41ab76").unwrap();
-        for bad in ["", "a/b", "..", ".hidden", "a b"] {
-            assert!(check_session_id(bad).is_err(), "{bad:?}");
+        let ids = &FX.session_ids;
+        let max = adapter().lifecycle.session_id_bytes;
+        for ok in &ids.valid {
+            assert!(valid_session_id(ok, max), "{ok:?}");
+        }
+        assert!(valid_session_id(&ids.filler.repeat(max), max));
+        let too_long = ids.filler.repeat(max + 1);
+        for bad in ids.invalid.iter().chain([&too_long]) {
+            assert!(!valid_session_id(bad, max), "{bad:?}");
         }
     }
 }

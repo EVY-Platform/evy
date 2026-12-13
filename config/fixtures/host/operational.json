@@ -1,0 +1,68 @@
+{
+  "timing": {
+    "poll_ms": 250,
+    "tick_ms": 1000,
+    "connect_timeout_ms": 2000,
+    "cleanup_retry_ms": 3000,
+    "grace_ms": 5000,
+    "request_timeout_ms": 5000,
+    "bounded_wait_ms": 10000,
+    "command_timeout_ms": 15000,
+    "operation_timeout_ms": 30000,
+    "startup_timeout_ms": 60000,
+    "long_operation_timeout_ms": 120000,
+    "background_refresh_ms": 5000,
+    "refresh_interval_ms": 50,
+    "offline_gap_ms": 60000,
+    "rank_refresh_ms": 30000,
+    "backoff_multiplier": 2,
+    "restart_attempts": 5
+  },
+  "missed_listed": 100,
+  "title_chars": 60,
+  "store_subscribe_capacity": 4096,
+  "sync_page": 200,
+  "hermes_stop_timeout_secs": 10,
+  "restart_delays_ms": [
+    1000,
+    2000,
+    4000,
+    8000,
+    16000
+  ],
+  "sync_reconnect_delays_ms": [
+    250,
+    500,
+    1000,
+    2000,
+    4000,
+    5000,
+    5000,
+    5000
+  ],
+  "overflowing_sync_backoff": {
+    "backoff_multiplier": 4294967295,
+    "background_refresh_ms": 18446744073709551615,
+    "attempts": 6,
+    "restart_attempts": 1
+  },
+  "hook_restart_delays_ms": [
+    7,
+    7,
+    7
+  ],
+  "enough_memory_bytes": 1073741824,
+  "low_memory_bytes": 536870912,
+  "session_id_bytes": 128,
+  "legacy_pi_session_id_bytes": 200,
+  "log_sources": {
+    "engine": "engine",
+    "scheduler": "scheduler",
+    "acp": "acp",
+    "agent": "agent",
+    "model": "model",
+    "sync": "sync",
+    "pi": "pi",
+    "hermes": "hermes"
+  }
+}

@@ -2,7 +2,7 @@
 
 # Tools and protocols
 
-Desk research as of 29 November 2026. We have not benchmarked these candidates yet, and the potential approaches below still need further research and hands-on testing. Before adopting anything on this list, check its security history, hardware compatibility and licence, including whether we can redistribute it with GPL-3.0-only EVY. See the [roadmap glossary](roadmap.md) for EVY terms.
+Desk research as of 29 November 2026, with later measurements where indicated. Before adopting anything on this list, check its security history, hardware compatibility and licence, including whether we can redistribute it with GPL-3.0-only EVY. See the [roadmap glossary](roadmap.md) for EVY terms.
 
 ## Evaluation labels
 
@@ -83,6 +83,12 @@ Which requests can run locally, and what do they cost? Configure inference endpo
 | [FunctionGemma 270M](https://huggingface.co/google/functiongemma-270m-it) | Restricted | Tiny 270M function-calling model built for fine-tuning, gated behind Google's Gemma terms. | Compare a fine-tuned version against SetFit for routing; check whether the licence allows redistribution. |
 
 Treat [Xybrid device benchmarks](https://www.xybrid.ai/leaderboard?platform=mobile) (Nov 2026) with the same caution. They are vendor-run with spotty coverage and wide swings by chip and model. Use them to design tests, not to predict a $50 EVY box.
+
+### Permission decisions
+
+In the [paired comparison with Grok 4.7 High](../benchmarks/permissions/README.md), rules left 25 operations ambiguous. Grok matched both expected decisions on 23 and local Qwen3.5 2B on 9. GPT-6.3 Astra reviewed every anonymous pair and flagged one redirect where the expected effect was debatable.
+
+The [permission benchmark](../benchmarks/permissions/LOCAL_RESULTS.md) compares rules, a decision tree and local Qwen3.5 2B on 60 held-out synthetic operations. GPT-6.3-Astra judged each operation independently and reviewed the anonymous answers. The tree matched both labels most often but missed three required checks. Rules missed none and abstained unnecessarily on 14 decisions. These results concern sensitive reads and consequential actions, separate from model routing.
 
 ### Running models locally
 

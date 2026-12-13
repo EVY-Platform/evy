@@ -7,12 +7,20 @@
 pub mod acp;
 pub mod api;
 pub mod config;
+pub mod contracts;
 pub mod engine;
 pub mod model;
 pub mod record;
 pub mod runtime;
+pub mod schedule;
 pub mod store;
 pub mod sync;
+mod tools;
+
+/// The shared test waits (`config/fixtures/defaults.json`).
+#[cfg(test)]
+#[path = "../../test-support/timing.rs"]
+mod timing;
 
 /// Version shown in the debug panel (`HostSnapshot::app_version`).
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

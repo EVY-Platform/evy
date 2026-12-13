@@ -1,0 +1,24 @@
+{
+  "now_ms": 1796995805042,
+  "relative_time": [
+    { "age_ms": 5000, "expected": "now" },
+    { "age_ms": 300000, "expected": "5m" },
+    { "age_ms": 10800000, "expected": "3h" },
+    { "age_ms": 172800000, "expected": "2d" },
+    { "age_ms": 2592000000, "expected": "Nov 11" },
+    { "age_ms": -5000, "expected": "now" }
+  ],
+  "ago": { "age_ms": 12000, "expected": "12s ago" },
+  "clock": "13:30:05",
+  "thousands": [
+    { "n": 0, "expected": "0" },
+    { "n": 999, "expected": "999" },
+    { "n": 1234, "expected": "1,234" },
+    { "n": 65536, "expected": "65,536" },
+    { "n": 1234567, "expected": "1,234,567" }
+  ],
+  "duration_ms": [
+    { "ms": 850, "expected": "850 ms" },
+    { "ms": 2400, "expected": "2.4 s" }
+  ]
+}

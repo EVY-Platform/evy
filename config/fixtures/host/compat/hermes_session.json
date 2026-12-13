@@ -1,0 +1,145 @@
+{
+  "inputs": {
+    "session_id": "evy-00000000-0000-7000-8000-000000000001",
+    "turns": [
+      {
+        "turn_id": "turn-1",
+        "user_text": "Hello there",
+        "assistant_text": "Hi! How can I help?",
+        "completed_at_ms": 1765000010000
+      },
+      {
+        "turn_id": "turn-2",
+        "user_text": "What is 2+2?\nPlease answer \"briefly\".",
+        "assistant_text": "4",
+        "completed_at_ms": 1765000020500
+      }
+    ]
+  },
+  "import_spec": {
+    "session_id": "evy-00000000-0000-7000-8000-000000000001",
+    "cwd": "/workspace",
+    "source": "acp",
+    "turns": [
+      {
+        "role": "user",
+        "content": "Hello there",
+        "message_uid": "165ef3413966b0e3a9718b7d88487dad",
+        "timestamp": 1765000010.0
+      },
+      {
+        "role": "assistant",
+        "content": "Hi! How can I help?",
+        "message_uid": "3badbb8e608833eaf8da9e6416e27f06",
+        "timestamp": 1765000010.0
+      },
+      {
+        "role": "user",
+        "content": "What is 2+2?\nPlease answer \"briefly\".",
+        "message_uid": "be4a5d86935ddc8cf0c4353021705b61",
+        "timestamp": 1765000020.5
+      },
+      {
+        "role": "assistant",
+        "content": "4",
+        "message_uid": "2faa4920cc59b85e861d9783da771827",
+        "timestamp": 1765000020.5
+      }
+    ]
+  },
+  "message_uid": {
+    "derivation": "hex(sha256(\"evy:<turn_id>:<role>\")[..16])",
+    "cases": [
+      {
+        "turn_id": "turn-1",
+        "role": "user",
+        "output": "165ef3413966b0e3a9718b7d88487dad"
+      },
+      {
+        "turn_id": "turn-1",
+        "role": "assistant",
+        "output": "3badbb8e608833eaf8da9e6416e27f06"
+      },
+      {
+        "turn_id": "turn-2",
+        "role": "user",
+        "output": "be4a5d86935ddc8cf0c4353021705b61"
+      },
+      {
+        "turn_id": "turn-2",
+        "role": "assistant",
+        "output": "2faa4920cc59b85e861d9783da771827"
+      }
+    ]
+  },
+  "max_session_id_len": 128,
+  "session_id_alphabet": "ASCII alphanumeric, '-', '_', '.'; must not start with '.'",
+  "session_id_derivation": "evy-<uuid v7> (engine/turn.rs)",
+  "import_exec_spec": {
+    "interactive": true,
+    "workdir": null,
+    "user": null,
+    "env": [
+      [
+        "HERMES_HOME",
+        "/data/profiles/evy"
+      ],
+      [
+        "PYTHONPATH",
+        "/opt/hermes"
+      ],
+      [
+        "IMPORT_FILE",
+        "/data/evy-import/evy-00000000-0000-7000-8000-000000000001.json"
+      ]
+    ],
+    "argv": [
+      "/opt/hermes/.venv/bin/python",
+      "-"
+    ],
+    "timeout_secs": 120,
+    "stdin": "contents of runtimes/hermes/import_session.py (IMPORT_SCRIPT)"
+  },
+  "acp_exec_spec": {
+    "interactive": true,
+    "workdir": "/workspace",
+    "argv": [
+      "hermes",
+      "-p",
+      "evy",
+      "acp"
+    ]
+  },
+  "constants": {
+    "image_tag": "evy-runtime-hermes:1.0.0-2e0157dd-mcp",
+    "hermes_version": "1.0.0",
+    "hermes_commit": "2e0157dd",
+    "workspace": "/workspace",
+    "data": "/data",
+    "profile": "evy",
+    "import_dir": "evy-import",
+    "import_timeout_secs": 120,
+    "import_file_pattern": "<hermes-data>/evy-import/<session_id>.json"
+  },
+  "import_script": {
+    "path": "runtimes/hermes/import_session.py",
+    "sha256": "9526d25249e0599a1b0506c6f250e62ac93821b77b7d18b2ffd53bc3727a9620",
+    "env_inputs": [
+      "IMPORT_FILE",
+      "HERMES_HOME",
+      "PYTHONPATH"
+    ],
+    "default_source": "acp",
+    "gateway_call": {
+      "verb": "session.mutate",
+      "operation": "import",
+      "expected_revision": 0
+    },
+    "turn_fields": [
+      "role",
+      "content",
+      "message_uid",
+      "timestamp"
+    ]
+  }
+}

@@ -6,17 +6,19 @@
 //!   `AppView::begin_shutdown`: `Command::Shutdown`, "Closing…", wait for the engine's `done`
 //!   (capped), then quit. The `commands` sender stays alive until then (dropping every sender
 //!   counts as host death).
-//! - If the engine cannot start (for example the data dir is locked by another instance), print
-//!   why and exit non-zero instead of opening a window.
+//! - Configuration: CLI flags win over the allowlisted environment (`config/env.json`), which
+//!   wins over the packaged defaults. The environment is read once, here. Desktop settings
+//!   (`config/desktop.json`: window, theme, formats, this runtime's threads) come from
+//!   `evy_desktop::settings`.
+//! - If the configuration is invalid, or the engine cannot start (for example the data dir is
+//!   locked by another instance), print why and exit non-zero instead of opening a window.
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
-use evy_host::config::{HostConfig, host_id, parse_peer_addr};
+use evy_host::config::{Environment, HostConfig, Settings, host_id, parse_peer_addr};
 use evy_host::engine::Engine;
 use evy_host::runtime::RuntimeKind;
 use tokio::sync::mpsc;
@@ -24,12 +26,12 @@ use tokio::sync::mpsc;
 #[derive(Debug, Parser)]
 #[command(name = "evy", version, about = "EVY desktop host")]
 struct Cli {
-    /// Data directory (default: ~/Library/Application Support/EVY/default).
-    #[arg(long, env = "EVY_DATA_DIR")]
+    /// Data directory (default: EVY_DATA_DIR, else ~/Library/Application Support/EVY/default).
+    #[arg(long)]
     data_dir: Option<PathBuf>,
-    /// Display name of this host (window title, shown to peers).
-    #[arg(long, default_value = "EVY")]
-    name: String,
+    /// Display name of this host (window title, shown to peers; default: EVY).
+    #[arg(long)]
+    name: Option<String>,
     /// Allowlist a peer host ID (repeatable).
     #[arg(long = "peer", value_name = "HOST_ID")]
     peers: Vec<String>,
@@ -58,13 +60,18 @@ fn parse_runtime(s: &str) -> Result<RuntimeKind> {
 }
 
 impl Cli {
-    fn host_config(&self) -> HostConfig {
-        let mut config = HostConfig::new(
-            self.name.clone(),
-            self.data_dir
-                .clone()
-                .unwrap_or_else(HostConfig::default_data_dir),
-        );
+    /// Flags over `settings` (already the environment over the packaged defaults).
+    fn host_config(&self, settings: Settings) -> HostConfig {
+        let name = self
+            .name
+            .clone()
+            .unwrap_or_else(|| settings.host().name().to_owned());
+        let data_dir = self
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| settings.host().data_dir().to_path_buf());
+        let sync_bind = self.sync_port.map(|port| settings.fixed_sync_bind(port));
+        let mut config = HostConfig::new(name, data_dir).with_settings(settings);
         config.peers = self.peers.clone();
         for (id, addr) in &self.peer_addrs {
             config.peer_addrs.entry(id.clone()).or_default().push(*addr);
@@ -75,16 +82,22 @@ impl Cli {
         }
         config.runtime = self.runtime;
         config.no_relay = self.no_relay;
-        config.sync_bind = self
-            .sync_port
-            .map(|port| SocketAddr::from(([0, 0, 0, 0], port)));
+        config.sync_bind = sync_bind;
         config
     }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let config = cli.host_config();
+    let settings = match Settings::resolve(&Environment::from_process()) {
+        Ok(settings) => settings,
+        Err(e) => {
+            eprintln!("evy: invalid configuration: {e:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let config = cli.host_config(settings);
+    let desktop = evy_desktop::settings::desktop();
     if cli.print_id {
         return match config.layout().load_or_create_secret_key() {
             Ok(key) => {
@@ -100,8 +113,8 @@ fn main() -> ExitCode {
 
     // tokio runs on its own worker threads for the whole process; GPUI owns the main thread.
     let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .thread_name("evy-tokio")
+        .worker_threads(desktop.engine_runtime.worker_threads)
+        .thread_name(desktop.engine_runtime.thread_name.as_str())
         .enable_all()
         .build()
     {
@@ -187,45 +200,104 @@ fn main() -> ExitCode {
 
     // Only reached if GPUI returns from its loop instead of exiting the process.
     drop(keep_alive);
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    runtime.shutdown_timeout(desktop.engine_runtime.shutdown_timeout);
     ExitCode::SUCCESS
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// Test data (`config/fixtures/desktop/main.json`).
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        cli: CliCase,
+        data_dir: DataDirCase,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CliCase {
+        host_id_repeat: String,
+        name: String,
+        data_dir: String,
+        sync_port: String,
+        peer_addr: String,
+        expected_sync_bind: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DataDirCase {
+        from_env: String,
+        from_flag: String,
+        home: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/desktop/main.json")).unwrap()
+    });
 
     #[test]
     fn cli_maps_to_host_config() {
-        let id = "a".repeat(64);
+        let case = &FX.cli;
+        let id = case.host_id_repeat.repeat(64);
         let cli = Cli::parse_from([
             "evy",
             "--name",
-            "B",
+            &case.name,
             "--data-dir",
-            "target/dev-hosts/b",
+            &case.data_dir,
             "--runtime",
             "hermes",
             "--sync-port",
-            "47102",
+            &case.sync_port,
             "--peer-addr",
-            &format!("{id}=127.0.0.1:47101"),
+            &format!("{id}={}", case.peer_addr),
             "--no-relay",
         ]);
-        let config = cli.host_config();
-        assert_eq!(config.name, "B");
-        assert_eq!(config.data_dir, PathBuf::from("target/dev-hosts/b"));
+        let config = cli.host_config(Settings::defaults());
+        assert_eq!(config.name, case.name);
+        assert_eq!(config.data_dir, PathBuf::from(&case.data_dir));
         assert_eq!(config.runtime, Some(RuntimeKind::Hermes));
-        assert_eq!(config.sync_bind, Some("0.0.0.0:47102".parse().unwrap()));
+        assert_eq!(
+            config.sync_bind,
+            Some(case.expected_sync_bind.parse().unwrap())
+        );
         assert_eq!(config.peers, vec![id.clone()]);
         assert_eq!(
             config.peer_addrs[&id],
-            vec!["127.0.0.1:47101".parse::<SocketAddr>().unwrap()]
+            vec![case.peer_addr.parse::<std::net::SocketAddr>().unwrap()]
         );
         assert!(config.no_relay);
 
-        let plain = Cli::parse_from(["evy"]).host_config();
+        let plain = Cli::parse_from(["evy"]).host_config(Settings::defaults());
         assert_eq!(plain.sync_bind, None);
         assert!(plain.peers.is_empty());
+        assert_eq!(plain.name, Settings::defaults().host().name());
+    }
+
+    /// `--data-dir` wins over `EVY_DATA_DIR`, which wins over the packaged default.
+    #[test]
+    fn data_dir_precedence() {
+        let case = &FX.data_dir;
+        let env = Environment::from_pairs([
+            ("EVY_DATA_DIR", case.from_env.as_str()),
+            ("HOME", case.home.as_str()),
+        ]);
+        let settings = Settings::resolve(&env).unwrap();
+        let from_env = Cli::parse_from(["evy"]).host_config(settings.clone());
+        assert_eq!(from_env.data_dir, PathBuf::from(&case.from_env));
+        let from_flag =
+            Cli::parse_from(["evy", "--data-dir", &case.from_flag]).host_config(settings);
+        assert_eq!(from_flag.data_dir, PathBuf::from(&case.from_flag));
+        let home_only =
+            Settings::resolve(&Environment::from_pairs([("HOME", case.home.as_str())])).unwrap();
+        let config = Cli::parse_from(["evy"]).host_config(home_only);
+        assert!(config.data_dir.starts_with(&case.home));
+        assert_ne!(config.data_dir, PathBuf::from(&case.home));
     }
 }

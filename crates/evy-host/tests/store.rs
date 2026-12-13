@@ -1,26 +1,100 @@
-//! Store: record log, projections, settings, runtime sessions, commit feed.
+//! Store: record log, projections, settings, runtime sessions, commit feed. Origins, synthetic
+//! turn contents and fault-injection SQL are test data in `config/fixtures/host/store.json`.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
-use evy_host::record::{ConversationBody, MAX_BODY_BYTES, Record, RecordKind, TurnBody};
+use evy_host::config::{DataLayout, Settings};
+use evy_host::contracts::fill;
+use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, max_body_bytes};
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::{
     ConversationRow, InsertOutcome, RuntimeSession, Store, StoreCounts, settings_keys,
 };
+use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::broadcast::error::TryRecvError;
 
-const A: &str = "aaaa0000";
-const B: &str = "bbbb0000";
+/// `config/fixtures/host/store.json`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    identity: Identity,
+    origins: Origins,
+    turn: TurnFixture,
+    /// Hex digits of a history hash.
+    history_hash_hex_len: usize,
+    subscribe_capacity: usize,
+    faults: Faults,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Identity {
+    key: String,
+    legacy: String,
+    current: String,
+}
+
+/// Two record origins (host ids).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Origins {
+    a: String,
+    b: String,
+}
+
+/// Synthetic record contents; `{id}` is the record id.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnFixture {
+    model: String,
+    /// `started_at_ms` is this long before `completed_at_ms`.
+    duration_ms: i64,
+    title: String,
+    user_text: String,
+    assistant_text: String,
+}
+
+/// SQL run through a second connection to inject write failures.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Faults {
+    fail_turns: String,
+    clear_fail_turns: String,
+    /// `{key}` is the settings key whose writes fail.
+    fail_setting: String,
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../config/fixtures/host/store.json")).unwrap()
+});
+
+/// The two origins.
+fn a() -> &'static str {
+    &FX.origins.a
+}
+
+fn b() -> &'static str {
+    &FX.origins.b
+}
 
 fn open(dir: &Path) -> Store {
-    Store::open(&dir.join("evy.db")).unwrap()
+    Store::open(&db_path(dir), &Settings::defaults().engine().store).unwrap()
+}
+
+fn db_path(dir: &Path) -> std::path::PathBuf {
+    DataLayout::new(dir).db()
+}
+
+fn text(template: &str, id: &str) -> String {
+    fill(template, &[("id", id)])
 }
 
 fn conv(id: &str, created: i64) -> ConversationBody {
     ConversationBody {
         id: id.into(),
-        title: format!("title {id}"),
+        title: text(&FX.turn.title, id),
         created_at_ms: created,
     }
 }
@@ -31,10 +105,12 @@ fn turn(id: &str, conversation: &str, completed: i64) -> TurnBody {
         conversation_id: conversation.into(),
         parent_turn_id: None,
         runtime: RuntimeKind::Pi,
-        model: "qwen3.5:2b-mlx".into(),
-        user_text: format!("question {id}"),
-        assistant_text: format!("answer {id}"),
-        started_at_ms: completed - 10,
+        model: FX.turn.model.clone(),
+        user_text: text(&FX.turn.user_text, id),
+        assistant_text: text(&FX.turn.assistant_text, id),
+        tool_activity: Vec::new(),
+        scheduled: None,
+        started_at_ms: completed - FX.turn.duration_ms,
         completed_at_ms: completed,
     }
 }
@@ -97,16 +173,19 @@ fn ids(v: &[&str]) -> Vec<String> {
 fn append_assigns_contiguous_seqs_per_origin() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    let r1 = append_conv(&s, A, &conv("c1", 1));
-    let r2 = append_turn(&s, A, &turn("t1", "c1", 10));
-    let r3 = append_conv(&s, B, &conv("c2", 2));
-    let r4 = append_turn(&s, A, &turn("t2", "c1", 20));
+    let r1 = append_conv(&s, a(), &conv("c1", 1));
+    let r2 = append_turn(&s, a(), &turn("t1", "c1", 10));
+    let r3 = append_conv(&s, b(), &conv("c2", 2));
+    let r4 = append_turn(&s, a(), &turn("t2", "c1", 20));
     assert_eq!(
         [r1.seq, r2.seq, r3.seq, r4.seq],
         [1, 2, 1, 3],
         "seq is per origin, contiguous from 1"
     );
-    assert_eq!((r1.origin.as_str(), r1.kind), (A, RecordKind::Conversation));
+    assert_eq!(
+        (r1.origin.as_str(), r1.kind),
+        (a(), RecordKind::Conversation)
+    );
     assert_eq!(r2.id, "t1");
     assert_eq!(r2.turn().unwrap(), turn("t1", "c1", 10));
 }
@@ -118,7 +197,7 @@ fn append_rejects_mismatched_bodies() {
     // Body id differs from the record id.
     assert!(
         s.append_local(
-            A,
+            a(),
             RecordKind::Conversation,
             "other",
             serde_json::to_value(conv("c1", 1)).unwrap()
@@ -128,7 +207,7 @@ fn append_rejects_mismatched_bodies() {
     // Body does not match the kind.
     assert!(
         s.append_local(
-            A,
+            a(),
             RecordKind::Turn,
             "c1",
             serde_json::to_value(conv("c1", 1)).unwrap()
@@ -136,10 +215,10 @@ fn append_rejects_mismatched_bodies() {
         .is_err()
     );
     // Same record id twice.
-    append_conv(&s, A, &conv("c1", 1));
+    append_conv(&s, a(), &conv("c1", 1));
     assert!(
         s.append_local(
-            A,
+            a(),
             RecordKind::Conversation,
             "c1",
             serde_json::to_value(conv("c1", 1)).unwrap()
@@ -147,7 +226,7 @@ fn append_rejects_mismatched_bodies() {
         .is_err()
     );
     assert_eq!(
-        s.cursors().unwrap().get(A),
+        s.cursors().unwrap().get(a()),
         Some(&1),
         "failed appends use no seq"
     );
@@ -157,18 +236,18 @@ fn append_rejects_mismatched_bodies() {
 fn projections_match_records() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    append_conv(&s, A, &conv("c1", 100));
-    append_turn(&s, A, &turn("t1", "c1", 110));
+    append_conv(&s, a(), &conv("c1", 100));
+    append_turn(&s, a(), &turn("t1", "c1", 110));
     // Remote records project the same way.
     assert_eq!(
-        s.insert_remote(&conv_record(B, 1, &conv("c2", 200)))
+        s.insert_remote(&conv_record(b(), 1, &conv("c2", 200)))
             .unwrap(),
         InsertOutcome::Inserted
     );
     let mut t2 = turn("t2", "c2", 210);
     t2.runtime = RuntimeKind::Hermes;
     assert_eq!(
-        s.insert_remote(&turn_record(B, 2, &t2)).unwrap(),
+        s.insert_remote(&turn_record(b(), 2, &t2)).unwrap(),
         InsertOutcome::Inserted
     );
 
@@ -177,14 +256,14 @@ fn projections_match_records() {
         vec![
             ConversationRow {
                 id: "c2".into(),
-                title: "title c2".into(),
+                title: text(&FX.turn.title, "c2"),
                 created_at_ms: 200,
                 updated_at_ms: 210,
                 turn_count: 1,
             },
             ConversationRow {
                 id: "c1".into(),
-                title: "title c1".into(),
+                title: text(&FX.turn.title, "c1"),
                 created_at_ms: 100,
                 updated_at_ms: 110,
                 turn_count: 1,
@@ -195,8 +274,11 @@ fn projections_match_records() {
     assert_eq!(s.turns("c2").unwrap(), vec![t2.clone()]);
     let rows = s.turn_rows("c2").unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!((rows[0].origin.as_str(), &rows[0].turn), (B, &t2));
-    assert_eq!(s.conversation("c1").unwrap().unwrap().title, "title c1");
+    assert_eq!((rows[0].origin.as_str(), &rows[0].turn), (b(), &t2));
+    assert_eq!(
+        s.conversation("c1").unwrap().unwrap().title,
+        text(&FX.turn.title, "c1")
+    );
     assert_eq!(s.conversation("nope").unwrap(), None);
     assert_eq!(
         s.counts().unwrap(),
@@ -218,41 +300,41 @@ fn insert_remote_outcomes() {
     let t2 = turn("t2", "c1", 20);
 
     assert_eq!(
-        s.insert_remote(&turn_record(B, 2, &t1)).unwrap(),
+        s.insert_remote(&turn_record(b(), 2, &t1)).unwrap(),
         InsertOutcome::Gap { expected: 1 }
     );
     assert_eq!(
-        s.insert_remote(&conv_record(B, 1, &c)).unwrap(),
+        s.insert_remote(&conv_record(b(), 1, &c)).unwrap(),
         InsertOutcome::Inserted
     );
     assert_eq!(
-        s.insert_remote(&conv_record(B, 1, &c)).unwrap(),
+        s.insert_remote(&conv_record(b(), 1, &c)).unwrap(),
         InsertOutcome::Duplicate
     );
     assert_eq!(
-        s.insert_remote(&turn_record(B, 3, &t2)).unwrap(),
+        s.insert_remote(&turn_record(b(), 3, &t2)).unwrap(),
         InsertOutcome::Gap { expected: 2 }
     );
     assert_eq!(
-        s.insert_remote(&turn_record(B, 2, &t1)).unwrap(),
+        s.insert_remote(&turn_record(b(), 2, &t1)).unwrap(),
         InsertOutcome::Inserted
     );
     assert_eq!(
-        s.insert_remote(&turn_record(B, 3, &t2)).unwrap(),
+        s.insert_remote(&turn_record(b(), 3, &t2)).unwrap(),
         InsertOutcome::Inserted
     );
     assert_eq!(
-        s.insert_remote(&turn_record(B, 2, &t1)).unwrap(),
+        s.insert_remote(&turn_record(b(), 2, &t1)).unwrap(),
         InsertOutcome::Duplicate
     );
-    assert_eq!(s.cursors().unwrap().get(B), Some(&3));
+    assert_eq!(s.cursors().unwrap().get(b()), Some(&3));
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "t2"]));
 
     // A malformed remote record is an error and stores nothing.
-    let mut bad = turn_record(B, 4, &turn("t3", "c1", 30));
+    let mut bad = turn_record(b(), 4, &turn("t3", "c1", 30));
     bad.id = "not-t3".into();
     assert!(s.insert_remote(&bad).is_err());
-    assert_eq!(s.cursors().unwrap().get(B), Some(&3));
+    assert_eq!(s.cursors().unwrap().get(b()), Some(&3));
 }
 
 #[test]
@@ -260,41 +342,42 @@ fn cursors_track_last_seq_per_origin() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
     assert!(s.cursors().unwrap().is_empty());
-    append_conv(&s, A, &conv("c1", 1));
-    append_turn(&s, A, &turn("t1", "c1", 2));
-    s.insert_remote(&conv_record(B, 1, &conv("c2", 3))).unwrap();
+    append_conv(&s, a(), &conv("c1", 1));
+    append_turn(&s, a(), &turn("t1", "c1", 2));
+    s.insert_remote(&conv_record(b(), 1, &conv("c2", 3)))
+        .unwrap();
     let cursors = s.cursors().unwrap();
     assert_eq!(cursors.len(), 2);
-    assert_eq!(cursors[A], 2);
-    assert_eq!(cursors[B], 1);
+    assert_eq!(cursors[a()], 2);
+    assert_eq!(cursors[b()], 1);
 }
 
 #[test]
 fn records_after_pages_by_seq() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    append_conv(&s, A, &conv("c1", 1));
+    append_conv(&s, a(), &conv("c1", 1));
     for i in 0..9 {
-        append_turn(&s, A, &turn(&format!("t{i}"), "c1", 10 + i));
+        append_turn(&s, a(), &turn(&format!("t{i}"), "c1", 10 + i));
     }
-    append_conv(&s, B, &conv("c2", 1));
+    append_conv(&s, b(), &conv("c2", 1));
 
-    let page1 = s.records_after(A, 0, 4).unwrap();
+    let page1 = s.records_after(a(), 0, 4).unwrap();
     assert_eq!(
         page1.iter().map(|r| r.seq).collect::<Vec<_>>(),
         [1, 2, 3, 4]
     );
-    let page2 = s.records_after(A, 4, 4).unwrap();
+    let page2 = s.records_after(a(), 4, 4).unwrap();
     assert_eq!(
         page2.iter().map(|r| r.seq).collect::<Vec<_>>(),
         [5, 6, 7, 8]
     );
-    let page3 = s.records_after(A, 8, 4).unwrap();
+    let page3 = s.records_after(a(), 8, 4).unwrap();
     assert_eq!(page3.iter().map(|r| r.seq).collect::<Vec<_>>(), [9, 10]);
-    assert!(s.records_after(A, 10, 4).unwrap().is_empty());
-    assert!(page1.iter().all(|r| r.origin == A));
-    assert_eq!(s.records_after(A, 0, usize::MAX).unwrap().len(), 10);
-    assert_eq!(s.records_after(B, 0, 100).unwrap().len(), 1);
+    assert!(s.records_after(a(), 10, 4).unwrap().is_empty());
+    assert!(page1.iter().all(|r| r.origin == a()));
+    assert_eq!(s.records_after(a(), 0, usize::MAX).unwrap().len(), 10);
+    assert_eq!(s.records_after(b(), 0, 100).unwrap().len(), 1);
     assert!(s.records_after("unknown", 0, 100).unwrap().is_empty());
     // Pages carry the exact stored records.
     assert_eq!(page2[0].turn().unwrap(), turn("t3", "c1", 13));
@@ -304,13 +387,13 @@ fn records_after_pages_by_seq() {
 fn turns_are_ordered_by_completion_then_id() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    append_conv(&s, A, &conv("c1", 1));
-    append_turn(&s, A, &turn("t-late", "c1", 300));
-    append_turn(&s, A, &turn("t-b", "c1", 200));
-    s.insert_remote(&turn_record(B, 1, &turn("t-a", "c1", 200)))
+    append_conv(&s, a(), &conv("c1", 1));
+    append_turn(&s, a(), &turn("t-late", "c1", 300));
+    append_turn(&s, a(), &turn("t-b", "c1", 200));
+    s.insert_remote(&turn_record(b(), 1, &turn("t-a", "c1", 200)))
         .unwrap();
-    append_turn(&s, A, &turn("t-early", "c1", 100));
-    append_turn(&s, A, &turn("other", "c2", 150));
+    append_turn(&s, a(), &turn("t-early", "c1", 100));
+    append_turn(&s, a(), &turn("other", "c2", 150));
 
     let expected = ids(&["t-early", "t-a", "t-b", "t-late"]);
     assert_eq!(s.turn_ids("c1").unwrap(), expected);
@@ -333,7 +416,7 @@ fn history_hash_is_deterministic_and_order_sensitive() {
     assert_ne!(h1, Store::history_hash(&ids(&["b", "a"])));
     assert_ne!(h1, Store::history_hash(&ids(&["ab"])));
     assert_ne!(Store::history_hash(&[]), Store::history_hash(&ids(&[""])));
-    assert_eq!(h1.len(), 64);
+    assert_eq!(h1.len(), FX.history_hash_hex_len);
 }
 
 #[test]
@@ -341,28 +424,32 @@ fn settings_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
     assert_eq!(
-        s.get_setting(settings_keys::SELECTED_RUNTIME).unwrap(),
+        s.get_setting(settings_keys::selected_runtime()).unwrap(),
         None
     );
-    s.set_setting(settings_keys::SELECTED_RUNTIME, "hermes")
-        .unwrap();
-    s.set_setting(settings_keys::PEERS, r#"["x","y"]"#).unwrap();
-    assert_eq!(
-        s.get_setting(settings_keys::SELECTED_RUNTIME)
-            .unwrap()
-            .as_deref(),
-        Some("hermes")
-    );
-    s.set_setting(settings_keys::SELECTED_RUNTIME, "pi")
+    s.set_setting(
+        settings_keys::selected_runtime(),
+        RuntimeKind::Hermes.as_str(),
+    )
+    .unwrap();
+    s.set_setting(settings_keys::peers(), r#"["x","y"]"#)
         .unwrap();
     assert_eq!(
-        s.get_setting(settings_keys::SELECTED_RUNTIME)
+        s.get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
-        Some("pi")
+        Some(RuntimeKind::Hermes.as_str())
+    );
+    s.set_setting(settings_keys::selected_runtime(), RuntimeKind::Pi.as_str())
+        .unwrap();
+    assert_eq!(
+        s.get_setting(settings_keys::selected_runtime())
+            .unwrap()
+            .as_deref(),
+        Some(RuntimeKind::Pi.as_str())
     );
     assert_eq!(
-        s.get_setting(settings_keys::PEERS).unwrap().as_deref(),
+        s.get_setting(settings_keys::peers()).unwrap().as_deref(),
         Some(r#"["x","y"]"#)
     );
 }
@@ -418,11 +505,11 @@ fn reopening_keeps_everything() {
     let tmp = tempfile::tempdir().unwrap();
     {
         let s = open(tmp.path());
-        append_conv(&s, A, &conv("c1", 1));
-        append_turn(&s, A, &turn("t1", "c1", 10));
-        s.insert_remote(&turn_record(B, 1, &turn("t2", "c1", 20)))
+        append_conv(&s, a(), &conv("c1", 1));
+        append_turn(&s, a(), &turn("t1", "c1", 10));
+        s.insert_remote(&turn_record(b(), 1, &turn("t2", "c1", 20)))
             .unwrap();
-        s.set_setting(settings_keys::NAME, "A").unwrap();
+        s.set_setting(settings_keys::name(), "A").unwrap();
         s.put_runtime_session(&session("c1", RuntimeKind::Hermes, "evy-h"))
             .unwrap();
     }
@@ -430,10 +517,10 @@ fn reopening_keeps_everything() {
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "t2"]));
     assert_eq!(s.conversations().unwrap().len(), 1);
     assert_eq!(s.conversations().unwrap()[0].updated_at_ms, 20);
-    assert_eq!(s.cursors().unwrap()[A], 2);
-    assert_eq!(s.cursors().unwrap()[B], 1);
+    assert_eq!(s.cursors().unwrap()[a()], 2);
+    assert_eq!(s.cursors().unwrap()[b()], 1);
     assert_eq!(
-        s.get_setting(settings_keys::NAME).unwrap().as_deref(),
+        s.get_setting(settings_keys::name()).unwrap().as_deref(),
         Some("A")
     );
     assert_eq!(
@@ -444,31 +531,31 @@ fn reopening_keeps_everything() {
         "evy-h"
     );
     // Appends continue the sequence.
-    assert_eq!(append_turn(&s, A, &turn("t3", "c1", 30)).seq, 3);
+    assert_eq!(append_turn(&s, a(), &turn("t3", "c1", 30)).seq, 3);
 }
 
 #[test]
 fn conversation_updated_at_follows_latest_turn() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    append_conv(&s, A, &conv("c1", 100));
-    append_conv(&s, A, &conv("c2", 200));
+    append_conv(&s, a(), &conv("c1", 100));
+    append_conv(&s, a(), &conv("c2", 200));
     assert_eq!(s.conversations().unwrap()[0].id, "c2");
 
-    append_turn(&s, A, &turn("t1", "c1", 300));
+    append_turn(&s, a(), &turn("t1", "c1", 300));
     let rows = s.conversations().unwrap();
     assert_eq!((rows[0].id.as_str(), rows[0].updated_at_ms), ("c1", 300));
 
     // An older turn (synced late) does not move updated_at backwards.
-    s.insert_remote(&turn_record(B, 1, &turn("t0", "c1", 150)))
+    s.insert_remote(&turn_record(b(), 1, &turn("t0", "c1", 150)))
         .unwrap();
     assert_eq!(s.conversation("c1").unwrap().unwrap().updated_at_ms, 300);
 
     // Turns that arrive before their conversation record are counted once it arrives.
-    s.insert_remote(&turn_record(B, 2, &turn("t9", "c3", 900)))
+    s.insert_remote(&turn_record(b(), 2, &turn("t9", "c3", 900)))
         .unwrap();
     assert_eq!(s.conversation("c3").unwrap(), None);
-    s.insert_remote(&conv_record(B, 3, &conv("c3", 800)))
+    s.insert_remote(&conv_record(b(), 3, &conv("c3", 800)))
         .unwrap();
     let c3 = s.conversation("c3").unwrap().unwrap();
     assert_eq!((c3.updated_at_ms, c3.turn_count), (900, 1));
@@ -480,23 +567,30 @@ fn subscribe_fires_for_local_and_remote_commits() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
     let mut rx = s.subscribe();
-    let local = append_conv(&s, A, &conv("c1", 1));
-    let remote = turn_record(B, 1, &turn("t1", "c1", 10));
+    let local = append_conv(&s, a(), &conv("c1", 1));
+    let remote = turn_record(b(), 1, &turn("t1", "c1", 10));
     s.insert_remote(&remote).unwrap();
     s.insert_remote(&remote).unwrap(); // duplicate: no event
-    s.insert_remote(&turn_record(B, 5, &turn("t5", "c1", 50)))
+    s.insert_remote(&turn_record(b(), 5, &turn("t5", "c1", 50)))
         .unwrap(); // gap: no event
 
     let got = rx.try_recv().unwrap();
     assert_eq!(got, local);
     // Already committed when it fires.
-    assert_eq!(s.records_after(A, 0, 10).unwrap(), vec![got]);
+    assert_eq!(s.records_after(a(), 0, 10).unwrap(), vec![got]);
     assert_eq!(rx.try_recv().unwrap(), remote);
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 
     let (conv_rec, turn_rec) = {
         let records = s
-            .commit_turn(A, Some(&conv("c2", 2)), &turn("t2", "c2", 20), &[], "evy-x")
+            .commit_turn(
+                a(),
+                Some(&conv("c2", 2)),
+                &turn("t2", "c2", 20),
+                &[],
+                "evy-x",
+                None,
+            )
             .unwrap();
         (records[0].clone(), records[1].clone())
     };
@@ -522,9 +616,9 @@ fn subscribe_fires_across_threads_after_commit() {
             }
         })
     };
-    append_conv(&s, A, &conv("c1", 1));
+    append_conv(&s, a(), &conv("c1", 1));
     for i in 0..49 {
-        append_turn(&s, A, &turn(&format!("t{i}"), "c1", 10 + i));
+        append_turn(&s, a(), &turn(&format!("t{i}"), "c1", 10 + i));
     }
     reader.join().unwrap();
 }
@@ -533,34 +627,34 @@ fn subscribe_fires_across_threads_after_commit() {
 fn oversized_body_is_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    append_conv(&s, A, &conv("c1", 1));
+    append_conv(&s, a(), &conv("c1", 1));
     let mut big = turn("t1", "c1", 10);
-    big.assistant_text = "x".repeat(MAX_BODY_BYTES);
+    big.assistant_text = "x".repeat(max_body_bytes());
     let mut rx = s.subscribe();
 
     let err = s
         .append_local(
-            A,
+            a(),
             RecordKind::Turn,
             "t1",
             serde_json::to_value(&big).unwrap(),
         )
         .unwrap_err();
     assert!(err.to_string().contains("too large"), "{err:#}");
-    assert!(s.commit_turn(A, None, &big, &[], "s").is_err());
-    assert!(s.insert_remote(&turn_record(B, 1, &big)).is_err());
+    assert!(s.commit_turn(a(), None, &big, &[], "s", None).is_err());
+    assert!(s.insert_remote(&turn_record(b(), 1, &big)).is_err());
 
     assert!(s.turn_ids("c1").unwrap().is_empty());
-    assert_eq!(s.cursors().unwrap().get(A), Some(&1));
-    assert_eq!(s.cursors().unwrap().get(B), None);
+    assert_eq!(s.cursors().unwrap().get(a()), Some(&1));
+    assert_eq!(s.cursors().unwrap().get(b()), None);
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 
     // Just under the limit is fine.
     let mut ok = turn("t2", "c1", 20);
     let overhead = serde_json::to_vec(&ok).unwrap().len();
-    ok.assistant_text = "y".repeat(MAX_BODY_BYTES - overhead + ok.assistant_text.len());
-    assert_eq!(serde_json::to_vec(&ok).unwrap().len(), MAX_BODY_BYTES);
-    append_turn(&s, A, &ok);
+    ok.assistant_text = "y".repeat(max_body_bytes() - overhead + ok.assistant_text.len());
+    assert_eq!(serde_json::to_vec(&ok).unwrap().len(), max_body_bytes());
+    append_turn(&s, a(), &ok);
 }
 
 #[test]
@@ -569,10 +663,12 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     let s = open(tmp.path());
     let c = conv("c1", 100);
     let t1 = turn("t1", "c1", 110);
-    let records = s.commit_turn(A, Some(&c), &t1, &[], "evy-1").unwrap();
+    let records = s
+        .commit_turn(a(), Some(&c), &t1, &[], "evy-1", None)
+        .unwrap();
     assert_eq!(records.len(), 2);
-    assert_eq!(records[0], conv_record(A, 1, &c));
-    assert_eq!(records[1], turn_record(A, 2, &t1));
+    assert_eq!(records[0], conv_record(a(), 1, &c));
+    assert_eq!(records[1], turn_record(a(), 2, &t1));
     assert_eq!(s.conversation("c1").unwrap().unwrap().updated_at_ms, 110);
     assert_eq!(s.turns("c1").unwrap(), vec![t1.clone()]);
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
@@ -591,9 +687,9 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     let mut t2 = turn("t2", "c1", 120);
     t2.parent_turn_id = Some("t1".into());
     let records = s
-        .commit_turn(A, None, &t2, &ids(&["t1"]), &row.session_id)
+        .commit_turn(a(), None, &t2, &ids(&["t1"]), &row.session_id, None)
         .unwrap();
-    assert_eq!(records, vec![turn_record(A, 3, &t2)]);
+    assert_eq!(records, vec![turn_record(a(), 3, &t2)]);
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
     assert!(!row.dirty);
     assert_eq!(row.seen_hash, Store::history_hash(&ids(&["t1", "t2"])));
@@ -605,18 +701,25 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
 fn commit_turn_stays_dirty_when_a_remote_turn_was_appended_after_base() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    append_conv(&s, A, &conv("c1", 1));
-    append_turn(&s, A, &turn("t1", "c1", 10));
+    append_conv(&s, a(), &conv("c1", 1));
+    append_turn(&s, a(), &turn("t1", "c1", 10));
     let base = s.turn_ids("c1").unwrap();
     let sess = session("c1", RuntimeKind::Pi, "evy-1");
     s.put_runtime_session(&sess).unwrap();
     s.mark_runtime_session_dirty("c1", RuntimeKind::Pi).unwrap();
 
     // While A generates, B's turn arrives and completes first.
-    s.insert_remote(&turn_record(B, 1, &turn("tb", "c1", 15)))
+    s.insert_remote(&turn_record(b(), 1, &turn("tb", "c1", 15)))
         .unwrap();
-    s.commit_turn(A, None, &turn("ta", "c1", 20), &base, &sess.session_id)
-        .unwrap();
+    s.commit_turn(
+        a(),
+        None,
+        &turn("ta", "c1", 20),
+        &base,
+        &sess.session_id,
+        None,
+    )
+    .unwrap();
 
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "tb", "ta"]));
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
@@ -628,19 +731,19 @@ fn commit_turn_stays_dirty_when_a_remote_turn_was_appended_after_base() {
 fn commit_turn_stays_dirty_when_a_remote_turn_sorts_before_it() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    append_conv(&s, A, &conv("c1", 1));
-    append_turn(&s, A, &turn("t1", "c1", 10));
+    append_conv(&s, a(), &conv("c1", 1));
+    append_turn(&s, a(), &turn("t1", "c1", 10));
     let base = s.turn_ids("c1").unwrap();
 
     // A remote turn that completed later than A's arrives before A commits...
-    s.insert_remote(&turn_record(B, 1, &turn("tb", "c1", 30)))
+    s.insert_remote(&turn_record(b(), 1, &turn("tb", "c1", 30)))
         .unwrap();
     // ...and one that sorts before A's (same timestamp, smaller id).
-    s.insert_remote(&turn_record(B, 2, &turn("t0", "c1", 20)))
+    s.insert_remote(&turn_record(b(), 2, &turn("t0", "c1", 20)))
         .unwrap();
     let mut tz = turn("tz", "c1", 20);
     tz.runtime = RuntimeKind::Hermes;
-    s.commit_turn(A, None, &tz, &base, "evy-h").unwrap();
+    s.commit_turn(a(), None, &tz, &base, "evy-h", None).unwrap();
 
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "t0", "tz", "tb"]));
     let row = s
@@ -659,8 +762,15 @@ fn commit_turn_rejects_inconsistent_arguments() {
     let s = open(tmp.path());
     // New conversation that is not the turn's.
     assert!(
-        s.commit_turn(A, Some(&conv("c2", 1)), &turn("t1", "c1", 10), &[], "s")
-            .is_err()
+        s.commit_turn(
+            a(),
+            Some(&conv("c2", 1)),
+            &turn("t1", "c1", 10),
+            &[],
+            "s",
+            None
+        )
+        .is_err()
     );
     assert_eq!(s.counts().unwrap(), StoreCounts::default());
 }
@@ -672,14 +782,17 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     let mut rx = s.subscribe();
     // Inject a failure after the conversation record is written: the turn insert aborts.
     let db = rusqlite_conn(tmp.path());
-    db.execute_batch(
-        "CREATE TRIGGER fail_turns BEFORE INSERT ON turns
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    )
-    .unwrap();
+    db.execute_batch(&FX.faults.fail_turns).unwrap();
 
     let err = s
-        .commit_turn(A, Some(&conv("c1", 1)), &turn("t1", "c1", 10), &[], "evy-1")
+        .commit_turn(
+            a(),
+            Some(&conv("c1", 1)),
+            &turn("t1", "c1", 10),
+            &[],
+            "evy-1",
+            None,
+        )
         .unwrap_err();
     assert!(format!("{err:#}").contains("injected failure"), "{err:#}");
 
@@ -690,9 +803,16 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 
     // Once the fault is gone, the same commit succeeds with seq 1.
-    db.execute_batch("DROP TRIGGER fail_turns;").unwrap();
+    db.execute_batch(&FX.faults.clear_fail_turns).unwrap();
     let records = s
-        .commit_turn(A, Some(&conv("c1", 1)), &turn("t1", "c1", 10), &[], "evy-1")
+        .commit_turn(
+            a(),
+            Some(&conv("c1", 1)),
+            &turn("t1", "c1", 10),
+            &[],
+            "evy-1",
+            None,
+        )
         .unwrap();
     assert_eq!(records[0].seq, 1);
 }
@@ -703,39 +823,40 @@ fn commit_turn_failure_leaves_no_partial_rows() {
 fn a_failing_setting_write_is_reported() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
-    s.set_setting(settings_keys::SELECTED_RUNTIME, "pi")
+    s.set_setting(settings_keys::selected_runtime(), RuntimeKind::Pi.as_str())
         .unwrap();
     let db = rusqlite_conn(tmp.path());
-    db.execute_batch(
-        "CREATE TRIGGER fail_sel_ins BEFORE INSERT ON settings WHEN NEW.key = 'selected_runtime'
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
-         CREATE TRIGGER fail_sel_upd BEFORE UPDATE ON settings WHEN NEW.key = 'selected_runtime'
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    )
+    db.execute_batch(&fill(
+        &FX.faults.fail_setting,
+        &[("key", settings_keys::selected_runtime())],
+    ))
     .unwrap();
     assert!(
-        s.set_setting(settings_keys::SELECTED_RUNTIME, "hermes")
-            .is_err()
+        s.set_setting(
+            settings_keys::selected_runtime(),
+            RuntimeKind::Hermes.as_str()
+        )
+        .is_err()
     );
     assert_eq!(
-        s.get_setting(settings_keys::SELECTED_RUNTIME)
+        s.get_setting(settings_keys::selected_runtime())
             .unwrap()
             .as_deref(),
-        Some("pi")
+        Some(RuntimeKind::Pi.as_str())
     );
-    s.set_setting(settings_keys::NAME, "still fine").unwrap();
+    s.set_setting(settings_keys::name(), "still fine").unwrap();
 }
 
 /// A second raw connection to the store's file, for fault injection (integration tests can use
 /// the package's normal dependencies, so `rusqlite` is available here and in `tests/engine.rs`).
 fn rusqlite_conn(dir: &Path) -> rusqlite::Connection {
-    rusqlite::Connection::open(dir.join("evy.db")).unwrap()
+    rusqlite::Connection::open(db_path(dir)).unwrap()
 }
 
 #[test]
 fn records_round_trip_json() {
     // Sync sends records as JSON frames.
-    let r = conv_record(A, 1, &conv("c1", 1));
+    let r = conv_record(a(), 1, &conv("c1", 1));
     let text = serde_json::to_string(&r).unwrap();
     let back: Record = serde_json::from_str(&text).unwrap();
     assert_eq!(back, r);
@@ -743,4 +864,94 @@ fn records_round_trip_json() {
         serde_json::to_value(&r).unwrap()["kind"],
         json!("conversation")
     );
+}
+
+/// A missing identity is the legacy one: recording it keeps cached sessions; any other identity
+/// marks only that runtime's sessions dirty, once, in the same write that records it.
+#[test]
+fn a_new_runtime_identity_invalidates_only_that_runtimes_sessions() {
+    let f = &FX.identity;
+    let (key, legacy, current) = (f.key.as_str(), f.legacy.as_str(), f.current.as_str());
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    store
+        .put_runtime_session(&RuntimeSession {
+            dirty: false,
+            ..session("c1", RuntimeKind::Pi, "s1")
+        })
+        .unwrap();
+    store
+        .put_runtime_session(&RuntimeSession {
+            dirty: false,
+            ..session("c1", RuntimeKind::Hermes, "h1")
+        })
+        .unwrap();
+    let dirty = |kind| store.runtime_session("c1", kind).unwrap().unwrap().dirty;
+
+    // First launch on the historical identity: nothing to invalidate.
+    assert!(
+        !store
+            .reconcile_runtime_identity(RuntimeKind::Pi, key, legacy, legacy)
+            .unwrap()
+    );
+    assert!(!dirty(RuntimeKind::Pi));
+    assert_eq!(store.get_setting(key).unwrap().as_deref(), Some(legacy));
+
+    // A different model: Pi's sessions are stale, Hermes' untouched.
+    assert!(
+        store
+            .reconcile_runtime_identity(RuntimeKind::Pi, key, current, legacy)
+            .unwrap()
+    );
+    assert!(dirty(RuntimeKind::Pi));
+    assert!(!dirty(RuntimeKind::Hermes));
+    assert_eq!(store.get_setting(key).unwrap().as_deref(), Some(current));
+    // Unchanged on the next start.
+    assert!(
+        !store
+            .reconcile_runtime_identity(RuntimeKind::Pi, key, current, legacy)
+            .unwrap()
+    );
+}
+
+/// A first launch with an override invalidates sessions cached before identities were recorded.
+#[test]
+fn a_first_launch_with_an_override_invalidates_legacy_sessions() {
+    let f = &FX.identity;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    store
+        .put_runtime_session(&RuntimeSession {
+            dirty: false,
+            ..session("c1", RuntimeKind::Pi, "s1")
+        })
+        .unwrap();
+    assert!(
+        store
+            .reconcile_runtime_identity(RuntimeKind::Pi, &f.key, &f.current, &f.legacy,)
+            .unwrap()
+    );
+    assert!(
+        store
+            .runtime_session("c1", RuntimeKind::Pi)
+            .unwrap()
+            .unwrap()
+            .dirty
+    );
+}
+
+/// A configured feed capacity of one makes a slow subscriber lag instead of buffering.
+#[test]
+fn configured_subscribe_capacity_bounds_the_feed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings =
+        Settings::defaults_with(|o| o.limits.store.subscribe_capacity = FX.subscribe_capacity)
+            .unwrap();
+    let s = Store::open(&db_path(tmp.path()), &settings.engine().store).unwrap();
+    let mut rx = s.subscribe();
+    append_conv(&s, a(), &conv("c1", 1));
+    append_turn(&s, a(), &turn("t1", "c1", 10));
+    append_turn(&s, a(), &turn("t2", "c1", 20));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Lagged(2))));
+    assert_eq!(rx.try_recv().unwrap().seq, 3);
 }

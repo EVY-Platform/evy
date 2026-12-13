@@ -1,0 +1,26 @@
+{
+  "version": 3,
+  "entry_types": {
+    "header": "session",
+    "model_change": "model_change",
+    "message": "message"
+  },
+  "content_type": "text",
+  "stop_reason": "stop",
+  "entry_id": {
+    "input": "{session_id}/{n}",
+    "first": 0,
+    "digest_bytes": 4
+  },
+  "user_offset_ms": -1,
+  "layout": {
+    "agent_dir": "agent",
+    "sessions_dir": "sessions",
+    "extension": "jsonl",
+    "models": "models.json",
+    "settings": "settings.json",
+    "mcp": "mcp.json",
+    "system_prompt": "SYSTEM.md"
+  },
+  "legacy_session_id_bytes": 200
+}

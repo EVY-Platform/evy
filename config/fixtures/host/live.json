@@ -1,0 +1,7 @@
+{
+  "data_dir": "host",
+  "pong": {
+    "prompt": "Reply with exactly: pong",
+    "reply": "pong"
+  }
+}

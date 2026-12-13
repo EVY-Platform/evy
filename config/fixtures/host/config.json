@@ -1,0 +1,108 @@
+{
+  "layout": {
+    "data_dir": "/d",
+    "host_name": "A",
+    "paths": {
+      "lock_file": "/d/host.lock",
+      "secret_key": "/d/secret.key",
+      "db": "/d/evy.db",
+      "sync_addr": "/d/sync.addr",
+      "host_log": "/d/logs/host.log",
+      "ollama_log": "/d/logs/ollama.log",
+      "pi_home": "/d/runtimes/pi/home",
+      "pi_workspace": "/d/runtimes/pi/workspace",
+      "hermes_data": "/d/runtimes/hermes/data",
+      "hermes_workspace": "/d/runtimes/hermes/workspace"
+    },
+    "created_root": "host"
+  },
+  "secret_key": {
+    "created_root": "nested",
+    "file": "secret.key",
+    "hex_chars": 64,
+    "mode": "600",
+    "short_id_chars": 8,
+    "interrupted": {
+      "file": ".secret.key.interrupted.tmp",
+      "content": "4f"
+    },
+    "stale": {
+      "file": ".secret.key.deadbeef.tmp",
+      "content": "abababababababababababababababababababababababababababababababab"
+    },
+    "rounds": 20,
+    "launchers": 8,
+    "invalid": [
+      "not hex",
+      "abcd"
+    ]
+  },
+  "peer_addrs": {
+    "valid": {
+      "input": "abc=127.0.0.1:4000",
+      "id": "abc",
+      "addr": "127.0.0.1:4000"
+    },
+    "invalid": [
+      "abc",
+      "=127.0.0.1:1",
+      "abc=nope"
+    ]
+  },
+  "operational": {
+    "distinct": {
+      "poll_ms": 3,
+      "tick_ms": 5,
+      "connect_timeout_ms": 7,
+      "cleanup_retry_ms": 11,
+      "grace_ms": 13,
+      "request_timeout_ms": 17,
+      "bounded_wait_ms": 2000,
+      "command_timeout_ms": 19,
+      "operation_timeout_ms": 23,
+      "startup_timeout_ms": 29,
+      "long_operation_timeout_ms": 31,
+      "background_refresh_ms": 37,
+      "refresh_interval_ms": 41,
+      "offline_gap_ms": 43,
+      "rank_refresh_ms": 47,
+      "backoff_multiplier": 3,
+      "restart_attempts": 2
+    },
+    "other_host": {
+      "poll_ms": 103,
+      "tick_ms": 105,
+      "connect_timeout_ms": 107,
+      "cleanup_retry_ms": 111,
+      "grace_ms": 113,
+      "request_timeout_ms": 117,
+      "bounded_wait_ms": 3000,
+      "command_timeout_ms": 119,
+      "operation_timeout_ms": 123,
+      "startup_timeout_ms": 129,
+      "long_operation_timeout_ms": 131,
+      "background_refresh_ms": 137,
+      "refresh_interval_ms": 141,
+      "offline_gap_ms": 143,
+      "rank_refresh_ms": 147,
+      "backoff_multiplier": 1,
+      "restart_attempts": 4
+    },
+    "accepted": {
+      "enough_memory_bytes": 13,
+      "subscribe_capacity": 1,
+      "sync_page": 1
+    },
+    "overshoot_ms": 1,
+    "fractional_bounded_wait_ms": 1500,
+    "overflowing_restart_attempts": 200,
+    "odd_memory": {
+      "enough_memory_bytes": 7,
+      "low_memory_bytes": 3
+    },
+    "memory_without_lower_level": [
+      0,
+      1
+    ]
+  }
+}

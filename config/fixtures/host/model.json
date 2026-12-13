@@ -1,0 +1,287 @@
+{
+  "client_timeout_ms": 2000,
+  "data_dir": "/d",
+  "log_path": "/d/logs/ollama.log",
+  "binary_lookup": {
+    "environment": {
+      "EVY_OLLAMA": "/custom/ollama",
+      "PATH": "/p1:/p2"
+    },
+    "expected": [
+      "/custom/ollama",
+      "/p1/ollama",
+      "/p2/ollama",
+      "/opt/homebrew/bin/ollama",
+      "/usr/local/bin/ollama"
+    ]
+  },
+  "real": {
+    "runner": "mlx",
+    "context_length": 32768,
+    "other_model": "llama3:8b",
+    "absent_model": "qwen3.5:9b",
+    "empty_ps": {
+      "models": []
+    }
+  },
+  "names": {
+    "same": [
+      [
+        "qwen3.5",
+        "qwen3.5:latest"
+      ],
+      [
+        "qwen3.5:2b-mlx",
+        "qwen3.5:2b-mlx"
+      ]
+    ],
+    "different": [
+      [
+        "qwen3.5:2b-mlx",
+        "qwen3.5:2b"
+      ]
+    ],
+    "host_ports": [
+      {
+        "url": "http://127.0.0.1:11434",
+        "host_port": "127.0.0.1:11434"
+      },
+      {
+        "url": "http://127.0.0.1:9/",
+        "host_port": "127.0.0.1:9"
+      },
+      {
+        "url": "https://ollama.example.test",
+        "host_port": null
+      }
+    ]
+  },
+  "fake_ollama": {
+    "bind": "127.0.0.1:0",
+    "endpoint": "http://{addr}",
+    "external_endpoint": "https://{addr}",
+    "version": "0.40.21",
+    "runner": "mlx",
+    "format": "safetensors",
+    "quantization_level": "mxfp8",
+    "size": 1,
+    "pull_line_interval_ms": 30,
+    "pull_content_type": "application/x-ndjson",
+    "pull_request_stream": true,
+    "loaded_context": 32768,
+    "reloaded_context": 65536
+  },
+  "timing": {
+    "poll_interval_ms": 100,
+    "start_timeout_ms": 3000,
+    "pull_idle_timeout_ms": 1000,
+    "short_start_timeout_ms": 500,
+    "stall_bound_ms": 5000,
+    "winner_delay_ms": 600,
+    "polling_ms": 250
+  },
+  "pulls": {
+    "progress": {
+      "lines": [
+        {
+          "status": "pulling manifest"
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 0
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 500
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 1000
+        },
+        {
+          "status": "verifying sha256 digest"
+        },
+        {
+          "status": "writing manifest"
+        },
+        {
+          "status": "success"
+        }
+      ],
+      "progress": {
+        "status": "pulling 9dd89c688f18",
+        "completed": 500,
+        "total": 1000
+      },
+      "first": "pulling manifest",
+      "logged": "pull: verifying sha256 digest"
+    },
+    "failed": {
+      "lines": [
+        {
+          "status": "pulling manifest"
+        },
+        {
+          "error": "pull model manifest: file does not exist"
+        }
+      ],
+      "attempts": 3,
+      "shown_at_least": 2,
+      "first": "pulling manifest",
+      "logged_once": [
+        "file does not exist",
+        "downloading it",
+        "pull: pulling manifest"
+      ]
+    },
+    "stalled": {
+      "lines": [
+        {
+          "status": "pulling manifest"
+        },
+        {
+          "status": "verifying sha256 digest"
+        }
+      ],
+      "stall_after": [
+        0,
+        1
+      ],
+      "attempts": 2
+    },
+    "error": {
+      "lines": [
+        {
+          "error": "pull model manifest: file does not exist"
+        }
+      ],
+      "attempts": 2
+    },
+    "other_model": {
+      "model": "evy-test/other:1b",
+      "context_length": 4096,
+      "runner": "llama",
+      "lines": [
+        {
+          "status": "pulling manifest"
+        },
+        {
+          "status": "success"
+        }
+      ]
+    },
+    "external": [
+      {
+        "status": "success"
+      }
+    ],
+    "steady": {
+      "lines": [
+        {
+          "status": "pulling manifest"
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 0
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 250
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 500
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 750
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 1000
+        },
+        {
+          "status": "verifying sha256 digest"
+        },
+        {
+          "status": "success"
+        }
+      ],
+      "line_interval_ms": 150,
+      "idle_timeout_ms": 500
+    }
+  },
+  "slow_start": {
+    "start_poll_ms": 100,
+    "start_timeout_ms": 5000,
+    "answer_after_ms": 700
+  },
+  "serve": {
+    "binary": "ollama",
+    "missing": [
+      "nope/ollama",
+      "no/ollama",
+      "missing/ollama"
+    ],
+    "spawned": "spawned",
+    "spawned_tmp": "spawned.tmp",
+    "mode": "755",
+    "script": [
+      "#!/bin/sh",
+      "echo \"fake ollama $*\"",
+      "pgid=$(ps -o pgid= -p $$ | tr -d ' ')",
+      "printf 'args=%s\\nctx=%s\\nhost=%s\\npid=%s\\npgid=%s\\n' \"$*\" \"${context_variable}\" \"${host_variable}\" $$ \"$pgid\" > '{tmp}'",
+      "mv '{tmp}' '{spawned}'",
+      "{tail}",
+      ""
+    ],
+    "log_line": "fake ollama serve",
+    "args": "serve",
+    "up": "up",
+    "ran": "ran",
+    "tails": {
+      "long": "sleep 5",
+      "short": "sleep 2",
+      "first_only": "[ -e '{ran}' ] && exit 1\ntouch '{ran}' '{up}'\nsleep 2\nrm '{up}'",
+      "bind_failure": "echo 'Error: listen tcp: address already in use'; exit 1",
+      "dies": "exit 1"
+    }
+  },
+  "live": {
+    "stop": [
+      "pgrep",
+      "-f",
+      "ollama serve"
+    ],
+    "kill": "kill",
+    "log_dir": "../../target/live-ollama",
+    "chat_path": "/v1/chat/completions",
+    "chat": {
+      "reasoning_effort": "none",
+      "max_tokens": 16,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Reply with exactly: pong"
+        }
+      ]
+    },
+    "runner": "mlx"
+  }
+}

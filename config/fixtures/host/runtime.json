@@ -1,0 +1,20 @@
+{
+  "kind_spellings": {
+    "capitalised": "Hermes",
+    "unknown": "claude"
+  },
+  "host_id": "1a2b3c4d5e6f",
+  "container_names": {
+    "pi": "evy-1a2b3c4d-pi",
+    "hermes": "evy-1a2b3c4d-hermes"
+  },
+  "atomic_write": {
+    "path": "agent/sessions/evy/evy-1.jsonl",
+    "first": "a\n",
+    "second": "b\n"
+  },
+  "progress": {
+    "reported": "building image…",
+    "discarded": "dropped"
+  }
+}

@@ -1,0 +1,141 @@
+{
+  "window": {
+    "title_format": "EVY — {name}",
+    "size": { "width": 1280, "height": 800 },
+    "minimum_size": { "width": 720, "height": 480 },
+    "placement": {
+      "positions": 8,
+      "step": { "x": 60, "y": 30 },
+      "origin_floor": 0
+    },
+    "titlebar": {
+      "appears_transparent": true,
+      "app_owns_drag": true,
+      "traffic_light_position": { "x": 18, "y": 19 }
+    },
+    "chrome": {
+      "fit_click_count": 2,
+      "drag_click_count": 1,
+      "drag_threshold": 4
+    }
+  },
+  "keybindings": [
+    { "keys": "cmd-d", "action": "toggle_debug_panel" },
+    { "keys": "cmd-q", "action": "quit" },
+    { "keys": "cmd-w", "action": "quit" },
+    { "keys": "ctrl-cmd-f", "action": "toggle_fullscreen" },
+    { "keys": "cmd-n", "action": "new_chat" }
+  ],
+  "menus": [
+    {
+      "title": "EVY",
+      "items": [{ "label": "Quit EVY", "action": "quit" }]
+    },
+    {
+      "title": "View",
+      "items": [
+        { "label": "New Chat", "action": "new_chat" },
+        { "label": "Toggle Debug Panel", "action": "toggle_debug_panel" },
+        { "label": "Toggle Full Screen", "action": "toggle_fullscreen" }
+      ]
+    }
+  ],
+  "theme": {
+    "mode": "dark",
+    "palette": {
+      "background": "#0f1011",
+      "panel": "#141516",
+      "elevated": "#1c1d21",
+      "selected": "#222328",
+      "bubble": "#23252b",
+      "border": "#23252a",
+      "border_strong": "#2e3036",
+      "foreground": "#f7f8f8",
+      "secondary_foreground": "#d0d6e0",
+      "muted_foreground": "#8a8f98",
+      "subtle_foreground": "#62666d",
+      "accent": "#5e6ad2",
+      "accent_hover": "#6e79d6",
+      "green": "#4cb782",
+      "yellow": "#e2b340",
+      "red": "#eb5757",
+      "scrollbar_track": "#00000000"
+    },
+    "selection": {
+      "hue_degrees": 235,
+      "saturation": 0.55,
+      "lightness": 0.6,
+      "alpha": 0.35
+    },
+    "mono_font": "Menlo",
+    "text": { "small": 12, "normal": 13, "message": 14 },
+    "spacing_rems": {
+      "xxs": 0.125,
+      "xs": 0.25,
+      "sm": 0.375,
+      "md": 0.5,
+      "lg": 0.75,
+      "xl": 1.0,
+      "xxl": 1.25,
+      "xxxl": 1.5
+    },
+    "radii": { "small": 4, "medium": 6, "large": 12 },
+    "border_width": 1,
+    "line_heights": { "small": 18, "message": 22 },
+    "control": { "height": 30, "padding_x": 10 },
+    "status_dot": 6
+  },
+  "layout": {
+    "header_height": 52,
+    "sidebar": { "width": 220, "min_width": 168 },
+    "debug_panel": { "width": 380, "min_width": 280 },
+    "min_chat_width": 320,
+    "divider_width": 6,
+    "content_max_width": 760
+  },
+  "sidebar": {
+    "titlebar_leading_inset": 84,
+    "new_chat_icon_size": 15
+  },
+  "chat": {
+    "switcher_segment_height": 22,
+    "bubble_max_width_fraction": 0.8,
+    "composer_lines": { "min": 1, "max": 10 },
+    "empty_title_size": 24
+  },
+  "debug_panel": {
+    "log_cap": 500,
+    "follow_threshold": 24,
+    "copy_feedback_ms": 1500,
+    "field_key_width": 104,
+    "log_level_width": 40
+  },
+  "formatting": {
+    "months": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    "short_date": "{month} {day}",
+    "clock": "%H:%M:%S",
+    "timestamp": "{clock}Z · {ago}",
+    "age": {
+      "units": [
+        { "secs": 1, "compact": "now", "verbose": "{n}s ago" },
+        { "secs": 60, "compact": "{n}m", "verbose": "{n}m ago" },
+        { "secs": 3600, "compact": "{n}h", "verbose": "{n}h ago" },
+        { "secs": 86400, "compact": "{n}d", "verbose": "{n}d ago" }
+      ],
+      "compact_date_after_secs": 604800
+    },
+    "thousands": { "group": 3, "separator": "," },
+    "duration": {
+      "seconds_from_ms": 1000,
+      "seconds_decimals": 1,
+      "millis": "{n} ms",
+      "seconds": "{n} s"
+    }
+  },
+  "shutdown": { "cap_ms": 20000 },
+  "engine_runtime": {
+    "worker_threads": 4,
+    "thread_name": "evy-tokio",
+    "shutdown_timeout_ms": 2000
+  }
+}

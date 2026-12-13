@@ -1,0 +1,19 @@
+{
+  "poll_ms": 250,
+  "tick_ms": 1000,
+  "connect_timeout_ms": 2000,
+  "cleanup_retry_ms": 3000,
+  "grace_ms": 5000,
+  "request_timeout_ms": 5000,
+  "bounded_wait_ms": 10000,
+  "command_timeout_ms": 15000,
+  "operation_timeout_ms": 30000,
+  "startup_timeout_ms": 60000,
+  "long_operation_timeout_ms": 120000,
+  "background_refresh_ms": 5000,
+  "refresh_interval_ms": 50,
+  "offline_gap_ms": 60000,
+  "rank_refresh_ms": 30000,
+  "backoff_multiplier": 2,
+  "restart_attempts": 5
+}

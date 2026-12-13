@@ -2,8 +2,10 @@
 //!
 //! - **Startup:** take the lock → open the store → load or create the secret key → start sync →
 //!   `cleanup()` both adapters → start the model manager → `prepare` + `start` the saved runtime
-//!   (`settings.selected_runtime`, overridden by `HostConfig::runtime`, default Pi). Sending is
-//!   refused until the runtime is `Ready`.
+//!   (`settings.selected_runtime`, overridden by `HostConfig::runtime`, else the configured
+//!   fallback). Sending is refused until the runtime is `Ready`. The configuration is validated
+//!   before anything is created, and a model identity change marks each runtime's cached
+//!   sessions dirty before any can be reused.
 //! - **One turn at a time per host.** A prompt sent while `Busy` is rejected with `TurnFailed`.
 //! - **One loop owns all state** ([`Core`]): commands, the active turn's stream, the current
 //!   connection's `closed()`, store commits (→ `Event::StoreChanged`), sync/model status, log lines
@@ -24,7 +26,7 @@
 //! - **Sync:** writes `SyncService::bound_addrs` to `<data-dir>/sync.addr`; `AddPeer`/`RemovePeer`
 //!   update `settings.peers` and call the service.
 //! - **Model:** mirrors `ModelManager::status` into the snapshot; logs a warning when the served
-//!   context is below `model::CONTEXT_LENGTH` while Hermes is selected.
+//!   context is below the configured context while Hermes is selected.
 //! - **Shutdown:** cancel the active turn and wait up to 5 s → shut down the ACP connection →
 //!   `stop()` both adapters, the current one first (a rollback whose stop failed can leave the
 //!   other running) → close sync → release the lock → resolve `done`. Ollama keeps running.
@@ -32,6 +34,7 @@
 //!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the lock is released and `done` resolves.
 
+mod scheduler;
 mod switch;
 mod turn;
 
@@ -41,8 +44,8 @@ use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -54,34 +57,21 @@ use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, TurnEvent};
 use crate::api::{ActiveTurn, Command, Event, HostSnapshot, LogLine, LogSink, RuntimeState};
-use crate::config::{HostConfig, HostLock, host_id as host_id_of, short_id};
-use crate::model::{CONTEXT_LENGTH, ModelManager, OllamaConfig, OllamaManager};
+use crate::config::{
+    Component, EngineSettings, HostConfig, HostLock, host_id as host_id_of, short_id,
+};
+use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::{Record, now_ms};
 use crate::runtime::{
-    HermesAdapter, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
+    HermesAdapter, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime, profiles,
 };
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
+use crate::tools::{ToolRequest, ToolServer};
 
+use scheduler::Scheduler;
 use switch::Switch;
 use turn::{SessionReady, Turn};
-
-/// Supervised restart delays: 5 attempts, then `Failed`.
-pub const RESTART_BACKOFF: [Duration; 5] = [
-    Duration::from_secs(1),
-    Duration::from_secs(2),
-    Duration::from_secs(4),
-    Duration::from_secs(8),
-    Duration::from_secs(16),
-];
-/// How long a graceful connection shutdown waits for the agent to exit after stdin closes.
-const STOP_GRACE: Duration = Duration::from_secs(5);
-/// How long `Shutdown` waits for a cancelled turn to finish.
-const SHUTDOWN_TURN_WAIT: Duration = Duration::from_secs(5);
-/// Store counts, cursors, peers and `Event::StoreChanged` are refreshed at most this often.
-pub const REFRESH_INTERVAL: Duration = Duration::from_millis(50);
-
-const SRC: &str = "engine";
 
 /// What the app holds while the engine runs.
 pub struct EngineHandle {
@@ -130,6 +120,9 @@ pub struct EngineHooks {
     pub die_before_commit: Arc<AtomicBool>,
     /// Supervised restart delays instead of [`RESTART_BACKOFF`] (the attempt count is the length).
     pub restart_backoff: Option<Vec<Duration>>,
+    /// Filled at start with the tool server's loopback URL and each runtime's `Authorization`
+    /// header, so a test can call tools the way a runtime does.
+    pub tool_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
 }
 
 pub struct Engine;
@@ -137,26 +130,34 @@ pub struct Engine;
 impl Engine {
     /// Start with the real parts: `PiAdapter::new(&config, &host_id)`,
     /// `HermesAdapter::new(&config, &host_id)`, `OllamaManager::new(OllamaConfig::for_host(..))`,
-    /// `SyncConfig::from_host_config(&config)`.
+    /// `SyncConfig::from_host_config(&config)`, all on `config.settings`.
     ///
     /// Synchronous setup errors (data dir locked, store cannot open, bad key) are returned here;
     /// everything after that is reported through events and the snapshot. Must be called inside a
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        start_inner(config, |config, host_id| {
+        start_inner(config, |config, host_id, tools| {
             let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
                 (
                     RuntimeKind::Pi,
-                    Arc::new(PiAdapter::new(config, host_id)) as Arc<dyn RuntimeAdapter>,
+                    Arc::new(
+                        PiAdapter::new(config, host_id).with_tools(tools.endpoint(RuntimeKind::Pi)),
+                    ) as Arc<dyn RuntimeAdapter>,
                 ),
                 (
                     RuntimeKind::Hermes,
-                    Arc::new(HermesAdapter::new(config, host_id)) as Arc<dyn RuntimeAdapter>,
+                    Arc::new(
+                        HermesAdapter::new(config, host_id)
+                            .with_tools(tools.endpoint(RuntimeKind::Hermes)),
+                    ) as Arc<dyn RuntimeAdapter>,
                 ),
             ]);
             EngineParts::new(
                 adapters,
-                Arc::new(OllamaManager::new(OllamaConfig::for_host(&config.layout()))),
+                Arc::new(OllamaManager::new(OllamaConfig::for_host(
+                    &config.settings,
+                    &config.layout(),
+                ))),
                 SyncConfig::from_host_config(config),
             )
         })
@@ -164,16 +165,19 @@ impl Engine {
 
     /// Like [`Engine::start`] with injected parts.
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        start_inner(config, |_, _| parts)
+        start_inner(config, |_, _, _| parts)
     }
 }
 
 fn start_inner(
     mut config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &str) -> EngineParts,
+    make_parts: impl FnOnce(&HostConfig, &str, &ToolServer) -> EngineParts,
 ) -> Result<EngineHandle> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
+    // Reject an invalid configuration before creating directories, opening the database,
+    // binding listeners or launching anything.
+    config.validate()?;
     // Docker bind mounts need absolute host paths (a relative one is read as a volume name), and
     // the snapshot should show where the data really is.
     config.data_dir = std::path::absolute(&config.data_dir)
@@ -181,10 +185,21 @@ fn start_inner(
     let layout = config.layout();
     layout.create_dirs()?;
     let lock = layout.lock()?;
-    let store = Arc::new(Store::open(&layout.db())?);
+    let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);
     let secret_key = layout.load_or_create_secret_key()?;
     let host_id = host_id_of(&secret_key);
-    let parts = make_parts(&config, &host_id);
+    let (tool_server, tool_requests) =
+        ToolServer::start(&config.settings).context("starting the host tool server")?;
+    let parts = make_parts(&config, &host_id, &tool_server);
+    let _ = parts.hooks.tool_endpoints.set(
+        RuntimeKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let local = tool_server.local_endpoint(kind);
+                (kind, (local.url().to_owned(), local.authorization()))
+            })
+            .collect(),
+    );
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");
@@ -192,19 +207,49 @@ fn start_inner(
     }
 
     let saved = store
-        .get_setting(settings_keys::SELECTED_RUNTIME)?
+        .get_setting(settings_keys::selected_runtime())?
         .and_then(|s| s.parse::<RuntimeKind>().ok());
-    let selected = config.runtime.or(saved).unwrap_or_default();
+    let selected = config
+        .runtime
+        .or(saved)
+        .unwrap_or(config.settings.host().runtime_fallback());
 
     let (log, log_rx) = LogSink::channel();
+    for warning in config.settings.warnings() {
+        log.warn(Component::Engine, warning);
+    }
+    for kind in RuntimeKind::ALL {
+        let current = profiles::identity(kind, config.settings.model());
+        let invalidated = store
+            .reconcile_runtime_identity(
+                kind,
+                &profiles::identity_key(kind),
+                &current.digest(kind),
+                &profiles::legacy_identity(kind).digest(kind),
+            )
+            .with_context(|| format!("recording the {kind} model identity"))?;
+        if invalidated {
+            log.info(
+                Component::Engine,
+                format!(
+                    "{kind} now uses {} ({}): its chats are re-imported on their next turn",
+                    current.model, current.provider
+                ),
+            );
+        }
+    }
     if let Some(kind) = config.runtime
         && saved != Some(kind)
-        && let Err(e) = store.set_setting(settings_keys::SELECTED_RUNTIME, kind.as_str())
+        && let Err(e) = store.set_setting(settings_keys::selected_runtime(), kind.as_str())
     {
-        log.warn(SRC, format!("could not save the selected runtime: {e:#}"));
+        log.warn(
+            Component::Engine,
+            format!("could not save the selected runtime: {e:#}"),
+        );
     }
 
     let mut snap = HostSnapshot::new(&host_id, &config.name, &config.data_dir, selected);
+    snap.model = crate::api::ModelStatus::for_settings(&config.settings);
     snap.runtime.description = Some(parts.adapters[&selected].describe());
     snap.counts = store.counts().unwrap_or_default();
     snap.cursors = store.cursors().unwrap_or_default();
@@ -219,6 +264,7 @@ fn start_inner(
         .open(layout.host_log())
         .ok();
 
+    let scheduler = Scheduler::new(&config.settings.engine().scheduler);
     let core = Core {
         host_id,
         config,
@@ -253,6 +299,9 @@ fn start_inner(
         refresh_at: None,
         store_changed: false,
         context_warned: None,
+        scheduler,
+        tool_server,
+        tool_requests,
     };
     rt.spawn(core.run(done_tx));
 
@@ -348,6 +397,7 @@ enum Input {
     /// `None`: every command sender is gone.
     Command(Option<Command>),
     Task(TaskMsg),
+    Tool(ToolRequest),
     /// From the active turn's stream (`None` if it closed without `Done`).
     Turn(Option<TurnEvent>),
     ConnClosed {
@@ -417,6 +467,9 @@ pub(crate) struct Core {
     store_changed: bool,
     /// Context length the Hermes warning was last logged for.
     context_warned: Option<u64>,
+    scheduler: Scheduler,
+    tool_server: ToolServer,
+    tool_requests: mpsc::Receiver<ToolRequest>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -448,7 +501,7 @@ impl Core {
     async fn startup(&mut self) {
         let dir = self.config.data_dir.display().to_string();
         self.log.info(
-            SRC,
+            Component::Engine,
             format!(
                 "starting host {} ({}) in {dir}; runtime {}",
                 self.config.name,
@@ -460,7 +513,7 @@ impl Core {
         if let Some((key, mut sync_config)) = self.sync_setup.take() {
             // The one merge point: injected config ∪ `settings.peers` ∪ `--peer` / `--peer-addr`.
             let saved = self.saved_peers().unwrap_or_else(|e| {
-                self.log.warn(SRC, format!("{e:#}"));
+                self.log.warn(Component::Engine, format!("{e:#}"));
                 Vec::new()
             });
             for peer in saved.into_iter().chain(self.config.peers.clone()) {
@@ -482,8 +535,10 @@ impl Core {
                         let text: String = addrs.iter().map(|a| format!("{a}\n")).collect();
                         let path = self.config.layout().sync_addr();
                         if let Err(e) = std::fs::write(&path, text) {
-                            self.log
-                                .warn(SRC, format!("writing {}: {e}", path.display()));
+                            self.log.warn(
+                                Component::Engine,
+                                format!("writing {}: {e}", path.display()),
+                            );
                         }
                     }
                     let mut peers = sync.peers();
@@ -491,7 +546,9 @@ impl Core {
                     self.peers_rx = Some(peers);
                     self.sync = Some(sync);
                 }
-                Err(e) => self.log.error(SRC, format!("sync could not start: {e:#}")),
+                Err(e) => self
+                    .log
+                    .error(Component::Engine, format!("sync could not start: {e:#}")),
             }
         }
 
@@ -499,11 +556,12 @@ impl Core {
             let adapter = self.adapter(kind);
             match AssertUnwindSafe(adapter.cleanup()).catch_unwind().await {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => self
-                    .log
-                    .warn(SRC, format!("cleaning up {kind} leftovers: {e:#}")),
+                Ok(Err(e)) => self.log.warn(
+                    Component::Engine,
+                    format!("cleaning up {kind} leftovers: {e:#}"),
+                ),
                 Err(panic) => self.log.error(
-                    SRC,
+                    Component::Engine,
                     format!(
                         "cleaning up {kind} panicked: {}",
                         panic_message(panic.as_ref())
@@ -526,6 +584,7 @@ impl Core {
                 prepare: true,
             },
         );
+        self.recover_schedules();
     }
 
     async fn next_input(&mut self) -> Input {
@@ -537,6 +596,7 @@ impl Core {
             cmd = self.commands.recv() => Input::Command(cmd),
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
+            Some(request) = self.tool_requests.recv() => Input::Tool(request),
             (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
             _ = self.store_feed.recv() => Input::StoreChanged,
             Some(line) = self.log_rx.recv() => Input::Log(line),
@@ -552,6 +612,7 @@ impl Core {
             Input::Command(Some(cmd)) => self.on_command(cmd),
             Input::Task(msg) => self.on_task(msg),
             Input::Turn(event) => return self.on_turn_event(event),
+            Input::Tool(request) => self.on_tool_request(request),
             Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, reason),
             Input::StoreChanged => {
                 self.store_changed = true;
@@ -581,16 +642,18 @@ impl Core {
             Command::SendPrompt {
                 conversation_id,
                 text,
-            } => self.send_prompt(conversation_id, text),
+            } => self.admit_prompt(conversation_id, text, None),
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
+            Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
             Command::Shutdown => {
                 if self.closing.is_none() {
-                    self.log.info(SRC, "shutdown requested");
-                    self.closing = Some(Instant::now() + SHUTDOWN_TURN_WAIT);
+                    self.log.info(Component::Engine, "shutdown requested");
+                    self.closing =
+                        Some(Instant::now() + self.config.settings.engine().shutdown_turn_wait);
                     self.cancel_turn();
                 }
             }
@@ -600,7 +663,7 @@ impl Core {
     fn on_task(&mut self, msg: TaskMsg) {
         match msg {
             TaskMsg::Progress { op, step } => {
-                self.log.info(SRC, step.clone());
+                self.log.info(Component::Engine, step.clone());
                 if let Runtime::Starting {
                     op: current,
                     step: Some(s),
@@ -632,6 +695,9 @@ impl Core {
 
     fn on_timer(&mut self) -> Option<Exit> {
         let now = Instant::now();
+        if self.scheduler.tick_at <= now {
+            self.tick_scheduler();
+        }
         if self.refresh_at.is_some_and(|at| at <= now) {
             self.refresh_at = None;
             self.refresh();
@@ -640,8 +706,10 @@ impl Core {
             && until <= now
         {
             self.snap.runtime.restart_count += 1;
-            self.log
-                .info(SRC, format!("restarting {} after it stopped", self.kind));
+            self.log.info(
+                Component::Engine,
+                format!("restarting {} after it stopped", self.kind),
+            );
             self.launch(
                 self.kind,
                 StartReason::Supervised,
@@ -656,7 +724,7 @@ impl Core {
             && self.turn.is_some()
         {
             self.log.warn(
-                SRC,
+                Component::Engine,
                 "the active turn did not stop in time; shutting down anyway",
             );
             return Some(Exit::Shutdown);
@@ -670,10 +738,15 @@ impl Core {
             _ => None,
         };
         let closing = self.closing.filter(|_| self.turn.is_some());
-        [self.refresh_at, backoff, closing]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.refresh_at,
+            backoff,
+            closing,
+            Some(self.scheduler.tick_at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn reap_tasks(&mut self) {
@@ -681,8 +754,10 @@ impl Core {
             if let Err(e) = joined
                 && e.is_panic()
             {
-                self.log
-                    .error(SRC, format!("a background task panicked: {e}"));
+                self.log.error(
+                    Component::Engine,
+                    format!("a background task panicked: {e}"),
+                );
             }
         }
     }
@@ -743,10 +818,11 @@ impl Core {
         let prepare = launch.prepare;
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
+        let engine_settings = self.config.settings.engine().clone();
         let work = async move {
             if let Some((conn, adapter)) = stop {
                 if let Some(conn) = conn {
-                    shutdown_conn(conn, &log).await;
+                    shutdown_conn(conn, &log, &engine_settings).await;
                 }
                 if let Err(e) = adapter.stop().await {
                     let stopped = adapter.kind();
@@ -754,7 +830,7 @@ impl Core {
                         let result = Err(e.context(format!("stopping {stopped}")));
                         return TaskMsg::Started { op, result };
                     }
-                    log.warn(SRC, format!("stopping {stopped}: {e:#}"));
+                    log.warn(Component::Engine, format!("stopping {stopped}: {e:#}"));
                 }
             }
             if prepare {
@@ -806,7 +882,7 @@ impl Core {
                 if result.is_ok() {
                     // Dropping it kills the child.
                     self.log.warn(
-                        SRC,
+                        Component::Engine,
                         "discarding a runtime that started after it was abandoned",
                     );
                 }
@@ -821,11 +897,11 @@ impl Core {
                 }
                 Err(e) if why == StartReason::Supervised => {
                     self.restart_failures += 1;
-                    self.log.warn(SRC, format!("{e:#}"));
+                    self.log.warn(Component::Engine, format!("{e:#}"));
                     self.schedule_restart(format!("{e:#}"));
                 }
                 Err(e) => {
-                    self.log.error(SRC, format!("{e:#}"));
+                    self.log.error(Component::Engine, format!("{e:#}"));
                     self.runtime = Runtime::Failed {
                         error: format!("{e:#}"),
                     };
@@ -839,7 +915,7 @@ impl Core {
     fn set_running(&mut self, started: StartedRuntime) {
         let StartedRuntime { conn, info } = started;
         self.log.info(
-            SRC,
+            Component::Engine,
             format!(
                 "{} is ready ({} {}, connection {})",
                 self.kind,
@@ -863,8 +939,10 @@ impl Core {
             return;
         }
         let kind = self.kind;
-        self.log
-            .warn(SRC, format!("{kind} stopped unexpectedly: {reason}"));
+        self.log.warn(
+            Component::Engine,
+            format!("{kind} stopped unexpectedly: {reason}"),
+        );
         self.snap.runtime.agent = None;
         self.snap.runtime.started_at_ms = None;
         if self.closing.is_some() {
@@ -881,10 +959,10 @@ impl Core {
     }
 
     fn backoff(&self) -> Vec<Duration> {
-        self.hooks
-            .restart_backoff
-            .clone()
-            .unwrap_or_else(|| RESTART_BACKOFF.to_vec())
+        restart_delays(
+            self.hooks.restart_backoff.as_deref(),
+            self.config.settings.engine(),
+        )
     }
 
     /// Next supervised restart after `restart_failures` consecutive failures, or `Failed`.
@@ -894,7 +972,7 @@ impl Core {
         match delays.get(self.restart_failures) {
             Some(delay) => {
                 self.log.info(
-                    SRC,
+                    Component::Engine,
                     format!(
                         "restarting {kind} in {} ms (attempt {} of {})",
                         delay.as_millis(),
@@ -908,7 +986,7 @@ impl Core {
             }
             None => {
                 self.log.error(
-                    SRC,
+                    Component::Engine,
                     format!(
                         "{kind} could not be restarted after {} attempts",
                         delays.len()
@@ -926,17 +1004,22 @@ impl Core {
             return;
         }
         if self.switch.is_some() {
-            self.log
-                .warn(SRC, "restart refused: a runtime switch is running");
+            self.log.warn(
+                Component::Engine,
+                "restart refused: a runtime switch is running",
+            );
             return;
         }
         if matches!(self.runtime, Runtime::Starting { .. }) {
-            self.log
-                .info(SRC, format!("{} is already starting", self.kind));
+            self.log.info(
+                Component::Engine,
+                format!("{} is already starting", self.kind),
+            );
             return;
         }
         let kind = self.kind;
-        self.log.info(SRC, format!("restarting {kind} on request"));
+        self.log
+            .info(Component::Engine, format!("restarting {kind} on request"));
         if self.turn.is_some() {
             self.cancel_turn();
             self.finish_turn(turn::TurnEnd::Failed {
@@ -994,6 +1077,7 @@ impl Core {
             user_text: t.user_text.clone(),
             started_at_ms: t.started_at_ms,
             cancelling: t.cancelling,
+            scheduled: t.scheduled.is_some(),
         });
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
@@ -1011,7 +1095,7 @@ impl Core {
 
     fn schedule_refresh(&mut self) {
         if self.refresh_at.is_none() {
-            self.refresh_at = Some(Instant::now() + REFRESH_INTERVAL);
+            self.refresh_at = Some(Instant::now() + self.config.settings.engine().refresh_interval);
         }
     }
 
@@ -1052,15 +1136,16 @@ impl Core {
         if self.selected != RuntimeKind::Hermes {
             return;
         }
+        let expected = self.config.settings.model().ollama_context();
         if let Some(len) = self.snap.model.context_length
-            && len < CONTEXT_LENGTH
+            && len < expected
             && self.context_warned != Some(len)
         {
             self.context_warned = Some(len);
             self.log.warn(
-                SRC,
+                Component::Engine,
                 format!(
-                    "the model serves a {len}-token context but Hermes expects {CONTEXT_LENGTH}; \
+                    "the model serves a {len}-token context but Hermes expects {expected}; \
                      long chats may be cut short"
                 ),
             );
@@ -1072,12 +1157,14 @@ impl Core {
     fn saved_peers(&self) -> Result<Vec<String>> {
         let text = self
             .store
-            .get_setting(settings_keys::PEERS)
+            .get_setting(settings_keys::peers())
             .context("reading saved peers")?;
         Ok(match text {
             Some(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                self.log
-                    .warn(SRC, format!("ignoring unreadable saved peers: {e}"));
+                self.log.warn(
+                    Component::Engine,
+                    format!("ignoring unreadable saved peers: {e}"),
+                );
                 Vec::new()
             }),
             None => Vec::new(),
@@ -1087,7 +1174,7 @@ impl Core {
     fn save_peers(&self, peers: &[String]) -> Result<()> {
         let text = serde_json::to_string(peers).expect("strings serialize");
         self.store
-            .set_setting(settings_keys::PEERS, &text)
+            .set_setting(settings_keys::peers(), &text)
             .context("saving peers")
     }
 
@@ -1108,16 +1195,19 @@ impl Core {
             Err(e) => Err(anyhow!("{id:?} is not a host ID: {e}")),
         };
         if let Err(e) = saved {
-            self.log.warn(SRC, format!("peer not added: {e:#}"));
+            self.log
+                .warn(Component::Engine, format!("peer not added: {e:#}"));
             return;
         }
         if let Some(sync) = &self.sync
             && let Err(e) = sync.add_peer(id)
         {
-            self.log.warn(SRC, format!("peer not added: {e:#}"));
+            self.log
+                .warn(Component::Engine, format!("peer not added: {e:#}"));
             return;
         }
-        self.log.info(SRC, format!("peer {} added", short_id(id)));
+        self.log
+            .info(Component::Engine, format!("peer {} added", short_id(id)));
         self.schedule_refresh();
     }
 
@@ -1133,13 +1223,15 @@ impl Core {
             self.save_peers(&peers)
         });
         if let Err(e) = saved {
-            self.log.warn(SRC, format!("peer not removed: {e:#}"));
+            self.log
+                .warn(Component::Engine, format!("peer not removed: {e:#}"));
             return;
         }
         if let Some(sync) = &self.sync {
             sync.remove_peer(id);
         }
-        self.log.info(SRC, format!("peer {} removed", short_id(id)));
+        self.log
+            .info(Component::Engine, format!("peer {} removed", short_id(id)));
         self.schedule_refresh();
     }
 
@@ -1162,13 +1254,14 @@ impl Core {
         self.tasks.shutdown().await;
         self.switch = None;
         if let Some(conn) = self.take_conn() {
-            shutdown_conn(conn, &self.log).await;
+            shutdown_conn(conn, &self.log, self.config.settings.engine()).await;
         }
         // Both, not only the current one: a switch in flight, or a rollback whose stop failed, can
         // leave the other runtime running. Stopping one that never ran is quick and quiet.
         for kind in [self.kind, self.kind.other()] {
             if let Err(e) = self.adapter(kind).stop().await {
-                self.log.warn(SRC, format!("stopping {kind}: {e:#}"));
+                self.log
+                    .warn(Component::Engine, format!("stopping {kind}: {e:#}"));
             }
         }
         self.model.shutdown().await;
@@ -1177,14 +1270,15 @@ impl Core {
         }
         self.runtime = Runtime::Stopped;
         self.lock.take();
-        self.log.info(SRC, "stopped");
+        self.log.info(Component::Engine, "stopped");
         self.drain_logs();
         self.publish();
     }
 
     /// Host death: drop everything at once (children are killed, nothing more is committed).
     fn abort(&mut self, why: &str) {
-        self.log.warn(SRC, format!("stopping abruptly: {why}"));
+        self.log
+            .warn(Component::Engine, format!("stopping abruptly: {why}"));
         self.tasks.abort_all();
         self.turn = None;
         self.runtime = Runtime::Stopped;
@@ -1201,13 +1295,13 @@ impl Core {
 // ---------------------------------------------------------------------------------------------
 
 /// Graceful stop of a connection the engine no longer serves from.
-async fn shutdown_conn(conn: Arc<AcpConnection>, log: &LogSink) {
+async fn shutdown_conn(conn: Arc<AcpConnection>, log: &LogSink, settings: &EngineSettings) {
     match Arc::try_unwrap(conn) {
-        Ok(conn) => conn.shutdown(STOP_GRACE).await,
+        Ok(conn) => conn.shutdown(settings.stop_grace).await,
         Err(conn) => {
             // Still referenced by a task that is about to fail; the last reference kills it.
             log.warn(
-                SRC,
+                Component::Engine,
                 format!(
                     "connection {} is still in use; it stops when released",
                     conn.id()
@@ -1256,4 +1350,40 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
 /// Returns whether `flag` is set (helper for [`EngineHooks::die_before_commit`]).
 fn hook_set(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
+}
+
+/// Restart delays: a hook's own list wins over the delays derived from the settings.
+fn restart_delays(hook: Option<&[Duration]>, settings: &EngineSettings) -> Vec<Duration> {
+    hook.map_or_else(|| settings.restart_backoff.clone(), <[Duration]>::to_vec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/operational.json"
+        ))
+        .unwrap()
+    }
+
+    fn millis(key: &str) -> Vec<Duration> {
+        serde_json::from_value::<Vec<u64>>(fixture()[key].clone())
+            .unwrap()
+            .into_iter()
+            .map(Duration::from_millis)
+            .collect()
+    }
+
+    /// Without a hook the engine restarts on the derived delays, one per attempt; a hook's list
+    /// takes precedence, including its length.
+    #[test]
+    fn hook_delays_take_precedence_over_derived_ones() {
+        let settings = crate::config::Settings::defaults();
+        let engine = settings.engine();
+        assert_eq!(restart_delays(None, engine), millis("restart_delays_ms"));
+        let hook = millis("hook_restart_delays_ms");
+        assert_eq!(restart_delays(Some(&hook), engine), hook);
+    }
 }

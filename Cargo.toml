@@ -16,6 +16,9 @@ evy-host = { path = "crates/evy-host" }
 # Engine
 agent-client-protocol = "=5.8.0"
 anyhow = "1.0.105"
+chrono = "0.4.45"
+chrono-tz = "0.10"
+iana-time-zone = "0.1.65"
 async-trait = "0.1.92"
 futures = "0.3.34"
 hex = "0.4.3"
@@ -31,6 +34,8 @@ tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["compat"] }
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+url = "2.5.9"
+serde-saphyr = "3.0.0"
 
 # Desktop app. gpui-kit 0.13.0 is built on `gpui-pre` 0.3.16 (Longbridge's snapshot of zed@344bcda).
 # Alias it as `gpui` so `gpui::` paths and GPUI macros resolve to the same crate gpui-kit uses.
@@ -41,3 +46,6 @@ gpui-kit = "=0.13.0"
 # Tests
 axum = "0.8.9"
 tempfile = "3.27.0"
+syn = { version = "2.0.119", features = ["full", "visit", "parsing"] }
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+quote = "1"

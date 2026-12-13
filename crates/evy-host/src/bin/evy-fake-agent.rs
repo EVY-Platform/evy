@@ -3,6 +3,10 @@
 //! Requests are parsed with the `agent-client-protocol` v1 schema types and answers are built from
 //! them, so a client that sends a malformed request gets an "invalid params" error here.
 //!
+//! Every default, environment variable name, exit code, keyword and scripted reply below is test
+//! data in `config/fixtures/host/fake.json` (`evy_host::runtime::fake::FAKE`); the values quoted
+//! here are the ones shipped there.
+//!
 //! # Flags (each also as an env var)
 //!
 //! - `--state-dir <dir>` (`EVY_FAKE_STATE_DIR`): sessions persist as `<dir>/<session_id>.json` in
@@ -65,6 +69,8 @@ use agent_client_protocol::v1::schema::{
     ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
 use clap::Parser;
+use evy_host::contracts::{ACP, RPC, fill};
+use evy_host::runtime::fake::FAKE;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -73,24 +79,24 @@ use tokio::sync::oneshot;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "evy-fake-agent",
+    name = FAKE.agent.name.as_str(),
     about = "Scriptable ACP v1 agent for EVY tests"
 )]
 struct Args {
     /// Directory holding `<session_id>.json` session files.
-    #[arg(long, env = "EVY_FAKE_STATE_DIR")]
+    #[arg(long, env = FAKE.agent.env.state_dir.as_str())]
     state_dir: PathBuf,
     /// `agentInfo.name` reported in `initialize`.
-    #[arg(long, env = "EVY_FAKE_NAME", default_value = "evy-fake-agent")]
+    #[arg(long, env = FAKE.agent.env.name.as_str(), default_value = FAKE.agent.name.as_str())]
     name: String,
     /// Delay between streamed chunks.
-    #[arg(long, env = "EVY_FAKE_CHUNK_DELAY_MS", default_value_t = 5)]
+    #[arg(long, env = FAKE.agent.env.chunk_delay_ms.as_str(), default_value_t = FAKE.agent.chunk_delay_ms)]
     chunk_delay_ms: u64,
     /// Do not advertise `sessionCapabilities.close`.
-    #[arg(long, env = "EVY_FAKE_NO_CLOSE")]
+    #[arg(long, env = FAKE.agent.env.no_close.as_str())]
     no_close: bool,
     /// Keep running after stdin closes.
-    #[arg(long, env = "EVY_FAKE_IGNORE_EOF")]
+    #[arg(long, env = FAKE.agent.env.ignore_eof.as_str())]
     ignore_eof: bool,
 }
 
@@ -120,12 +126,6 @@ struct Agent {
     next_request: AtomicU64,
 }
 
-/// JSON-RPC error codes.
-const INVALID_PARAMS: i64 = -32602;
-const METHOD_NOT_FOUND: i64 = -32601;
-const RESOURCE_NOT_FOUND: i64 = -32002;
-const INTERNAL_ERROR: i64 = -32603;
-
 type RpcResult = Result<Value, (i64, String)>;
 
 #[tokio::main]
@@ -133,10 +133,10 @@ async fn main() {
     let args = Args::parse();
     if let Err(e) = std::fs::create_dir_all(&args.state_dir) {
         eprintln!("evy-fake-agent: cannot create state dir: {e}");
-        std::process::exit(2);
+        std::process::exit(FAKE.agent.exit_codes.state_dir);
     }
     let _ = std::fs::write(
-        args.state_dir.join("agent.pid"),
+        args.state_dir.join(&FAKE.session_files.pid_file),
         std::process::id().to_string(),
     );
     eprintln!("evy-fake-agent ready (name {})", args.name);
@@ -145,7 +145,7 @@ async fn main() {
         args,
         sessions: Mutex::new(HashMap::new()),
         waiting: Mutex::new(HashMap::new()),
-        next_request: AtomicU64::new(1),
+        next_request: AtomicU64::new(FAKE.agent.first_request),
     });
 
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
@@ -162,7 +162,7 @@ async fn main() {
     eprintln!("evy-fake-agent: stdin closed");
     if ignore_eof {
         loop {
-            tokio::time::sleep(Duration::from_secs(3600)).await;
+            tokio::time::sleep(Duration::from_millis(FAKE.agent.idle_after_eof_ms)).await;
         }
     }
 }
@@ -176,16 +176,18 @@ fn send(message: &Value) {
 
 fn respond(id: &Value, result: RpcResult) {
     match result {
-        Ok(result) => send(&json!({"jsonrpc": "2.0", "id": id, "result": result})),
+        Ok(result) => send(&json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})),
         Err((code, message)) => send(&json!({
-            "jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message},
+            "jsonrpc": RPC.jsonrpc, "id": id, "error": {"code": code, "message": message},
         })),
     }
 }
 
 fn notify_update(session_id: &str, update: SessionUpdate) {
     let params = SessionNotification::new(session_id.to_owned(), update);
-    send(&json!({"jsonrpc": "2.0", "method": "session/update", "params": to_value(&params)}));
+    send(
+        &json!({"jsonrpc": RPC.jsonrpc, "method": ACP.methods.session_update, "params": to_value(&params)}),
+    );
 }
 
 fn text_chunk(text: &str) -> ContentChunk {
@@ -198,7 +200,7 @@ fn to_value<T: Serialize>(value: &T) -> Value {
 
 fn parse<T: DeserializeOwned>(message: &Value) -> Result<T, (i64, String)> {
     serde_json::from_value(message.get("params").cloned().unwrap_or(Value::Null))
-        .map_err(|e| (INVALID_PARAMS, format!("Invalid params: {e}")))
+        .map_err(|e| (RPC.codes.invalid_params, format!("Invalid params: {e}")))
 }
 
 /// Splits text into word chunks that concatenate back to the text.
@@ -212,7 +214,9 @@ impl Agent {
     }
 
     fn session_path(&self, id: &str) -> PathBuf {
-        self.args.state_dir.join(format!("{id}.json"))
+        self.args
+            .state_dir
+            .join(format!("{id}.{}", FAKE.session_files.extension))
     }
 
     async fn handle(self: Arc<Self>, message: Value) {
@@ -225,16 +229,18 @@ impl Agent {
                     let _ = tx.send(message);
                 }
             }
-            (Some("session/cancel"), None) => match parse::<CancelNotification>(&message) {
-                Ok(n) => {
-                    if let Some(s) = self.sessions.lock().unwrap().get(&*n.session_id.0) {
-                        s.cancel.store(true, Ordering::SeqCst);
+            (Some(method), None) if method == ACP.methods.session_cancel => {
+                match parse::<CancelNotification>(&message) {
+                    Ok(n) => {
+                        if let Some(s) = self.sessions.lock().unwrap().get(&*n.session_id.0) {
+                            s.cancel.store(true, Ordering::SeqCst);
+                        }
                     }
+                    Err((_, e)) => eprintln!("evy-fake-agent: bad session/cancel: {e}"),
                 }
-                Err((_, e)) => eprintln!("evy-fake-agent: bad session/cancel: {e}"),
-            },
+            }
             (Some(method), None) => eprintln!("evy-fake-agent: ignoring notification {method}"),
-            (Some("session/prompt"), Some(id)) => {
+            (Some(method), Some(id)) if method == ACP.methods.session_prompt => {
                 // Set up synchronously so a cancel on the next line is never lost, then stream
                 // in a task so cancels can be read meanwhile.
                 match self.begin_prompt(&message) {
@@ -245,13 +251,22 @@ impl Agent {
                 }
             }
             (Some(method), Some(id)) => {
-                let result = match method {
-                    "initialize" => self.initialize(&message),
-                    "session/new" => self.new_session(&message),
-                    "session/load" => self.load_session(&message).await,
-                    "session/list" => self.list_sessions(&message),
-                    "session/close" if !self.args.no_close => self.close_session(&message),
-                    other => Err((METHOD_NOT_FOUND, format!("Method not found: {other}"))),
+                let m = &ACP.methods;
+                let result = if method == m.initialize {
+                    self.initialize(&message)
+                } else if method == m.session_new {
+                    self.new_session(&message)
+                } else if method == m.session_load {
+                    self.load_session(&message).await
+                } else if method == m.session_list {
+                    self.list_sessions(&message)
+                } else if method == m.session_close && !self.args.no_close {
+                    self.close_session(&message)
+                } else {
+                    Err((
+                        RPC.codes.method_not_found,
+                        format!("Method not found: {method}"),
+                    ))
                 };
                 respond(&id, result);
             }
@@ -269,7 +284,7 @@ impl Agent {
         if !self.args.no_close {
             sessions = sessions.close(SessionCloseCapabilities::new());
         }
-        let response = InitializeResponse::new(ProtocolVersion::V1)
+        let response = InitializeResponse::new(ProtocolVersion::from(ACP.protocol_version))
             .agent_capabilities(
                 AgentCapabilities::new()
                     .load_session(true)
@@ -284,7 +299,8 @@ impl Agent {
 
     fn new_session(&self, message: &Value) -> RpcResult {
         let request: NewSessionRequest = parse(message)?;
-        let id = format!("fake-{}", uuid::Uuid::now_v7());
+        let uuid = uuid::Uuid::now_v7().to_string();
+        let id = fill(&FAKE.agent.session_id, &[("uuid", &uuid)]);
         self.persist(&id, &[])?;
         self.sessions.lock().unwrap().insert(
             id.clone(),
@@ -300,10 +316,14 @@ impl Agent {
     async fn load_session(&self, message: &Value) -> RpcResult {
         let request: LoadSessionRequest = parse(message)?;
         let id = request.session_id.0.to_string();
-        let file = read_session(&self.session_path(&id))
-            .map_err(|e| (RESOURCE_NOT_FOUND, format!("Session {id} not found: {e}")))?;
+        let file = read_session(&self.session_path(&id)).map_err(|e| {
+            (
+                RPC.codes.resource_not_found,
+                format!("Session {id} not found: {e}"),
+            )
+        })?;
         for m in &file.messages {
-            if m.role == "user" {
+            if m.role == FAKE.session_files.user_role {
                 notify_update(&id, SessionUpdate::UserMessageChunk(text_chunk(&m.text)));
             } else {
                 for chunk in word_chunks(&m.text) {
@@ -325,13 +345,17 @@ impl Agent {
 
     fn list_sessions(&self, message: &Value) -> RpcResult {
         let _request: ListSessionsRequest = parse(message)?;
-        let entries = std::fs::read_dir(&self.args.state_dir)
-            .map_err(|e| (INTERNAL_ERROR, format!("cannot read state dir: {e}")))?;
+        let entries = std::fs::read_dir(&self.args.state_dir).map_err(|e| {
+            (
+                RPC.codes.internal_error,
+                format!("cannot read state dir: {e}"),
+            )
+        })?;
         let open = self.sessions.lock().unwrap();
         let mut sessions = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            if path.extension().and_then(|e| e.to_str()) != Some(&FAKE.session_files.extension) {
                 continue;
             }
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -368,7 +392,7 @@ impl Agent {
             .collect();
         let sessions = self.sessions.lock().unwrap();
         let session = sessions.get(&id).ok_or((
-            RESOURCE_NOT_FOUND,
+            RPC.codes.resource_not_found,
             format!("Session {id} not found (create or load it first)"),
         ))?;
         session.cancel.store(false, Ordering::SeqCst);
@@ -387,56 +411,58 @@ impl Agent {
         let keyword = words.next().unwrap_or_default().to_ascii_lowercase();
         let rest: Vec<&str> = words.collect();
 
-        let reply = match keyword.as_str() {
-            "slow" => {
-                let mut i = 1u64;
-                while !cancel.load(Ordering::SeqCst) {
-                    notify_update(
-                        &session_id,
-                        SessionUpdate::AgentMessageChunk(text_chunk(&format!("tick {i} "))),
-                    );
-                    i += 1;
-                    tokio::time::sleep(self.delay().max(Duration::from_millis(1))).await;
-                }
-                return respond(
-                    &id,
-                    Ok(to_value(&PromptResponse::new(StopReason::Cancelled))),
-                );
-            }
-            "crash" => {
+        let (keywords, replies) = (&FAKE.keywords, &FAKE.replies);
+        let reply = if keyword == keywords.slow {
+            let mut i = 1u64;
+            let pause = self
+                .delay()
+                .max(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms));
+            while !cancel.load(Ordering::SeqCst) {
+                let tick = fill(&replies.tick, &[("n", &i.to_string())]);
                 notify_update(
                     &session_id,
-                    SessionUpdate::AgentMessageChunk(text_chunk("about to crash")),
+                    SessionUpdate::AgentMessageChunk(text_chunk(&tick)),
                 );
-                eprintln!("evy-fake-agent: crashing on purpose");
-                std::process::exit(3);
+                i += 1;
+                tokio::time::sleep(pause).await;
             }
-            "fail" => {
-                return respond(&id, Err((INTERNAL_ERROR, "scripted failure".to_owned())));
-            }
-            "noise" => {
-                let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "this line is not JSON-RPC");
-                let _ = out.flush();
-                format!("echo: {trimmed}")
-            }
-            "permission" | "permission-str" => {
-                let outcome = self
-                    .ask_permission(&session_id, keyword == "permission-str")
-                    .await;
-                format!("permission outcome: {outcome}")
-            }
-            "recall" => {
-                let key = rest.join(" ");
-                self.recall(&session_id, &key)
-            }
-            _ => format!("echo: {trimmed}"),
+            return respond(
+                &id,
+                Ok(to_value(&PromptResponse::new(StopReason::Cancelled))),
+            );
+        } else if keyword == keywords.crash {
+            notify_update(
+                &session_id,
+                SessionUpdate::AgentMessageChunk(text_chunk(&replies.crash)),
+            );
+            eprintln!("evy-fake-agent: crashing on purpose");
+            std::process::exit(FAKE.agent.exit_codes.crash);
+        } else if keyword == keywords.fail {
+            return respond(
+                &id,
+                Err((RPC.codes.internal_error, replies.failure.clone())),
+            );
+        } else if keyword == keywords.noise {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{}", replies.noise);
+            let _ = out.flush();
+            replies.echo(trimmed)
+        } else if keyword == keywords.permission || keyword == keywords.permission_string_id {
+            let outcome = self
+                .ask_permission(&session_id, keyword == keywords.permission_string_id)
+                .await;
+            replies.permission(&outcome)
+        } else if keyword == keywords.recall {
+            let key = rest.join(" ");
+            self.recall(&session_id, &key)
+        } else {
+            replies.echo(trimmed)
         };
 
         // Stream the reply: a thought, the reply word by word, then usage.
         notify_update(
             &session_id,
-            SessionUpdate::AgentThoughtChunk(text_chunk("thinking")),
+            SessionUpdate::AgentThoughtChunk(text_chunk(&replies.thought)),
         );
         let chunks = word_chunks(&reply);
         let mid = chunks.len() / 2;
@@ -447,11 +473,12 @@ impl Agent {
                     Ok(to_value(&PromptResponse::new(StopReason::Cancelled))),
                 );
             }
-            if i == mid && keyword == "unknown-update" {
+            if i == mid && keyword == keywords.unknown_update {
+                let unknown = &FAKE.unknown;
                 send(&json!({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": {"sessionId": session_id, "update": {"sessionUpdate": "_evy_mystery", "detail": 1}},
+                    "jsonrpc": RPC.jsonrpc,
+                    "method": ACP.methods.session_update,
+                    "params": {"sessionId": session_id, "update": {"sessionUpdate": unknown.update, "detail": unknown.update_detail}},
                 }));
             }
             notify_update(
@@ -467,52 +494,57 @@ impl Agent {
             );
         }
 
+        let usage = &FAKE.agent.usage;
+        let tokens = |text: &str| text.len() / usage.chars_per_token + usage.per_message;
         let used = {
             let mut sessions = self.sessions.lock().unwrap();
             match sessions.get_mut(&session_id) {
                 Some(session) => {
                     session.messages.push(Message {
-                        role: "user".into(),
+                        role: FAKE.session_files.user_role.clone(),
                         text: text.clone(),
                     });
                     session.messages.push(Message {
-                        role: "assistant".into(),
+                        role: FAKE.session_files.assistant_role.clone(),
                         text: reply.clone(),
                     });
-                    let used: usize = session.messages.iter().map(|m| m.text.len() / 4 + 1).sum();
+                    let used: usize = session.messages.iter().map(|m| tokens(&m.text)).sum();
                     let snapshot = session.messages.clone();
                     drop(sessions);
                     if let Err((_, e)) = self.persist(&session_id, &snapshot) {
-                        return respond(&id, Err((INTERNAL_ERROR, e)));
+                        return respond(&id, Err((RPC.codes.internal_error, e)));
                     }
                     used as u64
                 }
                 None => {
                     return respond(
                         &id,
-                        Err((INTERNAL_ERROR, "session closed during the turn".into())),
+                        Err((
+                            RPC.codes.internal_error,
+                            "session closed during the turn".into(),
+                        )),
                     );
                 }
             }
         };
         notify_update(
             &session_id,
-            SessionUpdate::UsageUpdate(UsageUpdate::new(used, 65536)),
+            SessionUpdate::UsageUpdate(UsageUpdate::new(used, FAKE.agent.context_tokens)),
         );
 
-        let mut result = if keyword == "unknown-stop" {
-            json!({"stopReason": "_evy_mystery_stop"})
+        let mut result = if keyword == keywords.unknown_stop {
+            json!({"stopReason": FAKE.unknown.stop})
         } else {
             to_value(&PromptResponse::new(StopReason::EndTurn))
         };
         // Extra field, as Hermes sends.
-        result["usage"] = json!({"inputTokens": used, "outputTokens": reply.len() / 4 + 1, "totalTokens": used + 1});
+        result["usage"] = json!({"inputTokens": used, "outputTokens": tokens(&reply), "totalTokens": used + usage.total_extra});
         respond(&id, Ok(result));
 
-        if keyword == "trailing" {
+        if keyword == keywords.trailing {
             notify_update(
                 &session_id,
-                SessionUpdate::AgentMessageChunk(text_chunk("late")),
+                SessionUpdate::AgentMessageChunk(text_chunk(&replies.late)),
             );
         }
     }
@@ -520,25 +552,37 @@ impl Agent {
     /// Asks the client for permission and returns the outcome it chose.
     async fn ask_permission(&self, session_id: &str, string_id: bool) -> String {
         let n = self.next_request.fetch_add(1, Ordering::SeqCst);
+        let permission = &FAKE.permission;
         let id = if string_id {
-            json!(format!("perm-{n}"))
+            json!(fill(&permission.string_id, &[("n", &n.to_string())]))
         } else {
-            json!(1000 + n)
+            json!(permission.numeric_offset + n)
         };
         let (tx, rx) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id.to_string(), tx);
         let request = RequestPermissionRequest::new(
             session_id.to_owned(),
-            ToolCallUpdate::new("call-1", ToolCallUpdateFields::new().title("Write a file")),
+            ToolCallUpdate::new(
+                permission.tool_call.as_str(),
+                ToolCallUpdateFields::new().title(permission.title.as_str()),
+            ),
             vec![
-                PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
-                PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+                PermissionOption::new(
+                    permission.allow.id.as_str(),
+                    permission.allow.name.as_str(),
+                    PermissionOptionKind::AllowOnce,
+                ),
+                PermissionOption::new(
+                    permission.reject.id.as_str(),
+                    permission.reject.name.as_str(),
+                    PermissionOptionKind::RejectOnce,
+                ),
             ],
         );
         send(&json!({
-            "jsonrpc": "2.0",
+            "jsonrpc": RPC.jsonrpc,
             "id": id,
-            "method": "session/request_permission",
+            "method": ACP.methods.request_permission,
             "params": to_value(&request),
         }));
         match rx.await {
@@ -546,26 +590,29 @@ impl Agent {
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("unexpected answer {response}")),
-            Err(_) => "no answer".to_owned(),
+            Err(_) => FAKE.replies.permission_unanswered.clone(),
         }
     }
 
     /// `Your <key> is <value>.` from the newest message containing `<key> is <value>`.
     fn recall(&self, session_id: &str, key: &str) -> String {
+        let replies = &FAKE.replies;
         if key.is_empty() {
-            return "What should I recall?".to_owned();
+            return replies.recall_empty.clone();
         }
         let sessions = self.sessions.lock().unwrap();
         let messages = sessions
             .get(session_id)
             .map(|s| s.messages.as_slice())
             .unwrap_or_default();
-        let needle = format!("{} is ", key.to_lowercase());
+        let needle = fill(&replies.recall_needle, &[("key", &key.to_lowercase())]);
+        let user = &FAKE.session_files.user_role;
+        let trim: Vec<char> = replies.recall_trim.chars().collect();
         let found = messages
             .iter()
             .rev()
-            .filter(|m| m.role == "user")
-            .chain(messages.iter().rev().filter(|m| m.role != "user"))
+            .filter(|m| &m.role == user)
+            .chain(messages.iter().rev().filter(|m| &m.role != user))
             .find_map(|m| {
                 let lower = m.text.to_lowercase();
                 let at = lower.find(&needle)?;
@@ -574,26 +621,31 @@ impl Agent {
                 let value = after
                     .split_whitespace()
                     .next()?
-                    .trim_end_matches(['.', ',', '!', '?', ';', ':']);
+                    .trim_end_matches(trim.as_slice());
                 (!value.is_empty()).then(|| value.to_owned())
             });
         match found {
-            Some(value) => format!("Your {key} is {value}."),
-            None => format!("I don't know your {key}."),
+            Some(value) => replies.recall_found(key, &value),
+            None => replies.recall_missing(key),
         }
     }
 
     /// Writes `<id>.json` atomically (temp file + rename).
     fn persist(&self, id: &str, messages: &[Message]) -> Result<(), (i64, String)> {
         let path = self.session_path(id);
-        let tmp = path.with_extension("json.tmp");
+        let tmp = path.with_extension(&FAKE.session_files.temp_extension);
         let body = serde_json::to_vec(&SessionFile {
             messages: messages.to_vec(),
         })
-        .map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+        .map_err(|e| (RPC.codes.internal_error, e.to_string()))?;
         std::fs::write(&tmp, body)
             .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|e| (INTERNAL_ERROR, format!("cannot save session {id}: {e}")))
+            .map_err(|e| {
+                (
+                    RPC.codes.internal_error,
+                    format!("cannot save session {id}: {e}"),
+                )
+            })
     }
 }
 

@@ -1,0 +1,189 @@
+{
+  "server_name": "evy-schedule",
+  "scheme": "http",
+  "route": "/mcp",
+  "authorization_scheme": "Bearer",
+  "protocols": [
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26"
+  ],
+  "methods": {
+    "initialize": "initialize",
+    "ping": "ping",
+    "tools_list": "tools/list",
+    "tools_call": "tools/call"
+  },
+  "content_type": "text",
+  "tools": [
+    {
+      "name": "evy_time",
+      "description": "Get the current date, local time, IANA time zone and UTC time from EVY.",
+      "action": "time",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_create",
+      "description": "Create a new schedule",
+      "action": "create",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "Task for EVY to perform at each occurrence."
+          },
+          "starts_at": {
+            "type": "string",
+            "description": "First due date and time in the given zone, in YYYY-MM-DDTHH:MM[:SS] form, without an offset."
+          },
+          "time_zone": {
+            "type": "string",
+            "description": "IANA time zone, e.g. Australia/Sydney. Omit to use the host's time zone."
+          },
+          "recurrence": {
+            "type": "string",
+            "enum": [
+              "once",
+              "hourly",
+              "daily",
+              "weekly"
+            ]
+          }
+        },
+        "required": [
+          "prompt",
+          "starts_at",
+          "recurrence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_update",
+      "description": "Edit an existing schedule by ID.",
+      "action": "update",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "Task for EVY to perform at each occurrence."
+          },
+          "starts_at": {
+            "type": "string",
+            "description": "First due date and time in the given zone, in YYYY-MM-DDTHH:MM[:SS] form, without an offset."
+          },
+          "time_zone": {
+            "type": "string",
+            "description": "IANA time zone, e.g. Australia/Sydney. Omit to use the host's time zone."
+          },
+          "recurrence": {
+            "type": "string",
+            "enum": [
+              "once",
+              "hourly",
+              "daily",
+              "weekly"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "Existing schedule ID from schedule_list or schedule_create."
+          }
+        },
+        "required": [
+          "prompt",
+          "starts_at",
+          "recurrence",
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_list",
+      "description": "List schedules.",
+      "action": "list",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_pause",
+      "description": "Pause a schedule.",
+      "action": "pause",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Schedule ID from schedule_create or schedule_list."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_resume",
+      "description": "Resume future occurrences of a schedule.",
+      "action": "resume",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Schedule ID from schedule_create or schedule_list."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_remove",
+      "description": "Remove a schedule.",
+      "action": "remove",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Schedule ID from schedule_create or schedule_list."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_run",
+      "description": "Queue one immediate run of a schedule.",
+      "action": "run",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Schedule ID from schedule_create or schedule_list."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "session_id": "evy-0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  "cwd": "/workspace",
+  "model": {
+    "provider": "ollama",
+    "api": "openai-completions",
+    "id": "qwen3.5:2b-mlx"
+  },
+  "created_at_ms": 1796995800000,
+  "turns": [
+    {
+      "turn_id": "t1",
+      "user_text": "Hi, I'm planning a trip to the islands next week.",
+      "assistant_text": "Sounds lovely! How can I help with the trip?",
+      "completed_at_ms": 1796995805042
+    },
+    {
+      "turn_id": "t2",
+      "user_text": "Remember this: my ferry booking code is ZX-4471.",
+      "assistant_text": "Got it. Your ferry booking code is \"ZX-4471\".\nSafe travels!",
+      "completed_at_ms": 1796995865000
+    }
+  ],
+  "synthetic": {
+    "model": "m",
+    "other_session_id": "evy-other",
+    "chain_session_id": "evy-x",
+    "empty_session_id": "evy-e",
+    "entry_id_hex_chars": 8,
+    "chain": {
+      "turns": 300,
+      "first_completed_at_ms": 1000000,
+      "step_ms": 1000,
+      "created_at_ms": 5,
+      "turn_id": "t{i}",
+      "user_text": "q{i}",
+      "assistant_text": "a{i}"
+    }
+  }
+}

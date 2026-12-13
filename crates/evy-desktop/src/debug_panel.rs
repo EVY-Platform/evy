@@ -1,10 +1,10 @@
-//! Debug panel, cmd-D or the header button, 380 px on the right: Host, Runtime, Model, Peers
-//! ("Copy my host ID", "Add peer"), Store (counts, per-origin cursors), Switch, a "Restart runtime"
-//! button, and a scrolling Log (last 500 lines, auto-follow). Renders every `HostSnapshot` field.
-//! Jargon is fine here.
+//! Debug panel, cmd-D or the header button, on the right (the layout's debug panel width until I
+//! drag its divider): Host, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store (counts,
+//! per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up to the
+//! log cap) as the last section of the same scroll. Renders every `HostSnapshot` field. Jargon is
+//! fine here.
 
 use std::collections::VecDeque;
-use std::time::Duration;
 
 use evy_host::api::{
     Command, HostSnapshot, LogLevel, LogLine, ModelState, PeerPathKind, PeerState, RuntimeState,
@@ -12,10 +12,10 @@ use evy_host::api::{
 };
 use evy_host::record::now_ms;
 use gpui::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -27,19 +27,16 @@ use gpui_kit::component::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::HEADER_HEIGHT;
+use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, short_id, thousands, timestamp};
-use crate::theme::{MONO_FONT, TEXT_MONO, TEXT_SM, TEXT_XS, c, palette};
-
-pub const DEBUG_PANEL_WIDTH: f32 = 380.;
-/// Log lines kept in memory and shown.
-pub const LOG_CAP: usize = 500;
+use crate::settings::{AppAction, DesktopSettings, current};
 
 pub struct DebugPanel {
+    settings: &'static DesktopSettings,
     commands: UnboundedSender<Command>,
     snapshot: HostSnapshot,
     log: VecDeque<LogLine>,
-    log_scroll: ScrollHandle,
+    scroll: ScrollHandle,
     peer_input: Entity<InputState>,
     peer_error: Option<SharedString>,
     copied: bool,
@@ -64,11 +61,13 @@ impl DebugPanel {
                 _ => {}
             },
         )];
+        let settings = current(cx);
         DebugPanel {
+            settings,
             commands,
             snapshot,
-            log: VecDeque::with_capacity(LOG_CAP),
-            log_scroll: ScrollHandle::new(),
+            log: VecDeque::with_capacity(settings.debug_panel.log_cap),
+            scroll: ScrollHandle::new(),
             peer_input,
             peer_error: None,
             copied: false,
@@ -90,17 +89,19 @@ impl DebugPanel {
         cx.notify();
     }
 
-    /// Append a log line (capped at [`LOG_CAP`]); follows the tail if it was showing it.
+    /// Append a log line (capped at the settings' log cap). The panel follows the tail if it was scrolled
+    /// to the end; one that is closed or shorter than its window stays where it is.
     pub fn push_log(&mut self, line: LogLine, cx: &mut Context<Self>) {
-        let offset = self.log_scroll.offset();
-        let max = self.log_scroll.max_offset();
-        let following = -offset.y >= max.y - px(24.);
-        if self.log.len() == LOG_CAP {
+        let max = self.scroll.max_offset().y;
+        let settings = &self.settings.debug_panel;
+        let following =
+            max > Pixels::ZERO && -self.scroll.offset().y >= max - settings.follow_threshold;
+        if self.log.len() == settings.log_cap {
             self.log.pop_front();
         }
         self.log.push_back(line);
         if following {
-            self.log_scroll.scroll_to_bottom();
+            self.scroll.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -126,10 +127,9 @@ impl DebugPanel {
     fn copy_host_id(&mut self, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.snapshot.host_id.clone()));
         self.copied = true;
+        let feedback = self.settings.debug_panel.copy_feedback;
         self._copied_reset = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(1500))
-                .await;
+            cx.background_executor().timer(feedback).await;
             let _ = this.update(cx, |this, cx| {
                 this.copied = false;
                 cx.notify();
@@ -141,6 +141,8 @@ impl DebugPanel {
     // ---- sections -------------------------------------------------------------------------------
 
     fn host_section(&self, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let ui = self.settings;
+        let t = &ui.theme;
         let s = &self.snapshot;
         let active = match &s.active_turn {
             None => "none".to_string(),
@@ -153,18 +155,19 @@ impl DebugPanel {
             ),
         };
         section(
+            ui,
             "Host",
             vec![
-                kv("name", s.name.clone()),
-                kv_mono("host id", s.host_id.clone()),
-                kv_mono("data dir", s.data_dir.display().to_string()),
-                kv("app version", s.app_version.clone()),
-                kv("selected", s.selected_runtime.display_name()),
-                kv("active turn", active),
+                kv(ui, "name", s.name.clone()),
+                kv_mono(ui, "host id", s.host_id.clone()),
+                kv_mono(ui, "data dir", s.data_dir.display().to_string()),
+                kv(ui, "app version", s.app_version.clone()),
+                kv(ui, "selected", s.selected_runtime.display_name()),
+                kv(ui, "active turn", active),
             ],
         )
         .child(
-            h_flex().pt_1().child(
+            h_flex().pt(t.spacing.xs).child(
                 Button::new("copy-host-id")
                     .small()
                     .label(if self.copied {
@@ -179,45 +182,48 @@ impl DebugPanel {
     }
 
     fn runtime_section(&self, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let ui = self.settings;
+        let t = &ui.theme;
         let r = &self.snapshot.runtime;
         let (state, color) = match &r.state {
-            RuntimeState::Stopped => ("stopped".to_string(), palette::SUBTLE_FG),
-            RuntimeState::Preparing { step } => (format!("preparing: {step}"), palette::YELLOW),
-            RuntimeState::Starting => ("starting".into(), palette::YELLOW),
-            RuntimeState::Ready => ("ready".into(), palette::GREEN),
-            RuntimeState::Busy => ("busy".into(), palette::ACCENT),
-            RuntimeState::Draining => ("draining".into(), palette::YELLOW),
-            RuntimeState::Failed { error } => (format!("failed: {error}"), palette::RED),
+            RuntimeState::Stopped => ("stopped".to_string(), t.palette.subtle_foreground),
+            RuntimeState::Preparing { step } => (format!("preparing: {step}"), t.palette.yellow),
+            RuntimeState::Starting => ("starting".into(), t.palette.yellow),
+            RuntimeState::Ready => ("ready".into(), t.palette.green),
+            RuntimeState::Busy => ("busy".into(), t.palette.accent),
+            RuntimeState::Draining => ("draining".into(), t.palette.yellow),
+            RuntimeState::Failed { error } => (format!("failed: {error}"), t.palette.red),
         };
         let mut rows = vec![
-            kv("kind", r.kind.display_name()),
-            kv_colored("state", state, color),
+            kv(ui, "kind", r.kind.display_name()),
+            kv_colored(ui, "state", state, color),
         ];
         match &r.description {
             Some(d) => {
-                rows.push(kv_mono("image", or_dash(&d.image)));
-                rows.push(kv_mono("container", or_dash(&d.container)));
-                rows.push(kv_mono("session cwd", or_dash(&d.session_cwd)));
+                rows.push(kv_mono(ui, "image", or_dash(&d.image)));
+                rows.push(kv_mono(ui, "container", or_dash(&d.container)));
+                rows.push(kv_mono(ui, "session cwd", or_dash(&d.session_cwd)));
                 let pinned = d
                     .versions
                     .iter()
                     .map(|(k, v)| format!("{k} {v}"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                rows.push(kv("pinned", or_dash(&pinned)));
+                rows.push(kv(ui, "pinned", or_dash(&pinned)));
             }
-            None => rows.push(kv("image", "—")),
+            None => rows.push(kv(ui, "image", "—")),
         }
         match &r.agent {
             Some(a) => {
-                rows.push(kv("agent", format!("{} {}", a.name, a.version)));
-                rows.push(kv("protocol", format!("v{}", a.protocol_version)));
+                rows.push(kv(ui, "agent", format!("{} {}", a.name, a.version)));
+                rows.push(kv(ui, "protocol", format!("v{}", a.protocol_version)));
                 // Pretty-printed (`{:#}`), so it wraps at line ends instead of mid-token.
-                rows.push(kv_mono("capabilities", format!("{:#}", a.capabilities)));
+                rows.push(kv_mono(ui, "capabilities", format!("{:#}", a.capabilities)));
             }
-            None => rows.push(kv("agent", "—")),
+            None => rows.push(kv(ui, "agent", "—")),
         }
         rows.push(kv_mono(
+            ui,
             "session",
             r.session_id.clone().unwrap_or_else(|| "—".into()),
         ));
@@ -227,23 +233,25 @@ impl DebugPanel {
             (None, Some(size)) => format!("— / {}", thousands(size)),
             (None, None) => "—".into(),
         };
-        rows.push(kv("context", context));
+        rows.push(kv(ui, "context", context));
         rows.push(kv(
+            ui,
             "last turn",
             r.last_turn_ms
                 .map(duration_ms)
                 .unwrap_or_else(|| "—".into()),
         ));
-        rows.push(kv("restarts", r.restart_count.to_string()));
+        rows.push(kv(ui, "restarts", r.restart_count.to_string()));
         rows.push(kv(
+            ui,
             "started",
             r.started_at_ms
                 .map(|t| timestamp(t, now))
                 .unwrap_or_else(|| "—".into()),
         ));
-        section("Runtime", rows)
+        section(ui, "Runtime", rows)
             .child(
-                h_flex().pt_1().child(
+                h_flex().pt(t.spacing.xs).child(
                     Button::new("restart-runtime")
                         .small()
                         .label("Restart runtime")
@@ -257,10 +265,12 @@ impl DebugPanel {
     }
 
     fn model_section(&self) -> AnyElement {
+        let ui = self.settings;
+        let t = &ui.theme;
         let m = &self.snapshot.model;
         let (state, color) = match &m.state {
-            ModelState::Checking => ("checking".to_string(), palette::YELLOW),
-            ModelState::Starting => ("starting".into(), palette::YELLOW),
+            ModelState::Checking => ("checking".to_string(), t.palette.yellow),
+            ModelState::Starting => ("starting".into(), t.palette.yellow),
             ModelState::Pulling {
                 status,
                 completed,
@@ -272,17 +282,19 @@ impl DebugPanel {
                     }
                     _ => String::new(),
                 };
-                (format!("pulling: {status}{progress}"), palette::YELLOW)
+                (format!("pulling: {status}{progress}"), t.palette.yellow)
             }
-            ModelState::Ready => ("ready".into(), palette::GREEN),
-            ModelState::Failed(e) => (format!("failed: {e}"), palette::RED),
+            ModelState::Ready => ("ready".into(), t.palette.green),
+            ModelState::Failed(e) => (format!("failed: {e}"), t.palette.red),
         };
         section(
+            ui,
             "Model",
             vec![
-                kv_mono("endpoint", m.endpoint.clone()),
-                kv_colored("state", state, color),
+                kv_mono(ui, "endpoint", m.endpoint.clone()),
+                kv_colored(ui, "state", state, color),
                 kv(
+                    ui,
                     "managed",
                     if m.managed {
                         "yes (started by EVY)"
@@ -290,11 +302,16 @@ impl DebugPanel {
                         "no"
                     },
                 ),
-                kv("version", m.version.clone().unwrap_or_else(|| "—".into())),
-                kv_mono("model", m.model.clone()),
-                kv("loaded", if m.loaded { "yes" } else { "no" }),
-                kv("runner", m.runner.clone().unwrap_or_else(|| "—".into())),
                 kv(
+                    ui,
+                    "version",
+                    m.version.clone().unwrap_or_else(|| "—".into()),
+                ),
+                kv_mono(ui, "model", m.model.clone()),
+                kv(ui, "loaded", if m.loaded { "yes" } else { "no" }),
+                kv(ui, "runner", m.runner.clone().unwrap_or_else(|| "—".into())),
+                kv(
+                    ui,
                     "context",
                     m.context_length
                         .map(thousands)
@@ -306,11 +323,13 @@ impl DebugPanel {
     }
 
     fn peers_section(&self, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let ui = self.settings;
+        let t = &ui.theme;
         let peers = self.snapshot.peers.iter().map(|p| {
             let (state, color) = match p.state {
-                PeerState::Connected => ("connected", palette::GREEN),
-                PeerState::Connecting => ("connecting", palette::YELLOW),
-                PeerState::Disconnected => ("disconnected", palette::SUBTLE_FG),
+                PeerState::Connected => ("connected", t.palette.green),
+                PeerState::Connecting => ("connecting", t.palette.yellow),
+                PeerState::Disconnected => ("disconnected", t.palette.subtle_foreground),
             };
             let path = p
                 .path
@@ -325,21 +344,27 @@ impl DebugPanel {
                 .unwrap_or_else(|| "—".into());
             let id = p.id.clone();
             v_flex()
-                .gap_0p5()
-                .p_2()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(c(palette::BORDER))
+                .gap(t.spacing.xxs)
+                .p(t.spacing.md)
+                .rounded(t.radii.medium)
+                .border(t.border_width)
+                .border_color(t.palette.border)
                 .child(
                     h_flex()
-                        .gap_2()
-                        .child(div().flex_none().size(px(6.)).rounded_full().bg(c(color)))
+                        .gap(t.spacing.md)
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(t.status_dot)
+                                .rounded_full()
+                                .bg(color),
+                        )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(c(palette::FG))
+                                .text_color(t.palette.foreground)
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(
                                     p.name
@@ -358,16 +383,18 @@ impl DebugPanel {
                                 })),
                         ),
                 )
-                .child(kv_mono("id", p.id.clone()))
-                .child(kv_colored("state", state, color))
-                .child(kv_mono("path", path))
+                .child(kv_mono(ui, "id", p.id.clone()))
+                .child(kv_colored(ui, "state", state, color))
+                .child(kv_mono(ui, "path", path))
                 .child(kv(
+                    ui,
                     "last sync",
                     p.last_sync_ms
                         .map(|t| timestamp(t, now))
                         .unwrap_or_else(|| "—".into()),
                 ))
                 .child(kv(
+                    ui,
                     "records",
                     format!(
                         "{} sent · {} received",
@@ -376,23 +403,23 @@ impl DebugPanel {
                     ),
                 ))
                 .when_some(p.last_error.clone(), |el, e| {
-                    el.child(kv_colored("last error", e, palette::RED))
+                    el.child(kv_colored(ui, "last error", e, t.palette.red))
                 })
                 .into_any_element()
         });
         let add =
             v_flex()
-                .gap_1()
-                .pt_1()
+                .gap(t.spacing.xs)
+                .pt(t.spacing.xs)
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap(t.spacing.md)
                         .child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&self.peer_input)
                                     .id("add-peer-input")
                                     .small()
-                                    .font_family(MONO_FONT),
+                                    .font_family(t.mono_font.as_str()),
                             ),
                         )
                         .child(Button::new("add-peer").small().label("Add peer").on_click(
@@ -400,29 +427,30 @@ impl DebugPanel {
                         )),
                 )
                 .when_some(self.peer_error.clone(), |el, e| {
-                    el.child(div().text_color(c(palette::RED)).child(e))
+                    el.child(div().text_color(t.palette.red).child(e))
                 });
-        let mut body = v_flex().gap_2();
+        let mut body = v_flex().gap(t.spacing.md);
         if self.snapshot.peers.is_empty() {
             body = body.child(
                 div()
-                    .text_color(c(palette::SUBTLE_FG))
+                    .text_color(t.palette.subtle_foreground)
                     .child("No peers. Add another host's ID to sync with it."),
             );
         }
-        section_with("Peers", body.children(peers).child(add)).into_any_element()
+        section_with(ui, "Peers", body.children(peers).child(add)).into_any_element()
     }
 
     fn store_section(&self) -> AnyElement {
+        let ui = self.settings;
         let s = &self.snapshot;
         let mut rows = vec![
-            kv("conversations", thousands(s.counts.conversations)),
-            kv("turns", thousands(s.counts.turns)),
-            kv("records", thousands(s.counts.records)),
-            kv("runtime sessions", thousands(s.counts.runtime_sessions)),
+            kv(ui, "conversations", thousands(s.counts.conversations)),
+            kv(ui, "turns", thousands(s.counts.turns)),
+            kv(ui, "records", thousands(s.counts.records)),
+            kv(ui, "runtime sessions", thousands(s.counts.runtime_sessions)),
         ];
         if s.cursors.is_empty() {
-            rows.push(kv("cursors", "—"));
+            rows.push(kv(ui, "cursors", "—"));
         }
         for (origin, seq) in &s.cursors {
             let who = if *origin == s.host_id {
@@ -435,16 +463,19 @@ impl DebugPanel {
                     .unwrap_or_else(|| "peer".into())
             };
             rows.push(kv_mono(
+                ui,
                 format!("cursor {}", short_id(origin)),
                 format!("{} ({who})", thousands(*seq)),
             ));
         }
-        section("Store", rows).into_any_element()
+        section(ui, "Store", rows).into_any_element()
     }
 
     fn switch_section(&self, now: i64) -> AnyElement {
+        let ui = self.settings;
+        let t = &ui.theme;
         let rows = match &self.snapshot.switch {
-            None => vec![kv("switch", "none")],
+            None => vec![kv(ui, "switch", "none")],
             Some(sw) => {
                 let step = match sw.step {
                     SwitchStep::Prepare => "prepare",
@@ -454,121 +485,116 @@ impl DebugPanel {
                     SwitchStep::RollBack => "roll back",
                 };
                 let mut rows = vec![
-                    kv("from → to", format!("{} → {}", sw.from, sw.to)),
-                    kv("step", step),
-                    kv("started", timestamp(sw.started_at_ms, now)),
+                    kv(ui, "from → to", format!("{} → {}", sw.from, sw.to)),
+                    kv(ui, "step", step),
+                    kv(ui, "started", timestamp(sw.started_at_ms, now)),
                 ];
                 rows.push(match &sw.error {
-                    Some(e) => kv_colored("error", e.clone(), palette::RED),
-                    None => kv("error", "—"),
+                    Some(e) => kv_colored(ui, "error", e.clone(), t.palette.red),
+                    None => kv(ui, "error", "—"),
                 });
                 rows
             }
         };
-        section("Switch", rows).into_any_element()
+        section(ui, "Switch", rows).into_any_element()
     }
 
-    fn render_log(&self) -> impl IntoElement {
-        v_flex()
-            .flex_none()
-            .h(px(260.))
-            .border_t_1()
-            .border_color(c(palette::BORDER))
-            .child(
-                h_flex()
-                    .px_4()
-                    .py_2()
-                    .justify_between()
-                    .child(section_title("Log"))
-                    .child(
-                        div()
-                            .text_color(c(palette::SUBTLE_FG))
-                            .child(format!("{} lines", self.log.len())),
-                    ),
-            )
+    fn log_section(&self) -> impl IntoElement {
+        let ui = self.settings;
+        let t = &ui.theme;
+        let title = h_flex()
+            .justify_between()
+            .child(section_title(ui, "Log"))
             .child(
                 div()
-                    .id("debug-log")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.log_scroll)
-                    .px_4()
-                    .pb_2()
-                    .font_family(MONO_FONT)
-                    .text_size(px(TEXT_MONO))
-                    .line_height(px(17.))
-                    .when(self.log.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_color(c(palette::SUBTLE_FG))
-                                .child("No log lines yet."),
-                        )
-                    })
-                    .children(self.log.iter().map(|l| {
-                        let level = match l.level {
-                            LogLevel::Debug => palette::SUBTLE_FG,
-                            LogLevel::Info => palette::MUTED_FG,
-                            LogLevel::Warn => palette::YELLOW,
-                            LogLevel::Error => palette::RED,
-                        };
-                        div().text_color(c(palette::SECONDARY_FG)).child(
-                            h_flex()
-                                .items_start()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(c(palette::SUBTLE_FG))
-                                        .child(clock(l.ts_ms)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(36.))
-                                        .text_color(c(level))
-                                        .child(l.level.as_str()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(format!("{}: {}", l.source, l.message)),
-                                ),
-                        )
-                    })),
-            )
+                    .text_color(t.palette.subtle_foreground)
+                    .child(format!("{} lines", self.log.len())),
+            );
+        let lines = v_flex()
+            .font_family(t.mono_font.as_str())
+            .text_size(t.text.small)
+            .line_height(t.line_heights.small)
+            .text_color(t.palette.secondary_foreground)
+            .when(self.log.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_color(t.palette.subtle_foreground)
+                        .child("No log lines yet."),
+                )
+            })
+            .children(self.log.iter().map(|l| {
+                let level = match l.level {
+                    LogLevel::Debug => t.palette.subtle_foreground,
+                    LogLevel::Info => t.palette.muted_foreground,
+                    LogLevel::Warn => t.palette.yellow,
+                    LogLevel::Error => t.palette.red,
+                };
+                h_flex()
+                    .items_start()
+                    .gap(t.spacing.md)
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.palette.subtle_foreground)
+                            .child(clock(l.ts_ms)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(ui.debug_panel.log_level_width)
+                            .text_color(level)
+                            .child(l.level.as_str()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(format!("{}: {}", l.source, l.message)),
+                    )
+            }));
+        v_flex()
+            .px(t.spacing.xl)
+            .py(t.spacing.lg)
+            .gap(t.spacing.md)
+            .child(title)
+            .child(lines)
     }
 }
 
 impl Render for DebugPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
+        let ui = self.settings;
+        let t = &ui.theme;
         v_flex()
             .id("debug-panel")
-            .w(px(DEBUG_PANEL_WIDTH))
-            .flex_none()
-            .h_full()
-            .bg(c(palette::PANEL))
-            .border_l_1()
-            .border_color(c(palette::BORDER))
-            .text_size(px(TEXT_XS))
+            .test_support()
+            .size_full()
+            .bg(t.palette.panel)
+            .text_size(t.text.small)
             .child(
                 h_flex()
-                    .h(px(HEADER_HEIGHT))
-                    .flex_none()
-                    .px_4()
+                    .id("debug-titlebar")
+                    .test_support()
+                    .titlebar_strip(window, cx)
+                    .px(t.spacing.xl)
                     .justify_between()
-                    .border_b_1()
-                    .border_color(c(palette::BORDER))
+                    .border_b(t.border_width)
+                    .border_color(t.palette.border)
                     .child(
                         div()
-                            .text_size(px(TEXT_SM))
+                            .block_mouse_except_scroll()
+                            .text_size(t.text.normal)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(palette::FG))
+                            .text_color(t.palette.foreground)
                             .child("Debug"),
                     )
-                    .child(div().text_color(c(palette::SUBTLE_FG)).child("⌘D")),
+                    .child(
+                        div()
+                            .block_mouse_except_scroll()
+                            .text_color(t.palette.subtle_foreground)
+                            .children(ui.shortcut_hint(AppAction::ToggleDebugPanel)),
+                    ),
             )
             .child(
                 v_flex()
@@ -577,14 +603,15 @@ impl Render for DebugPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .child(self.host_section(now, cx))
                     .child(self.runtime_section(now, cx))
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))
                     .child(self.store_section())
-                    .child(self.switch_section(now)),
+                    .child(self.switch_section(now))
+                    .child(self.log_section()),
             )
-            .child(self.render_log())
     }
 }
 
@@ -598,68 +625,83 @@ fn or_dash(s: &str) -> String {
     }
 }
 
-fn section_title(title: &'static str) -> impl IntoElement {
+fn section_title(ui: &DesktopSettings, title: &'static str) -> impl IntoElement {
+    let t = &ui.theme;
     div()
-        .text_size(px(TEXT_XS))
+        .text_size(t.text.small)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(palette::MUTED_FG))
+        .text_color(t.palette.muted_foreground)
         .child(title.to_uppercase())
 }
 
-fn section_with(title: &'static str, body: impl IntoElement) -> gpui::Div {
+fn section_with(ui: &DesktopSettings, title: &'static str, body: impl IntoElement) -> gpui::Div {
+    let t = &ui.theme;
     v_flex()
-        .px_4()
-        .py_3()
-        .gap_2()
-        .border_b_1()
-        .border_color(c(palette::BORDER))
-        .child(section_title(title))
+        .px(t.spacing.xl)
+        .py(t.spacing.lg)
+        .gap(t.spacing.md)
+        .border_b(t.border_width)
+        .border_color(t.palette.border)
+        .child(section_title(ui, title))
         .child(body)
 }
 
-fn section(title: &'static str, rows: Vec<gpui::Div>) -> gpui::Div {
-    section_with(title, v_flex().gap_1().children(rows))
+fn section(ui: &DesktopSettings, title: &'static str, rows: Vec<gpui::Div>) -> gpui::Div {
+    section_with(ui, title, v_flex().gap(ui.theme.spacing.xs).children(rows))
 }
 
-fn kv_base(key: impl Into<SharedString>, value: gpui::Div) -> gpui::Div {
+fn kv_base(ui: &DesktopSettings, key: impl Into<SharedString>, value: gpui::Div) -> gpui::Div {
+    let t = &ui.theme;
     h_flex()
         .items_start()
-        .line_height(px(18.))
-        .gap_3()
+        .line_height(t.line_heights.small)
+        .gap(t.spacing.lg)
         .child(
             div()
                 .flex_none()
-                .w(px(104.))
-                .text_color(c(palette::SUBTLE_FG))
+                .w(ui.debug_panel.field_key_width)
+                .text_color(t.palette.subtle_foreground)
                 .child(key.into()),
         )
         .child(value.flex_1().min_w_0())
 }
 
-fn kv(key: impl Into<SharedString>, value: impl Into<SharedString>) -> gpui::Div {
+fn kv(
+    ui: &DesktopSettings,
+    key: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+) -> gpui::Div {
     kv_base(
+        ui,
         key,
         div()
-            .text_color(c(palette::SECONDARY_FG))
+            .text_color(ui.theme.palette.secondary_foreground)
             .child(value.into()),
     )
 }
 
 fn kv_colored(
+    ui: &DesktopSettings,
     key: impl Into<SharedString>,
     value: impl Into<SharedString>,
-    color: u32,
+    color: Hsla,
 ) -> gpui::Div {
-    kv_base(key, div().text_color(c(color)).child(value.into()))
+    kv_base(ui, key, div().text_color(color).child(value.into()))
 }
 
-fn kv_mono(key: impl Into<SharedString>, value: impl Into<SharedString>) -> gpui::Div {
+fn kv_mono(
+    ui: &DesktopSettings,
+    key: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+) -> gpui::Div {
+    let t = &ui.theme;
     kv_base(
+        ui,
         key,
         div()
-            .font_family(MONO_FONT)
-            .text_size(px(TEXT_MONO))
-            .text_color(c(palette::SECONDARY_FG))
+            .font_family(t.mono_font.clone())
+            .text_size(t.text.small)
+            .text_color(t.palette.secondary_foreground)
             .child(value.into()),
     )
 }

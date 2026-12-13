@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::acp::AgentInfo;
-use crate::model::{MODEL_NAME, OLLAMA_ENDPOINT};
+use crate::config::Settings;
 use crate::record::now_ms;
 use crate::runtime::{RuntimeDescription, RuntimeKind};
+use crate::schedule::Occurrence;
 use crate::store::StoreCounts;
 
 // ---------------------------------------------------------------------------------------------
@@ -38,6 +39,8 @@ pub enum Command {
     AddPeer(String),
     /// Remove a peer from the allowlist and close its connection.
     RemovePeer(String),
+    /// Answer the missed-run question for one schedule version: one catch-up run, or none.
+    ResolveMissed { version: String, run: bool },
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
 }
@@ -52,16 +55,28 @@ pub enum ChunkKind {
 /// Engine → UI.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Event {
+    /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime.
     TurnStarted {
         conversation_id: String,
         user_text: String,
         runtime: RuntimeKind,
+        scheduled: bool,
+        /// The title a new chat gets from this prompt.
+        title: String,
+    },
+    ScheduledRunFailed {
+        conversation_id: String,
+        error: String,
     },
     /// Streaming text for the active turn, in wire order.
     Chunk {
         conversation_id: String,
         kind: ChunkKind,
         text: String,
+    },
+    ToolActivity {
+        conversation_id: String,
+        activity: ToolActivity,
     },
     /// Published only after the turn's commit transaction; the turn is in the store.
     TurnFinished {
@@ -77,6 +92,28 @@ pub enum Event {
     /// Conversations or turns changed (local or synced): reload from the store.
     StoreChanged,
     Log(LogLine),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolActivity {
+    pub id: String,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub input: Option<serde_json::Value>,
+    pub output: Option<serde_json::Value>,
+}
+
+/// Runs of one schedule that came due while EVY was closed on every host, waiting for my
+/// decision to run once now or skip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MissedSchedule {
+    pub conversation_id: String,
+    pub prompt: String,
+    pub version: String,
+    /// Oldest first, at most the configured listing limit.
+    pub occurrences: Vec<Occurrence>,
+    /// `occurrences` reached the listing limit: there may be more. The answer covers them too.
+    pub capped: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -189,25 +226,25 @@ impl LogSink {
         }
     }
 
-    pub fn log(&self, level: LogLevel, source: &str, message: impl Into<String>) {
+    pub fn log(&self, level: LogLevel, source: impl Into<String>, message: impl Into<String>) {
         if !matches!(self.target, LogTarget::Discard) {
             self.send(LogLine::new(level, source, message));
         }
     }
 
-    pub fn debug(&self, source: &str, message: impl Into<String>) {
+    pub fn debug(&self, source: impl Into<String>, message: impl Into<String>) {
         self.log(LogLevel::Debug, source, message);
     }
 
-    pub fn info(&self, source: &str, message: impl Into<String>) {
+    pub fn info(&self, source: impl Into<String>, message: impl Into<String>) {
         self.log(LogLevel::Info, source, message);
     }
 
-    pub fn warn(&self, source: &str, message: impl Into<String>) {
+    pub fn warn(&self, source: impl Into<String>, message: impl Into<String>) {
         self.log(LogLevel::Warn, source, message);
     }
 
-    pub fn error(&self, source: &str, message: impl Into<String>) {
+    pub fn error(&self, source: impl Into<String>, message: impl Into<String>) {
         self.log(LogLevel::Error, source, message);
     }
 }
@@ -244,6 +281,7 @@ pub struct HostSnapshot {
     pub counts: StoreCounts,
     pub switch: Option<SwitchStatus>,
     pub active_turn: Option<ActiveTurn>,
+    pub missed_schedules: Vec<MissedSchedule>,
 }
 
 impl HostSnapshot {
@@ -267,6 +305,7 @@ impl HostSnapshot {
             counts: StoreCounts::default(),
             switch: None,
             active_turn: None,
+            missed_schedules: Vec::new(),
         }
     }
 
@@ -278,7 +317,13 @@ impl HostSnapshot {
 
 impl Default for HostSnapshot {
     fn default() -> Self {
-        HostSnapshot::new("", "EVY", PathBuf::new(), RuntimeKind::default())
+        let settings = Settings::defaults();
+        HostSnapshot::new(
+            "",
+            settings.host().name(),
+            PathBuf::new(),
+            settings.host().runtime_fallback(),
+        )
     }
 }
 
@@ -322,7 +367,7 @@ impl RuntimeStatus {
 
 impl Default for RuntimeStatus {
     fn default() -> Self {
-        RuntimeStatus::new(RuntimeKind::default())
+        RuntimeStatus::new(Settings::defaults().host().runtime_fallback())
     }
 }
 
@@ -365,18 +410,32 @@ pub struct ModelStatus {
     pub context_length: Option<u64>,
 }
 
-impl Default for ModelStatus {
-    fn default() -> Self {
+impl ModelStatus {
+    /// Checking `model` at `endpoint`; nothing known yet.
+    pub fn new(endpoint: impl Into<String>, model: impl Into<String>) -> Self {
         ModelStatus {
-            endpoint: OLLAMA_ENDPOINT.to_string(),
+            endpoint: endpoint.into(),
             state: ModelState::Checking,
             managed: false,
             version: None,
-            model: MODEL_NAME.to_string(),
+            model: model.into(),
             loaded: false,
             runner: None,
             context_length: None,
         }
+    }
+
+    /// The status a host on `settings` starts with.
+    pub fn for_settings(settings: &Settings) -> Self {
+        let model = settings.model();
+        ModelStatus::new(model.ollama().base(), model.id())
+    }
+}
+
+impl Default for ModelStatus {
+    /// Packaged defaults.
+    fn default() -> Self {
+        ModelStatus::for_settings(&Settings::defaults())
     }
 }
 
@@ -485,49 +544,108 @@ pub struct ActiveTurn {
     pub started_at_ms: i64,
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
+    /// A schedule started this turn, not a message from me.
+    pub scheduled: bool,
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// `config/fixtures/host/api.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        log: LogCases,
+        display: DisplayCase,
+        snapshot: SnapshotCase,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LogCases {
+        info: Entry,
+        warn: Entry,
+        discarded: Entry,
+        unheard: Entry,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry {
+        source: String,
+        message: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DisplayCase {
+        ts_ms: i64,
+        source: String,
+        message: String,
+        expect: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SnapshotCase {
+        host_id: String,
+        name: String,
+        data_dir: String,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../config/fixtures/host/api.json")).unwrap()
+    });
 
     #[test]
     fn log_sink_channel_and_discard() {
+        let log = &FX.log;
         let (sink, mut rx) = LogSink::channel();
-        sink.info("engine", "hello");
-        sink.clone().warn("sync", "careful");
-        LogSink::discard().error("x", "dropped");
+        sink.info(&log.info.source, &log.info.message);
+        sink.clone().warn(&log.warn.source, &log.warn.message);
+        LogSink::discard().error(&log.discarded.source, &log.discarded.message);
         let a = rx.try_recv().unwrap();
         assert_eq!(
             (a.level, a.source.as_str(), a.message.as_str()),
-            (LogLevel::Info, "engine", "hello")
+            (
+                LogLevel::Info,
+                log.info.source.as_str(),
+                log.info.message.as_str()
+            )
         );
         assert_eq!(rx.try_recv().unwrap().level, LogLevel::Warn);
         assert!(rx.try_recv().is_err());
         drop(rx);
-        sink.info("engine", "nobody listens; must not panic");
+        sink.info(&log.unheard.source, &log.unheard.message);
     }
 
     #[test]
     fn log_line_display() {
+        let case = &FX.display;
         let line = LogLine {
-            ts_ms: 0,
+            ts_ms: case.ts_ms,
             level: LogLevel::Info,
-            source: "engine".into(),
-            message: "ready".into(),
+            source: case.source.clone(),
+            message: case.message.clone(),
         };
-        assert_eq!(
-            line.to_string(),
-            "1970-01-01T00:00:00.000Z info  engine: ready"
-        );
+        assert_eq!(line.to_string(), case.expect);
     }
 
     #[test]
     fn snapshot_defaults() {
-        let s = HostSnapshot::new("abc", "A", "/tmp/a", RuntimeKind::Hermes);
+        let case = &FX.snapshot;
+        let s = HostSnapshot::new(
+            case.host_id.as_str(),
+            case.name.as_str(),
+            case.data_dir.as_str(),
+            RuntimeKind::Hermes,
+        );
         assert_eq!(s.runtime.kind, RuntimeKind::Hermes);
         assert_eq!(s.runtime.state, RuntimeState::Stopped);
-        assert_eq!(s.model.model, MODEL_NAME);
+        assert_eq!(s.model.model, Settings::defaults().model().id());
         assert_eq!(s.model.state, ModelState::Checking);
         assert!(!s.can_send());
         assert_eq!(s.app_version, crate::APP_VERSION);

@@ -2,11 +2,12 @@
 
 ## Readiness against the Phase 1 UX
 
-The repository currently ships an iOS client, a web builder and a JSON-RPC service stack. The runtime and transport results below are prototype observations. A result on one adapter, model or device still needs a check on the packaged versions. [Current architecture](../../README.md#architecture)
+The [current desktop host](architecture.html) runs Pi or Hermes, syncs conversations and handles schedules. The design below describes the Phase 1 target. Prototype results still need acceptance checks on each packaged version and device.
 
 | User journey | Implementation and acceptance evidence still needed |
 | --- | --- |
 | Install and chat immediately | Bundle Pi and usable offline inference. Install on a clean device, disconnect before first launch and show a reply and a tool event. [Host and installation](#evy-host) |
+| [When EVY asks me](phase_1.md#when-evy-asks-me) | Verify silent browsing, revocable sensitive access and confirmation before sending. [Permissions](#permissions) |
 | Pair, continue a chat and remove a device | Exercise discovery, remembered refusal, internet pairing, catch-up and live revocation. Recall the ferry code in both directions after restarting. [Pairing](#device-pairing-remote-access-and-revocation) · [Chat sync](#syncing-chats) |
 | Ask another device to work | Advertise live capabilities, explain the suggestion, dispatch to the chosen host and return activity to the original conversation. [Host selection](#host-selection) · [Session protocol](#session-protocol) |
 | Link WhatsApp or email | Link from a signed-in computer and a fresh phone, send the welcome message, answer only the owner after reopening, then unlink each channel independently. [Channel linking and delivery](#channel-linking-and-delivery) |
@@ -30,10 +31,12 @@ flowchart LR
         subgraph host["EVY host"]
             supervisor["Supervisor<br/>pairing · session view · runtime selection"]
             schedules["Schedule tool<br/>MCP server"]
+            policy["Access control · action validation"]
             ledger["Usage ledger"]
         end
         subgraph runtime["Active runtime: Pi or Hermes"]
-            agent["Agent<br/>conversations · tools · approvals"]
+            agent["Agent<br/>conversations · native tools"]
+            guard["Tool and provider integrations"]
             consumers["Channel consumers<br/>EVY's Pi extension or Hermes gateway"]
         end
         local_model["Local model"]
@@ -47,12 +50,15 @@ flowchart LR
     messaging <-->|"my messages and EVY's replies"| consumers
     supervisor -->|"starts · health-checks · restarts"| runtime
     consumers -->|"wake"| agent
-    agent -->|"create · list · pause · remove"| schedules
+    guard -->|"create · list · pause · remove"| schedules
     schedules -->|"due occurrence"| supervisor
     agent -->|"usage of each turn"| ledger
     agent --> local_model
-    agent --> provider
-    agent --> accounts
+    agent --> guard
+    guard -->|"hosted inference"| provider
+    guard <-->|"check before access or action"| policy
+    policy <-->|"question · owner decision"| supervisor
+    guard -->|"permitted operation"| accounts
 ```
 
 ## Platforms
@@ -121,7 +127,7 @@ EVY applies the recipe on first setup and reuses my settings when I return. Reco
 | Recurring work | Connect EVY's [schedule tool](#scheduling-tasks) in Pi's MCP configuration with `"exposure": "direct"`. Install no scheduler extension. Test that the ACP adapter preserves the scheduled prompt's origin and Pi's queue behaviour. [Pi MCP](https://docs.pi.dev/latest/mcp) · [Pi RPC](https://docs.pi.dev/latest/rpc) | Connect EVY's schedule tool under `mcp_servers` and switch off the built-in cron tool. Test scheduled prompts against the same Hermes profile through its ACP endpoint. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) |
 | Channels | [WhatsApp and email extensions](#runtime-support) | [Messaging gateway](#runtime-support) |
 | Model routing | Select providers in Pi. A virtual model can choose the underlying model per request. [Pi virtual models](https://docs.pi.dev/latest/virtual-models) | Configure the profile's model, provider and fallback. [Hermes models](https://hermes-agent.nousresearch.com/docs/user-guide/configuring-models) |
-| Tools, approvals and accounts | Load extensions and connect an MCP server in Pi. Use Pi's tool settings and any approval extension chosen for the profile. [Pi extensions](https://docs.pi.dev/latest/extensions) · [Pi MCP](https://docs.pi.dev/latest/mcp) | Enable built-in toolsets, plugins and MCP servers in the Hermes profile. Configure its native approvals and sign in to each service there. [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) · [Hermes profiles](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
+| Tools and accounts | Use [Pi extensions](https://docs.pi.dev/latest/extensions) and MCP. | Enable Hermes toolsets, plugins and [MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp). |
 | Conversations and memory | Pi owns sessions. Trial a Pi memory extension if recall across conversations is needed. [Pi documentation](https://docs.pi.dev/) | The profile holds conversations, memories and gateway state. [Hermes profiles](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
 
 ### Switch sequence
@@ -148,12 +154,12 @@ Each host handles one switch request at a time, even when two paired clients ask
 1. A Sunday quiz created in Pi: The host sends the next quiz prompt to the active runtime with the earlier turns. Replies arrive in the EVY client until I link the channel again.
 2. Conversations: I can continue the same thread in the new runtime using its copy of the completed turns.
 3. My spending history: Stays in the host's ledger, so a month that spans a switch still adds up.
-4. A calendar connected to both profiles: Both runtimes see the same remote events through MCP. Account access still stays per runtime.
+4. A calendar connected to both profiles. EVY remembers access to the same account on this host.
 
 ### What needs reconnecting after a switch
 
 1. WhatsApp and email links: The host logs the previous runtime's channels out, and I link them again in the new runtime.
-2. Memory, tool grants and account links: Follow each runtime's own storage rules.
+2. Each runtime keeps its own memory, settings and account credentials.
 
 ### Acceptance checks
 
@@ -206,7 +212,7 @@ EVY clients use ACP to send work to a paired host. Either host can initiate a se
 
 EVY can also advertise extensions during ACP initialization or we can contribute to ACP to extend it for our needs. [Extension rules](https://agentclientprotocol.com/protocol/v1/extensibility) · [Contribution process](https://agentclientprotocol.com/rfds/about)
 
-Use ACP v1 session operations for prompts, updates, permissions and cancellation. Negotiate versioned EVY capabilities for host selection, turn sync, file transfer, schedule coordination and usage sync. Implement those in the host so an unmodified runtime only needs its local adapter. On web, prototype a same-origin authenticated bridge from the chat client to the local or paired host. Verify the phone's native Iroh binding and the browser bridge with the same approval, disconnect and file-download cases. Show an unavailable operation when a peer lacks a required capability.
+Use ACP v1 session operations for prompts, updates, permissions and cancellation. Negotiate versioned EVY capabilities for host selection, turn sync, file transfer, schedule coordination, permission decisions and usage sync. Implement those in the host so an unmodified runtime only needs its local adapter. On web, prototype a same-origin authenticated bridge from the chat client to the local or paired host. Verify the phone's native Iroh binding and the browser bridge with the same approval, disconnect and file-download cases. Show an unavailable operation when a peer lacks a required capability.
 
 ## Syncing chats
 
@@ -219,7 +225,6 @@ In the native runtime tests, Pi and Hermes produced the same sequence of event t
 | In the chat | Pi | Hermes |
 | --- | --- | --- |
 | Reply and tool activity | RPC streams text and tool events. `agent_settled` ends the turn. | The plugin reads reply text from `on_stream_delta`, tool activity from tool hooks and the turn outcome from `on_session_end`. This avoids duplicate progress messages. The host still needs to strip `MEDIA:` tags and leading blank lines from the raw reply. |
-| Approval | The approval extension offers yes or no. | The plugin offers once, this session, always or deny. The client displays the choices supplied by the runtime. |
 | File | The host infers a path from a successful `write` or `edit` call. | The plugin receives a path on the host. |
 | Cancel | The host sends RPC `abort`, which interrupts a running command. | The host sends `/stop` to the gateway, which stops a running command and closes the model connection of a streaming reply. |
 
@@ -227,7 +232,7 @@ When a turn finishes, EVY copies the user message, reply, tool calls and results
 
 Give every conversation and turn a stable EVY ID. Keep a durable sequence of completed turns per originating host, including the conversation ID, parent turn, visible events and attachment hashes. On pairing, transfer the conversation index and history. On reconnect, exchange each origin's last contiguous sequence and request missing turns. Deduplicate before importing and advance the cursor only after durable storage. Use parent order first and a stable tie-break for concurrent turns. Project the same records into each client's chat list and each runtime's native session.
 
-Enter a ferry booking code on Pi, disconnect, reconnect and ask Hermes for it in the same conversation. Reverse the roles. Repeat across a local switch, after compaction and after losing an acknowledgement. Verify the answer, a single turn per input and a downloadable attachment from a prior turn. Keep runtime-only instructions, credentials and approval grants in the originating profile. Import only conversation-visible tool data intended for paired devices.
+Enter a ferry booking code on Pi, disconnect, reconnect and ask Hermes for it in the same conversation. Reverse the roles. Repeat across a local switch, after compaction and after losing an acknowledgement. Verify the answer, a single turn per input and a downloadable attachment from a prior turn. Keep runtime-only instructions and credentials in the originating profile. Exclude pending approvals, reusable grants and confirmation tokens from conversation sync. Import only conversation-visible tool data intended for paired devices.
 
 Pi and Hermes both imported completed turns without calling the model. Both could continue after a restart or history compaction. The tests covered transfers in both directions with text, a tool call, a synced workspace file and cancellation during a tool call.
 
@@ -263,7 +268,7 @@ Each runtime keeps channel credentials in the profile on the host where I linked
 
 ### Channel linking and delivery
 
-For Phase 1 planning, assume EVY can reuse all signed-in browser and app accounts across WhatsApp, email, calendar and notes. If several accounts match, let the user choose. If none match, open the service’s sign-in or linking flow and resume the request.
+Linking a channel lets EVY receive and answer the owner’s messages. Reading other mail or contacting someone else requires separate [checks](#permissions).
 
 - On a link request or a task needing a channel, reuse an existing authorised link on that host. Otherwise open the provider or OS account chooser. Prefer its signed-in identity, let me select when several fit, and carry the pending request back to the runtime after approval. A phone can own its local link. When linking on behalf of a paired host, return the provider callback to that host over the paired connection. A website session alone supplies neither mailbox access nor a WhatsApp device credential. Chrome restricts automation of its default data directory. [Google native authorisation](https://developers.google.com/identity/protocols/oauth2/native-app) · [Chrome profile restrictions](https://developer.chrome.com/blog/remote-debugging-port)
 - For WhatsApp, test the signed-in primary device approving a companion via QR. On the same phone, prototype a button that starts the phone-number linking flow and returns to EVY. The documented flow includes a one-time code. Verify how many user actions each phone actually requires before promising tap-only linking. Use an owner self-chat or a private, verified one-to-one conversation and suppress the bridge's own outbound echoes. [WhatsApp linking](https://faq.whatsapp.com/1324084875126592/)
@@ -327,14 +332,14 @@ The draft Gmail recipes use an app password with two-step verification on person
 
 A Sunday quiz I set up in Pi still runs after I switch to Hermes. The host keeps the schedule and both runtimes use its MCP server. The Pi profile omits `pi-schedule` and the Hermes profile disables its built-in cron tool.
 
-In Phase 1, the host trusts the model to decide when I’ve asked for a schedule and acts on its tool call. If I ask EVY to summarise an email that mentions a Sunday quiz, it summarises the email. If I ask it to schedule the quiz described in that email, it uses the details there to create the schedule.
+The runtime can propose a schedule. The host checks the owner’s request before storing it. Summarising an email that mentions a Sunday quiz creates nothing. Asking to schedule the quiz described in that email allows EVY to use its details. Clarify ambiguous intent with the owner.
 
-The server offers `schedule_create`, `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_remove` and `schedule_run`.
+The server offers `schedule_create`, `schedule_update`, `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_remove` and `schedule_run`.
 
 Each schedule stores when to run, the prompt and where to send the reply. A schedule cannot store a shell command or script.
 Both runtime adapters attach the originating conversation and reply destination to schedule creation. Store the recurrence in its named time zone with a stable schedule ID and revision. Replicate creates, edits, pauses and removal records to paired hosts. Key each occurrence by schedule ID and due instant. Recheck the current revision before dispatch so a queued run from a paused or removed schedule stays stopped.
 When a prompt comes due, the host marks it as scheduled and sends it to the active runtime over the local ACP session.
-The runtime handles the prompt with its usual tool permissions. Pi cannot tell a scheduled prompt from one I typed, so the host blocks a scheduled run from creating or changing schedules.
+The host applies [the same checks](#permissions) to scheduled runs and blocks them from creating or changing schedules.
 The host records each due time once and logs the start time and result of each run. If EVY was closed on every host, the first host I open asks whether to run the missed prompt.
 When clocks go back, 1:30 can occur twice. In other runtimes, an hourly job due at 1:30 runs once at each occurrence. Each next due time must be later than the run just handled. [Clock-change fix](https://github.com/stablyai/orca/pull/20179)
 At the due time, use the only online host with EVY open, or select the most capable available host using the [host selection criteria](#host-selection). The device that created the schedule has no special role. Reachable hosts exchange their selection, breaking ties by stable device ID. The selected host persists the occurrence ID before starting. Use that ID to deduplicate retries and merge run records on reconnect. If hosts lose contact, each can act on its own view of availability. Reconciliation cannot undo external actions already taken.
@@ -345,7 +350,7 @@ Test the phone as the only online host, two online hosts of different capabiliti
 
 ## Using tools like Browsers
 
-*Managed by the runtime*
+*The runtime runs the tools. EVY checks [access and actions](#permissions) before execution.*
 
 | Task | What the profile needs | Candidates |
 | --- | --- | --- |
@@ -384,7 +389,7 @@ I can use an iCloud calendar during a task through [`caldav-mcp`](https://github
 
 Those recipes cover manual calendar setup and a local vault. For the signed-in account journey, prototype a Google Calendar read connector and a Microsoft OneNote read/write connector behind MCP. Register native OAuth clients, request delegated scopes in the system browser and bind the callback to the pending request and runtime profile. Store renewable credentials in the profile's OS-backed secret store. Test provider consent and any required app verification with a user outside the development team. [Google authorisation](https://developers.google.com/identity/protocols/oauth2/native-app) · [Consent and verification](https://developers.google.com/workspace/guides/configure-oauth-consent) · [OneNote page updates](https://learn.microsoft.com/en-us/graph/onenote-update-page)
 
-With one signed-in account, read Thursday's events in the user's zone. With two, let the user select the calendar. On a fresh phone complete sign-in, resume the original turn once, and read the same events. For notes, resolve the chosen page, append the quiz score with a run identifier and verify by reading it back. Repeat from a schedule after token renewal. Disconnect the selected integration, verify its next scheduled use asks for access, then switch back to a profile that still has its own grant.
+With one signed-in account, read Thursday's events in the user's zone. With two, let the user select the calendar. On a fresh phone complete sign-in, resume the original turn once, and read the same events. For notes, resolve the chosen page, append the quiz score with a run identifier and verify by reading it back. Repeat from a schedule after token renewal. Disconnect the selected integration, verify its next scheduled use asks for access, then switch to another profile with a valid provider login and check that it honours the revocation.
 
 ## Local model for simple offline tasks
 
@@ -444,22 +449,19 @@ Test a free local turn, a multi-call paid task, fallback after a failed call, a 
 
 ## Permissions
 
-*Managed by the runtime*
+EVY applies the same checks before Pi or Hermes acts, even when the runtime would proceed silently. Ordinary tool use needs no prompt.
 
-Pi runs tools, including shell commands, without asking by default. The starter profile needs an approval extension that sends the question to the host and blocks the command if I deny it.
+- **Access control.** Ask when a task needs new sensitive access. The owner can decline, allow it once or let EVY remember it for that account on this host. Saved access survives runtime switches until revoked.
+- **Action validation.** Confirm each consequential action against its final details. If the recipient, content or amount changes, ask again.
 
-Hermes session grants cover matching commands in one session. Permanent grants survive restart until revoked. In smart mode, an approval runs the command, a denial still offers the user a one-time override, and escalation or error opens the full approval menu.
-
-A grant saved in an agent's terminal can survive a restart even when the client shows "Ask". Check what the runtime will allow. Refuse the turn if an older host would grant more access than the client requested. [Saved terminal grants](https://github.com/stablyai/orca/releases/tag/v1.4.258) · [Older hosts](https://github.com/stablyai/orca/pull/29442)
-
-Bind a permission response to the pending host, turn and tool request. Show the action and destination in a paired client, honour a denial, and keep a scheduled or channel task waiting or expire it if nobody can approve. Test denial, cancellation, disconnect and a late duplicate response through both adapters. For host management, the host binds the switch, pair, revoke or link operation to a direct owner request or explicit confirmation in the client. Text read from an email, web page or tool result cannot authorise it.
+Code enforces both checks using a decision table. For ambiguous cases, evaluate a local classifier and an optional lightweight LLM. Only the owner can grant access or confirm an action.
 
 ## GUI
 
 I can manage EVY in chat or open either entry in Settings.
 
 - **Agent runtime** shows the active runtime and lets me switch between Pi and Hermes.
-- **Configure** shows my linked channels, connected accounts, current model and provider, and spending across my hosts. I can view spending by host, link or disconnect a channel or account, and change which actions need my approval.
+- **Configure** shows my linked channels, connected accounts, current model and provider, and spending across my hosts. I can view spending by host, link or disconnect a channel or account, and review or revoke sensitive access.
 
 Back both views with the same host status query and management operations used by conversation. Include host and profile on each connection, effective grants, pending sign-in or installation progress, usage freshness and recoverable errors. Keep secrets out of chat history. From web and iOS, start a switch or sign-in in chat and observe its progress in Settings. Reverse the entry points, change a grant, restart and verify the next actual tool call observes the displayed setting.
 

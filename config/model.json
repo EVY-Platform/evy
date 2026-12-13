@@ -1,0 +1,26 @@
+{
+  "ollama_url": "http://127.0.0.1:11434",
+  "container_api_path": "/v1",
+  "model": {
+    "id": "qwen3.5:2b-mlx",
+    "reasoning_effort": "none"
+  },
+  "context": {
+    "ollama_tokens": 65536,
+    "hermes_minimum_tokens": 64000
+  },
+  "binary": {
+    "executable": "ollama",
+    "install_dirs": [
+      "homebrew",
+      "local"
+    ],
+    "serve_args": [
+      "serve"
+    ],
+    "context_variable": "OLLAMA_CONTEXT_LENGTH",
+    "host_variable": "OLLAMA_HOST"
+  },
+  "use_proxy": false,
+  "not_installed": "Ollama is not installed"
+}

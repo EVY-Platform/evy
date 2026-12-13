@@ -1,0 +1,18 @@
+-- Local store schema (records, projections, settings, runtime sessions).
+-- Applied on every open; every statement must stay idempotent.
+CREATE TABLE IF NOT EXISTS records (
+    id TEXT PRIMARY KEY, origin TEXT NOT NULL, seq INTEGER NOT NULL,
+    kind TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(origin, seq));
+CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS turns (
+    id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, parent_turn_id TEXT, runtime TEXT NOT NULL,
+    model TEXT NOT NULL, user_text TEXT NOT NULL, assistant_text TEXT NOT NULL,
+    started_at_ms INTEGER NOT NULL, completed_at_ms INTEGER NOT NULL, origin TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS turns_by_conversation ON turns(conversation_id, completed_at_ms, id);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runtime_sessions (
+    conversation_id TEXT NOT NULL, runtime TEXT NOT NULL, session_id TEXT NOT NULL,
+    seen_hash TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (conversation_id, runtime));

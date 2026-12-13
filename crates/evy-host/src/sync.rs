@@ -1,26 +1,27 @@
 //! Host-to-host sync over Iroh (owner: Task 4).
 //!
-//! - ALPN [`ALPN`]. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
-//!   [`MDNS_SERVICE`]; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
+//! - ALPN `alpn` in `config/contracts/sync.json`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
+//!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
 //!   [`SyncConfig::static_addrs`] go into a `MemoryLookup`. Never await `endpoint.online()`
 //!   (it never returns with relays disabled).
 //! - Allowlist = [`SyncConfig::peers`] (the engine passes `settings.peers` ∪ `--peer`), changed at
 //!   runtime by [`SyncService::add_peer`] / [`SyncService::remove_peer`]. Inbound connections from
 //!   other IDs are closed. For each allowlisted peer the host with the **lower ID dials** (one dial
-//!   task per peer); 2 s per attempt; backoff 250 ms → 5 s, reset once a session was established.
+//!   task per peer); each attempt bounded by the connect timeout; reconnect delays grow from the
+//!   poll to the background refresh, reset once a session was established.
 //!   The higher ID only accepts.
 //! - Session (same code both sides): subscribe to `Store::subscribe()` first → exchange
 //!   `Hello { host, name, cursors }` → then a **reader and a writer run concurrently** (two futures
 //!   polled by the session task, so neither side ever waits for the other to stop writing).
 //!   - The writer pages the backlog from the store (records above what the peer holds, per origin,
-//!     [`PAGE`] at a time) and then forwards live commits from the feed. The store is the source of
+//!     a configured page at a time) and then forwards live commits from the feed. The store is the source of
 //!     truth; the feed only says "something new". A live record that is not the next one the peer
 //!     needs (or a lagged feed) makes the writer page from the store again, in-session.
 //!   - Both tasks share the session's view of what the peer holds (`PeerCursors`): it starts at the
 //!     peer's `Hello` cursors, the writer raises it as it sends, and the reader raises it **before**
 //!     inserting a received record. So a record that came from the peer is never sent back to it
 //!     (no echo), even though inserting it announces it on the commit feed.
-//! - Frames are `u32` big-endian length + JSON, max [`MAX_FRAME`].
+//! - Frames are `u32` big-endian length + JSON, at most `max_frame_bytes` (`config/contracts/sync.json`).
 //! - The reader calls `Store::insert_remote`. `Inserted` needs nothing more (the commit feed tells
 //!   the engine and the other sessions). On `Gap` the session ends; the dialer reconnects and both
 //!   sides restart from their durable cursors.
@@ -48,35 +49,10 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{LogSink, PeerPath, PeerPathKind, PeerState, PeerStatus};
-use crate::config::HostConfig;
+use crate::config::{Component, HostConfig, Settings, SyncSettings};
+use crate::contracts::{CloseCode, SYNC};
 use crate::record::{Record, now_ms};
 use crate::store::{InsertOutcome, Store};
-
-pub const ALPN: &[u8] = b"evy-sync/0";
-pub const MDNS_SERVICE: &str = "evy-host";
-/// Largest frame accepted (a record body is at most 4 MiB, see `record::MAX_BODY_BYTES`).
-pub const MAX_FRAME: usize = 8 * 1024 * 1024;
-/// Records read from the store per backlog page.
-pub const PAGE: usize = 200;
-
-/// Per dial attempt. Without a short timeout, reconnecting after the acceptor restarts takes ≈ 3 s.
-const DIAL_TIMEOUT: Duration = Duration::from_secs(2);
-const BACKOFF_MIN: Duration = Duration::from_millis(250);
-const BACKOFF_MAX: Duration = Duration::from_secs(5);
-/// Opening the stream and exchanging `Hello`s.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often a live session refreshes `PeerStatus::path`.
-const PATH_REFRESH: Duration = Duration::from_secs(1);
-/// Upper bound for each step of [`SyncService::shutdown`].
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
-
-/// Application close codes.
-const CLOSE_NORMAL: u32 = 0;
-const CLOSE_REFUSED: u32 = 1;
-const CLOSE_ERROR: u32 = 2;
-const REFUSED_REASON: &str = "not allowlisted";
-
-const LOG: &str = "sync";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncConfig {
@@ -91,10 +67,12 @@ pub struct SyncConfig {
     pub static_addrs: BTreeMap<String, Vec<SocketAddr>>,
     /// `true`: `presets::N0` (relays + n0 DNS). `false`: `presets::Minimal`, relays disabled.
     pub relay: bool,
-    /// Add `MdnsAddressLookup` (service [`MDNS_SERVICE`]).
+    /// Add `MdnsAddressLookup` (service [`SyncSettings::mdns_service`]).
     pub mdns: bool,
     /// Local socket to bind; `None` binds an ephemeral port on all interfaces.
     pub bind_addr: Option<SocketAddr>,
+    /// Timings, paging and the mDNS service name.
+    pub settings: SyncSettings,
 }
 
 impl SyncConfig {
@@ -110,6 +88,7 @@ impl SyncConfig {
             relay: !config.no_relay,
             mdns: true,
             bind_addr: config.sync_bind,
+            settings: config.settings.sync().clone(),
         }
     }
 
@@ -123,6 +102,7 @@ impl SyncConfig {
             relay: false,
             mdns: false,
             bind_addr: None,
+            settings: Settings::defaults().sync().clone(),
         }
     }
 
@@ -137,6 +117,7 @@ impl SyncConfig {
             relay: false,
             mdns: false,
             bind_addr: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+            settings: Settings::defaults().sync().clone(),
         }
     }
 }
@@ -178,6 +159,7 @@ impl SyncService {
             None
         };
         let (status, _) = watch::channel(Vec::new());
+        let (scheduler, _) = watch::channel(None);
         let shared = Arc::new(Shared {
             me,
             name: config.name.clone(),
@@ -188,6 +170,8 @@ impl SyncService {
             net,
             state: Mutex::new(State::default()),
             status,
+            scheduler,
+            settings: config.settings.clone(),
         });
 
         for (id, addrs) in &config.static_addrs {
@@ -195,30 +179,33 @@ impl SyncService {
                 Ok(peer) => shared.add_addrs(peer, addrs),
                 Err(e) => shared
                     .log
-                    .warn(LOG, format!("ignoring static address: {e:#}")),
+                    .warn(Component::Sync, format!("ignoring static address: {e:#}")),
             }
         }
 
         let router = shared.net.as_ref().map(|net| {
             Router::builder(net.endpoint.clone())
-                .accept(ALPN, Acceptor(shared.clone()))
+                .accept(SYNC.alpn(), Acceptor(shared.clone()))
                 .spawn()
         });
 
         for id in &config.peers {
             match parse_id(id) {
-                Ok(peer) if peer == me => shared
-                    .log
-                    .warn(LOG, "ignoring this host's own ID in the peer list"),
+                Ok(peer) if peer == me => shared.log.warn(
+                    Component::Sync,
+                    "ignoring this host's own ID in the peer list",
+                ),
                 Ok(peer) => shared.add_peer(peer),
-                Err(e) => shared.log.warn(LOG, format!("ignoring peer: {e:#}")),
+                Err(e) => shared
+                    .log
+                    .warn(Component::Sync, format!("ignoring peer: {e:#}")),
             }
         }
 
         let service = SyncService { shared, router };
         match &service.shared.net {
             Some(_) => service.shared.log.info(
-                LOG,
+                Component::Sync,
                 format!(
                     "listening on {:?} as {me} (relay {}, mDNS {})",
                     service.bound_addrs(),
@@ -226,7 +213,7 @@ impl SyncService {
                     if config.mdns { "on" } else { "off" },
                 ),
             ),
-            None => service.shared.log.info(LOG, "sync is off"),
+            None => service.shared.log.info(Component::Sync, "sync is off"),
         }
         Ok(service)
     }
@@ -278,6 +265,31 @@ impl SyncService {
         self.shared.status.subscribe()
     }
 
+    /// Publish this host's scheduling offer. Each connected peer receives it after every record
+    /// this host held when it was sent.
+    pub fn advertise_scheduler(&self, offer: SchedulerOffer) {
+        self.shared.scheduler.send_if_modified(|current| {
+            if current.as_ref() == Some(&offer) {
+                return false;
+            }
+            *current = Some(offer);
+            true
+        });
+    }
+
+    /// Every connected peer with its latest offer, or `None` until it makes one in this
+    /// session. An offer stands until the peer replaces it or the session ends. A slow peer
+    /// keeps its vote, because dropping it would let both hosts choose themselves.
+    pub fn scheduler_peers(&self) -> Vec<(String, Option<SchedulerOffer>)> {
+        self.shared
+            .lock()
+            .peers
+            .iter()
+            .filter(|(_, peer)| peer.status.state == PeerState::Connected)
+            .map(|(id, peer)| (id.to_string(), peer.scheduler.clone()))
+            .collect()
+    }
+
     /// Close every connection and the endpoint. Bounded: each step gives up after a few seconds.
     pub async fn shutdown(mut self) {
         let shared = self.shared.clone();
@@ -285,20 +297,24 @@ impl SyncService {
         // connections with "host shutting down".
         shared.stop.cancel();
         let mut dialers = std::mem::take(&mut shared.lock().dialers);
-        let drained = tokio::time::timeout(SHUTDOWN_GRACE, async {
+        let drained = tokio::time::timeout(shared.settings.shutdown_grace, async {
             while dialers.join_next().await.is_some() {}
         })
         .await;
         if drained.is_err() {
-            shared.log.warn(LOG, "peer tasks did not stop in time");
+            shared
+                .log
+                .warn(Component::Sync, "peer tasks did not stop in time");
             dialers.abort_all();
         }
         if let Some(router) = self.router.take()
-            && tokio::time::timeout(SHUTDOWN_GRACE, router.shutdown())
+            && tokio::time::timeout(shared.settings.shutdown_grace, router.shutdown())
                 .await
                 .is_err()
         {
-            shared.log.warn(LOG, "the endpoint did not close in time");
+            shared
+                .log
+                .warn(Component::Sync, "the endpoint did not close in time");
         }
         {
             let mut state = shared.lock();
@@ -308,7 +324,7 @@ impl SyncService {
             }
             shared.publish(&state);
         }
-        shared.log.info(LOG, "stopped");
+        shared.log.info(Component::Sync, "stopped");
     }
 }
 
@@ -337,10 +353,12 @@ async fn bind(secret_key: SecretKey, config: &SyncConfig) -> Result<Net> {
     };
     builder = builder
         .secret_key(secret_key)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![SYNC.alpn().to_vec()])
         .address_lookup(memory.clone());
     if config.mdns {
-        builder = builder.address_lookup(MdnsAddressLookup::builder().service_name(MDNS_SERVICE));
+        builder = builder.address_lookup(
+            MdnsAddressLookup::builder().service_name(&config.settings.mdns_service),
+        );
     }
     if let Some(addr) = config.bind_addr {
         builder = builder
@@ -368,6 +386,8 @@ struct Shared {
     net: Option<Net>,
     state: Mutex<State>,
     status: watch::Sender<Vec<PeerStatus>>,
+    scheduler: watch::Sender<Option<SchedulerOffer>>,
+    settings: SyncSettings,
 }
 
 #[derive(Default)]
@@ -388,6 +408,8 @@ struct Peer {
     status: PeerStatus,
     /// The live session (id, token). A newer inbound session replaces (cancels) an older one.
     session: Option<(u64, CancellationToken)>,
+    /// The peer's latest offer in this session.
+    scheduler: Option<SchedulerOffer>,
 }
 
 impl Shared {
@@ -443,6 +465,7 @@ impl Shared {
                 cancel: cancel.clone(),
                 status: PeerStatus::new(peer.to_string()),
                 session: None,
+                scheduler: None,
             },
         );
         let dials = self.net.is_some() && self.me < peer;
@@ -453,7 +476,7 @@ impl Shared {
         self.publish(&state);
         drop(state);
         self.log.info(
-            LOG,
+            Component::Sync,
             format!(
                 "allowlisted {peer} ({})",
                 if dials {
@@ -471,8 +494,10 @@ impl Shared {
             p.cancel.cancel();
             self.publish(&state);
             drop(state);
-            self.log
-                .info(LOG, format!("removed {peer} from the allowlist"));
+            self.log.info(
+                Component::Sync,
+                format!("removed {peer} from the allowlist"),
+            );
         }
     }
 
@@ -502,18 +527,19 @@ impl Shared {
     /// Runs only on the host with the lower ID.
     async fn dial_loop(self: Arc<Self>, peer: EndpointId, epoch: u64, cancel: CancellationToken) {
         let Some(net) = &self.net else { return };
-        let mut backoff = BACKOFF_MIN;
+        let settings = &self.settings;
+        let mut backoff = Backoff::new(settings);
         loop {
             self.update(peer, epoch, |s| s.state = PeerState::Connecting);
             let t0 = Instant::now();
             let attempt = tokio::select! {
                 _ = cancel.cancelled() => return,
-                r = tokio::time::timeout(DIAL_TIMEOUT, net.endpoint.connect(peer, ALPN)) => r,
+                r = tokio::time::timeout(settings.dial_timeout, net.endpoint.connect(peer, SYNC.alpn())) => r,
             };
             let failure = match attempt {
                 Ok(Ok(conn)) => {
                     self.log.info(
-                        LOG,
+                        Component::Sync,
                         format!(
                             "connected to {} in {} ms",
                             peer.fmt_short(),
@@ -521,14 +547,14 @@ impl Shared {
                         ),
                     );
                     if self.run_session(conn, true, peer, epoch, &cancel).await {
-                        backoff = BACKOFF_MIN;
+                        backoff.reset();
                     }
                     None
                 }
                 Ok(Err(e)) => Some(format!("connect failed: {e}")),
                 Err(_) => Some(format!(
                     "connect timed out after {} s",
-                    DIAL_TIMEOUT.as_secs()
+                    settings.dial_timeout.as_secs()
                 )),
             };
             if let Some(error) = failure {
@@ -543,14 +569,13 @@ impl Shared {
                 });
                 if let Some(error) = new_error {
                     self.log
-                        .debug(LOG, format!("{}: {error}", peer.fmt_short()));
+                        .debug(Component::Sync, format!("{}: {error}", peer.fmt_short()));
                 }
             }
             tokio::select! {
                 _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep(backoff) => {}
+                _ = tokio::time::sleep(backoff.next()) => {}
             }
-            backoff = (backoff * 2).min(BACKOFF_MAX);
         }
     }
 
@@ -578,10 +603,11 @@ impl Shared {
                     if let Some((_, older)) = p.session.replace((sid, token.clone())) {
                         older.cancel();
                     }
+                    p.scheduler = None;
                     sid
                 }
                 None => {
-                    conn.close(VarInt::from_u32(CLOSE_REFUSED), REFUSED_REASON.as_bytes());
+                    close(&conn, &SYNC.close.refused);
                     return false;
                 }
             }
@@ -589,7 +615,7 @@ impl Shared {
 
         let mut established = false;
         let result = tokio::select! {
-            r = self.session(&conn, opener, peer, epoch, &mut established) => r,
+            r = self.session(&conn, opener, peer, epoch, sid, &mut established) => r,
             _ = token.cancelled() => Err(anyhow!(if self.stop.is_cancelled() {
                 "host shutting down"
             } else if peer_cancel.is_cancelled() {
@@ -600,15 +626,16 @@ impl Shared {
         };
 
         match &result {
-            Ok(()) => conn.close(VarInt::from_u32(CLOSE_NORMAL), b"done"),
-            Err(e) if token.is_cancelled() => {
-                conn.close(VarInt::from_u32(CLOSE_NORMAL), e.to_string().as_bytes())
-            }
-            Err(_) => conn.close(VarInt::from_u32(CLOSE_ERROR), b"sync error"),
+            Ok(()) => close(&conn, &SYNC.close.normal),
+            Err(e) if token.is_cancelled() => conn.close(
+                VarInt::from_u32(SYNC.close.normal.code),
+                e.to_string().as_bytes(),
+            ),
+            Err(_) => close(&conn, &SYNC.close.error),
         }
         let error = result.err().map(|e| format!("{e:#}"));
         self.log.info(
-            LOG,
+            Component::Sync,
             format!(
                 "session with {} ended: {}",
                 peer.fmt_short(),
@@ -621,6 +648,7 @@ impl Shared {
             && p.session.as_ref().is_some_and(|(s, _)| *s == sid)
         {
             p.session = None;
+            p.scheduler = None;
             p.status.state = PeerState::Disconnected;
             p.status.path = None;
             if error.is_some() {
@@ -637,6 +665,7 @@ impl Shared {
         opener: bool,
         peer: EndpointId,
         epoch: u64,
+        sid: u64,
         established: &mut bool,
     ) -> Result<()> {
         // Subscribe before reading cursors, so every commit from here on is either in the backlog
@@ -653,6 +682,7 @@ impl Shared {
                 host: self.me.to_string(),
                 name: self.name.clone(),
                 cursors,
+                scheduler: true,
             };
             write_frame(&mut send, &hello).await?;
             let theirs = read_frame(&mut recv)
@@ -660,20 +690,30 @@ impl Shared {
                 .ok_or_else(|| anyhow!("the peer closed the stream before its hello"))?;
             anyhow::Ok((send, recv, theirs))
         };
-        let (mut send, mut recv, hello) = tokio::time::timeout(HELLO_TIMEOUT, handshake)
-            .await
-            .map_err(|_| anyhow!("no hello within {} s", HELLO_TIMEOUT.as_secs()))?
-            .map_err(|e| closed_error(conn, e))?;
+        let (mut send, mut recv, hello) =
+            tokio::time::timeout(self.settings.hello_timeout, handshake)
+                .await
+                .map_err(|_| {
+                    anyhow!(
+                        "no hello within {} s",
+                        self.settings.hello_timeout.as_secs()
+                    )
+                })?
+                .map_err(|e| closed_error(conn, e))?;
         let Frame::Hello {
             host,
             name,
             cursors,
+            scheduler,
         } = hello
         else {
             bail!("the peer did not start with a hello");
         };
         if host != peer.to_string() {
             bail!("hello claims host {host}, but the connection is from {peer}");
+        }
+        if !scheduler {
+            bail!("this peer must upgrade EVY before syncing the schedule-enabled history");
         }
         *established = true;
         self.update(peer, epoch, |s| {
@@ -685,7 +725,7 @@ impl Shared {
         });
         let held: u64 = cursors.values().sum();
         self.log.info(
-            LOG,
+            Component::Sync,
             format!(
                 "syncing with {name} ({}); it holds {held} records",
                 peer.fmt_short()
@@ -694,10 +734,10 @@ impl Shared {
 
         let known = PeerCursors(Mutex::new(cursors));
         let writer = self.writer(&mut send, feed, &known, peer, epoch);
-        let reader = self.reader(&mut recv, &known, peer, epoch);
+        let reader = self.reader(&mut recv, &known, peer, epoch, sid);
         let closed = conn.closed();
         tokio::pin!(writer, reader, closed);
-        let mut refresh = tokio::time::interval(PATH_REFRESH);
+        let mut refresh = tokio::time::interval(self.settings.path_refresh);
         refresh.tick().await;
         loop {
             tokio::select! {
@@ -722,8 +762,24 @@ impl Shared {
         epoch: u64,
     ) -> Result<()> {
         self.send_missing(send, known, peer, epoch).await?;
+        let mut offers = self.scheduler.subscribe();
+        // A new session starts with the current offer.
+        offers.mark_changed();
         loop {
-            match feed.recv().await {
+            let record = tokio::select! {
+                record = feed.recv() => record,
+                _ = offers.changed() => {
+                    let offer = offers.borrow_and_update().clone();
+                    if let Some(offer) = offer {
+                        // Records first: the peer reads this offer as "you now hold everything
+                        // I had written", including a dispatch this host started.
+                        self.send_missing(send, known, peer, epoch).await?;
+                        write_frame(send, &Frame::Scheduler(offer)).await?;
+                    }
+                    continue;
+                }
+            };
+            match record {
                 Ok(record) => {
                     let held = known.held(&record.origin);
                     if record.seq <= held {
@@ -739,7 +795,7 @@ impl Shared {
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     // The feed is only a wake-up; the store is the source of truth.
                     self.log.debug(
-                        LOG,
+                        Component::Sync,
                         format!("commit feed lagged by {n}; catching up from the store"),
                     );
                     self.send_missing(send, known, peer, epoch).await?;
@@ -765,8 +821,9 @@ impl Shared {
                     break;
                 }
                 let o = origin.clone();
+                let page_size = self.settings.page;
                 let page = self
-                    .blocking(move |s| s.records_after(&o, held, PAGE))
+                    .blocking(move |s| s.records_after(&o, held, page_size))
                     .await?;
                 if page.is_empty() {
                     break;
@@ -807,10 +864,21 @@ impl Shared {
         known: &PeerCursors,
         peer: EndpointId,
         epoch: u64,
+        sid: u64,
     ) -> Result<()> {
         while let Some(frame) = read_frame(recv).await? {
-            let Frame::Record(record) = frame else {
-                bail!("unexpected second hello");
+            let record = match frame {
+                Frame::Record(record) => record,
+                Frame::Scheduler(offer) => {
+                    if let Some(entry) = self.lock().peers.get_mut(&peer)
+                        && entry.epoch == epoch
+                        && entry.session.as_ref().is_some_and(|(id, _)| *id == sid)
+                    {
+                        entry.scheduler = Some(offer);
+                    }
+                    continue;
+                }
+                Frame::Hello { .. } => bail!("unexpected second hello"),
             };
             // The peer holds this origin up to `seq` (it only sends from its own contiguous log).
             // Record that before inserting: the insert announces the record on the commit feed,
@@ -854,17 +922,17 @@ impl ProtocolHandler for Acceptor {
         match shared.allowlisted(peer) {
             Some((epoch, cancel)) => {
                 shared.log.info(
-                    LOG,
+                    Component::Sync,
                     format!("accepted a connection from {}", peer.fmt_short()),
                 );
                 shared.run_session(conn, false, peer, epoch, &cancel).await;
             }
             None => {
                 shared.log.warn(
-                    LOG,
+                    Component::Sync,
                     format!("refused a connection from {peer}: not on the allowlist"),
                 );
-                conn.close(VarInt::from_u32(CLOSE_REFUSED), REFUSED_REASON.as_bytes());
+                close(&conn, &SYNC.close.refused);
             }
         }
         Ok(())
@@ -894,6 +962,23 @@ impl PeerCursors {
 // Wire format
 // ---------------------------------------------------------------------------------------------
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchedulerOffer {
+    pub open_since_ms: i64,
+    /// Only hosts that can currently dispatch advertise a rank.
+    pub rank: Option<SchedulerRank>,
+    pub selected_host: Option<String>,
+    /// Changes when this host's availability or choice changes. Peers echo the offer they saw.
+    pub generation: String,
+    pub seen: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SchedulerRank {
+    pub plugged_in: bool,
+    pub enough_memory: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Frame {
@@ -901,33 +986,53 @@ enum Frame {
         host: String,
         name: String,
         cursors: BTreeMap<String, u64>,
+        #[serde(default)]
+        scheduler: bool,
     },
     Record(Record),
+    Scheduler(SchedulerOffer),
+}
+
+/// Close a connection with one of the contract's application codes.
+fn close(conn: &Connection, close: &CloseCode) {
+    conn.close(VarInt::from_u32(close.code), close.reason.as_bytes());
+}
+
+/// A frame as sent: its `u32` big-endian length, then its JSON.
+fn encode_frame(frame: &Frame) -> Result<Vec<u8>> {
+    let prefix = SYNC.length_prefix_bytes;
+    let mut buf = vec![0u8; prefix];
+    serde_json::to_writer(&mut buf, frame)?;
+    let len = buf.len() - prefix;
+    if len > SYNC.max_frame_bytes {
+        bail!(
+            "frame too large ({len} bytes; the limit is {})",
+            SYNC.max_frame_bytes
+        );
+    }
+    buf[..prefix].copy_from_slice(&(len as u32).to_be_bytes());
+    Ok(buf)
 }
 
 async fn write_frame(send: &mut SendStream, frame: &Frame) -> Result<()> {
-    let mut buf = vec![0u8; 4];
-    serde_json::to_writer(&mut buf, frame)?;
-    let len = buf.len() - 4;
-    if len > MAX_FRAME {
-        bail!("frame too large ({len} bytes; the limit is {MAX_FRAME})");
-    }
-    buf[..4].copy_from_slice(&(len as u32).to_be_bytes());
-    send.write_all(&buf).await?;
+    send.write_all(&encode_frame(frame)?).await?;
     Ok(())
 }
 
 /// `None` on a clean end of stream.
 async fn read_frame(recv: &mut RecvStream) -> Result<Option<Frame>> {
-    let mut len = [0u8; 4];
+    let mut len = [0u8; size_of::<u32>()];
     match recv.read_exact(&mut len).await {
         Ok(()) => {}
         Err(ReadExactError::FinishedEarly(0)) => return Ok(None),
         Err(e) => return Err(e.into()),
     }
     let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_FRAME {
-        bail!("frame too large ({len} bytes; the limit is {MAX_FRAME})");
+    if len > SYNC.max_frame_bytes {
+        bail!(
+            "frame too large ({len} bytes; the limit is {})",
+            SYNC.max_frame_bytes
+        );
     }
     let mut buf = vec![0u8; len];
     recv.read_exact(&mut buf).await?;
@@ -987,4 +1092,149 @@ fn selected_path(conn: &Connection) -> Option<PeerPath> {
             addr: format!("{other:?}"),
         },
     })
+}
+
+/// Reconnect delays: start at the minimum, grow by the multiplier and stay at the maximum,
+/// indefinitely; back to the minimum after a healthy session.
+#[derive(Clone, Debug)]
+struct Backoff {
+    next: Duration,
+    min: Duration,
+    max: Duration,
+    multiplier: u32,
+}
+
+impl Backoff {
+    fn new(settings: &SyncSettings) -> Self {
+        Self {
+            next: settings.backoff_min,
+            min: settings.backoff_min,
+            max: settings.backoff_max,
+            multiplier: settings.backoff_multiplier,
+        }
+    }
+
+    /// The delay before the next attempt.
+    fn next(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = delay
+            .checked_mul(self.multiplier)
+            .map_or(self.max, |grown| grown.min(self.max));
+        delay
+    }
+
+    fn reset(&mut self) {
+        self.next = self.min;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Expected reconnect delays (`config/fixtures/host/operational.json`).
+    #[derive(serde::Deserialize)]
+    struct Reconnect {
+        sync_reconnect_delays_ms: Vec<u64>,
+        overflowing_sync_backoff: Overflowing,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Overflowing {
+        backoff_multiplier: u32,
+        #[serde(
+            rename = "background_refresh_ms",
+            deserialize_with = "crate::config::operational::millis"
+        )]
+        background_refresh: std::time::Duration,
+        attempts: usize,
+        /// One restart, so the engine's own delays stay within range.
+        restart_attempts: u32,
+    }
+
+    fn reconnect() -> Reconnect {
+        serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/operational.json"
+        ))
+        .unwrap()
+    }
+
+    /// Delays start at the poll, grow by the multiplier, stay capped at the background refresh
+    /// for as many failures as happen, and start over after a healthy session.
+    #[test]
+    fn reconnect_delays_grow_stay_capped_and_reset() {
+        let settings = crate::config::Settings::defaults();
+        let want: Vec<std::time::Duration> = reconnect()
+            .sync_reconnect_delays_ms
+            .into_iter()
+            .map(std::time::Duration::from_millis)
+            .collect();
+        let mut backoff = super::Backoff::new(settings.sync());
+        let got: Vec<_> = want.iter().map(|_| backoff.next()).collect();
+        assert_eq!(got, want);
+        assert_eq!(backoff.next(), settings.timing().background_refresh);
+        backoff.reset();
+        assert_eq!(backoff.next(), settings.timing().poll);
+    }
+
+    /// Growth that would overflow stays at the cap instead of panicking.
+    #[test]
+    fn reconnect_growth_saturates_at_the_cap() {
+        let o = reconnect().overflowing_sync_backoff;
+        let settings = crate::config::Settings::defaults_with(|op| {
+            op.timing.backoff_multiplier = o.backoff_multiplier;
+            op.timing.background_refresh = o.background_refresh;
+            op.timing.restart_attempts = o.restart_attempts;
+        })
+        .unwrap();
+        let mut backoff = super::Backoff::new(settings.sync());
+        let last = (0..o.attempts).map(|_| backoff.next()).last();
+        assert_eq!(last, Some(o.background_refresh));
+        assert_eq!(backoff.next(), o.background_refresh);
+    }
+
+    use super::*;
+
+    fn golden() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/compat/sync.json"
+        ))
+        .unwrap()
+    }
+
+    /// Every frame type encodes to the bytes peers exchanged at the starting revision, so hosts
+    /// on either side of this change still sync (`config/fixtures/host/compat/sync.json`).
+    #[test]
+    fn frames_match_the_recorded_wire_bytes() {
+        let golden = golden();
+        for frame in golden["frames"].as_array().unwrap() {
+            let name = &frame["name"];
+            let decoded: Frame = serde_json::from_str(frame["json"].as_str().unwrap()).unwrap();
+            let bytes = encode_frame(&decoded).unwrap();
+            assert_eq!(hex::encode(&bytes), frame["hex"], "{name}");
+        }
+    }
+
+    #[test]
+    fn protocol_identity_matches_the_recorded_values() {
+        let golden = golden();
+        assert_eq!(SYNC.alpn, golden["alpn"]);
+        assert_eq!(hex::encode(SYNC.alpn()), golden["alpn_hex"]);
+        assert_eq!(SYNC.max_frame_bytes, golden["max_frame"]);
+        let codes = &golden["close_codes"];
+        assert_eq!(SYNC.close.normal.code, codes["normal"]);
+        assert_eq!(SYNC.close.refused.code, codes["refused"]);
+        assert_eq!(SYNC.close.error.code, codes["error"]);
+        assert_eq!(SYNC.close.refused.reason, golden["refused_reason"]);
+    }
+
+    #[test]
+    fn oversized_frames_are_refused() {
+        let frame = Frame::Hello {
+            host: "x".repeat(SYNC.max_frame_bytes),
+            name: String::new(),
+            cursors: BTreeMap::new(),
+            scheduler: false,
+        };
+        let err = encode_frame(&frame).unwrap_err().to_string();
+        assert!(err.contains("frame too large"), "{err}");
+    }
 }

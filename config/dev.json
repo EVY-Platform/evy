@@ -1,0 +1,17 @@
+{
+  "package": "evy-desktop",
+  "binary": "target/debug/evy",
+  "relay": false,
+  "data_root": "target/dev-hosts",
+  "base_port": 47101,
+  "hosts": [
+    {
+      "label": "A",
+      "runtime": ""
+    },
+    {
+      "label": "B",
+      "runtime": "hermes"
+    }
+  ]
+}

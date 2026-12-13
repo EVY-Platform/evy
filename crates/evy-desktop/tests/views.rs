@@ -1,11 +1,15 @@
 //! `#[gpui::test]` view tests. The root view gets fabricated `EngineHandle` parts (channels, a
 //! snapshot watch, a `done` oneshot) and a real temp `Store`; there is no engine.
 
-use std::sync::Arc;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use evy_desktop::FitScreen;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
+use evy_desktop::settings::{DesktopSettings, LayoutSettings, desktop};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerState, PeerStatus,
     RuntimeState, SwitchStatus, SwitchStep,
@@ -14,15 +18,103 @@ use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
+    px,
+};
+use gpui_kit::base::TextSelection;
 use gpui_kit::component::Root;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
 
-const ME: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
-const PEER: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
-
+/// Test data: host ids, shutdown timings, pointer positions and settings overrides
+/// (`config/fixtures/desktop/views.json`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Fixture {
+    hosts: Hosts,
+    shutdown: ShutdownTimes,
+    debug_scroll: Offset,
+    double_click: DoubleClicks,
+    /// Merged into the packaged `theme` section.
+    theme_override: serde_json::Value,
+    /// Bindings placed before the packaged ones.
+    remapped_keys: RemappedKeys,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemappedKeys {
+    new_chat: String,
+    toggle_debug_panel: String,
+    /// What the failed-runtime notice prints for `toggle_debug_panel`.
+    debug_hint: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hosts {
+    me: String,
+    peer: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShutdownTimes {
+    before_hard_cap_ms: u64,
+    past_hard_cap_ms: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offset {
+    x: f32,
+    y: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct At {
+    x: f32,
+    y: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BottomAt {
+    x: f32,
+    bottom_inset: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoubleClicks {
+    sidebar_titlebar: At,
+    chat_header_left: At,
+    chat_header_right: At,
+    sidebar_blank: BottomAt,
+    chat_canvas_empty: At,
+    chat_canvas_with_reply: At,
+}
+
+static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../config/fixtures/desktop/views.json")).unwrap()
+});
+
+fn me() -> &'static str {
+    &FX.hosts.me
+}
+
+fn peer() -> &'static str {
+    &FX.hosts.peer
+}
+
+fn at(p: &At) -> gpui::Point<gpui::Pixels> {
+    point(px(p.x), px(p.y))
+}
+
+struct Harness {
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
     snapshot: watch::Sender<HostSnapshot>,
@@ -31,9 +123,26 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 
-impl Fixture {
+impl Harness {
     fn send(&self, event: Event) {
         self.events.send(event).unwrap();
+    }
+
+    /// A prompt I sent was admitted.
+    fn start_user_turn(&self, conversation_id: &str, text: &str, runtime: RuntimeKind) {
+        self.send(Event::TurnStarted {
+            conversation_id: conversation_id.into(),
+            user_text: text.into(),
+            runtime,
+            scheduled: false,
+            title: evy_host::record::title_from_prompt(
+                text,
+                evy_host::config::Settings::defaults()
+                    .engine()
+                    .limits
+                    .title_chars,
+            ),
+        });
     }
 
     fn commands(&mut self) -> Vec<Command> {
@@ -50,10 +159,10 @@ impl Fixture {
 }
 
 fn ready_snapshot() -> HostSnapshot {
-    let mut s = HostSnapshot::new(ME, "A", "/tmp/evy-a", RuntimeKind::Pi);
+    let mut s = HostSnapshot::new(me(), "A", "/tmp/evy-a", RuntimeKind::Pi);
     s.runtime.state = RuntimeState::Ready;
     s.model.state = ModelState::Ready;
-    let mut peer = PeerStatus::new(PEER);
+    let mut peer = PeerStatus::new(peer());
     peer.name = Some("B".into());
     peer.state = PeerState::Connected;
     s.peers = vec![peer];
@@ -63,10 +172,85 @@ fn ready_snapshot() -> HostSnapshot {
 fn open_app(
     cx: &mut TestAppContext,
     snapshot: HostSnapshot,
-) -> (Entity<AppView>, &mut VisualTestContext, Fixture) {
-    cx.update(evy_desktop::init);
+) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
+    open_app_with_fit_probe(cx, snapshot, None)
+}
+
+/// The packaged settings with `adjust` applied, validated and kept for the test's lifetime.
+fn settings_with(adjust: impl FnOnce(&mut serde_json::Value)) -> &'static DesktopSettings {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(evy_desktop::settings::DESKTOP_JSON).unwrap();
+    adjust(&mut doc);
+    let settings = DesktopSettings::parse(&doc.to_string()).unwrap();
+    settings.validate().unwrap();
+    Box::leak(Box::new(settings))
+}
+
+/// Merge `patch` into `doc`, object by object.
+fn merge(doc: &mut serde_json::Value, patch: &serde_json::Value) {
+    match (doc, patch) {
+        (serde_json::Value::Object(doc), serde_json::Value::Object(patch)) => {
+            for (key, value) in patch {
+                merge(
+                    doc.entry(key.clone()).or_insert(serde_json::Value::Null),
+                    value,
+                );
+            }
+        }
+        (doc, patch) => *doc = patch.clone(),
+    }
+}
+
+fn open_app_with<'a>(
+    cx: &'a mut TestAppContext,
+    snapshot: HostSnapshot,
+    settings: &'static DesktopSettings,
+) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
+    open_app_with_settings(cx, snapshot, None, settings)
+}
+
+struct FitProbe {
+    view: Entity<AppView>,
+    requests: Rc<Cell<usize>>,
+}
+
+impl Render for FitProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let requests = self.requests.clone();
+        div()
+            .size_full()
+            .capture_action(move |_: &FitScreen, _, cx| {
+                requests.set(requests.get() + 1);
+                // GPUI's test window panics on native zoom.
+                cx.stop_propagation();
+            })
+            .child(self.view.clone())
+    }
+}
+
+fn open_app_with_fit_probe(
+    cx: &mut TestAppContext,
+    snapshot: HostSnapshot,
+    fit_requests: Option<Rc<Cell<usize>>>,
+) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
+    open_app_with_settings(cx, snapshot, fit_requests, desktop())
+}
+
+fn open_app_with_settings<'a>(
+    cx: &'a mut TestAppContext,
+    snapshot: HostSnapshot,
+    fit_requests: Option<Rc<Cell<usize>>>,
+    settings: &'static DesktopSettings,
+) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
+    cx.update(|cx| evy_desktop::init_with(settings, cx));
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&dir.path().join("evy.db")).unwrap());
+    let store = Arc::new(
+        Store::open(
+            &dir.path().join("evy.db"),
+            &evy_host::config::Settings::defaults().engine().store,
+        )
+        .unwrap(),
+    );
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let (snapshot_tx, snapshot_rx) = watch::channel(snapshot);
@@ -82,10 +266,14 @@ fn open_app(
     let (_root, vcx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| AppView::new(handle, window, cx));
         app = Some(view.clone());
-        Root::new(view, window, cx)
+        let child: AnyView = match fit_requests {
+            Some(requests) => cx.new(|_| FitProbe { view, requests }).into(),
+            None => view.into(),
+        };
+        Root::new(child, window, cx)
     });
     vcx.run_until_parked();
-    let fixture = Fixture {
+    let fixture = Harness {
         commands: commands_rx,
         events: events_tx,
         snapshot: snapshot_tx,
@@ -123,9 +311,11 @@ fn add_turn(
         conversation_id: conversation.into(),
         parent_turn_id: None,
         runtime,
-        model: "qwen3.5:2b-mlx".into(),
+        model: ready_snapshot().model.model,
         user_text: user.into(),
         assistant_text: reply.into(),
+        tool_activity: Vec::new(),
+        scheduled: None,
         started_at_ms: at - 500,
         completed_at_ms: at,
     });
@@ -181,10 +371,10 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     cx: &mut TestAppContext,
 ) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t1",
         "hi",
@@ -206,11 +396,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
             text: "what next?".into()
         }]
     );
-    fx.send(Event::TurnStarted {
-        conversation_id: "c1".into(),
-        user_text: "what next?".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c1", "what next?", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
         kind: ChunkKind::Message,
@@ -221,7 +407,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     // A turn for the same conversation arrives from host B mid-stream.
     add_turn(
         &fx.store,
-        PEER,
+        peer(),
         "c1",
         "t2",
         "from b",
@@ -249,7 +435,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     // My turn commits; StoreChanged can arrive before TurnFinished. Still exactly once.
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t3",
         "what next?",
@@ -279,10 +465,10 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
 #[gpui::test]
 fn a_peer_rename_relabels_the_open_chat_without_rereading_it(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
-        PEER,
+        peer(),
         "c1",
         "t1",
         "from b",
@@ -299,7 +485,7 @@ fn a_peer_rename_relabels_the_open_chat_without_rereading_it(cx: &mut TestAppCon
     // A turn lands in the store without a StoreChanged: only a reread would show it.
     add_turn(
         &fx.store,
-        PEER,
+        peer(),
         "c1",
         "t2",
         "unseen",
@@ -356,17 +542,31 @@ fn quitting_sends_shutdown_and_the_window_stays_until_done_resolves(cx: &mut Tes
 }
 
 #[gpui::test]
+fn cmd_w_quits_like_cmd_q(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(fx.commands(), vec![Command::Shutdown]);
+    assert_eq!(
+        app.read_with(cx, |a, _| a.shutdown_state()),
+        ShutdownState::Closing
+    );
+    drop(fx.done.take());
+}
+
+#[gpui::test]
 fn closing_the_window_starts_shutdown_and_quits_after_the_hard_cap(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     assert!(!cx.simulate_close());
     assert_eq!(fx.commands(), vec![Command::Shutdown]);
-    cx.executor().advance_clock(Duration::from_secs(19));
+    cx.executor()
+        .advance_clock(Duration::from_millis(FX.shutdown.before_hard_cap_ms));
     cx.run_until_parked();
     assert_eq!(
         app.read_with(cx, |a, _| a.shutdown_state()),
         ShutdownState::Closing
     );
-    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.executor()
+        .advance_clock(Duration::from_millis(FX.shutdown.past_hard_cap_ms));
     cx.run_until_parked();
     assert_eq!(
         app.read_with(cx, |a, _| a.shutdown_state()),
@@ -419,11 +619,7 @@ fn chunks_stream_into_the_active_reply_of_a_new_chat(cx: &mut TestAppContext) {
     cx.simulate_input("tell me a story");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "tell me a story".into(),
-        runtime: RuntimeKind::Hermes,
-    });
+    fx.start_user_turn("new1", "tell me a story", RuntimeKind::Hermes);
     for t in ["Once ", "upon ", "a **time**"] {
         fx.send(Event::Chunk {
             conversation_id: "new1".into(),
@@ -462,10 +658,10 @@ fn chunks_stream_into_the_active_reply_of_a_new_chat(cx: &mut TestAppContext) {
 #[gpui::test]
 fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "open", "Open chat", 1_000);
+    add_conversation(&fx.store, me(), "open", "Open chat", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "open",
         "t-open",
         "stored question",
@@ -473,10 +669,10 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
         RuntimeKind::Pi,
         2_000,
     );
-    add_conversation(&fx.store, ME, "hidden", "Hidden chat", 3_000);
+    add_conversation(&fx.store, me(), "hidden", "Hidden chat", 3_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "hidden",
         "t-hidden",
         "earlier",
@@ -492,11 +688,7 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
     assert_eq!(summary(&rows(&app, cx)), open_stored);
 
     let mut expected = String::new();
-    fx.send(Event::TurnStarted {
-        conversation_id: "open".into(),
-        user_text: "stream this".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("open", "stream this", RuntimeKind::Pi);
     for i in 0..48 {
         let chunk = format!("c{i:02}-");
         expected.push_str(&chunk);
@@ -527,11 +719,7 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
 
     // The next turn belongs to a chat that is not open. Its chunks must not touch this one.
     let mut hidden = String::new();
-    fx.send(Event::TurnStarted {
-        conversation_id: "hidden".into(),
-        user_text: "while you look elsewhere".into(),
-        runtime: RuntimeKind::Hermes,
-    });
+    fx.start_user_turn("hidden", "while you look elsewhere", RuntimeKind::Hermes);
     for i in 0..48 {
         let chunk = format!("h{i:02}|");
         hidden.push_str(&chunk);
@@ -577,11 +765,7 @@ fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestA
     cx.simulate_input("ping");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c9".into(),
-        user_text: "ping".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c9", "ping", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c9".into(),
         kind: ChunkKind::Message,
@@ -591,10 +775,10 @@ fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestA
     assert_eq!(summary(&rows(&app, cx)), vec!["me: ping", "streaming: po"]);
 
     // The engine stores the final text (which may differ from what streamed), then finishes.
-    add_conversation(&fx.store, ME, "c9", "ping", 1_000);
+    add_conversation(&fx.store, me(), "c9", "ping", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c9",
         "t9",
         "ping",
@@ -622,11 +806,7 @@ fn a_failed_turn_shows_why_and_keeps_the_partial_reply(cx: &mut TestAppContext) 
     cx.simulate_input("long one");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c2".into(),
-        user_text: "long one".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c2", "long one", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c2".into(),
         kind: ChunkKind::Message,
@@ -654,11 +834,7 @@ fn stop_cancels_the_active_turn(cx: &mut TestAppContext) {
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c3".into(),
-        user_text: "go".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c3", "go", RuntimeKind::Pi);
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(evy_host::api::ActiveTurn {
@@ -667,6 +843,7 @@ fn stop_cancels_the_active_turn(cx: &mut TestAppContext) {
             user_text: "go".into(),
             started_at_ms: 0,
             cancelling: false,
+            scheduled: false,
         });
     });
     cx.run_until_parked();
@@ -750,7 +927,8 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     cx.run_until_parked();
     assert_eq!(reason(&app, cx), None);
     let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
-    assert_eq!(status.as_ref(), "Ready · qwen3.5:2b-mlx");
+    let model = ready_snapshot().model.model;
+    assert_eq!(status.as_ref(), format!("Ready · {model}"));
     cx.simulate_keystrokes("enter");
     assert_eq!(
         fx.commands(),
@@ -764,8 +942,17 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
 #[gpui::test]
 fn new_chat_clears_the_selection(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "First", 1_000);
-    add_turn(&fx.store, ME, "c1", "t1", "q", "a", RuntimeKind::Pi, 2_000);
+    add_conversation(&fx.store, me(), "c1", "First", 1_000);
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t1",
+        "q",
+        "a",
+        RuntimeKind::Pi,
+        2_000,
+    );
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
     click(cx, "conversation-c1");
@@ -795,8 +982,8 @@ fn store_changed_refreshes_the_sidebar(cx: &mut TestAppContext) {
         })
     };
     assert!(titles(&app, cx).is_empty());
-    add_conversation(&fx.store, ME, "c1", "Older", 1_000);
-    add_conversation(&fx.store, PEER, "c2", "Synced from B", 5_000);
+    add_conversation(&fx.store, me(), "c1", "Older", 1_000);
+    add_conversation(&fx.store, peer(), "c2", "Synced from B", 5_000);
     // Nothing changes until the engine says so.
     assert!(titles(&app, cx).is_empty());
     fx.send(Event::StoreChanged);
@@ -815,12 +1002,15 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
     click(cx, "copy-host-id");
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-        Some(ME)
+        Some(me())
     );
 
     // Add peer: a bad ID is refused with a reason; a good one is sent and the input clears.
     cx.update(|window, cx| {
-        let delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-3000.)));
+        let delta = gpui::ScrollDelta::Pixels(gpui::point(
+            gpui::px(FX.debug_scroll.x),
+            gpui::px(FX.debug_scroll.y),
+        ));
         window.scroll("debug-sections", delta, cx);
     });
     click(cx, "add-peer-input");
@@ -837,8 +1027,8 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
     click(cx, "add-peer");
     assert_eq!(fx.commands(), vec![Command::AddPeer(id)]);
 
-    click(cx, &format!("remove-peer-{PEER}"));
-    assert_eq!(fx.commands(), vec![Command::RemovePeer(PEER.into())]);
+    click(cx, &format!("remove-peer-{}", peer()));
+    assert_eq!(fx.commands(), vec![Command::RemovePeer(peer().into())]);
 
     for i in 0..620 {
         fx.send(Event::Log(LogLine::new(
@@ -866,6 +1056,7 @@ fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
             user_text: String::new(),
             started_at_ms: 0,
             cancelling: false,
+            scheduled: false,
         });
     }
 }
@@ -883,11 +1074,7 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
     cx.simulate_input("plan my week");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "plan my week".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new1", "plan my week", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -951,10 +1138,10 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
 #[gpui::test]
 fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t1",
         "hi",
@@ -983,11 +1170,7 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     assert!(fx.commands().is_empty());
 
     // The first reply streams untouched.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c1".into(),
-        user_text: "first".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c1", "first", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
         kind: ChunkKind::Message,
@@ -1002,7 +1185,7 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     // It finishes: the kept draft sends.
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "c1",
         "t2",
         "first",
@@ -1059,11 +1242,7 @@ fn a_stopped_partial_reply_no_longer_shows_it_is_replying(cx: &mut TestAppContex
     cx.simulate_input("long one");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "c2".into(),
-        user_text: "long one".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c2", "long one", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c2".into(),
         kind: ChunkKind::Message,
@@ -1196,11 +1375,7 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     assert_eq!(fx.commands().len(), 1);
 
     // Cancel after the reply has started.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c-cancel".into(),
-        user_text: "second".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c-cancel", "second", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
         kind: ChunkKind::Message,
@@ -1226,11 +1401,7 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     assert_eq!(fx.commands().len(), 1);
 
     // The engine goes away mid-reply, on the chat that is open.
-    fx.send(Event::TurnStarted {
-        conversation_id: "c-cancel".into(),
-        user_text: "third".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("c-cancel", "third", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
         kind: ChunkKind::Message,
@@ -1272,11 +1443,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     cx.simulate_input("plan my week");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new1".into(),
-        user_text: "plan my week".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new1", "plan my week", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -1287,10 +1454,10 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     click(cx, "new-chat");
     assert!(has(cx, "show-reply"));
 
-    add_conversation(&fx.store, ME, "new1", "plan my week", 1_000);
+    add_conversation(&fx.store, me(), "new1", "plan my week", 1_000);
     add_turn(
         &fx.store,
-        ME,
+        me(),
         "new1",
         "t1",
         "plan my week",
@@ -1319,11 +1486,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     cx.simulate_input("and Thursday");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.send(Event::TurnStarted {
-        conversation_id: "new2".into(),
-        user_text: "and Thursday".into(),
-        runtime: RuntimeKind::Pi,
-    });
+    fx.start_user_turn("new2", "and Thursday", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new2".into(),
         kind: ChunkKind::Message,
@@ -1353,4 +1516,429 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
             .any(|r| r.contains("Thursday") || r.contains("model stopped")),
         "the failure stays off the chat that is open"
     );
+}
+
+fn double_click_at(cx: &mut VisualTestContext, id: &str, offset: gpui::Point<gpui::Pixels>) {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.click_with_options(
+            id,
+            ClickOptions::new().with_count(2).with_offset(offset),
+            cx,
+        );
+    });
+}
+
+fn element_width(cx: &mut VisualTestContext, id: &str) -> f32 {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds().size.width.as_f32()
+    })
+}
+
+fn drag_divider(cx: &mut VisualTestContext, id: &'static str, to_x: f32) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let from = window.find(id).bounds().center();
+        window.drag(from, point(px(to_x), from.y), cx);
+    });
+}
+
+#[gpui::test]
+fn double_click_including_new_chat_title_requests_fit_but_controls_do_not(cx: &mut TestAppContext) {
+    let fit = Rc::new(Cell::new(0));
+    let (app, cx, fx) = open_app_with_fit_probe(cx, ready_snapshot(), Some(fit.clone()));
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+
+    cx.update(|window, cx| window.double_click("new-chat", cx));
+    cx.update(|window, cx| window.double_click("sidebar-host", cx));
+    cx.update(|window, cx| window.double_click("runtime-hermes", cx));
+    cx.update(|window, cx| window.double_click("empty-title", cx));
+    cx.update(|window, cx| window.double_click("composer", cx));
+    assert_eq!(fit.get(), 0);
+
+    double_click_at(
+        cx,
+        "sidebar-titlebar",
+        at(&FX.double_click.sidebar_titlebar),
+    );
+    assert_eq!(fit.get(), 1);
+    double_click_at(cx, "chat-header", at(&FX.double_click.chat_header_left));
+    double_click_at(cx, "chat-header", at(&FX.double_click.chat_header_right));
+    assert_eq!(fit.get(), 3);
+    let height = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("sidebar").bounds().size.height
+    });
+    double_click_at(
+        cx,
+        "sidebar",
+        point(
+            px(FX.double_click.sidebar_blank.x),
+            height - px(FX.double_click.sidebar_blank.bottom_inset),
+        ),
+    );
+    assert_eq!(fit.get(), 4);
+
+    cx.update(|window, _| assert!(!window.is_fullscreen()));
+    cx.update(|window, cx| window.double_click("conversation-c1", cx));
+    cx.run_until_parked();
+    assert_eq!(fit.get(), 4);
+    assert_eq!(
+        app.read_with(cx, |a, cx| a
+            .sidebar()
+            .read(cx)
+            .selected()
+            .map(str::to_string)),
+        Some("c1".into())
+    );
+}
+
+fn layout() -> &'static LayoutSettings {
+    &desktop().layout
+}
+
+#[gpui::test]
+fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    let start = element_width(cx, "sidebar");
+    assert!((start - layout().sidebar.width).abs() < 1.);
+
+    drag_divider(cx, "sidebar-divider", start + 140.);
+    let wider = element_width(cx, "sidebar");
+    assert!(
+        wider > start + 100.,
+        "dragging right widens the sidebar, got {start} -> {wider}"
+    );
+
+    drag_divider(cx, "sidebar-divider", 4_000.);
+    let capped = element_width(cx, "sidebar");
+    let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
+    let max = viewport - layout().divider_width - layout().min_chat_width;
+    assert!(
+        (capped - max).abs() < 1.5,
+        "sidebar stops where the chat stays usable ({capped} vs {max})"
+    );
+
+    drag_divider(cx, "sidebar-divider", -2_000.);
+    let narrow = element_width(cx, "sidebar");
+    assert!(
+        (narrow - layout().sidebar.min_width).abs() < 1.5,
+        "sidebar keeps a readable width, got {narrow}"
+    );
+}
+
+#[gpui::test]
+fn sidebar_width_comes_back_after_the_debug_panel_closes(cx: &mut TestAppContext) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    drag_divider(cx, "sidebar-divider", 4_000.);
+    let wide = element_width(cx, "sidebar");
+    cx.simulate_keystrokes("cmd-d");
+    let narrowed = element_width(cx, "sidebar");
+    assert!(
+        narrowed < wide - 100.,
+        "the debug panel borrows width, {wide} -> {narrowed}"
+    );
+    cx.simulate_keystrokes("cmd-d");
+    let restored = element_width(cx, "sidebar");
+    assert!(
+        (restored - wide).abs() < 1.5,
+        "the chosen width returns, {wide} vs {restored}"
+    );
+}
+
+#[gpui::test]
+fn dragging_the_debug_divider_resizes_the_panel_beside_an_unchanged_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    cx.simulate_keystrokes("cmd-d");
+    let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
+    let start = element_width(cx, "debug-panel");
+    assert!((start - layout().debug_panel.width).abs() < 1.);
+
+    drag_divider(cx, "debug-divider", viewport - start - 100.);
+    let wider = element_width(cx, "debug-panel");
+    assert!(
+        (wider - start - 100.).abs() < 5.,
+        "dragging left widens the panel, got {start} -> {wider}"
+    );
+
+    drag_divider(cx, "debug-divider", -2_000.);
+    let capped = element_width(cx, "debug-panel");
+    let max =
+        viewport - layout().sidebar.width - 2. * layout().divider_width - layout().min_chat_width;
+    assert!(
+        (capped - max).abs() < 1.5,
+        "the panel stops where the chat stays usable ({capped} vs {max})"
+    );
+    assert!((element_width(cx, "sidebar") - layout().sidebar.width).abs() < 1.);
+
+    drag_divider(cx, "debug-divider", 4_000.);
+    let narrow = element_width(cx, "debug-panel");
+    assert!(
+        (narrow - layout().debug_panel.min_width).abs() < 1.5,
+        "the panel keeps a readable width, got {narrow}"
+    );
+}
+
+#[gpui::test]
+fn dragging_across_my_message_selects_its_text(cx: &mut TestAppContext) {
+    let (_app, cx, fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t1",
+        "When does the ferry leave?",
+        "At 07:30.",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+
+    let selected = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bubble = window.find("transcript-0").bounds();
+        let y = bubble.center().y;
+        window.drag(point(bubble.left(), y), point(bubble.right(), y), cx);
+        window.render_frame(cx);
+        TextSelection::selected_text(window, cx)
+    });
+    assert_eq!(selected, "When does the ferry leave?");
+}
+
+#[gpui::test]
+fn double_click_on_blank_transcript_requests_fit(cx: &mut TestAppContext) {
+    let fit = Rc::new(Cell::new(0));
+    let (_app, cx, fx) = open_app_with_fit_probe(cx, ready_snapshot(), Some(fit.clone()));
+    double_click_at(cx, "chat-canvas", at(&FX.double_click.chat_canvas_empty));
+    assert_eq!(fit.get(), 1);
+
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t1",
+        "hi",
+        "hello from the model",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+
+    double_click_at(
+        cx,
+        "chat-canvas",
+        at(&FX.double_click.chat_canvas_with_reply),
+    );
+    assert_eq!(fit.get(), 2);
+    cx.update(|window, cx| window.double_click("transcript-1", cx));
+    assert_eq!(
+        fit.get(),
+        2,
+        "double-clicking the reply preserves the frame"
+    );
+}
+
+// ---- installed settings ---------------------------------------------------------------------------
+
+/// The quads painted exactly over an element, in scaled pixels.
+fn quads_over(cx: &mut VisualTestContext, id: &str) -> Vec<gpui::Quad> {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find(id).bounds().scale(window.scale_factor());
+        let near = |a: gpui::ScaledPixels, b: gpui::ScaledPixels| (a.0 - b.0).abs() < 1.;
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| {
+                near(q.bounds.origin.x, bounds.origin.x)
+                    && near(q.bounds.origin.y, bounds.origin.y)
+                    && near(q.bounds.size.width, bounds.size.width)
+                    && near(q.bounds.size.height, bounds.size.height)
+            })
+            .collect()
+    })
+}
+
+fn element_bounds(cx: &mut VisualTestContext, id: &str) -> gpui::Bounds<gpui::Pixels> {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+}
+
+fn scale(cx: &mut VisualTestContext) -> f32 {
+    cx.update(|window, _| window.scale_factor())
+}
+
+/// What one window shows of the theme's shared values.
+#[derive(Debug, PartialEq)]
+struct Painted {
+    /// Corner radius of the "New chat" row (sidebar) and the debug toggle (chat header).
+    medium_radii: [f32; 2],
+    /// Border width of "New chat", the composer, the debug panel header and the divider line.
+    borders: [f32; 4],
+    /// The "New chat" row's side margin and the space above the composer.
+    md_steps: [f32; 2],
+    /// Line boxes of small text: the sidebar host name and the composer hint.
+    small_text: [f32; 2],
+}
+
+fn painted(cx: &mut VisualTestContext) -> Painted {
+    let scale = scale(cx);
+    let radius = |cx: &mut VisualTestContext, id: &str| {
+        let quads = quads_over(cx, id);
+        let q = quads
+            .iter()
+            .find(|q| q.corner_radii.top_left.0 > 0.)
+            .unwrap_or_else(|| panic!("{id} paints no rounded quad: {quads:?}"));
+        q.corner_radii.top_left.0 / scale
+    };
+    let border = |cx: &mut VisualTestContext, id: &str, edge: fn(&gpui::Quad) -> f32| {
+        let quads = quads_over(cx, id);
+        let width = quads.iter().map(edge).fold(0., f32::max);
+        assert!(width > 0., "{id} paints no border: {quads:?}");
+        width / scale
+    };
+    // The divider's visible line: the thin quad painted inside the drag target.
+    let divider = element_bounds(cx, "sidebar-divider").scale(scale);
+    let line = cx.update(|window, _| {
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| {
+                q.bounds.origin.x.0 >= divider.origin.x.0
+                    && q.bounds.origin.x.0 + q.bounds.size.width.0
+                        <= divider.origin.x.0 + divider.size.width.0
+                    && q.bounds.size.width.0 < divider.size.width.0
+            })
+            .map(|q| q.bounds.size.width.0)
+            .fold(0., f32::max)
+    }) / scale;
+    let sidebar = element_bounds(cx, "sidebar");
+    let new_chat = element_bounds(cx, "new-chat");
+    let pad = element_bounds(cx, "composer-pad");
+    let composer = element_bounds(cx, "composer");
+    Painted {
+        medium_radii: [radius(cx, "new-chat"), radius(cx, "toggle-debug")],
+        borders: [
+            border(cx, "new-chat", |q| q.border_widths.left.0),
+            border(cx, "composer", |q| q.border_widths.top.0),
+            // A one-sided border paints as a fill clipped to the border's strip.
+            border(cx, "debug-titlebar", |q| {
+                q.content_mask.bounds.size.height.0
+            }),
+            line,
+        ],
+        md_steps: [
+            (new_chat.left() - sidebar.left()).as_f32(),
+            (composer.top() - pad.top()).as_f32(),
+        ],
+        small_text: [
+            element_bounds(cx, "sidebar-host").size.height.as_f32(),
+            element_bounds(cx, "composer-hint").size.height.as_f32(),
+        ],
+    }
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
+/// One radius, one spacing step, one text size and the border width, changed once in the theme,
+/// restyle the sidebar, the chat and the debug panel alike.
+#[gpui::test]
+fn a_theme_override_restyles_every_view(
+    packaged: &mut TestAppContext,
+    custom: &mut TestAppContext,
+) {
+    let settings = settings_with(|doc| merge(&mut doc["theme"], &FX.theme_override));
+    let (_, packaged_cx, _fx) = open_app(packaged, ready_snapshot());
+    packaged_cx.simulate_keystrokes("cmd-d");
+    let before = painted(packaged_cx);
+    let (_, custom_cx, _fx) = open_app_with(custom, ready_snapshot(), settings);
+    custom_cx.simulate_keystrokes("cmd-d");
+    let after = painted(custom_cx);
+
+    for (painted, theme) in [(&before, &desktop().theme), (&after, &settings.theme)] {
+        let rem = theme.text.normal.as_f32();
+        let md = theme.spacing.md.0 * rem;
+        assert!(
+            painted
+                .medium_radii
+                .iter()
+                .all(|r| close(*r, theme.radii.medium.as_f32())),
+            "{painted:?}"
+        );
+        assert!(
+            painted
+                .borders
+                .iter()
+                .all(|b| close(*b, theme.border_width.as_f32())),
+            "{painted:?}"
+        );
+        assert!(
+            painted.md_steps.iter().all(|m| close(*m, md)),
+            "{painted:?}"
+        );
+    }
+    assert_ne!(desktop().theme.radii.medium, settings.theme.radii.medium);
+    assert_ne!(desktop().theme.border_width, settings.theme.border_width);
+    assert_ne!(desktop().theme.spacing.md, settings.theme.spacing.md);
+    // Small text grows in proportion to its size wherever it is used.
+    let ratio = settings.theme.text.small.as_f32() / desktop().theme.text.small.as_f32();
+    for (b, a) in before.small_text.iter().zip(after.small_text) {
+        assert!((a / b - ratio).abs() < 0.05, "{before:?} -> {after:?}");
+    }
+}
+
+/// Remapped bindings drive both the shortcut and the hint the views print for it, including a
+/// multi-key chord.
+#[gpui::test]
+fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(cx: &mut TestAppContext) {
+    let keys = &FX.remapped_keys;
+    let settings = settings_with(|doc| {
+        let bindings = doc["keybindings"].as_array_mut().unwrap();
+        bindings.insert(
+            0,
+            serde_json::json!({ "keys": keys.new_chat, "action": "new_chat" }),
+        );
+        bindings.insert(
+            0,
+            serde_json::json!({ "keys": keys.toggle_debug_panel, "action": "toggle_debug_panel" }),
+        );
+    });
+    let mut failed = ready_snapshot();
+    failed.runtime.state = RuntimeState::Failed {
+        error: "exited".into(),
+    };
+    let (app, cx, fx) = open_app_with(cx, failed, settings);
+
+    let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
+    let reason = reason.unwrap().to_string();
+    assert!(reason.contains(&keys.debug_hint), "{reason}");
+
+    cx.simulate_keystrokes(&keys.toggle_debug_panel);
+    assert!(app.read_with(cx, |a, _| a.debug_open()));
+
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("c1"));
+    cx.simulate_keystrokes(&keys.new_chat);
+    assert_eq!(open_conversation(&app, cx), None);
 }

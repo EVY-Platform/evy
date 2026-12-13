@@ -45,7 +45,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -61,24 +61,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::api::LogSink;
-
-/// Timeout for `initialize` inside [`AcpConnection::spawn`].
-pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How long the dispatcher keeps reading stdout after the child exited (output may still be
-/// buffered in the pipe), and how long it waits for an exit status after stdout closed.
-const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
-
-/// After a kill, how long `shutdown` waits for the connection to report closed.
-const KILL_WAIT: Duration = Duration::from_secs(5);
-
-/// Log source for protocol messages.
-const SRC: &str = "acp";
-/// Log source for the child's stderr.
-const SRC_STDERR: &str = "agent";
-
-const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+use crate::api::{LogSink, ToolActivity};
+use crate::config::{AcpSettings, Component};
+use crate::contracts::{ACP, RPC};
 
 /// What the agent reported in `initialize`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,6 +85,7 @@ pub enum TurnEvent {
     MessageChunk(String),
     /// `agent_thought_chunk` text.
     ThoughtChunk(String),
+    ToolActivity(ToolActivity),
     /// `usage_update` (`used` / `size` tokens of the context window).
     Usage {
         used: u64,
@@ -133,12 +119,14 @@ pub struct AcpConnection {
     log: LogSink,
 }
 
-static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
+/// Connections opened so far in this process; ids count from `first_connection_id` (acp.json).
+static CONNECTIONS_OPENED: LazyLock<AtomicU64> = LazyLock::new(AtomicU64::default);
 
 /// State shared between the public API (which registers requests) and the dispatcher (which
 /// completes them). Never locked across an `.await`.
 struct Shared {
     state: Mutex<State>,
+    settings: AcpSettings,
 }
 
 #[derive(Default)]
@@ -192,11 +180,13 @@ enum Outgoing {
 
 impl AcpConnection {
     /// Spawn `cmd` (stdin/stdout piped, stderr → `log`, `kill_on_drop`), run `initialize`
-    /// (protocol v1, [`INITIALIZE_TIMEOUT`]) and return the connection plus what the agent reported.
-    /// Fails if the child cannot start, exits, or `initialize` fails or times out.
+    /// (protocol v1, bounded by [`AcpSettings::initialize_timeout`]) and return the connection
+    /// plus what the agent reported. Fails if the child cannot start, exits, or `initialize`
+    /// fails or times out.
     pub async fn spawn(
         mut cmd: tokio::process::Command,
         log: LogSink,
+        settings: &AcpSettings,
     ) -> Result<(AcpConnection, AgentInfo)> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -210,12 +200,13 @@ impl AcpConnection {
         let stdout = child.stdout.take().context("child stdout missing")?;
         let stderr = child.stderr.take().context("child stderr missing")?;
 
-        let id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
+        let id = ACP.first_connection_id + CONNECTIONS_OPENED.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 next_request_id: 1,
                 ..State::default()
             }),
+            settings: settings.clone(),
         });
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let (closed_tx, closed_rx) = watch::channel(None);
@@ -247,31 +238,30 @@ impl AcpConnection {
             log,
         };
 
-        let request = InitializeRequest::new(ProtocolVersion::V1)
-            .client_capabilities(ClientCapabilities::default())
-            .client_info(Implementation::new("evy-host", crate::APP_VERSION));
+        let request = initialize_request();
         let result = match tokio::time::timeout(
-            INITIALIZE_TIMEOUT,
-            conn.call("initialize", to_params(&request)?),
+            settings.initialize_timeout,
+            conn.call(&ACP.methods.initialize, to_params(&request)?),
         )
         .await
         {
             Ok(result) => result?,
             Err(_) => bail!(
-                "agent {program} did not answer initialize within {}s",
-                INITIALIZE_TIMEOUT.as_secs()
+                "agent {program} did not answer initialize within {:?}",
+                settings.initialize_timeout
             ),
         };
         let info = parse_initialize(&result)?;
-        if info.protocol_version != 1 {
+        if info.protocol_version != u32::from(ACP.protocol_version) {
             bail!(
-                "agent {program} speaks ACP protocol version {}, EVY needs 1",
-                info.protocol_version
+                "agent {program} speaks ACP protocol version {}, EVY needs {}",
+                info.protocol_version,
+                ACP.protocol_version
             );
         }
         conn.capabilities = info.capabilities.clone();
         conn.log.info(
-            SRC,
+            Component::Acp,
             format!(
                 "connection {id}: initialized {} {} (protocol {})",
                 info.name, info.version, info.protocol_version
@@ -290,7 +280,7 @@ impl AcpConnection {
     pub async fn new_session(&self, cwd: &str) -> Result<String> {
         let result = self
             .call(
-                "session/new",
+                &ACP.methods.session_new,
                 to_params(&NewSessionRequest::new(cwd).mcp_servers(Vec::new()))?,
             )
             .await?;
@@ -308,8 +298,8 @@ impl AcpConnection {
             &LoadSessionRequest::new(session_id.to_owned(), cwd).mcp_servers(Vec::new()),
         )?;
         let (tx, rx) = oneshot::channel();
-        self.send_request("session/load", params, Pending::Load { tx })?;
-        finish_call("session/load", rx.await, &self.shared)?;
+        self.send_request(&ACP.methods.session_load, params, Pending::Load { tx })?;
+        finish_call(&ACP.methods.session_load, rx.await, &self.shared)?;
         Ok(())
     }
 
@@ -317,9 +307,11 @@ impl AcpConnection {
     pub async fn list_sessions(&self) -> Result<Vec<String>> {
         let mut ids = Vec::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..1000 {
+        for _ in 0..self.shared.settings.limits.list_pages {
             let request = ListSessionsRequest::new().cursor(cursor.clone());
-            let result = self.call("session/list", to_params(&request)?).await?;
+            let result = self
+                .call(&ACP.methods.session_list, to_params(&request)?)
+                .await?;
             let sessions = result
                 .get("sessions")
                 .and_then(Value::as_array)
@@ -351,13 +343,13 @@ impl AcpConnection {
             .is_some_and(|c| !c.is_null());
         if !supported {
             self.log.debug(
-                SRC,
+                Component::Acp,
                 format!("session/close skipped for {session_id}: agent lacks the capability"),
             );
             return Ok(());
         }
         self.call(
-            "session/close",
+            &ACP.methods.session_close,
             to_params(&CloseSessionRequest::new(session_id.to_owned()))?,
         )
         .await?;
@@ -383,7 +375,7 @@ impl AcpConnection {
             session_id: session_id.to_owned(),
             tx: tx.clone(),
         };
-        if let Err(e) = self.send_request("session/prompt", params, pending) {
+        if let Err(e) = self.send_request(&ACP.methods.session_prompt, params, pending) {
             let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
         }
         rx
@@ -394,11 +386,13 @@ impl AcpConnection {
     pub fn cancel(&self, session_id: &str) {
         match to_params(&CancelNotification::new(session_id.to_owned())) {
             Ok(params) => self.send_line(json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
+                "jsonrpc": RPC.jsonrpc,
+                "method": ACP.methods.session_cancel,
                 "params": params,
             })),
-            Err(e) => self.log.error(SRC, format!("session/cancel: {e:#}")),
+            Err(e) => self
+                .log
+                .error(Component::Acp, format!("session/cancel: {e:#}")),
         }
     }
 
@@ -418,29 +412,24 @@ impl AcpConnection {
     /// stream ends with `Done(Failed(..))`.
     pub async fn shutdown(self, grace: Duration) {
         let _ = self.out.send(Outgoing::CloseStdin);
-        match tokio::time::timeout(grace, self.closed()).await {
-            Ok(reason) => self
-                .log
-                .info(SRC, format!("connection {}: stopped ({reason})", self.id)),
-            Err(_) => {
-                self.log.warn(
-                    SRC,
-                    format!(
-                        "connection {}: agent still running {}ms after stdin closed; killing it",
-                        self.id,
-                        grace.as_millis()
-                    ),
+        if tokio::time::timeout(grace, self.closed()).await.is_err() {
+            self.log.warn(
+                Component::Acp,
+                format!(
+                    "connection {}: agent still running {}ms after stdin closed; killing it",
+                    self.id,
+                    grace.as_millis()
+                ),
+            );
+            self.kill_child();
+            if tokio::time::timeout(self.shared.settings.kill_wait, self.closed())
+                .await
+                .is_err()
+            {
+                self.log.error(
+                    Component::Acp,
+                    format!("connection {}: agent did not exit after kill", self.id),
                 );
-                self.kill_child();
-                if tokio::time::timeout(KILL_WAIT, self.closed())
-                    .await
-                    .is_err()
-                {
-                    self.log.error(
-                        SRC,
-                        format!("connection {}: agent did not exit after kill", self.id),
-                    );
-                }
             }
         }
     }
@@ -464,7 +453,9 @@ impl AcpConnection {
             state.pending.insert(id, pending);
             id
         };
-        self.send_line(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        self.send_line(
+            json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method, "params": params}),
+        );
         Ok(())
     }
 
@@ -563,7 +554,7 @@ async fn write_loop(
                 }
                 .await;
                 if let Err(e) = written {
-                    log.warn(SRC, format!("writing to the agent failed: {e}"));
+                    log.warn(Component::Acp, format!("writing to the agent failed: {e}"));
                     return;
                 }
             }
@@ -590,7 +581,10 @@ async fn read_lines(
                 }
             }
             Err(e) => {
-                log.warn(SRC, format!("reading from the agent failed: {e}"));
+                log.warn(
+                    Component::Acp,
+                    format!("reading from the agent failed: {e}"),
+                );
                 return;
             }
         }
@@ -601,7 +595,7 @@ async fn forward_stderr(stderr: tokio::process::ChildStderr, log: LogSink) {
     let mut lines = BufReader::new(stderr).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if !line.trim().is_empty() {
-            log.info(SRC_STDERR, line);
+            log.info(Component::Agent, line);
         }
     }
 }
@@ -669,14 +663,14 @@ impl Dispatcher {
                     exit_reason = Some(reason.unwrap_or_else(|_| "agent process lost".to_owned()));
                     drain_deadline
                         .as_mut()
-                        .reset(tokio::time::Instant::now() + DRAIN_AFTER_EXIT);
+                        .reset(tokio::time::Instant::now() + self.shared.settings.drain_after_exit);
                 }
                 _ = &mut drain_deadline => break, // exited but stdout held open elsewhere
             }
         }
         let reason = match exit_reason {
             Some(reason) => reason,
-            None => match tokio::time::timeout(DRAIN_AFTER_EXIT, exit).await {
+            None => match tokio::time::timeout(self.shared.settings.drain_after_exit, exit).await {
                 Ok(Ok(reason)) => reason,
                 _ => "agent closed its output".to_owned(),
             },
@@ -704,8 +698,10 @@ impl Dispatcher {
                 }
             }
         }
-        self.log
-            .info(SRC, format!("connection {} closed: {reason}", self.conn_id));
+        self.log.info(
+            Component::Acp,
+            format!("connection {} closed: {reason}", self.conn_id),
+        );
         closed.send_replace(Some(reason));
     }
 
@@ -718,8 +714,11 @@ impl Dispatcher {
             Ok(Value::Object(map)) => Value::Object(map),
             _ => {
                 self.log.warn(
-                    SRC,
-                    format!("agent stdout line is not JSON-RPC, skipped: {}", clip(line)),
+                    Component::Acp,
+                    format!(
+                        "agent stdout line is not JSON-RPC, skipped: {}",
+                        clip(line, self.shared.settings.limits.clip_bytes)
+                    ),
                 );
                 return;
             }
@@ -731,8 +730,11 @@ impl Dispatcher {
             (Some(method), None) => self.handle_notification(method, &message),
             (None, Some(id)) => self.handle_response(id, &message),
             (None, None) => self.log.warn(
-                SRC,
-                format!("unrecognised message from the agent: {}", clip(line)),
+                Component::Acp,
+                format!(
+                    "unrecognised message from the agent: {}",
+                    clip(line, self.shared.settings.limits.clip_bytes)
+                ),
             ),
         }
     }
@@ -745,8 +747,10 @@ impl Dispatcher {
         };
         let pending = key.and_then(|k| self.shared.lock().pending.remove(&k));
         let Some(pending) = pending else {
-            self.log
-                .warn(SRC, format!("response for unknown request id {id}"));
+            self.log.warn(
+                Component::Acp,
+                format!("response for unknown request id {id}"),
+            );
             return;
         };
         let result: std::result::Result<Value, RpcError> = match message.get("error") {
@@ -764,7 +768,8 @@ impl Dispatcher {
         match pending {
             Pending::Call { method, tx } => {
                 if let Err(e) = &result {
-                    self.log.warn(SRC, format!("{method} failed: {e}"));
+                    self.log
+                        .warn(Component::Acp, format!("{method} failed: {e}"));
                 }
                 let _ = tx.send(result);
             }
@@ -784,7 +789,7 @@ impl Dispatcher {
                 };
                 if dropped > 0 {
                     self.log.debug(
-                        SRC,
+                        Component::Acp,
                         format!("dropped {dropped} replayed updates during session/load"),
                     );
                 }
@@ -796,8 +801,10 @@ impl Dispatcher {
                     Err(e) => TurnOutcome::Failed(format!("session/prompt failed: {e}")),
                 };
                 if let TurnOutcome::Failed(reason) = &outcome {
-                    self.log
-                        .warn(SRC, format!("prompt in {session_id} failed: {reason}"));
+                    self.log.warn(
+                        Component::Acp,
+                        format!("prompt in {session_id} failed: {reason}"),
+                    );
                 }
                 let _ = tx.send(TurnEvent::Done(outcome));
             }
@@ -805,7 +812,7 @@ impl Dispatcher {
     }
 
     fn handle_request(&self, method: &str, id: Value, message: &Value) {
-        let response = if method == "session/request_permission" {
+        let response = if method == ACP.methods.request_permission {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
             let session = params
                 .get("sessionId")
@@ -817,34 +824,32 @@ impl Dispatcher {
                 .map(|t| t.to_string())
                 .unwrap_or_else(|| "?".to_owned());
             self.log.warn(
-                SRC,
-                format!(
-                    "session/request_permission in {session} for {tool} answered cancelled (no tools in v1)"
-                ),
+                Component::Acp,
+                format!("session/request_permission in {session} for {tool} answered cancelled"),
             );
             let result = serde_json::to_value(RequestPermissionResponse::new(
                 RequestPermissionOutcome::Cancelled,
             ))
             .unwrap_or_else(|_| json!({"outcome": {"outcome": "cancelled"}}));
-            json!({"jsonrpc": "2.0", "id": id, "result": result})
+            json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})
         } else {
             self.log.warn(
-                SRC,
+                Component::Acp,
                 format!("agent called unsupported method {method}; answered method not found"),
             );
             json!({
-                "jsonrpc": "2.0",
+                "jsonrpc": RPC.jsonrpc,
                 "id": id,
-                "error": {"code": JSONRPC_METHOD_NOT_FOUND, "message": format!("Method not found: {method}")},
+                "error": {"code": RPC.codes.method_not_found, "message": format!("Method not found: {method}")},
             })
         };
         let _ = self.out.send(Outgoing::Line(response.to_string()));
     }
 
     fn handle_notification(&self, method: &str, message: &Value) {
-        if method != "session/update" {
+        if method != ACP.methods.session_update {
             self.log
-                .debug(SRC, format!("notification {method} ignored"));
+                .debug(Component::Acp, format!("notification {method} ignored"));
             return;
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -879,7 +884,7 @@ impl Dispatcher {
                 let _ = tx.send(event);
             }
             (None, Some(_)) => self.log.debug(
-                SRC,
+                Component::Acp,
                 format!("{kind} for {session_id} outside any operation, logged only"),
             ),
             (_, None) => {}
@@ -889,7 +894,34 @@ impl Dispatcher {
     /// Turns an update into a stream event, or logs it and returns `None`.
     fn classify(&self, kind: &str, params: &Value) -> Option<TurnEvent> {
         let update = &params["update"];
+        let clip_bytes = self.shared.settings.limits.clip_bytes;
         match kind {
+            "tool_call" | "tool_call_update" => {
+                let input = tool_payload(
+                    update.get("rawInput"),
+                    self.shared.settings.limits.tool_payload_bytes,
+                );
+                let output = tool_payload(
+                    update
+                        .get("rawOutput")
+                        .filter(|value| !value.is_null())
+                        .or_else(|| update.get("content")),
+                    self.shared.settings.limits.tool_payload_bytes,
+                );
+                Some(TurnEvent::ToolActivity(ToolActivity {
+                    id: update.get("toolCallId")?.as_str()?.to_owned(),
+                    title: update
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(|t| clip(t, clip_bytes)),
+                    status: update
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .map(|t| clip(t, clip_bytes)),
+                    input,
+                    output,
+                }))
+            }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let content = &update["content"];
                 let is_text = content
@@ -904,8 +936,11 @@ impl Dispatcher {
                     }),
                     _ => {
                         self.log.debug(
-                            SRC,
-                            format!("non-text {kind} ignored: {}", clip(&content.to_string())),
+                            Component::Acp,
+                            format!(
+                                "non-text {kind} ignored: {}",
+                                clip(&content.to_string(), self.shared.settings.limits.clip_bytes)
+                            ),
                         );
                         None
                     }
@@ -917,22 +952,25 @@ impl Dispatcher {
             ) {
                 (Some(used), Some(size)) => Some(TurnEvent::Usage { used, size }),
                 _ => {
-                    self.log
-                        .warn(SRC, format!("malformed usage_update ignored: {update}"));
+                    self.log.warn(
+                        Component::Acp,
+                        format!("malformed usage_update ignored: {update}"),
+                    );
                     None
                 }
             },
             _ => {
-                // Known variants we do not stream (tool calls, plans, user chunks, …) are
+                // Known variants we do not stream (plans, user chunks, …) are
                 // routine; anything the v1 schema does not know is worth a warning.
                 if serde_json::from_value::<SessionNotification>(params.clone()).is_ok() {
-                    self.log.debug(SRC, format!("{kind} update ignored"));
+                    self.log
+                        .debug(Component::Acp, format!("{kind} update ignored"));
                 } else {
                     self.log.warn(
-                        SRC,
+                        Component::Acp,
                         format!(
                             "unknown session/update variant {kind:?} ignored: {}",
-                            clip(&update.to_string())
+                            clip(&update.to_string(), self.shared.settings.limits.clip_bytes)
                         ),
                     );
                 }
@@ -951,85 +989,229 @@ fn prompt_outcome(result: &Value) -> TurnOutcome {
     }
 }
 
-/// Shortens long wire text for log lines.
-fn clip(s: &str) -> String {
-    const MAX: usize = 300;
-    if s.len() <= MAX {
+fn tool_payload(value: Option<&Value>, max_bytes: usize) -> Option<Value> {
+    let value = value.filter(|value| !value.is_null())?;
+    Some(if value.to_string().len() <= max_bytes {
+        value.clone()
+    } else {
+        Value::String("Tool payload exceeds the history size limit.".into())
+    })
+}
+
+/// Shortens long wire text for display or logging.
+fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
         return s.to_owned();
     }
-    let mut end = MAX;
+    let mut end = max;
     while !s.is_char_boundary(end) {
         end -= 1;
     }
     format!("{}…", &s[..end])
 }
 
+/// What EVY announces in `initialize` (`config/contracts/acp.json`).
+fn initialize_request() -> InitializeRequest {
+    InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
+        .client_capabilities(ClientCapabilities::default())
+        .client_info(Implementation::new(&ACP.client_name, crate::APP_VERSION))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    /// `unit` in `config/fixtures/host/acp.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        stop_reasons: Vec<StopReasonCase>,
+        initialize: InitializeCases,
+        wire: WireCases,
+        clip: ClipCase,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StopReasonCase {
+        response: Value,
+        /// `end_turn`, `cancelled` or `failed`.
+        outcome: String,
+        /// Text a failure reason must mention.
+        mentions: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct InitializeCases {
+        full: Value,
+        name: String,
+        version: String,
+        bare: Value,
+        invalid: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WireCases {
+        new_session: NewSessionCase,
+        prompt: PromptCase,
+        permission_cancelled: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NewSessionCase {
+        cwd: String,
+        expect: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PromptCase {
+        session_id: String,
+        text: String,
+        expect: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ClipCase {
+        /// A two-byte character, repeated so that `limit` falls inside one.
+        char: String,
+        repeat: usize,
+        limit: usize,
+        kept_chars: usize,
+        short: String,
+    }
+
+    /// The file also holds the `tests/acp.rs` data under `connection`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        unit: Fixture,
+        #[allow(dead_code)]
+        connection: serde::de::IgnoredAny,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str::<File>(include_str!("../../../config/fixtures/host/acp.json"))
+            .unwrap()
+            .unit
+    });
 
     #[test]
     fn stop_reasons() {
-        assert_eq!(
-            prompt_outcome(&json!({"stopReason": "end_turn", "usage": {"totalTokens": 3}})),
-            TurnOutcome::EndTurn
-        );
-        assert_eq!(
-            prompt_outcome(&json!({"stopReason": "cancelled"})),
-            TurnOutcome::Cancelled
-        );
-        assert!(matches!(
-            prompt_outcome(&json!({"stopReason": "max_tokens"})),
-            TurnOutcome::Failed(r) if r.contains("max_tokens")
-        ));
-        assert!(matches!(prompt_outcome(&json!({})), TurnOutcome::Failed(_)));
+        for case in &FX.stop_reasons {
+            let outcome = prompt_outcome(&case.response);
+            match (case.outcome.as_str(), &outcome) {
+                ("end_turn", TurnOutcome::EndTurn) | ("cancelled", TurnOutcome::Cancelled) => {}
+                ("failed", TurnOutcome::Failed(reason)) => {
+                    if let Some(mentions) = &case.mentions {
+                        assert!(reason.contains(mentions.as_str()), "{reason}");
+                    }
+                }
+                (want, got) => panic!("{}: want {want}, got {got:?}", case.response),
+            }
+        }
     }
 
     #[test]
     fn initialize_parsing_is_lenient() {
-        let info = parse_initialize(&json!({
-            "protocolVersion": 1,
-            "agentCapabilities": {"loadSession": true},
-            "agentInfo": {"name": "pi-acp", "version": "0.1"},
-            "authMethods": [],
-            "extra": 1,
-        }))
-        .unwrap();
-        assert_eq!(info.name, "pi-acp");
-        assert_eq!(info.version, "0.1");
+        let cases = &FX.initialize;
+        let info = parse_initialize(&cases.full).unwrap();
+        assert_eq!(info.name, cases.name);
+        assert_eq!(info.version, cases.version);
         assert_eq!(info.capabilities["loadSession"], true);
 
-        let bare = parse_initialize(&json!({"protocolVersion": 1})).unwrap();
+        let bare = parse_initialize(&cases.bare).unwrap();
         assert_eq!(bare.name, "");
         assert_eq!(bare.capabilities, json!({}));
-        assert!(parse_initialize(&json!({})).is_err());
+        assert!(parse_initialize(&cases.invalid).is_err());
     }
 
     #[test]
     fn requests_match_the_v1_wire_shape() {
-        let p = to_params(&NewSessionRequest::new("/workspace").mcp_servers(Vec::new())).unwrap();
-        assert_eq!(p, json!({"cwd": "/workspace", "mcpServers": []}));
+        let wire = &FX.wire;
+        let new = &wire.new_session;
+        let p =
+            to_params(&NewSessionRequest::new(new.cwd.as_str()).mcp_servers(Vec::new())).unwrap();
+        assert_eq!(p, new.expect);
+        let prompt = &wire.prompt;
         let p = to_params(&PromptRequest::new(
-            "s1",
-            vec![ContentBlock::Text(TextContent::new("hi"))],
+            prompt.session_id.as_str(),
+            vec![ContentBlock::Text(TextContent::new(prompt.text.as_str()))],
         ))
         .unwrap();
-        assert_eq!(
-            p,
-            json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "hi"}]})
-        );
+        assert_eq!(p, prompt.expect);
         let p = to_params(&RequestPermissionResponse::new(
             RequestPermissionOutcome::Cancelled,
         ))
         .unwrap();
-        assert_eq!(p, json!({"outcome": {"outcome": "cancelled"}}));
+        assert_eq!(p, wire.permission_cancelled);
     }
 
     #[test]
     fn clip_respects_char_boundaries() {
-        let s = "é".repeat(400);
-        let c = clip(&s);
+        let case = &FX.clip;
+        let s = case.char.repeat(case.repeat);
+        // The limit falls inside a two-byte character: the cut moves back one byte.
+        let c = clip(&s, case.limit);
         assert!(c.ends_with('…'));
-        assert!(c.len() <= 304);
+        assert_eq!(c.chars().count(), case.kept_chars);
+        assert_eq!(clip(&case.short, case.limit), case.short);
+    }
+
+    /// The ACP and JSON-RPC values the host used at the starting revision
+    /// (`config/fixtures/host/compat/rpc.json`).
+    #[test]
+    fn protocol_values_match_the_recorded_ones() {
+        let golden: Value = serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/compat/rpc.json"
+        ))
+        .unwrap();
+        let codes = &golden["error_codes"];
+        let c = &RPC.codes;
+        for (name, code) in [
+            ("parse_error", c.parse_error),
+            ("invalid_request", c.invalid_request),
+            ("method_not_found", c.method_not_found),
+            ("invalid_params", c.invalid_params),
+            ("internal_error", c.internal_error),
+            ("resource_not_found", c.resource_not_found),
+        ] {
+            assert_eq!(code, codes[name], "{name}");
+        }
+        let acp = &golden["acp"];
+        let mut params = to_params(&initialize_request()).unwrap();
+        assert_eq!(params["clientInfo"]["version"], crate::APP_VERSION);
+        params["clientInfo"]["version"] = acp["initialize_params"]["clientInfo"]["version"].clone();
+        assert_eq!(params, acp["initialize_params"]);
+        let m = &ACP.methods;
+        assert_eq!(
+            json!([
+                m.initialize,
+                m.session_new,
+                m.session_load,
+                m.session_list,
+                m.session_close,
+                m.session_prompt
+            ]),
+            acp["methods_host_sends"]["requests"]
+        );
+        assert_eq!(
+            json!([m.session_cancel]),
+            acp["methods_host_sends"]["notifications"]
+        );
+        assert_eq!(
+            json!([m.request_permission]),
+            acp["methods_host_handles"]["requests_from_agent"]
+        );
+        assert_eq!(
+            json!([m.session_update]),
+            acp["methods_host_handles"]["notifications_from_agent"]
+        );
     }
 }

@@ -1,0 +1,32 @@
+{
+  "ids": {
+    "me": "7f3a9c2e51d84b06a1e2f9c3d4b5a6978e1f2a3b4c5d6e7f8091a2b3c4d5e6f7",
+    "peer": "c41d0e9b2a7f4c3e8d1b6a5f9e2c7d40b1a2c3d4e5f60718293a4b5c6d7e8f90",
+    "ferry_conversation": "0193b6f0-7c1e-7a42-9d3e-5f6a7b8c9d01"
+  },
+  "windows": {
+    "default": {
+      "width": 1280,
+      "height": 800
+    },
+    "fullscreen": {
+      "width": 1728,
+      "height": 1117
+    }
+  },
+  "debug_scroll_to_end": -3000,
+  "peer_direct_addr": "127.0.0.1:53214",
+  "log_lines": {
+    "endpoint_bound": "endpoint bound on 127.0.0.1:53201, [::1]:53202",
+    "model_running": "ollama 0.40.21 already running at http://127.0.0.1:11434",
+    "peer_connected": "peer c41d0e9b connected (direct 127.0.0.1:53214)",
+    "model_present": "qwen3.5:2b-mlx present (runner mlx, context 65536)"
+  },
+  "live": {
+    "loopback": "127.0.0.1",
+    "timing": {
+      "poll_ms": 20
+    }
+  },
+  "model": "qwen3.5:2b-mlx"
+}
