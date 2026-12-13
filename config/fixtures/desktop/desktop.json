@@ -26,10 +26,6 @@
     { "keys": "ctrl-cmd-f", "action": "toggle_fullscreen" },
     { "keys": "cmd-n", "action": "new_chat" }
   ],
-  "shortcut_hints": {
-    "new_chat": "⌘N",
-    "toggle_debug_panel": "⌘D"
-  },
   "menus": [
     {
       "title": "EVY",
@@ -71,10 +67,8 @@
       "lightness": 0.6,
       "alpha": 0.35
     },
-    "font_size": 13,
-    "radius": 6,
     "mono_font": "Menlo",
-    "text": { "xs": 12, "sm": 13, "message": 14, "mono": 11.5 },
+    "text": { "small": 12, "normal": 13, "message": 14 },
     "spacing_rems": {
       "xxs": 0.125,
       "xs": 0.25,
@@ -85,7 +79,10 @@
       "xxl": 1.25,
       "xxxl": 1.5
     },
+    "radii": { "small": 4, "medium": 6, "large": 12 },
     "border_width": 1,
+    "line_heights": { "small": 18, "message": 22 },
+    "control": { "height": 30, "padding_x": 10 },
     "status_dot": 6
   },
   "layout": {
@@ -93,58 +90,25 @@
     "sidebar": { "width": 220, "min_width": 168 },
     "debug_panel": { "width": 380, "min_width": 280 },
     "min_chat_width": 320,
-    "divider": { "width": 6, "line_width": 1 },
+    "divider_width": 6,
     "content_max_width": 760
   },
   "sidebar": {
     "titlebar_leading_inset": 84,
-    "row": { "height": 30, "radius": 6 },
-    "new_chat": { "height": 32, "radius": 6, "icon_size": 15 }
+    "new_chat_icon_size": 15
   },
   "chat": {
-    "header": { "title_gap": 2, "status_gap": 6 },
-    "switcher": {
-      "padding": 2,
-      "gap": 2,
-      "radius": 7,
-      "segment": { "padding_x": 10, "height": 22, "radius": 5 }
-    },
-    "debug_toggle": { "padding_x": 10, "height": 28, "radius": 7 },
-    "missed_schedule": { "radius": 8 },
-    "messages": {
-      "row_padding": 0,
-      "first_padding_top": 20,
-      "exchange_padding_top": 28
-    },
-    "bubble": {
-      "max_width_fraction": 0.8,
-      "padding_x": 14,
-      "padding_y": 9,
-      "radius": 14,
-      "line_height": 22
-    },
-    "reply": {
-      "padding_top": 14,
-      "gap": 10,
-      "line_height": 23,
-      "tag": { "text_size": 11, "padding_x": 6, "padding_y": 1, "radius": 4 }
-    },
-    "composer": {
-      "min_lines": 1,
-      "max_lines": 10,
-      "radius": 12,
-      "hint_padding_left": 11,
-      "hint_padding_right": 4
-    },
-    "empty_state": { "title_size": 24 }
+    "switcher_segment_height": 22,
+    "bubble_max_width_fraction": 0.8,
+    "composer_lines": { "min": 1, "max": 10 },
+    "empty_title_size": 24
   },
   "debug_panel": {
     "log_cap": 500,
     "follow_threshold": 24,
     "copy_feedback_ms": 1500,
-    "peer_card_radius": 6,
-    "field": { "line_height": 18, "key_width": 104 },
-    "log": { "line_height": 17, "level_width": 36 }
+    "field_key_width": 104,
+    "log_level_width": 40
   },
   "formatting": {
     "months": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],

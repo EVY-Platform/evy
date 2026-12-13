@@ -33,25 +33,32 @@ use crate::settings::AppAction;
 gpui::actions!(
     evy,
     [
-        /// Show or hide the debug panel (cmd-D).
+        /// Show or hide the debug panel.
         ToggleDebugPanel,
-        /// Graceful quit: `Command::Shutdown`, wait for `done` (cmd-Q, cmd-W, window close).
+        /// Graceful quit: `Command::Shutdown`, wait for `done` (its key bindings, window close).
         Quit,
-        /// Native macOS full screen (ctrl-cmd-F).
+        /// Native macOS full screen.
         ToggleFullscreen,
         /// Fill the usable area of the current display or restore the previous frame.
         FitScreen,
-        /// Start a new chat (cmd-N).
+        /// Start a new chat.
         NewChat,
     ]
 );
 
-/// Initialize gpui-kit, the theme, key bindings and the app menu from the desktop settings. Call
-/// once, before opening windows.
+/// Initialize gpui-kit, the theme, key bindings and the app menu from the packaged desktop
+/// settings. Call once, before opening windows.
 pub fn init(cx: &mut App) {
-    let settings = settings::desktop();
+    init_with(settings::desktop(), cx);
+}
+
+/// [`init`] with other settings, which must have passed [`settings::DesktopSettings::validate`].
+/// The views of this app read their theme, layout, view values and shortcut hints from them;
+/// the window options, text formats and process settings stay packaged.
+pub fn init_with(settings: &'static settings::DesktopSettings, cx: &mut App) {
+    cx.set_global(settings::Installed(settings));
     gpui_kit::init(cx);
-    theme::apply(cx);
+    theme::apply(&settings.theme, cx);
     cx.bind_keys(
         settings
             .keybindings

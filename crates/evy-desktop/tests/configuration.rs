@@ -133,7 +133,7 @@ fn an_invalid_override_fails_before_creating_anything() {
 mod desktop_settings {
     use std::time::Duration;
 
-    use evy_desktop::settings::{DESKTOP_JSON, DesktopSettings, desktop};
+    use evy_desktop::settings::{AppAction, DESKTOP_JSON, DesktopSettings, desktop};
     use serde_json::{Value, json};
 
     /// Independent expectations: a change to a packaged default must change this fixture too.
@@ -185,8 +185,16 @@ mod desktop_settings {
             f32_at(&want, "/layout/debug_panel/min_width")
         );
         assert_eq!(
-            s.theme.text.mono.as_f32(),
-            f32_at(&want, "/theme/text/mono")
+            s.theme.text.small.as_f32(),
+            f32_at(&want, "/theme/text/small")
+        );
+        assert_eq!(
+            s.theme.radii.large.as_f32(),
+            f32_at(&want, "/theme/radii/large")
+        );
+        assert_eq!(
+            s.layout.divider_width,
+            f32_at(&want, "/layout/divider_width")
         );
         assert_eq!(
             s.theme.spacing.md.0,
@@ -215,6 +223,51 @@ mod desktop_settings {
                 .unwrap()
                 .replace("{name}", "B")
         );
+    }
+
+    /// A binding of `action` placed before the packaged ones, so it is the first in declaration
+    /// order.
+    fn with_first_binding(keys: &str, action: &Value) -> Value {
+        let mut doc = packaged();
+        doc["keybindings"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({ "keys": keys, "action": action }));
+        doc
+    }
+
+    #[test]
+    fn shortcut_hints_format_the_first_binding_of_each_action() {
+        let f = super::fixture();
+        let hints = &f["shortcut_hints"];
+        let action = |v: &Value| serde_json::from_value::<AppAction>(v.clone()).unwrap();
+        for (name, hint) in hints["packaged"].as_object().unwrap() {
+            let action = action(&json!(name));
+            assert_eq!(desktop().shortcut_hint(action).as_deref(), hint.as_str());
+        }
+        // Remapped actions, including multi-key chords: the binding declared first wins over the
+        // packaged one, and every chord goes through the macOS keystroke formatter.
+        for case in hints["remapped"].as_array().unwrap() {
+            let keys = case["keys"].as_str().unwrap();
+            let settings = load(&with_first_binding(keys, &case["action"])).expect(keys);
+            assert_eq!(
+                settings.shortcut_hint(action(&case["action"])).as_deref(),
+                case["hint"].as_str(),
+                "{keys}"
+            );
+        }
+        // Quit has two bindings and no hint to show; both must stay bound.
+        let quit: Vec<&str> = desktop()
+            .keybindings
+            .iter()
+            .filter(|b| b.action == AppAction::Quit)
+            .map(|b| b.keys.as_str())
+            .collect();
+        assert_eq!(
+            quit,
+            serde_json::from_value::<Vec<String>>(hints["quit"].clone()).unwrap()
+        );
+        assert!(!AppAction::HINTED.contains(&AppAction::Quit));
     }
 
     #[test]
@@ -266,10 +319,16 @@ mod desktop_settings {
                 d["layout"]["debug_panel"]["width"] = json!(0)
             }),
             ("chat composer lines", |d| {
-                d["chat"]["composer"]["min_lines"] = json!(11)
+                d["chat"]["composer_lines"]["min"] = json!(11)
             }),
             ("chat bubble maximum width fraction", |d| {
-                d["chat"]["bubble"]["max_width_fraction"] = json!(1.5)
+                d["chat"]["bubble_max_width_fraction"] = json!(1.5)
+            }),
+            ("theme medium radius", |d| {
+                d["theme"]["radii"]["medium"] = json!(0)
+            }),
+            ("theme border width must not exceed", |d| {
+                d["theme"]["border_width"] = json!(8)
             }),
             ("theme selection hue", |d| {
                 d["theme"]["selection"]["hue_degrees"] = json!(400)
@@ -306,6 +365,36 @@ mod desktop_settings {
                 d["engine_runtime"]["worker_threads"] = json!(0)
             }),
             ("#rrggbb", |d| d["theme"]["palette"]["red"] = json!("red")),
+            // The same chord, however its modifiers are spelled, cannot trigger two actions.
+            ("bound to both", |d| {
+                d["keybindings"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "keys": "cmd-d", "action": "new_chat" }))
+            }),
+            ("bound to both", |d| {
+                d["keybindings"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "keys": "cmd-shift-k cmd-n", "action": "quit" }));
+                d["keybindings"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "keys": "shift-cmd-k cmd-n", "action": "new_chat" }))
+            }),
+            // A control that prints its shortcut needs a binding to print.
+            ("NewChat has no key binding", |d| {
+                d["keybindings"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|b| b["action"] != "new_chat")
+            }),
+            ("ToggleDebugPanel has no key binding", |d| {
+                d["keybindings"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|b| b["action"] != "toggle_debug_panel")
+            }),
         ];
         for (named, adjust) in cases {
             let mut doc = packaged();

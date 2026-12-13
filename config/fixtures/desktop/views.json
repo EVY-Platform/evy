@@ -15,5 +15,16 @@
     "sidebar_blank": { "x": 24, "bottom_inset": 24 },
     "chat_canvas_empty": { "x": 12, "y": 24 },
     "chat_canvas_with_reply": { "x": 12, "y": 36 }
+  },
+  "theme_override": {
+    "radii": { "medium": 10 },
+    "spacing_rems": { "md": 0.625 },
+    "text": { "small": 16 },
+    "border_width": 3
+  },
+  "remapped_keys": {
+    "new_chat": "cmd-shift-n",
+    "toggle_debug_panel": "cmd-k cmd-d",
+    "debug_hint": "⌘K ⌘D"
   }
 }

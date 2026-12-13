@@ -1,18 +1,19 @@
-//! Desktop settings: window, menus and key bindings, theme, layout, per-view styling, text
-//! formatting, shutdown and the engine's async runtime. Packaged in `config/desktop.json`, embedded
+//! Desktop settings: window, menus and key bindings, theme, layout, the few view values no shared
+//! style covers, text formatting, shutdown and the engine's async runtime. Packaged in `config/desktop.json`, embedded
 //! at compile time so they never depend on the working directory, deserialized into strict types
 //! (every field required, unknown fields rejected) and validated once. Durations carry their unit
 //! in the field name (`_ms`, `_secs`); lengths are logical pixels unless the name says `rems`.
 //!
 //! The real app ([`crate::init`] from `main`) and headless or test startup read the same snapshot
-//! through [`desktop`]. A malformed resource is a build defect: the unit tests parse and validate
+//! through [`desktop`]. [`crate::init_with`] installs another validated snapshot for one app, and the
+//! views read whichever is installed through [`current`]. A malformed resource is a build defect: the unit tests parse and validate
 //! it, so it fails `cargo test` before it can ship.
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use anyhow::{Result, bail, ensure};
-use gpui::{Hsla, Keystroke, OperatingSystem, Pixels, Rems, px, rems};
+use anyhow::{Context as _, Result, bail, ensure};
+use gpui::{App, Global, Hsla, Keystroke, OperatingSystem, Pixels, Rems, px, rems};
 use gpui_kit::component::ThemeMode;
 use serde::{Deserialize, Deserializer};
 
@@ -35,13 +36,23 @@ pub fn desktop() -> &'static DesktopSettings {
     &PACKAGED
 }
 
+/// The settings installed in one app by [`crate::init_with`].
+pub(crate) struct Installed(pub(crate) &'static DesktopSettings);
+
+impl Global for Installed {}
+
+/// The settings the views of this app read: the installed snapshot, else the packaged one.
+pub fn current(cx: &App) -> &'static DesktopSettings {
+    cx.try_global::<Installed>()
+        .map_or_else(desktop, |installed| installed.0)
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DesktopSettings {
     pub window: WindowSettings,
+    /// In declaration order: a control's shortcut hint shows the first binding of its action.
     pub keybindings: Vec<KeyBindingSetting>,
-    /// Key chords as the views print them beside a control.
-    pub shortcut_hints: ShortcutHints,
     pub menus: Vec<MenuSetting>,
     pub theme: ThemeSettings,
     pub layout: LayoutSettings,
@@ -127,19 +138,18 @@ pub enum AppAction {
     NewChat,
 }
 
+impl AppAction {
+    /// Actions whose shortcut a control prints beside it: the "New chat" row, and the debug
+    /// toggle, the debug panel header and the failed-runtime notice.
+    pub const HINTED: [AppAction; 2] = [AppAction::NewChat, AppAction::ToggleDebugPanel];
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyBindingSetting {
     /// GPUI keystroke syntax, chords separated by spaces (`cmd-d`, `ctrl-cmd-f`).
     pub keys: String,
     pub action: AppAction,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ShortcutHints {
-    pub new_chat: String,
-    pub toggle_debug_panel: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -158,25 +168,25 @@ pub struct MenuItemSetting {
 
 // ---- theme ----------------------------------------------------------------------------------------
 
+/// Styles shared by every view. Each value has several consumers; a view picks the step it needs.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeSettings {
     pub mode: ThemeMode,
     pub palette: Palette,
     pub selection: SelectionSetting,
-    /// The theme's base font size; it is also the window's rem.
-    #[serde(deserialize_with = "pixels")]
-    pub font_size: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
     /// Monospace face for ids, paths and the log.
     pub mono_font: String,
     pub text: TextSizes,
-    /// The spacing scale for paddings, margins and gaps, in rems of the base font size.
+    /// The spacing scale for paddings, margins and gaps, in rems of the normal text size.
     #[serde(rename = "spacing_rems")]
     pub spacing: Spacing,
+    pub radii: Radii,
+    /// Every border, and the visible line of a divider.
     #[serde(deserialize_with = "pixels")]
     pub border_width: Pixels,
+    pub line_heights: LineHeights,
+    pub control: ControlSettings,
     /// Diameter of a status dot (chat header, peers).
     #[serde(deserialize_with = "pixels")]
     pub status_dot: Pixels,
@@ -249,21 +259,56 @@ impl SelectionSetting {
     }
 }
 
-/// Explicit text sizes. The theme's rem is its base font size, so GPUI's `text_xs()` would be
+/// Explicit text sizes. The window's rem is the normal size, so GPUI's `text_xs()` would be
 /// smaller than intended; the views use these instead.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextSizes {
+    /// Secondary labels, monospace values, the log and reply tags.
     #[serde(deserialize_with = "pixels")]
-    pub xs: Pixels,
+    pub small: Pixels,
+    /// The theme's base font size and the window's rem: titles, rows and body text.
     #[serde(deserialize_with = "pixels")]
-    pub sm: Pixels,
+    pub normal: Pixels,
     /// Message text in the chat.
     #[serde(deserialize_with = "pixels")]
     pub message: Pixels,
-    /// Monospace values in the debug panel and the log.
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Radii {
+    /// Reply tags and switcher segments.
     #[serde(deserialize_with = "pixels")]
-    pub mono: Pixels,
+    pub small: Pixels,
+    /// The kit theme's radius, sidebar rows, new chat, header controls, peer cards and notices.
+    #[serde(deserialize_with = "pixels")]
+    pub medium: Pixels,
+    /// The composer and my message bubbles.
+    #[serde(deserialize_with = "pixels")]
+    pub large: Pixels,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineHeights {
+    /// Debug panel fields and the log.
+    #[serde(deserialize_with = "pixels")]
+    pub small: Pixels,
+    /// My messages and EVY's replies.
+    #[serde(deserialize_with = "pixels")]
+    pub message: Pixels,
+}
+
+/// Compact controls: sidebar rows, new chat and the debug toggle share the height; the switcher
+/// segments and the debug toggle share the padding.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlSettings {
+    #[serde(deserialize_with = "pixels")]
+    pub height: Pixels,
+    #[serde(deserialize_with = "pixels")]
+    pub padding_x: Pixels,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -299,7 +344,9 @@ pub struct LayoutSettings {
     pub debug_panel: PanelWidth,
     /// Chat column kept between the sidebar and the debug panel.
     pub min_chat_width: f32,
-    pub divider: DividerSettings,
+    /// The drag handle beside the sidebar, and the one beside the debug panel. Its visible line
+    /// is the theme's border width.
+    pub divider_width: f32,
     /// Readable width of the message column and composer.
     pub content_max_width: f32,
 }
@@ -313,182 +360,41 @@ pub struct PanelWidth {
     pub min_width: f32,
 }
 
-/// The drag handle beside the sidebar, and the one beside the debug panel.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DividerSettings {
-    pub width: f32,
-    /// The visible line in its middle.
-    pub line_width: f32,
-}
-
 // ---- views ----------------------------------------------------------------------------------------
 
+/// What the theme does not cover in each view: positions, hit targets, behaviour and one-off
+/// sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SidebarSettings {
     /// Room left of the host name for the traffic lights.
     #[serde(deserialize_with = "pixels")]
     pub titlebar_leading_inset: Pixels,
-    pub row: RowSettings,
-    pub new_chat: NewChatSettings,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RowSettings {
-    #[serde(deserialize_with = "pixels")]
-    pub height: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NewChatSettings {
-    #[serde(deserialize_with = "pixels")]
-    pub height: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
     /// The "+" glyph.
     #[serde(deserialize_with = "pixels")]
-    pub icon_size: Pixels,
+    pub new_chat_icon_size: Pixels,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatSettings {
-    pub header: ChatHeaderSettings,
-    pub switcher: SwitcherSettings,
-    pub debug_toggle: ControlSettings,
-    pub missed_schedule: MissedScheduleSettings,
-    pub messages: MessagesSettings,
-    pub bubble: BubbleSettings,
-    pub reply: ReplySettings,
-    pub composer: ComposerSettings,
-    pub empty_state: EmptyStateSettings,
+    /// A segment of the `Pi | Hermes` control, inside its padding and border.
+    #[serde(deserialize_with = "pixels")]
+    pub switcher_segment_height: Pixels,
+    /// Widest bubble of mine, as a fraction of the message column.
+    pub bubble_max_width_fraction: f32,
+    /// The message box grows from `min` to `max` lines, then scrolls.
+    pub composer_lines: ComposerLines,
+    /// "Ask EVY anything."
+    #[serde(deserialize_with = "pixels")]
+    pub empty_title_size: Pixels,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChatHeaderSettings {
-    /// Between the title and the status line.
-    #[serde(deserialize_with = "pixels")]
-    pub title_gap: Pixels,
-    /// Between the status dot and its text.
-    #[serde(deserialize_with = "pixels")]
-    pub status_gap: Pixels,
-}
-
-/// The `Pi | Hermes` segmented control.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SwitcherSettings {
-    #[serde(deserialize_with = "pixels")]
-    pub padding: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub gap: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
-    pub segment: ControlSettings,
-}
-
-/// A compact header control.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ControlSettings {
-    #[serde(deserialize_with = "pixels")]
-    pub padding_x: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub height: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MissedScheduleSettings {
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MessagesSettings {
-    /// The list's own row padding; rows space themselves.
-    #[serde(deserialize_with = "pixels")]
-    pub row_padding: Pixels,
-    /// Above my first message.
-    #[serde(deserialize_with = "pixels")]
-    pub first_padding_top: Pixels,
-    /// Above each later message of mine: a new exchange gets more room than a reply.
-    #[serde(deserialize_with = "pixels")]
-    pub exchange_padding_top: Pixels,
-}
-
-/// My messages.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BubbleSettings {
-    /// Widest bubble, as a fraction of the message column.
-    pub max_width_fraction: f32,
-    #[serde(deserialize_with = "pixels")]
-    pub padding_x: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub padding_y: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub line_height: Pixels,
-}
-
-/// EVY's replies.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReplySettings {
-    #[serde(deserialize_with = "pixels")]
-    pub padding_top: Pixels,
-    /// Between tool statuses, the text and the tag.
-    #[serde(deserialize_with = "pixels")]
-    pub gap: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub line_height: Pixels,
-    pub tag: TagSettings,
-}
-
-/// The runtime and origin pills under a reply.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TagSettings {
-    #[serde(deserialize_with = "pixels")]
-    pub text_size: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub padding_x: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub padding_y: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComposerSettings {
-    /// The message box grows from `min_lines` to `max_lines`, then scrolls.
-    pub min_lines: usize,
-    pub max_lines: usize,
-    #[serde(deserialize_with = "pixels")]
-    pub radius: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub hint_padding_left: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub hint_padding_right: Pixels,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmptyStateSettings {
-    #[serde(deserialize_with = "pixels")]
-    pub title_size: Pixels,
+pub struct ComposerLines {
+    pub min: usize,
+    pub max: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -502,30 +408,12 @@ pub struct DebugPanelSettings {
     /// How long "Copied" replaces "Copy my host ID".
     #[serde(rename = "copy_feedback_ms", deserialize_with = "millis")]
     pub copy_feedback: Duration,
+    /// The key column of a key and value row.
     #[serde(deserialize_with = "pixels")]
-    pub peer_card_radius: Pixels,
-    pub field: FieldSettings,
-    pub log: LogSettings,
-}
-
-/// A key and value row.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FieldSettings {
+    pub field_key_width: Pixels,
+    /// The level column of the log.
     #[serde(deserialize_with = "pixels")]
-    pub line_height: Pixels,
-    #[serde(deserialize_with = "pixels")]
-    pub key_width: Pixels,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LogSettings {
-    #[serde(deserialize_with = "pixels")]
-    pub line_height: Pixels,
-    /// The level column.
-    #[serde(deserialize_with = "pixels")]
-    pub level_width: Pixels,
+    pub log_level_width: Pixels,
 }
 
 // ---- formatting -----------------------------------------------------------------------------------
@@ -648,7 +536,8 @@ impl DesktopSettings {
     }
 
     /// Positive sizes, durations and counts, minimums within their defaults, well-formed key
-    /// chords and templates. Errors name the setting.
+    /// chords with no chord bound twice and a binding for every hinted action, and templates.
+    /// Errors name the setting.
     pub fn validate(&self) -> Result<()> {
         let w = &self.window;
         for (what, size) in [
@@ -688,20 +577,30 @@ impl DesktopSettings {
         );
 
         ensure!(!self.keybindings.is_empty(), "the key bindings are empty");
+        let mut bound: Vec<(String, AppAction)> = Vec::new();
         for binding in &self.keybindings {
-            let chords: Vec<&str> = binding.keys.split_whitespace().collect();
-            ensure!(!chords.is_empty(), "a key binding has no keys");
-            for chord in chords {
-                if let Err(e) = Keystroke::parse_with_os(chord, OperatingSystem::Mac) {
-                    bail!("the key binding {:?} is invalid: {e}", binding.keys);
-                }
+            let chords = parse_keys(&binding.keys)?;
+            // The canonical spelling, so `shift-cmd-k` and `cmd-shift-k` are the same chord.
+            let canonical = chords
+                .iter()
+                .map(|k| k.unparse(OperatingSystem::Mac))
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some((_, other)) = bound.iter().find(|(keys, _)| *keys == canonical) {
+                bail!(
+                    "the key binding {:?} is bound to both {other:?} and {:?}",
+                    binding.keys,
+                    binding.action
+                );
             }
+            bound.push((canonical, binding.action));
         }
-        let hints = &self.shortcut_hints;
-        ensure!(
-            !hints.new_chat.is_empty() && !hints.toggle_debug_panel.is_empty(),
-            "the shortcut hints must not be empty"
-        );
+        for action in AppAction::HINTED {
+            ensure!(
+                self.shortcut_hint(action).is_some(),
+                "the hinted action {action:?} has no key binding"
+            );
+        }
         ensure!(!self.menus.is_empty(), "the menus are empty");
         for menu in &self.menus {
             ensure!(!menu.title.is_empty(), "a menu title is empty");
@@ -732,6 +631,22 @@ impl DesktopSettings {
             );
         }
         ensure!(!t.mono_font.is_empty(), "the theme mono font is empty");
+        for (what, value) in [
+            ("theme small text size", t.text.small),
+            ("theme normal text size", t.text.normal),
+            ("theme message text size", t.text.message),
+            ("theme small radius", t.radii.small),
+            ("theme medium radius", t.radii.medium),
+            ("theme large radius", t.radii.large),
+            ("theme border width", t.border_width),
+            ("theme small line height", t.line_heights.small),
+            ("theme message line height", t.line_heights.message),
+            ("theme control height", t.control.height),
+            ("theme control padding", t.control.padding_x),
+            ("theme status dot", t.status_dot),
+        ] {
+            ensure!(positive(value.as_f32()), "the {what} must be positive");
+        }
         let sp = &t.spacing;
         let spacing = [sp.xxs, sp.xs, sp.sm, sp.md, sp.lg, sp.xl, sp.xxl, sp.xxxl];
         ensure!(
@@ -747,8 +662,7 @@ impl DesktopSettings {
             ("layout debug panel width", l.debug_panel.width),
             ("layout debug panel minimum width", l.debug_panel.min_width),
             ("layout minimum chat width", l.min_chat_width),
-            ("layout divider width", l.divider.width),
-            ("layout divider line width", l.divider.line_width),
+            ("layout divider width", l.divider_width),
             ("layout content maximum width", l.content_max_width),
         ] {
             ensure!(positive(value), "the {what} must be positive");
@@ -760,60 +674,34 @@ impl DesktopSettings {
             );
         }
         ensure!(
-            l.divider.line_width <= l.divider.width,
-            "the layout divider line width must not exceed the divider width"
+            t.border_width.as_f32() <= l.divider_width,
+            "the theme border width must not exceed the layout divider width"
         );
 
         let c = &self.chat;
         ensure!(
-            c.composer.min_lines > 0 && c.composer.min_lines <= c.composer.max_lines,
+            c.composer_lines.min > 0 && c.composer_lines.min <= c.composer_lines.max,
             "the chat composer lines must be positive with the minimum not above the maximum"
         );
         ensure!(
-            c.bubble.max_width_fraction > 0. && c.bubble.max_width_fraction <= 1.,
+            c.bubble_max_width_fraction > 0. && c.bubble_max_width_fraction <= 1.,
             "the chat bubble maximum width fraction must be in (0, 1]"
         );
+        let d = &self.debug_panel;
         for (what, value) in [
-            ("theme font size", t.font_size),
-            ("theme extra small text size", t.text.xs),
-            ("theme small text size", t.text.sm),
-            ("theme message text size", t.text.message),
-            ("theme mono text size", t.text.mono),
-            ("theme status dot", t.status_dot),
             ("window chrome drag threshold", w.chrome.drag_threshold),
-            ("sidebar row height", self.sidebar.row.height),
-            ("sidebar new chat height", self.sidebar.new_chat.height),
             (
                 "sidebar new chat icon size",
-                self.sidebar.new_chat.icon_size,
+                self.sidebar.new_chat_icon_size,
             ),
-            ("chat switcher segment height", c.switcher.segment.height),
-            ("chat debug toggle height", c.debug_toggle.height),
-            ("chat bubble line height", c.bubble.line_height),
-            ("chat reply line height", c.reply.line_height),
-            ("chat reply tag text size", c.reply.tag.text_size),
-            ("chat empty state title size", c.empty_state.title_size),
-            (
-                "debug panel field line height",
-                self.debug_panel.field.line_height,
-            ),
-            (
-                "debug panel field key width",
-                self.debug_panel.field.key_width,
-            ),
-            (
-                "debug panel log line height",
-                self.debug_panel.log.line_height,
-            ),
-            (
-                "debug panel log level width",
-                self.debug_panel.log.level_width,
-            ),
+            ("chat switcher segment height", c.switcher_segment_height),
+            ("chat empty title size", c.empty_title_size),
+            ("debug panel field key width", d.field_key_width),
+            ("debug panel log level width", d.log_level_width),
         ] {
             ensure!(positive(value.as_f32()), "the {what} must be positive");
         }
 
-        let d = &self.debug_panel;
         ensure!(d.log_cap > 0, "the debug panel log cap must be positive");
         ensure!(
             !d.copy_feedback.is_zero(),
@@ -889,6 +777,35 @@ impl DesktopSettings {
         );
         Ok(())
     }
+}
+
+impl DesktopSettings {
+    /// The first binding of `action`, in declaration order, as macOS prints it: each chord
+    /// through GPUI's keystroke formatter (`⌘N`, `⌃⌥N`), chords separated by a space. `None`
+    /// when the action has no binding or its keys do not parse ([`Self::validate`] refuses both
+    /// for a hinted action).
+    pub fn shortcut_hint(&self, action: AppAction) -> Option<String> {
+        let binding = self.keybindings.iter().find(|b| b.action == action)?;
+        let chords = parse_keys(&binding.keys).ok()?;
+        Some(
+            chords
+                .iter()
+                .map(|k| k.display(OperatingSystem::Mac).to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+}
+
+/// A binding's chords, parsed with macOS modifier names.
+fn parse_keys(keys: &str) -> Result<Vec<Keystroke>> {
+    let chords = keys
+        .split_whitespace()
+        .map(|chord| Keystroke::parse_with_os(chord, OperatingSystem::Mac))
+        .collect::<Result<Vec<_>, _>>()
+        .with_context(|| format!("the key binding {keys:?} is invalid"))?;
+    ensure!(!chords.is_empty(), "a key binding has no keys");
+    Ok(chords)
 }
 
 fn positive(value: f32) -> bool {

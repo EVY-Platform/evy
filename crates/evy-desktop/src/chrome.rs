@@ -9,7 +9,7 @@ use objc2_foundation::NSRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::FitScreen;
-use crate::settings::desktop;
+use crate::settings::current;
 
 pub(crate) trait WindowChrome:
     InteractiveElement + StatefulInteractiveElement + Styled + Sized
@@ -17,8 +17,8 @@ pub(crate) trait WindowChrome:
     /// Fit the window on double-click. Interactive children can keep their own mouse handling
     /// with [`block_mouse_except_scroll`](InteractiveElement::block_mouse_except_scroll).
     fn fit_on_double_click(self) -> Self {
-        let clicks = desktop().window.chrome.fit_click_count;
         self.on_click(move |event, window, cx| {
+            let clicks = current(cx).window.chrome.fit_click_count;
             if event.click_count() == clicks && event.standard_click() {
                 window.dispatch_action(Box::new(FitScreen), cx);
                 cx.stop_propagation();
@@ -29,7 +29,7 @@ pub(crate) trait WindowChrome:
     /// Draggable titlebar band, including its non-interactive labels.
     #[track_caller]
     fn titlebar_strip(self, window: &mut Window, cx: &mut App) -> Self {
-        let settings = desktop();
+        let settings = current(cx);
         let chrome = settings.window.chrome;
         let press = window.use_state(cx, |_, _| None::<Point<Pixels>>);
         self.h(px(settings.layout.header_height))

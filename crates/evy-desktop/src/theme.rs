@@ -1,35 +1,20 @@
 //! Linear palette, copied from the GPUI spike and extended, applied on top of gpui-kit's theme. The
-//! values live in the `theme` section of `config/desktop.json`; these are short accessors for the
-//! views.
+//! values live in the `theme` section of `config/desktop.json`; the views read them from the
+//! settings installed in their app through [`theme`].
 
 use gpui::App;
 use gpui_kit::component::Theme;
 
-use crate::settings::{Palette, Spacing, TextSizes, ThemeSettings, desktop};
+use crate::settings::{ThemeSettings, current};
 
-pub fn theme() -> &'static ThemeSettings {
-    &desktop().theme
+/// The shared styles of this app's installed settings.
+pub fn theme(cx: &App) -> &'static ThemeSettings {
+    &current(cx).theme
 }
 
-pub fn palette() -> &'static Palette {
-    &theme().palette
-}
-
-pub fn text_sizes() -> &'static TextSizes {
-    &theme().text
-}
-
-pub fn space() -> &'static Spacing {
-    &theme().spacing
-}
-
-/// Monospace face for ids, paths and the log.
-pub fn mono_font() -> &'static str {
-    &theme().mono_font
-}
-
-pub fn apply(cx: &mut App) {
-    let settings = theme();
+/// Carry the palette, the normal text size (the window's rem) and the medium radius into
+/// gpui-kit's theme, which its components and the window's rem read.
+pub fn apply(settings: &ThemeSettings, cx: &mut App) {
     let p = &settings.palette;
     Theme::change(settings.mode, None, cx);
     Theme::update(cx, |t| {
@@ -62,7 +47,7 @@ pub fn apply(cx: &mut App) {
         t.colors.scrollbar = p.scrollbar_track;
         t.colors.scrollbar_thumb = p.border_strong;
         t.colors.scrollbar_thumb_hover = p.subtle_foreground;
-        t.font_size = settings.font_size;
-        t.radius = settings.radius;
+        t.font_size = settings.text.normal;
+        t.radius = settings.radii.medium;
     });
 }

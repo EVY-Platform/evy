@@ -9,7 +9,7 @@ use std::time::Duration;
 use evy_desktop::FitScreen;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
-use evy_desktop::settings::{LayoutSettings, desktop};
+use evy_desktop::settings::{DesktopSettings, LayoutSettings, desktop};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerState, PeerStatus,
     RuntimeState, SwitchStatus, SwitchStep,
@@ -28,7 +28,8 @@ use gpui_kit::component::Root;
 use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// Test data: host ids, shutdown timings and pointer positions (`config/fixtures/desktop/views.json`).
+/// Test data: host ids, shutdown timings, pointer positions and settings overrides
+/// (`config/fixtures/desktop/views.json`).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -36,6 +37,19 @@ struct Fixture {
     shutdown: ShutdownTimes,
     debug_scroll: Offset,
     double_click: DoubleClicks,
+    /// Merged into the packaged `theme` section.
+    theme_override: serde_json::Value,
+    /// Bindings placed before the packaged ones.
+    remapped_keys: RemappedKeys,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemappedKeys {
+    new_chat: String,
+    toggle_debug_panel: String,
+    /// What the failed-runtime notice prints for `toggle_debug_panel`.
+    debug_hint: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -159,6 +173,39 @@ fn open_app(
     open_app_with_fit_probe(cx, snapshot, None)
 }
 
+/// The packaged settings with `adjust` applied, validated and kept for the test's lifetime.
+fn settings_with(adjust: impl FnOnce(&mut serde_json::Value)) -> &'static DesktopSettings {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(evy_desktop::settings::DESKTOP_JSON).unwrap();
+    adjust(&mut doc);
+    let settings = DesktopSettings::parse(&doc.to_string()).unwrap();
+    settings.validate().unwrap();
+    Box::leak(Box::new(settings))
+}
+
+/// Merge `patch` into `doc`, object by object.
+fn merge(doc: &mut serde_json::Value, patch: &serde_json::Value) {
+    match (doc, patch) {
+        (serde_json::Value::Object(doc), serde_json::Value::Object(patch)) => {
+            for (key, value) in patch {
+                merge(
+                    doc.entry(key.clone()).or_insert(serde_json::Value::Null),
+                    value,
+                );
+            }
+        }
+        (doc, patch) => *doc = patch.clone(),
+    }
+}
+
+fn open_app_with<'a>(
+    cx: &'a mut TestAppContext,
+    snapshot: HostSnapshot,
+    settings: &'static DesktopSettings,
+) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
+    open_app_with_settings(cx, snapshot, None, settings)
+}
+
 struct FitProbe {
     view: Entity<AppView>,
     requests: Rc<Cell<usize>>,
@@ -179,7 +226,16 @@ fn open_app_with_fit_probe(
     snapshot: HostSnapshot,
     fit_requests: Option<Rc<Cell<usize>>>,
 ) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
-    cx.update(evy_desktop::init);
+    open_app_with_settings(cx, snapshot, fit_requests, desktop())
+}
+
+fn open_app_with_settings<'a>(
+    cx: &'a mut TestAppContext,
+    snapshot: HostSnapshot,
+    fit_requests: Option<Rc<Cell<usize>>>,
+    settings: &'static DesktopSettings,
+) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
+    cx.update(|cx| evy_desktop::init_with(settings, cx));
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
         Store::open(
@@ -476,6 +532,18 @@ fn quitting_sends_shutdown_and_the_window_stays_until_done_resolves(cx: &mut Tes
         ShutdownState::Finished
     );
     assert!(cx.simulate_close());
+}
+
+#[gpui::test]
+fn cmd_w_quits_like_cmd_q(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    cx.simulate_keystrokes("cmd-w");
+    assert_eq!(fx.commands(), vec![Command::Shutdown]);
+    assert_eq!(
+        app.read_with(cx, |a, _| a.shutdown_state()),
+        ShutdownState::Closing
+    );
+    drop(fx.done.take());
 }
 
 #[gpui::test]
@@ -1542,7 +1610,7 @@ fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
     drag_divider(cx, "sidebar-divider", 4_000.);
     let capped = element_width(cx, "sidebar");
     let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
-    let max = viewport - layout().divider.width - layout().min_chat_width;
+    let max = viewport - layout().divider_width - layout().min_chat_width;
     assert!(
         (capped - max).abs() < 1.5,
         "sidebar stops where the chat stays usable ({capped} vs {max})"
@@ -1595,7 +1663,7 @@ fn dragging_the_debug_divider_resizes_the_panel_beside_an_unchanged_sidebar(
     drag_divider(cx, "debug-divider", -2_000.);
     let capped = element_width(cx, "debug-panel");
     let max =
-        viewport - layout().sidebar.width - 2. * layout().divider.width - layout().min_chat_width;
+        viewport - layout().sidebar.width - 2. * layout().divider_width - layout().min_chat_width;
     assert!(
         (capped - max).abs() < 1.5,
         "the panel stops where the chat stays usable ({capped} vs {max})"
@@ -1673,4 +1741,197 @@ fn double_click_on_blank_transcript_requests_fit(cx: &mut TestAppContext) {
         2,
         "double-clicking the reply preserves the frame"
     );
+}
+
+// ---- installed settings ---------------------------------------------------------------------------
+
+/// The quads painted exactly over an element, in scaled pixels.
+fn quads_over(cx: &mut VisualTestContext, id: &str) -> Vec<gpui::Quad> {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find(id).bounds().scale(window.scale_factor());
+        let near = |a: gpui::ScaledPixels, b: gpui::ScaledPixels| (a.0 - b.0).abs() < 1.;
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| {
+                near(q.bounds.origin.x, bounds.origin.x)
+                    && near(q.bounds.origin.y, bounds.origin.y)
+                    && near(q.bounds.size.width, bounds.size.width)
+                    && near(q.bounds.size.height, bounds.size.height)
+            })
+            .collect()
+    })
+}
+
+fn element_bounds(cx: &mut VisualTestContext, id: &str) -> gpui::Bounds<gpui::Pixels> {
+    let id = gpui::SharedString::from(id.to_string());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).bounds()
+    })
+}
+
+fn scale(cx: &mut VisualTestContext) -> f32 {
+    cx.update(|window, _| window.scale_factor())
+}
+
+/// What one window shows of the theme's shared values.
+#[derive(Debug, PartialEq)]
+struct Painted {
+    /// Corner radius of the "New chat" row (sidebar) and the debug toggle (chat header).
+    medium_radii: [f32; 2],
+    /// Border width of "New chat", the composer, the debug panel header and the divider line.
+    borders: [f32; 4],
+    /// The "New chat" row's side margin and the space above the composer.
+    md_steps: [f32; 2],
+    /// Line boxes of small text: the sidebar host name and the composer hint.
+    small_text: [f32; 2],
+}
+
+fn painted(cx: &mut VisualTestContext) -> Painted {
+    let scale = scale(cx);
+    let radius = |cx: &mut VisualTestContext, id: &str| {
+        let quads = quads_over(cx, id);
+        let q = quads
+            .iter()
+            .find(|q| q.corner_radii.top_left.0 > 0.)
+            .unwrap_or_else(|| panic!("{id} paints no rounded quad: {quads:?}"));
+        q.corner_radii.top_left.0 / scale
+    };
+    let border = |cx: &mut VisualTestContext, id: &str, edge: fn(&gpui::Quad) -> f32| {
+        let quads = quads_over(cx, id);
+        let width = quads.iter().map(edge).fold(0., f32::max);
+        assert!(width > 0., "{id} paints no border: {quads:?}");
+        width / scale
+    };
+    // The divider's visible line: the thin quad painted inside the drag target.
+    let divider = element_bounds(cx, "sidebar-divider").scale(scale);
+    let line = cx.update(|window, _| {
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| {
+                q.bounds.origin.x.0 >= divider.origin.x.0
+                    && q.bounds.origin.x.0 + q.bounds.size.width.0
+                        <= divider.origin.x.0 + divider.size.width.0
+                    && q.bounds.size.width.0 < divider.size.width.0
+            })
+            .map(|q| q.bounds.size.width.0)
+            .fold(0., f32::max)
+    }) / scale;
+    let sidebar = element_bounds(cx, "sidebar");
+    let new_chat = element_bounds(cx, "new-chat");
+    let pad = element_bounds(cx, "composer-pad");
+    let composer = element_bounds(cx, "composer");
+    Painted {
+        medium_radii: [radius(cx, "new-chat"), radius(cx, "toggle-debug")],
+        borders: [
+            border(cx, "new-chat", |q| q.border_widths.left.0),
+            border(cx, "composer", |q| q.border_widths.top.0),
+            // A one-sided border paints as a fill clipped to the border's strip.
+            border(cx, "debug-titlebar", |q| {
+                q.content_mask.bounds.size.height.0
+            }),
+            line,
+        ],
+        md_steps: [
+            (new_chat.left() - sidebar.left()).as_f32(),
+            (composer.top() - pad.top()).as_f32(),
+        ],
+        small_text: [
+            element_bounds(cx, "sidebar-host").size.height.as_f32(),
+            element_bounds(cx, "composer-hint").size.height.as_f32(),
+        ],
+    }
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
+/// One radius, one spacing step, one text size and the border width, changed once in the theme,
+/// restyle the sidebar, the chat and the debug panel alike.
+#[gpui::test]
+fn a_theme_override_restyles_every_view(
+    packaged: &mut TestAppContext,
+    custom: &mut TestAppContext,
+) {
+    let settings = settings_with(|doc| merge(&mut doc["theme"], &FX.theme_override));
+    let (_, packaged_cx, _fx) = open_app(packaged, ready_snapshot());
+    packaged_cx.simulate_keystrokes("cmd-d");
+    let before = painted(packaged_cx);
+    let (_, custom_cx, _fx) = open_app_with(custom, ready_snapshot(), settings);
+    custom_cx.simulate_keystrokes("cmd-d");
+    let after = painted(custom_cx);
+
+    for (painted, theme) in [(&before, &desktop().theme), (&after, &settings.theme)] {
+        let rem = theme.text.normal.as_f32();
+        let md = theme.spacing.md.0 * rem;
+        assert!(
+            painted
+                .medium_radii
+                .iter()
+                .all(|r| close(*r, theme.radii.medium.as_f32())),
+            "{painted:?}"
+        );
+        assert!(
+            painted
+                .borders
+                .iter()
+                .all(|b| close(*b, theme.border_width.as_f32())),
+            "{painted:?}"
+        );
+        assert!(
+            painted.md_steps.iter().all(|m| close(*m, md)),
+            "{painted:?}"
+        );
+    }
+    assert_ne!(desktop().theme.radii.medium, settings.theme.radii.medium);
+    assert_ne!(desktop().theme.border_width, settings.theme.border_width);
+    assert_ne!(desktop().theme.spacing.md, settings.theme.spacing.md);
+    // Small text grows in proportion to its size wherever it is used.
+    let ratio = settings.theme.text.small.as_f32() / desktop().theme.text.small.as_f32();
+    for (b, a) in before.small_text.iter().zip(after.small_text) {
+        assert!((a / b - ratio).abs() < 0.05, "{before:?} -> {after:?}");
+    }
+}
+
+/// Remapped bindings drive both the shortcut and the hint the views print for it, including a
+/// multi-key chord.
+#[gpui::test]
+fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(cx: &mut TestAppContext) {
+    let keys = &FX.remapped_keys;
+    let settings = settings_with(|doc| {
+        let bindings = doc["keybindings"].as_array_mut().unwrap();
+        bindings.insert(
+            0,
+            serde_json::json!({ "keys": keys.new_chat, "action": "new_chat" }),
+        );
+        bindings.insert(
+            0,
+            serde_json::json!({ "keys": keys.toggle_debug_panel, "action": "toggle_debug_panel" }),
+        );
+    });
+    let mut failed = ready_snapshot();
+    failed.runtime.state = RuntimeState::Failed {
+        error: "exited".into(),
+    };
+    let (app, cx, fx) = open_app_with(cx, failed, settings);
+
+    let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
+    let reason = reason.unwrap().to_string();
+    assert!(reason.contains(&keys.debug_hint), "{reason}");
+
+    cx.simulate_keystrokes(&keys.toggle_debug_panel);
+    assert!(app.read_with(cx, |a, _| a.debug_open()));
+
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("c1"));
+    cx.simulate_keystrokes(&keys.new_chat);
+    assert_eq!(open_conversation(&app, cx), None);
 }
