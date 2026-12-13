@@ -9,7 +9,7 @@
     "container_base": "http://host.docker.internal:11434/v1",
     "mcp": "http://host.docker.internal:4321/mcp",
     "model": "qwen3.5:2b-mlx",
-    "label": "Qwen3.5 2B (local)",
+    "label": "qwen3.5:2b-mlx",
     "ollama_context": 65536,
     "pi_context": 32768,
     "data_dir_under_home": "Library/Application Support/EVY/default",

@@ -228,7 +228,7 @@ impl HostSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelSettings {
     id: String,
-    label: String,
+    reasoning_effort: String,
     ollama: OllamaOrigin,
     container_base: Url,
     ollama_context: u64,
@@ -266,9 +266,15 @@ impl ModelSettings {
         &self.id
     }
 
-    /// Display name: the packaged label for the packaged model, the id for any other.
+    /// Display name: the model id, so a profile never shows one model under another's name.
+    /// Presentation only: identities and history hashes never include it.
     pub fn label(&self) -> &str {
-        &self.label
+        &self.id
+    }
+
+    /// The reasoning effort both runtime profiles request.
+    pub fn reasoning_effort(&self) -> &str {
+        &self.reasoning_effort
     }
 
     /// The origin EVY's own requests use.
@@ -478,11 +484,6 @@ impl Settings {
             ),
         };
         let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.id.clone());
-        let label = if id == MODEL.model.id {
-            MODEL.model.label.clone()
-        } else {
-            id.clone()
-        };
         let ollama_context =
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
         let pi_context =
@@ -501,7 +502,7 @@ impl Settings {
         ));
         let model = ModelSettings {
             id,
-            label,
+            reasoning_effort: MODEL.model.reasoning_effort.clone(),
             ollama,
             container_base,
             ollama_context,

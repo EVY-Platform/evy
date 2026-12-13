@@ -3,7 +3,7 @@
   "container_api_path": "/v1",
   "model": {
     "id": "qwen3.5:2b-mlx",
-    "label": "Qwen3.5 2B (local)"
+    "reasoning_effort": "none"
   },
   "context": {
     "ollama_tokens": 65536,

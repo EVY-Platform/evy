@@ -18,7 +18,7 @@
           "models": [
             {
               "id": "qwen3.5:2b-mlx",
-              "name": "Qwen3.5 2B (local)",
+              "name": "qwen3.5:2b-mlx",
               "reasoning": false,
               "input": [
                 "text"
@@ -229,6 +229,11 @@
     }
   },
   "other_model": "x:1b",
+  "reasoning_effort": "none",
+  "presentation_only": [
+    { "EVY_PI_CONTEXT_LENGTH": "24576" },
+    { "EVY_OLLAMA_CONTEXT_LENGTH": "131072", "EVY_PI_CONTEXT_LENGTH": "65536" }
+  ],
   "identity_digests": {
     "pi": "24fc45c351ffecadb30bb5f545a123ba64a97713b6d2f5d970bb110e26e683c8",
     "hermes": "c00087db3b90329929364da398c16167e8e155f13e71f6b7a7815b09b4de9deb"

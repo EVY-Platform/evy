@@ -1,5 +1,5 @@
 //! The managed runtime profiles, rendered from the native templates under `config/runtimes/`
-//! plus the shared settings (model id and label, container base URL, context) and this
+//! plus the shared settings (model id, reasoning effort, container base URL, context) and this
 //! launch's tool endpoint. Templates never hold a value the settings own; rendering is
 //! structured (JSON and YAML trees, never text substitution), so any model name round-trips.
 //!
@@ -60,7 +60,7 @@ impl Templates {
         };
         reject_owned(
             model,
-            &["id", "name", "contextWindow"],
+            &["id", "name", "contextWindow", "samplingParams"],
             "pi/models.json model",
         )?;
         if !provider["api"].is_string() {
@@ -96,6 +96,14 @@ impl Templates {
         let Some(hermes_provider) = hermes_model.get("provider").and_then(Value::as_str) else {
             bail!("hermes/config.yaml: model.provider is required");
         };
+        if !hermes["agent"].is_object() {
+            bail!("hermes/config.yaml: agent must be a mapping");
+        }
+        reject_owned(
+            &hermes["agent"],
+            &["reasoning_effort"],
+            "hermes/config.yaml agent",
+        )?;
         reject_owned(
             &hermes["model"],
             &["default", "base_url", "context_length", "ollama_num_ctx"],
@@ -224,6 +232,7 @@ pub(crate) fn render_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> 
     entry["id"] = json!(model.id());
     entry["name"] = json!(model.label());
     entry["contextWindow"] = json!(model.pi_context());
+    entry["samplingParams"] = json!({"reasoning_effort": model.reasoning_effort()});
 
     let mut settings = t.pi_settings.clone();
     settings["defaultProvider"] = json!(t.pi_provider);
@@ -255,6 +264,7 @@ pub(crate) fn render_hermes(model: &ModelSettings, tools: Option<&ToolEndpoint>)
     m["base_url"] = json!(model.container_base().as_str());
     m["context_length"] = json!(model.ollama_context());
     m["ollama_num_ctx"] = json!(model.ollama_context());
+    config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
     if let Some(tools) = tools {
         let name = tools.server_name();
         // The ACP toolset must name the server, or Hermes hides its tools from the model.
@@ -300,6 +310,10 @@ mod tests {
         tool_server: ToolCase,
         /// A model other than the packaged one.
         other_model: String,
+        /// The effort both profiles request on packaged settings.
+        reasoning_effort: String,
+        /// Context overrides that change rendered profiles but never a runtime's identity.
+        presentation_only: Vec<std::collections::BTreeMap<String, String>>,
         /// The digest each runtime records for its packaged identity.
         identity_digests: std::collections::BTreeMap<String, String>,
     }
@@ -430,6 +444,55 @@ mod tests {
         for kind in RuntimeKind::ALL {
             let digest = identity(kind, defaults.model()).digest(kind);
             assert_eq!(digest, want[kind.as_str()], "{kind}");
+        }
+    }
+
+    /// The display label and context windows are presentation: changing them keeps every
+    /// recorded identity, so cached sessions survive.
+    #[test]
+    fn identity_digests_survive_display_and_context_changes() {
+        let f = fixture();
+        for env in &f.presentation_only {
+            let changed = settings(env);
+            assert_ne!(
+                render_pi(changed.model(), None).unwrap(),
+                render_pi(Settings::defaults().model(), None).unwrap(),
+                "{env:?} should change the rendered profile"
+            );
+            for kind in RuntimeKind::ALL {
+                let digest = identity(kind, changed.model()).digest(kind);
+                assert_eq!(digest, f.identity_digests[kind.as_str()], "{kind} {env:?}");
+            }
+        }
+    }
+
+    /// Pi and Hermes request the same reasoning effort, for the packaged and any other model,
+    /// and Pi's own reasoning capability flag stays as its template sets it.
+    #[test]
+    fn both_profiles_request_the_shared_reasoning_effort() {
+        let f = fixture();
+        let other = std::collections::BTreeMap::from([(
+            crate::config::environment::name(crate::config::defaults::EnvTarget::Model).to_owned(),
+            f.other_model.clone(),
+        )]);
+        for settings in [Settings::defaults(), settings(&other)] {
+            assert_eq!(settings.model().reasoning_effort(), f.reasoning_effort);
+            let pi = render_pi(settings.model(), None).unwrap();
+            let models: Value = serde_json::from_str(&pi.models_json).unwrap();
+            let entry = &models["providers"][&pi_provider().name]["models"][0];
+            assert_eq!(
+                entry["samplingParams"]["reasoning_effort"],
+                json!(f.reasoning_effort)
+            );
+            assert_eq!(
+                entry["reasoning"],
+                TEMPLATES.pi_models["providers"][&TEMPLATES.pi_provider]["models"][0]["reasoning"]
+            );
+            let hermes = parse_yaml(&render_hermes(settings.model(), None).unwrap());
+            assert_eq!(
+                hermes["agent"]["reasoning_effort"],
+                json!(f.reasoning_effort)
+            );
         }
     }
 

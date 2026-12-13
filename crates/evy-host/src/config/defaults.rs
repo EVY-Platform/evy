@@ -142,8 +142,9 @@ pub(crate) struct ModelResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelIdentityResource {
     pub id: String,
-    /// Display label for the packaged model only; another model is shown by its id.
-    pub label: String,
+    /// Written into both runtime profiles (Pi's sampling parameters, Hermes' agent settings).
+    /// Qwen3.5 thinks by default (1–6k thought tokens per reply); `none` disables it via Ollama.
+    pub reasoning_effort: String,
 }
 
 #[derive(Debug, Deserialize)]
