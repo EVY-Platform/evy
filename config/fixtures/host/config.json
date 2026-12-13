@@ -66,10 +66,8 @@
       "refresh_interval_ms": 41,
       "offline_gap_ms": 43,
       "rank_refresh_ms": 47,
-      "restart_backoff_ms": [
-        53,
-        59
-      ]
+      "backoff_multiplier": 3,
+      "restart_attempts": 2
     },
     "other_host": {
       "poll_ms": 103,
@@ -87,10 +85,8 @@
       "refresh_interval_ms": 141,
       "offline_gap_ms": 143,
       "rank_refresh_ms": 147,
-      "restart_backoff_ms": [
-        153,
-        159
-      ]
+      "backoff_multiplier": 1,
+      "restart_attempts": 4
     },
     "accepted": {
       "enough_memory_bytes": 13,
@@ -98,11 +94,8 @@
       "subscribe_capacity": 1,
       "sync_page": 1
     },
-    "decreasing_backoff_ms": [
-      5,
-      1
-    ],
     "overshoot_ms": 1,
-    "fractional_bounded_wait_ms": 1500
+    "fractional_bounded_wait_ms": 1500,
+    "overflowing_restart_attempts": 200
   }
 }

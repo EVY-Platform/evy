@@ -956,10 +956,10 @@ impl Core {
     }
 
     fn backoff(&self) -> Vec<Duration> {
-        self.hooks
-            .restart_backoff
-            .clone()
-            .unwrap_or_else(|| self.config.settings.engine().restart_backoff.clone())
+        restart_delays(
+            self.hooks.restart_backoff.as_deref(),
+            self.config.settings.engine(),
+        )
     }
 
     /// Next supervised restart after `restart_failures` consecutive failures, or `Failed`.
@@ -1337,4 +1337,40 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
 /// Returns whether `flag` is set (helper for [`EngineHooks::die_before_commit`]).
 fn hook_set(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
+}
+
+/// Restart delays: a hook's own list wins over the delays derived from the settings.
+fn restart_delays(hook: Option<&[Duration]>, settings: &EngineSettings) -> Vec<Duration> {
+    hook.map_or_else(|| settings.restart_backoff.clone(), <[Duration]>::to_vec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/operational.json"
+        ))
+        .unwrap()
+    }
+
+    fn millis(key: &str) -> Vec<Duration> {
+        serde_json::from_value::<Vec<u64>>(fixture()[key].clone())
+            .unwrap()
+            .into_iter()
+            .map(Duration::from_millis)
+            .collect()
+    }
+
+    /// Without a hook the engine restarts on the derived delays, one per attempt; a hook's list
+    /// takes precedence, including its length.
+    #[test]
+    fn hook_delays_take_precedence_over_derived_ones() {
+        let settings = crate::config::Settings::defaults();
+        let engine = settings.engine();
+        assert_eq!(restart_delays(None, engine), millis("restart_delays_ms"));
+        let hook = millis("hook_restart_delays_ms");
+        assert_eq!(restart_delays(Some(&hook), engine), hook);
+    }
 }

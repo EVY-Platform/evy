@@ -7,7 +7,8 @@
 //! - Allowlist = [`SyncConfig::peers`] (the engine passes `settings.peers` ∪ `--peer`), changed at
 //!   runtime by [`SyncService::add_peer`] / [`SyncService::remove_peer`]. Inbound connections from
 //!   other IDs are closed. For each allowlisted peer the host with the **lower ID dials** (one dial
-//!   task per peer); 2 s per attempt; backoff 250 ms → 5 s, reset once a session was established.
+//!   task per peer); each attempt bounded by the connect timeout; reconnect delays grow from the
+//!   poll to the background refresh, reset once a session was established.
 //!   The higher ID only accepts.
 //! - Session (same code both sides): subscribe to `Store::subscribe()` first → exchange
 //!   `Hello { host, name, cursors }` → then a **reader and a writer run concurrently** (two futures
@@ -32,7 +33,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::address_lookup::MemoryLookup;
@@ -533,7 +534,7 @@ impl Shared {
     async fn dial_loop(self: Arc<Self>, peer: EndpointId, epoch: u64, cancel: CancellationToken) {
         let Some(net) = &self.net else { return };
         let settings = &self.settings;
-        let mut backoff = settings.backoff_min;
+        let mut backoff = Backoff::new(settings);
         loop {
             self.update(peer, epoch, |s| s.state = PeerState::Connecting);
             let t0 = Instant::now();
@@ -552,7 +553,7 @@ impl Shared {
                         ),
                     );
                     if self.run_session(conn, true, peer, epoch, &cancel).await {
-                        backoff = settings.backoff_min;
+                        backoff.reset();
                     }
                     None
                 }
@@ -581,9 +582,8 @@ impl Shared {
             }
             tokio::select! {
                 _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep(backoff) => {}
+                _ = tokio::time::sleep(backoff.next()) => {}
             }
-            backoff = (backoff * settings.backoff_multiplier).min(settings.backoff_max);
         }
     }
 
@@ -1102,8 +1102,104 @@ fn selected_path(conn: &Connection) -> Option<PeerPath> {
     })
 }
 
+/// Reconnect delays: start at the minimum, grow by the multiplier and stay at the maximum,
+/// indefinitely; back to the minimum after a healthy session.
+#[derive(Clone, Debug)]
+struct Backoff {
+    next: Duration,
+    min: Duration,
+    max: Duration,
+    multiplier: u32,
+}
+
+impl Backoff {
+    fn new(settings: &SyncSettings) -> Self {
+        Self {
+            next: settings.backoff_min,
+            min: settings.backoff_min,
+            max: settings.backoff_max,
+            multiplier: settings.backoff_multiplier,
+        }
+    }
+
+    /// The delay before the next attempt.
+    fn next(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = delay
+            .checked_mul(self.multiplier)
+            .map_or(self.max, |grown| grown.min(self.max));
+        delay
+    }
+
+    fn reset(&mut self) {
+        self.next = self.min;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Expected reconnect delays (`config/fixtures/host/operational.json`).
+    #[derive(serde::Deserialize)]
+    struct Reconnect {
+        sync_reconnect_delays_ms: Vec<u64>,
+        overflowing_sync_backoff: Overflowing,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Overflowing {
+        backoff_multiplier: u32,
+        #[serde(
+            rename = "background_refresh_ms",
+            deserialize_with = "crate::config::operational::millis"
+        )]
+        background_refresh: std::time::Duration,
+        attempts: usize,
+        /// One restart, so the engine's own delays stay within range.
+        restart_attempts: u32,
+    }
+
+    fn reconnect() -> Reconnect {
+        serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/operational.json"
+        ))
+        .unwrap()
+    }
+
+    /// Delays start at the poll, grow by the multiplier, stay capped at the background refresh
+    /// for as many failures as happen, and start over after a healthy session.
+    #[test]
+    fn reconnect_delays_grow_stay_capped_and_reset() {
+        let settings = crate::config::Settings::defaults();
+        let want: Vec<std::time::Duration> = reconnect()
+            .sync_reconnect_delays_ms
+            .into_iter()
+            .map(std::time::Duration::from_millis)
+            .collect();
+        let mut backoff = super::Backoff::new(settings.sync());
+        let got: Vec<_> = want.iter().map(|_| backoff.next()).collect();
+        assert_eq!(got, want);
+        assert_eq!(backoff.next(), settings.timing().background_refresh);
+        backoff.reset();
+        assert_eq!(backoff.next(), settings.timing().poll);
+    }
+
+    /// Growth that would overflow stays at the cap instead of panicking.
+    #[test]
+    fn reconnect_growth_saturates_at_the_cap() {
+        let o = reconnect().overflowing_sync_backoff;
+        let settings = crate::config::Settings::defaults()
+            .with_operational(|op| {
+                op.timing.backoff_multiplier = o.backoff_multiplier;
+                op.timing.background_refresh = o.background_refresh;
+                op.timing.restart_attempts = o.restart_attempts;
+            })
+            .unwrap();
+        let mut backoff = super::Backoff::new(settings.sync());
+        let last = (0..o.attempts).map(|_| backoff.next()).last();
+        assert_eq!(last, Some(o.background_refresh));
+        assert_eq!(backoff.next(), o.background_refresh);
+    }
+
     use super::*;
 
     fn golden() -> serde_json::Value {

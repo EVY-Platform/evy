@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde::Deserialize;
 
-use super::operational::{millis, millis_list};
+use super::operational::millis;
 
 const TIMING_JSON: &str = include_str!("../../../../config/timing.json");
 
@@ -25,7 +25,7 @@ pub struct Timing {
     /// background refresh durations.
     #[serde(rename = "poll_ms", deserialize_with = "millis")]
     pub poll: Duration,
-    /// Scheduler tick and sync path refresh.
+    /// Scheduler tick, sync path refresh and the first engine restart delay.
     #[serde(rename = "tick_ms", deserialize_with = "millis")]
     pub tick: Duration,
     /// Model connect, sync dial and scheduler probe deadline.
@@ -57,7 +57,8 @@ pub struct Timing {
     /// A model pull's read inactivity and one Hermes import's total time.
     #[serde(rename = "long_operation_timeout_ms", deserialize_with = "millis")]
     pub long_operation_timeout: Duration,
-    /// Model status polling and the longest sync reconnect delay.
+    /// Model status polling and the longest sync reconnect delay (sync starts at the poll and
+    /// grows by the backoff multiplier).
     #[serde(rename = "background_refresh_ms", deserialize_with = "millis")]
     pub background_refresh: Duration,
     /// Store counts, cursors, peers and store events are refreshed at most this often.
@@ -69,9 +70,10 @@ pub struct Timing {
     /// How often the host's own rank (power and memory) is measured again.
     #[serde(rename = "rank_refresh_ms", deserialize_with = "millis")]
     pub rank_refresh: Duration,
-    /// Supervised runtime restart delays; one attempt per entry, then `Failed`.
-    #[serde(rename = "restart_backoff_ms", deserialize_with = "millis_list")]
-    pub restart_backoff: Vec<Duration>,
+    /// Growth factor of the engine's restart delays and of sync's reconnect delays.
+    pub backoff_multiplier: u32,
+    /// Supervised restarts of a runtime that keeps stopping, before it is marked failed.
+    pub restart_attempts: u32,
 }
 
 impl Timing {
@@ -80,7 +82,20 @@ impl Timing {
         u32::try_from(self.bounded_wait.as_secs()).unwrap_or(u32::MAX)
     }
 
-    /// Positive durations, whole Docker seconds and ordered polling bounds.
+    /// The engine's restart delays: `tick × multiplier^attempt` for each zero-based attempt.
+    /// `None` when a delay overflows.
+    pub fn restart_delays(&self) -> Option<Vec<Duration>> {
+        (0..self.restart_attempts)
+            .map(|attempt| {
+                self.backoff_multiplier
+                    .checked_pow(attempt)
+                    .and_then(|factor| self.tick.checked_mul(factor))
+            })
+            .collect()
+    }
+
+    /// Positive durations, whole Docker seconds, ordered polling bounds and restart delays
+    /// that fit.
     pub(crate) fn validate(&self) -> Result<()> {
         let durations = [
             ("poll", self.poll),
@@ -109,11 +124,16 @@ impl Timing {
         {
             bail!("the bounded wait must be a whole number of seconds (Docker takes seconds)");
         }
-        if self.restart_backoff.is_empty() || self.restart_backoff.iter().any(Duration::is_zero) {
-            bail!("the engine restart backoff needs at least one positive delay");
+        if self.backoff_multiplier == 0 {
+            bail!("the backoff multiplier must be positive");
         }
-        if self.restart_backoff.windows(2).any(|w| w[1] < w[0]) {
-            bail!("the engine restart backoff must not decrease");
+        if self.restart_attempts == 0 {
+            bail!("the restart attempts must be positive");
+        }
+        if self.restart_delays().is_none() {
+            bail!(
+                "the restart delays overflow (check the tick, backoff multiplier and restart attempts)"
+            );
         }
         for (bound, what) in [
             (self.grace, "grace"),

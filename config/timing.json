@@ -14,11 +14,6 @@
   "refresh_interval_ms": 50,
   "offline_gap_ms": 60000,
   "rank_refresh_ms": 30000,
-  "restart_backoff_ms": [
-    1000,
-    2000,
-    4000,
-    8000,
-    16000
-  ]
+  "backoff_multiplier": 2,
+  "restart_attempts": 5
 }

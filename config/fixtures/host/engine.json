@@ -182,14 +182,16 @@
     "a": {
       "title_chars": 6,
       "restart_attempts": 2,
-      "restart_delay_ms": 10,
+      "tick_ms": 10,
+      "backoff_multiplier": 2,
       "grace_ms": 100,
       "poll_ms": 10
     },
     "b": {
       "title_chars": 40,
       "restart_attempts": 3,
-      "restart_delay_ms": 20,
+      "tick_ms": 20,
+      "backoff_multiplier": 1,
       "grace_ms": 200,
       "poll_ms": 20
     },

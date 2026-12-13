@@ -339,9 +339,12 @@ struct PerHostSettings {
 #[serde(deny_unknown_fields)]
 struct HostTuning {
     title_chars: usize,
-    restart_attempts: usize,
-    #[serde(rename = "restart_delay_ms", deserialize_with = "millis")]
-    restart_delay: Duration,
+    restart_attempts: u32,
+    /// The shared tick: the first restart delay, among others.
+    #[serde(rename = "tick_ms", deserialize_with = "millis")]
+    tick: Duration,
+    /// Growth of the restart delays.
+    backoff_multiplier: u32,
     /// The shared grace: shutdown's wait for a cancelled turn, among others.
     #[serde(rename = "grace_ms", deserialize_with = "millis")]
     grace: Duration,
@@ -355,7 +358,9 @@ impl HostTuning {
         evy_host::config::Settings::defaults()
             .with_operational(|o| {
                 o.engine.title_chars = self.title_chars;
-                o.timing.restart_backoff = vec![self.restart_delay; self.restart_attempts];
+                o.timing.tick = self.tick;
+                o.timing.backoff_multiplier = self.backoff_multiplier;
+                o.timing.restart_attempts = self.restart_attempts;
                 o.timing.grace = self.grace;
                 o.timing.poll = self.poll;
             })
@@ -2864,14 +2869,14 @@ async fn two_engines_keep_their_own_operational_settings() {
     );
     assert_eq!(
         snap_a.runtime.restart_count as usize,
-        tuning.a.restart_attempts
+        tuning.a.restart_attempts as usize
     );
     assert_eq!(
         snap_b.runtime.restart_count as usize,
-        tuning.b.restart_attempts
+        tuning.b.restart_attempts as usize
     );
-    assert_eq!(fakes_a.pi.starts(), tuning.a.restart_attempts + 1);
-    assert_eq!(fakes_b.pi.starts(), tuning.b.restart_attempts + 1);
+    assert_eq!(fakes_a.pi.starts(), tuning.a.restart_attempts as usize + 1);
+    assert_eq!(fakes_b.pi.starts(), tuning.b.restart_attempts as usize + 1);
 
     tokio::join!(a.shutdown(), b.shutdown());
 }

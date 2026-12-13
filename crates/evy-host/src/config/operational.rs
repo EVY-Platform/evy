@@ -115,7 +115,6 @@ pub struct SyncResource {
     pub mdns_service: String,
     /// Records sent per catch-up page.
     pub page: usize,
-    pub backoff_multiplier: u32,
 }
 
 /// `config/runtimes/pi/lifecycle.json`.
@@ -310,7 +309,7 @@ impl Operational {
         Views {
             engine: EngineSettings {
                 log_source: e.log_source.clone(),
-                restart_backoff: t.restart_backoff.clone(),
+                restart_backoff: t.restart_delays().unwrap_or_default(),
                 stop_grace: t.grace,
                 shutdown_turn_wait: t.grace,
                 refresh_interval: t.refresh_interval,
@@ -353,7 +352,7 @@ impl Operational {
                 dial_timeout: t.connect_timeout,
                 backoff_min: t.poll,
                 backoff_max: t.background_refresh,
-                backoff_multiplier: y.backoff_multiplier,
+                backoff_multiplier: t.backoff_multiplier,
                 hello_timeout: t.bounded_wait,
                 path_refresh: t.tick,
                 shutdown_grace: t.cleanup_retry,
@@ -407,9 +406,6 @@ impl Operational {
         if s.low_memory_bytes == 0 || s.low_memory_bytes >= s.enough_memory_bytes {
             bail!("the scheduler's low memory level must be positive and below the enough level");
         }
-        if self.sync.backoff_multiplier == 0 {
-            bail!("the sync backoff multiplier must be positive");
-        }
         Ok(())
     }
 }
@@ -428,8 +424,8 @@ mod tests {
         /// Another complete timing, for a second host.
         other_host: Timing,
         accepted: Accepted,
-        #[serde(rename = "decreasing_backoff_ms", deserialize_with = "millis_list")]
-        decreasing_backoff: Vec<Duration>,
+        /// Restart attempts whose last delay overflows.
+        overflowing_restart_attempts: u32,
         /// How far past a bound an invalid value is set.
         #[serde(rename = "overshoot_ms", deserialize_with = "millis")]
         overshoot: Duration,
@@ -618,7 +614,8 @@ mod tests {
 
     /// Restart delays and Docker's whole-second stop wait, which are not plain durations.
     fn check_derived(s: &Settings, t: &Timing) {
-        assert_eq!(s.engine().restart_backoff, t.restart_backoff);
+        assert_eq!(Some(s.engine().restart_backoff.clone()), t.restart_delays());
+        assert_eq!(s.sync().backoff_multiplier, t.backoff_multiplier);
         assert_eq!(
             u64::from(s.hermes().stop_timeout_secs),
             t.bounded_wait.as_secs()
@@ -734,12 +731,16 @@ mod tests {
             ),
             ("sync page size", Box::new(|o| o.sync.page = 0)),
             (
-                "restart backoff",
-                Box::new(|o| o.timing.restart_backoff.clear()),
+                "restart attempts",
+                Box::new(|o| o.timing.restart_attempts = 0),
             ),
             (
-                "must not decrease",
-                Box::new(|o| o.timing.restart_backoff = CASES.decreasing_backoff.clone()),
+                "backoff multiplier",
+                Box::new(|o| o.timing.backoff_multiplier = 0),
+            ),
+            (
+                "restart delays overflow",
+                Box::new(|o| o.timing.restart_attempts = CASES.overflowing_restart_attempts),
             ),
             (
                 "low memory",

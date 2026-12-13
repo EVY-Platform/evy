@@ -15,13 +15,8 @@
     "refresh_interval_ms": 50,
     "offline_gap_ms": 60000,
     "rank_refresh_ms": 30000,
-    "restart_backoff_ms": [
-      1000,
-      2000,
-      4000,
-      8000,
-      16000
-    ]
+    "backoff_multiplier": 2,
+    "restart_attempts": 5
   },
   "missed_listed": 100,
   "title_chars": 60,
@@ -34,5 +29,33 @@
     "hermes_ready_retry_ms": 250,
     "acp_drain_after_exit_ms": 3000,
     "peer_startup_grace_ms": 5000
-  }
+  },
+  "restart_delays_ms": [
+    1000,
+    2000,
+    4000,
+    8000,
+    16000
+  ],
+  "sync_reconnect_delays_ms": [
+    250,
+    500,
+    1000,
+    2000,
+    4000,
+    5000,
+    5000,
+    5000
+  ],
+  "overflowing_sync_backoff": {
+    "backoff_multiplier": 4294967295,
+    "background_refresh_ms": 18446744073709551615,
+    "attempts": 6,
+    "restart_attempts": 1
+  },
+  "hook_restart_delays_ms": [
+    7,
+    7,
+    7
+  ]
 }
