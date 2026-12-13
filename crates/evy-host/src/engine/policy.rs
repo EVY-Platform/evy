@@ -667,7 +667,7 @@ impl std::fmt::Debug for Operation {
 }
 
 fn bound_digest(facts: &Facts, parameters: &serde_json::Value) -> Result<String> {
-    Ok(canonical_digest(&serde_json::to_value(Bound {
+    Ok(sorted_digest(serde_json::to_value(Bound {
         facts,
         parameters,
     })?))
@@ -676,26 +676,12 @@ fn bound_digest(facts: &Facts, parameters: &serde_json::Value) -> Result<String>
 /// SHA-256 (lowercase hex) of a JSON value in canonical form: object keys sorted, no
 /// insignificant whitespace. Two values that differ only in key order digest the same.
 pub(crate) fn canonical_digest(value: &serde_json::Value) -> String {
-    let canonical = canonical(value).to_string();
-    HEXLOWER.encode(&Sha256::digest(canonical.as_bytes()))
+    sorted_digest(value.clone())
 }
 
-fn canonical(value: &serde_json::Value) -> serde_json::Value {
-    use serde_json::Value;
-    match value {
-        Value::Object(map) => {
-            let mut entries: Vec<_> = map.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key.clone(), canonical(value)))
-                    .collect(),
-            )
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
-        other => other.clone(),
-    }
+fn sorted_digest(mut value: serde_json::Value) -> String {
+    value.sort_all_objects();
+    HEXLOWER.encode(&Sha256::digest(value.to_string().as_bytes()))
 }
 
 /// Which kinds the authenticated owner's current instruction covers for one exact operation.
