@@ -24,7 +24,7 @@ use evy_host::runtime::RuntimeKind;
 use evy_host::store::{Store, TurnRow};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
@@ -40,10 +40,10 @@ use gpui_kit::component::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
 use crate::format::short_id;
 use crate::theme::{TEXT_MESSAGE, TEXT_SM, TEXT_XS, c, palette};
-use crate::{HEADER_HEIGHT, ToggleDebugPanel};
 
 /// Readable width of the message column and composer.
 pub const CONTENT_MAX_WIDTH: f32 = 760.;
@@ -285,7 +285,7 @@ impl ChatView {
             RuntimeState::Starting => format!("Starting {runtime}…"),
             RuntimeState::Ready | RuntimeState::Busy => match &s.model.state {
                 ModelState::Ready | ModelState::Checking => {
-                    if s.scheduled_turn.is_some() {
+                    if s.active_turn.as_ref().is_some_and(|turn| turn.scheduled) {
                         format!("Running scheduled prompt · {}", s.model.model)
                     } else if matches!(s.runtime.state, RuntimeState::Busy) {
                         format!("Replying · {}", s.model.model)
@@ -808,14 +808,7 @@ impl ChatView {
                 runtime,
                 from,
                 tools,
-            } => v_flex()
-                .id(SharedString::from(format!("transcript-{ix}")))
-                .test_support()
-                .block_mouse_except_scroll()
-                .w_full()
-                .pt(px(14.))
-                .gap(px(10.))
-                .children(tools.iter().map(tool_status))
+            } => reply_column(ix, &tools)
                 .child(reply_text(key, text))
                 .child(reply_tag(runtime, from, false))
                 .into_any_element(),
@@ -825,14 +818,7 @@ impl ChatView {
                 thinking,
                 replying,
                 tools,
-            } => v_flex()
-                .id(SharedString::from(format!("transcript-{ix}")))
-                .test_support()
-                .block_mouse_except_scroll()
-                .w_full()
-                .pt(px(14.))
-                .gap(px(10.))
-                .children(tools.iter().map(tool_status))
+            } => reply_column(ix, &tools)
                 .when(text.is_empty(), |el| {
                     el.child(
                         div()
@@ -887,14 +873,12 @@ impl ChatView {
         };
         let decision = |id, label, run| {
             let commands = self.commands.clone();
-            let occurrences = group.occurrences.clone();
             let version = group.version.clone();
             Button::new(id)
                 .small()
                 .label(label)
                 .on_click(move |_, _, _| {
                     let _ = commands.send(Command::ResolveMissed {
-                        occurrences: occurrences.clone(),
                         version: version.clone(),
                         run,
                     });
@@ -994,8 +978,6 @@ impl ChatView {
             .id("chat-header")
             .test_support()
             .titlebar_strip(window, cx)
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
             .px_4()
             .gap_3()
             .border_b_1()
@@ -1268,6 +1250,17 @@ impl Render for ChatView {
             .child(messages)
             .child(self.render_composer(cx))
     }
+}
+
+fn reply_column(ix: usize, tools: &[ToolActivity]) -> impl IntoElement + ParentElement {
+    v_flex()
+        .id(SharedString::from(format!("transcript-{ix}")))
+        .test_support()
+        .block_mouse_except_scroll()
+        .w_full()
+        .pt(px(14.))
+        .gap(px(10.))
+        .children(tools.iter().map(tool_status))
 }
 
 fn tool_status(activity: &ToolActivity) -> impl IntoElement {

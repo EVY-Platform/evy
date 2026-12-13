@@ -186,8 +186,8 @@ impl Store {
         Ok(record)
     }
 
-    /// Atomic turn commit: optional conversation record + turn record + projections +
-    /// runtime-session update.
+    /// Atomic turn commit: conversation record (only if nothing has saved it yet) + turn record +
+    /// projections + runtime-session update.
     ///
     /// `base` is the ordered turn IDs captured at admission. The session row of the turn's
     /// conversation and runtime is set to `session_id` and becomes clean with
@@ -200,7 +200,7 @@ impl Store {
     pub fn commit_turn(
         &self,
         origin: &str,
-        new_conversation: Option<&ConversationBody>,
+        conversation: Option<&ConversationBody>,
         turn: &TurnBody,
         base: &[String],
         session_id: &str,
@@ -209,18 +209,18 @@ impl Store {
         if turn.scheduled.is_some() != version.is_some() {
             bail!("scheduled turns require the dispatched schedule version");
         }
-        if let Some(c) = new_conversation
+        if let Some(c) = conversation
             && c.id != turn.conversation_id
         {
             bail!(
-                "new conversation {} is not the turn's conversation {}",
+                "conversation {} is not the turn's conversation {}",
                 c.id,
                 turn.conversation_id
             );
         }
         let (_, records) = self.write(|tx| {
             let mut records = Vec::with_capacity(2);
-            if let Some(c) = new_conversation {
+            if let Some(c) = conversation {
                 records.extend(append_conversation_if_absent(tx, origin, c)?);
             }
             records.push(append_in(

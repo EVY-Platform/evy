@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::Core;
 use super::turn::TurnPhase;
 use crate::api::{MAX_MISSED_LISTED, MissedSchedule, ModelState};
-use crate::record::{format_utc_ms, new_id, now_ms};
+use crate::record::{ConversationBody, format_utc_ms, new_id, now_ms};
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus};
 use crate::store::Store;
@@ -40,13 +40,23 @@ pub(super) struct ScheduledTurn {
     pub(super) claimed: bool,
 }
 
+/// What this host and its peers agree on at one tick.
+struct Election {
+    /// Every peer acknowledged this host as the one that dispatches.
+    elected: bool,
+    /// The startup grace is over and every connected peer has sent its offer.
+    caught_up: bool,
+    /// The earliest instant since which this host or a connected peer has been open.
+    open_since: i64,
+}
+
 pub(super) struct Scheduler {
     pub(super) tick_at: Instant,
     started: Instant,
     last_tick_ms: i64,
     open_since_ms: i64,
-    elected: bool,
-    caught_up: bool,
+    /// The failure of the latest scan, so a lasting one is logged once and not every tick.
+    scan_error: Option<String>,
     /// Per schedule version, the instant up to which every occurrence already has a run:
     /// one cursor for occurrences missed before `open_since`, one for those due since.
     missed_from: HashMap<String, i64>,
@@ -68,8 +78,7 @@ impl Scheduler {
             started: Instant::now(),
             last_tick_ms: wall_time,
             open_since_ms: wall_time,
-            elected: false,
-            caught_up: false,
+            scan_error: None,
             missed_from: HashMap::new(),
             live_from: HashMap::new(),
             live_since: wall_time,
@@ -149,14 +158,10 @@ impl Core {
         }
     }
 
-    /// The local and remote hosts make the same choice from their current live offers. Wait for
-    /// peers to acknowledge that choice so a connection or restart cannot start both copies.
-    fn elect_scheduler(&mut self) -> i64 {
-        let peers = self
-            .sync
-            .as_ref()
-            .map_or_else(Vec::new, |sync| sync.scheduler_peers());
-        let rank = (self.running().is_some()
+    /// Whether this host could take a scheduled prompt now. A scheduled turn still preparing
+    /// its session does not count against it: that turn is the one waiting to be claimed.
+    fn can_dispatch_schedules(&self) -> bool {
+        self.running().is_some()
             && self.snap.model.state == ModelState::Ready
             && self.closing.is_none()
             && self
@@ -166,8 +171,17 @@ impl Core {
             && !self
                 .switch
                 .as_ref()
-                .is_some_and(|switch| switch.admission_closed()))
-        .then_some(self.scheduler.rank);
+                .is_some_and(|switch| switch.admission_closed())
+    }
+
+    /// The local and remote hosts make the same choice from their current live offers. Wait for
+    /// peers to acknowledge that choice so a connection or restart cannot start both copies.
+    fn elect_scheduler(&mut self) -> Election {
+        let peers = self
+            .sync
+            .as_ref()
+            .map_or_else(Vec::new, |sync| sync.scheduler_peers());
+        let rank = self.can_dispatch_schedules().then_some(self.scheduler.rank);
         let local = rank.map(|rank| (rank, self.host_id.as_str()));
         let winner = select_host(
             peers
@@ -197,20 +211,22 @@ impl Core {
         };
         let grace_elapsed =
             self.snap.peers.is_empty() || self.scheduler.started.elapsed() >= PEER_STARTUP_GRACE;
-        self.scheduler.caught_up = grace_elapsed && peers.iter().all(|(_, offer)| offer.is_some());
-        self.scheduler.elected = self.scheduler.caught_up
+        let caught_up = grace_elapsed && peers.iter().all(|(_, offer)| offer.is_some());
+        let elected = caught_up
             && winner == Some(self.host_id.as_str())
             && peers.iter().all(|(_, offer)| agrees(offer));
         if let Some(sync) = &self.sync {
             sync.advertise_scheduler(offer.clone());
         }
-        peers
-            .into_iter()
-            .filter_map(|(_, offer)| offer)
-            .map(|offer| offer.open_since_ms)
-            .chain([self.scheduler.open_since_ms])
-            .min()
-            .expect("local host always participates")
+        let open_since = peers
+            .iter()
+            .filter_map(|(_, offer)| Some(offer.as_ref()?.open_since_ms))
+            .fold(self.scheduler.open_since_ms, i64::min);
+        Election {
+            elected,
+            caught_up,
+            open_since,
+        }
     }
 
     pub(super) fn tick_scheduler(&mut self) {
@@ -221,16 +237,23 @@ impl Core {
         }
         self.scheduler.last_tick_ms = now;
         self.scheduler.refresh_rank();
-        let open_since = self.elect_scheduler();
-        if let Err(error) = self.scan_schedules(now, open_since) {
-            self.log
-                .error(SOURCE, format!("checking schedules: {error:#}"));
+        let election = self.elect_scheduler();
+        let error = self
+            .scan_schedules(now, &election)
+            .err()
+            .map(|error| format!("checking schedules: {error:#}"));
+        if let Some(message) = &error
+            && self.scheduler.scan_error.as_ref() != Some(message)
+        {
+            self.log.error(SOURCE, message.clone());
         }
+        self.scheduler.scan_error = error;
     }
 
-    fn scan_schedules(&mut self, now: i64, open_since: i64) -> Result<()> {
+    fn scan_schedules(&mut self, now: i64, election: &Election) -> Result<()> {
+        let open_since = election.open_since;
         let schedules = self.store.schedules()?;
-        let can_dispatch = self.scheduler.elected && self.admission_error().is_none();
+        let can_dispatch = election.elected && self.admission_error().is_none();
         let requested = if can_dispatch {
             self.store.requested_runs()?
         } else {
@@ -265,7 +288,7 @@ impl Core {
                 now.min(open_since.saturating_sub(1)),
                 MAX_MISSED_LISTED,
             )?;
-            if scheduler.caught_up && !occurrences.is_empty() {
+            if election.caught_up && !occurrences.is_empty() {
                 missed.push(MissedSchedule {
                     conversation_id: schedule.conversation_id.clone(),
                     prompt: schedule.prompt.clone(),
@@ -321,11 +344,11 @@ impl Core {
     /// Record the active scheduled turn's dispatch, unless the election or the schedule moved
     /// on while its session was prepared.
     pub(super) fn claim_scheduled_turn(&mut self) -> Result<bool> {
-        self.elect_scheduler();
+        let elected = self.elect_scheduler().elected;
         let Some(run) = self.turn.as_mut().and_then(|turn| turn.scheduled.as_mut()) else {
             return Ok(false);
         };
-        if !self.scheduler.elected {
+        if !elected {
             return Ok(false);
         }
         run.claimed = self.store.claim_run(
@@ -355,22 +378,13 @@ impl Core {
         }
     }
 
-    pub(super) fn resolve_missed(
-        &mut self,
-        occurrences: Vec<Occurrence>,
-        version: String,
-        run: bool,
-    ) {
+    pub(super) fn resolve_missed(&mut self, version: &str, run: bool) {
         // Only a question that is still on screen can be answered.
-        if !self
-            .snap
-            .missed_schedules
-            .iter()
-            .any(|group| group.occurrences == occurrences && group.version == version)
-        {
+        let missed = &self.snap.missed_schedules;
+        let Some(group) = missed.iter().find(|group| group.version == version) else {
             return;
-        }
-        if let Err(error) = self.decide_missed(&occurrences[0].schedule_id, &version, run) {
+        };
+        if let Err(error) = self.decide_missed(&group.occurrences[0].schedule_id, version, run) {
             self.log.error(
                 SOURCE,
                 format!("recording a missed-run decision: {error:#}"),
@@ -379,20 +393,28 @@ impl Core {
     }
 
     /// The question lists at most [`MAX_MISSED_LISTED`] occurrences. One answer settles every
-    /// missed occurrence, so a long absence asks once.
+    /// missed occurrence, so a long absence asks once: the latest is queued or skipped, and it
+    /// takes the older ones with it.
     fn decide_missed(&self, schedule_id: &str, version: &str, run: bool) -> Result<()> {
         let Some(schedule) = self.store.schedule(schedule_id)? else {
             return Ok(());
         };
         let now = now_ms();
-        let mut cursor = match self.scheduler.missed_from.get(version) {
-            Some(cursor) => *cursor,
-            None => schedule.effective_ms.saturating_sub(1),
-        };
+        let mut cursor = (self.scheduler.missed_from.get(version).copied())
+            .unwrap_or(schedule.effective_ms.saturating_sub(1));
         let until = now.min(self.scheduler.live_since.saturating_sub(1));
-        let missed = unrun(&self.store, &schedule, &mut cursor, until, usize::MAX)?;
-        self.store
-            .decide_missed(&self.host_id, &missed, version, run, now)?;
+        let mut missed = unrun(&self.store, &schedule, &mut cursor, until, usize::MAX)?;
+        let Some(latest) = missed.pop() else {
+            return Ok(());
+        };
+        let origin = &self.host_id;
+        if run {
+            self.store
+                .request_run(origin, &latest, version, &missed, now)?;
+        } else {
+            self.store
+                .decline_run(origin, &latest, version, &missed, None, now)?;
+        }
         Ok(())
     }
 
@@ -400,15 +422,15 @@ impl Core {
         if request.reply.is_closed() {
             return;
         }
-        let result = self.call_tool(
-            request.runtime,
-            request.turn,
-            request.tool,
-            request.arguments,
-        );
-        let _ = request
-            .reply
-            .send(result.map_err(|error| format!("{error:#}")));
+        let ToolRequest {
+            runtime,
+            generation,
+            tool,
+            arguments,
+            reply,
+        } = request;
+        let result = self.call_tool(runtime, generation, tool, arguments);
+        let _ = reply.send(result.map_err(|error| format!("{error:#}")));
     }
 
     fn call_tool(
@@ -468,67 +490,66 @@ impl Core {
             turn.last_change = Some((last_key, result.clone()));
             return Ok(result);
         }
-        let result = match change {
-            Change::Create => {
-                let input: Create = serde_json::from_value(arguments)?;
-                let recurrence = Recurrence {
-                    frequency: input.recurrence,
-                    start_local: input.starts_at,
-                    timezone: input
-                        .time_zone
-                        .or_else(|| host_time_zone().map(|zone| zone.name().to_owned()))
-                        .context("The host time zone is unavailable. Supply an IANA time_zone.")?,
-                };
-                let due = recurrence
-                    .next_after(now.saturating_sub(1))?
-                    .ok_or_else(|| anyhow!("The schedule must have a future occurrence."))?;
-                let prompt = input.prompt.trim();
-                let schedule = if let Some(id) = input.id {
-                    self.store
-                        .update_schedule(&self.host_id, &id, recurrence, prompt, now)?
-                } else {
-                    // The schedule is saved when the tool replies, so the chat it belongs to is
-                    // saved with it even if this first turn is later stopped.
-                    self.store.create_schedule(
-                        &self.host_id,
-                        &turn.conversation_body(),
-                        recurrence,
-                        prompt,
-                        now,
-                    )?
-                };
-                json!({"schedule": schedule, "next_due_utc": format_utc_ms(due)})
-            }
-            Change::Run => {
-                let input: ScheduleId = serde_json::from_value(arguments)?;
-                let schedule = self
-                    .store
-                    .schedule(&input.id)?
-                    .ok_or_else(|| anyhow!("Schedule not found."))?;
-                let occurrence = Occurrence {
-                    schedule_id: schedule.id,
-                    due_ms: now,
-                    manual_id: Some(new_id()),
-                };
-                if !self
-                    .store
-                    .request_run(&self.host_id, &occurrence, &schedule.version, now)?
-                {
-                    bail!("This schedule is no longer active.");
-                }
-                json!({"queued": occurrence})
-            }
-            Change::Status(status) => {
-                let input: ScheduleId = serde_json::from_value(arguments)?;
-                let schedule =
-                    self.store
-                        .set_schedule_status(&self.host_id, &input.id, status, now)?;
-                serde_json::to_value(schedule)?
-            }
-        };
+        let conversation = turn.conversation_body();
+        let result = apply_change(&self.store, &self.host_id, change, arguments, &conversation)?;
         turn.last_change = Some((key, result.clone()));
         Ok(result)
     }
+}
+
+/// Create, edit, queue or re-status a schedule for a turn in `conversation`.
+fn apply_change(
+    store: &Store,
+    origin: &str,
+    change: Change,
+    arguments: Value,
+    conversation: &ConversationBody,
+) -> Result<Value> {
+    let now = now_ms();
+    Ok(match change {
+        Change::Create => {
+            let input: Create = serde_json::from_value(arguments)?;
+            let recurrence = Recurrence {
+                frequency: input.recurrence,
+                start_local: input.starts_at,
+                timezone: input
+                    .time_zone
+                    .or_else(|| host_time_zone().map(|zone| zone.name().to_owned()))
+                    .context("The host time zone is unavailable. Supply an IANA time_zone.")?,
+            };
+            let due = recurrence
+                .next_after(now.saturating_sub(1))?
+                .ok_or_else(|| anyhow!("The schedule must have a future occurrence."))?;
+            let prompt = input.prompt.trim();
+            let schedule = if let Some(id) = input.id {
+                store.update_schedule(origin, &id, recurrence, prompt, now)?
+            } else {
+                // The schedule is saved when the tool replies, so the chat it belongs to is
+                // saved with it even if this first turn is later stopped.
+                store.create_schedule(origin, conversation, recurrence, prompt, now)?
+            };
+            json!({"schedule": schedule, "next_due_utc": format_utc_ms(due)})
+        }
+        Change::Run => {
+            let input: ScheduleId = serde_json::from_value(arguments)?;
+            let schedule = store
+                .schedule(&input.id)?
+                .ok_or_else(|| anyhow!("Schedule not found."))?;
+            let occurrence = Occurrence {
+                schedule_id: schedule.id,
+                due_ms: now,
+                manual_id: Some(new_id()),
+            };
+            if !store.request_run(origin, &occurrence, &schedule.version, &[], now)? {
+                bail!("This schedule is no longer active.");
+            }
+            json!({"queued": occurrence})
+        }
+        Change::Status(status) => {
+            let input: ScheduleId = serde_json::from_value(arguments)?;
+            serde_json::to_value(store.set_schedule_status(origin, &input.id, status, now)?)?
+        }
+    })
 }
 
 /// The most capable host that can dispatch now. Ties go to the lowest host ID, so every host
@@ -560,11 +581,7 @@ fn unrun(
             .next_after(after)?
             .filter(|due| *due <= until)
     {
-        let occurrence = Occurrence {
-            schedule_id: schedule.id.clone(),
-            due_ms,
-            manual_id: None,
-        };
+        let occurrence = Occurrence::due(&schedule.id, due_ms);
         if store.run(&occurrence)?.is_none() {
             found.push(occurrence);
         } else if found.is_empty() {
@@ -657,7 +674,6 @@ struct ScheduleId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::ConversationBody;
 
     #[test]
     fn the_most_capable_host_wins_and_ties_go_to_the_lowest_id() {
@@ -697,24 +713,8 @@ mod tests {
         const HOUR: i64 = 3_600_000;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
-        let conversation = ConversationBody {
-            id: "chat".into(),
-            title: "Check in".into(),
-            created_at_ms: 0,
-        };
-        let recurrence = Recurrence {
-            frequency: Frequency::Hourly,
-            start_local: "1970-01-01T00:00".into(),
-            timezone: "UTC".into(),
-        };
-        let schedule = store
-            .create_schedule("a", &conversation, recurrence, "Check in", 0)
-            .unwrap();
-        let at = |hour: i64| Occurrence {
-            schedule_id: schedule.id.clone(),
-            due_ms: hour * HOUR,
-            manual_id: None,
-        };
+        let schedule = store.hourly_fixture();
+        let at = |hour: i64| Occurrence::due(&schedule.id, hour * HOUR);
         for hour in [0, 1, 4] {
             let claimed = store.claim_run("a", &at(hour), &schedule.version, &[], 5 * HOUR);
             assert!(claimed.unwrap());

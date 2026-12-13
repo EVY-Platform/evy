@@ -2,7 +2,6 @@
 //! Ollama port. Requires Docker and an unused loopback port 11434. No model or accounts needed.
 //! Run with `cargo test -p evy-host --test live_tools -- --ignored --nocapture`.
 
-use std::process::Command as Process;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,16 +11,19 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use evy_host::api::{Command, Event, LogLevel, RuntimeState};
-use evy_host::config::{HostConfig, host_id};
+use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::model::{CONTEXT_LENGTH, MODEL_NAME};
 use evy_host::record::TurnBody;
-use evy_host::runtime::docker::Docker;
-use evy_host::runtime::{RuntimeKind, container_name};
+use evy_host::runtime::RuntimeKind;
 use evy_host::schedule::{RunState, ScheduleStatus};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+
+#[allow(dead_code)] // each test binary uses a different part
+mod support;
+use support::live::{ContainerGuard, Dir};
 
 const CREATE: &str = "Schedule the packaged test task in this chat.";
 const RUN: &str = "Run our packaged test schedule now.";
@@ -37,12 +39,11 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(60);
 #[ignore = "requires Docker and a free port 11434 for the deterministic model fixture"]
 async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     let model = ModelFixture::start().await;
-    let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let mut config = HostConfig::new("Tools proof", directory.path());
+    let dir = Dir::new();
+    let containers = ContainerGuard::new(&[&dir]);
+    let mut config = HostConfig::new("Tools proof", &dir.path);
     config.runtime = Some(RuntimeKind::Pi);
     config.no_relay = true;
-    let id = host_id(&config.layout().load_or_create_secret_key().unwrap());
-    let containers = Containers::new(&id);
     let mut host = Engine::start(config).unwrap();
     wait_ready(&mut host, RuntimeKind::Pi).await;
 
@@ -101,7 +102,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         .await
         .expect("engine shutdown timed out")
         .expect("engine dropped shutdown notification");
-    containers.assert_stopped().await;
+    containers.assert_none_left().await;
 }
 
 fn prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
@@ -203,39 +204,6 @@ fn assert_tool(turn: &TurnBody, name: &str) {
         .unwrap_or_else(|| panic!("expected {name} in {:?}", turn.tool_activity));
     assert_eq!(call.status.as_deref(), Some("completed"), "{call:?}");
     assert!(call.output.is_some(), "{call:?}");
-}
-
-struct Containers {
-    docker: Docker,
-    names: [String; 2],
-}
-
-impl Containers {
-    fn new(id: &str) -> Self {
-        Self {
-            docker: Docker::locate().expect("Docker CLI"),
-            names: RuntimeKind::ALL.map(|kind| container_name(id, kind)),
-        }
-    }
-
-    async fn assert_stopped(&self) {
-        for name in &self.names {
-            assert!(
-                self.docker.ps_names(name).await.unwrap().is_empty(),
-                "container {name} is still present"
-            );
-        }
-    }
-}
-
-impl Drop for Containers {
-    fn drop(&mut self) {
-        for name in &self.names {
-            let _ = Process::new(self.docker.binary())
-                .args(["rm", "-f", name])
-                .output();
-        }
-    }
 }
 
 struct ModelFixture {

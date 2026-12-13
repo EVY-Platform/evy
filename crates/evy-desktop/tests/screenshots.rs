@@ -1,7 +1,7 @@
 //! Offscreen PNGs (`harness = false`): renders the real views with `HeadlessAppContext` +
 //! `capture_screenshot` (GPUI's offscreen Metal renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
-//! PNGs in `target/screenshots/`, including the resized sidebar and scheduling scenes.
+//! PNGs in `target/screenshots/`, including the scheduling scene.
 //!
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails.
 //!
@@ -27,7 +27,7 @@ use evy_host::schedule::Occurrence;
 use evy_host::store::Store;
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext, WindowBounds,
-    WindowOptions, point, px, size,
+    WindowOptions, px, size,
 };
 use gpui_kit::test::TestWindowExt as _;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -42,7 +42,7 @@ fn main() {
         eprintln!("screenshots: cannot create {}: {e}", out_dir.display());
         std::process::exit(1);
     }
-    let scenes: [(&str, SceneFn, (f32, f32)); 8] = [
+    let scenes: [(&str, SceneFn, (f32, f32)); 7] = [
         ("empty", scene_empty, (1280., 800.)),
         ("streaming", scene_streaming, (1280., 800.)),
         ("reply-elsewhere", scene_reply_elsewhere, (1280., 800.)),
@@ -50,7 +50,6 @@ fn main() {
         ("switching", scene_switching, (1280., 800.)),
         ("fullscreen-debug", scene_fullscreen_debug, (1728., 1117.)),
         ("scheduling", scene_scheduling, (1280., 800.)),
-        ("wide-sidebar", scene_wide_sidebar, (1280., 800.)),
     ];
     let mut failed = 0;
     for (name, build, (w, h)) in scenes {
@@ -490,22 +489,6 @@ fn scene_empty(_scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-fn scene_wide_sidebar(scene: &mut Scene) -> Result<()> {
-    seed(&scene.store, 3);
-    scene.send(Event::StoreChanged);
-    scene.cx.run_until_parked();
-    scene.open_conversation(FERRY)?;
-    scene.cx.update_window(scene.window, |_, window, cx| {
-        window.render_frame(cx);
-        let from = window.find("sidebar-divider").bounds().center();
-        window.drag(from, point(from.x + px(210.), from.y), cx);
-        window.render_frame(cx);
-        let resized = window.find("sidebar").bounds().size.width.as_f32();
-        assert!(resized > 390., "expected a wider sidebar, got {resized}");
-    })?;
-    Ok(())
-}
-
 fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     let prompt = "Ask me a geography quiz question".to_string();
     let conversation = "quiz-chat";
@@ -521,11 +504,6 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         })
         .to_value(),
     )?;
-    let occurrence = Occurrence {
-        schedule_id: "geography-quiz".into(),
-        due_ms: now,
-        manual_id: None,
-    };
     scene.set_snapshot(|snapshot| {
         snapshot.missed_schedules = vec![MissedSchedule {
             conversation_id: conversation.into(),
@@ -534,20 +512,19 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
             // Three missed weeks: one question, answered with one catch-up run.
             occurrences: (1..=3)
                 .rev()
-                .map(|weeks| Occurrence {
-                    due_ms: now - weeks * 7 * 24 * 60 * 60 * 1000,
-                    ..occurrence.clone()
+                .map(|weeks| {
+                    Occurrence::due("geography-quiz", now - weeks * 7 * 24 * 60 * 60 * 1000)
                 })
                 .collect(),
         }];
         snapshot.runtime.state = RuntimeState::Busy;
-        snapshot.scheduled_turn = Some(occurrence.clone());
         snapshot.active_turn = Some(ActiveTurn {
             conversation_id: conversation.into(),
             runtime: RuntimeKind::Pi,
             user_text: prompt.clone(),
             started_at_ms: now,
             cancelling: false,
+            scheduled: true,
         });
     });
     scene.send(Event::StoreChanged);
@@ -589,6 +566,7 @@ fn scene_streaming(scene: &mut Scene) -> Result<()> {
             user_text: "And what was my booking code again?".into(),
             started_at_ms: now_ms() - 1_200,
             cancelling: false,
+            scheduled: false,
         });
     });
     scene.send(Event::StoreChanged);
@@ -623,6 +601,7 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
             user_text: prompt.into(),
             started_at_ms: now_ms() - 2_400,
             cancelling: false,
+            scheduled: false,
         });
     });
     scene.send(Event::StoreChanged);

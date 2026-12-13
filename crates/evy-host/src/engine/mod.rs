@@ -613,19 +613,13 @@ impl Core {
             Command::SendPrompt {
                 conversation_id,
                 text,
-            } => self.send_prompt(conversation_id, text),
+            } => self.admit_prompt(conversation_id, text, None),
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
-            Command::ResolveMissed {
-                occurrences,
-                version,
-                run,
-            } => {
-                self.resolve_missed(occurrences, version, run);
-            }
+            Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(SRC, "shutdown requested");
@@ -1041,12 +1035,8 @@ impl Core {
             user_text: t.user_text.clone(),
             started_at_ms: t.started_at_ms,
             cancelling: t.cancelling,
+            scheduled: t.scheduled.is_some(),
         });
-        self.snap.scheduled_turn = self
-            .turn
-            .as_ref()
-            .and_then(|turn| turn.scheduled.as_ref())
-            .map(|scheduled| scheduled.occurrence.clone());
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
         }

@@ -61,15 +61,19 @@ pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Res
     Ok(())
 }
 
+/// From here up, the occurrence reached a runtime.
+const STARTED: u8 = 2;
+
 // The strongest evidence wins. A reported completion is authoritative even when a different
 // partition marked a dispatch interrupted or skipped. Ties use an immutable event ID.
-fn rank(state: &RunState) -> u8 {
+// The SQL below spells a queued request as the literal `rank=0` so it can use the partial index.
+fn precedence(state: &RunState) -> u8 {
     match state {
         RunState::Requested => 0,
         RunState::Skipped => 1,
-        RunState::Started => 2,
+        RunState::Started => STARTED,
         RunState::Interrupted => 3,
-        RunState::Failed { .. } | RunState::FailedBeforeDispatch { .. } => 4,
+        RunState::Failed { .. } => 4,
         RunState::Completed { .. } => 5,
     }
 }
@@ -83,7 +87,7 @@ pub(super) fn project_run(tx: &Transaction<'_>, record: &Record, event: &RunEven
         "invalid scheduled run identity"
     );
     let occurrence = serde_json::to_string(&run.occurrence)?;
-    let rank = rank(&run.state);
+    let rank = precedence(&run.state);
     let turn_id = if let RunState::Completed { turn_id } = &run.state {
         tx.execute(
             "INSERT INTO schedule_results (turn_id,occurrence) VALUES (?1,?2)",
@@ -93,7 +97,7 @@ pub(super) fn project_run(tx: &Transaction<'_>, record: &Record, event: &RunEven
     } else {
         None
     };
-    if rank >= 2 {
+    if rank >= STARTED {
         tx.execute(
             "INSERT INTO schedule_attempts (occurrence,version,host,rank) VALUES (?1,?2,?3,?4)
              ON CONFLICT(occurrence,version,host) DO UPDATE SET rank=MAX(rank,excluded.rank)",
@@ -281,7 +285,7 @@ pub(super) fn finish_in(
     now: i64,
 ) -> Result<Option<Record>> {
     let open: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM schedule_attempts WHERE occurrence=?1 AND version=?2 AND host=?3 AND rank=?4)",
-        params![serde_json::to_string(occurrence)?,version,origin,rank(&RunState::Started)], |row| row.get(0))?;
+        params![serde_json::to_string(occurrence)?,version,origin,STARTED], |row| row.get(0))?;
     if !open {
         return Ok(None);
     }
@@ -323,12 +327,12 @@ impl Store {
 
     /// Includes this host's unsettled attempts even if a partition already reported a stronger
     /// result for the same occurrence. On restart these attempts require an Interrupted event.
-    pub fn open_attempts(&self, origin: &str) -> Result<Vec<(Occurrence, String)>> {
+    pub(crate) fn open_attempts(&self, origin: &str) -> Result<Vec<(Occurrence, String)>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT occurrence,version FROM schedule_attempts WHERE host=?1 AND rank=?2",
         )?;
-        let rows = stmt.query_map(params![origin, rank(&RunState::Started)], |row| {
+        let rows = stmt.query_map(params![origin, STARTED], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         rows.map(|row| {
@@ -369,7 +373,7 @@ impl Store {
         Ok(schedule)
     }
 
-    pub fn update_schedule(
+    pub(crate) fn update_schedule(
         &self,
         origin: &str,
         id: &str,
@@ -393,7 +397,7 @@ impl Store {
         Ok(schedule)
     }
 
-    pub fn set_schedule_status(
+    pub(crate) fn set_schedule_status(
         &self,
         origin: &str,
         id: &str,
@@ -421,9 +425,17 @@ impl Store {
         origin: &str,
         occurrence: &Occurrence,
         version: &str,
+        superseded: &[Occurrence],
         now: i64,
     ) -> Result<bool> {
-        self.open_run(origin, occurrence, version, RunState::Requested, &[], now)
+        self.open_run(
+            origin,
+            occurrence,
+            version,
+            RunState::Requested,
+            superseded,
+            now,
+        )
     }
 
     /// Atomically fence a dispatch immediately before ACP. False when the schedule moved on or
@@ -457,7 +469,7 @@ impl Store {
         now: i64,
     ) -> Result<bool> {
         let state = match error {
-            Some(error) => RunState::FailedBeforeDispatch {
+            Some(error) => RunState::Failed {
                 error: error.to_owned(),
             },
             None => RunState::Skipped,
@@ -515,45 +527,24 @@ impl Store {
         })?;
         Ok(closed)
     }
+}
 
-    /// One user decision for every missed occurrence of a schedule version. Running them means
-    /// one catch-up run: the latest occurrence is queued and the earlier ones are skipped. All
-    /// of them pass the current-revision check together.
-    pub(crate) fn decide_missed(
-        &self,
-        origin: &str,
-        occurrences: &[Occurrence],
-        version: &str,
-        run: bool,
-        now: i64,
-    ) -> Result<bool> {
-        let latest = occurrences.iter().map(|occurrence| occurrence.due_ms).max();
-        let (added, _) = self.write(|tx| {
-            let mut pending = std::collections::BTreeMap::new();
-            for occurrence in occurrences {
-                if occurrence.manual_id.is_some() || !eligible(tx, occurrence, version, now)? {
-                    return Ok((false, vec![]));
-                }
-                let state = if run && Some(occurrence.due_ms) == latest {
-                    RunState::Requested
-                } else {
-                    RunState::Skipped
-                };
-                match run_in(tx, occurrence)? {
-                    None => {
-                        pending.insert(occurrence, state);
-                    }
-                    Some(previous) if previous.version == version && previous.state == state => {}
-                    Some(_) => return Ok((false, vec![])),
-                }
-            }
-            let records = pending
-                .into_iter()
-                .map(|(occurrence, state)| append_run(tx, origin, occurrence, version, state, now))
-                .collect::<Result<Vec<_>>>()?;
-            Ok((!records.is_empty(), records))
-        })?;
-        Ok(added)
+#[cfg(test)]
+impl Store {
+    /// An hourly schedule from the epoch, created by host "a" in the chat "chat".
+    pub(crate) fn hourly_fixture(&self) -> Schedule {
+        let conversation = ConversationBody {
+            id: "chat".into(),
+            title: "Quiz".into(),
+            created_at_ms: 0,
+        };
+        let recurrence = Recurrence {
+            frequency: crate::schedule::Frequency::Hourly,
+            start_local: "1970-01-01T00:00".into(),
+            timezone: "UTC".into(),
+        };
+        self.create_schedule("a", &conversation, recurrence, "Give me a quiz", 0)
+            .unwrap()
     }
 }
 
@@ -565,28 +556,8 @@ mod tests {
     use crate::schedule::Frequency;
     use crate::store::InsertOutcome;
 
-    fn create(store: &Store) -> Schedule {
-        let conversation = ConversationBody {
-            id: "chat".into(),
-            title: "Quiz".into(),
-            created_at_ms: 0,
-        };
-        let recurrence = Recurrence {
-            frequency: Frequency::Hourly,
-            start_local: "1970-01-01T00:00".into(),
-            timezone: "UTC".into(),
-        };
-        store
-            .create_schedule("a", &conversation, recurrence, "Give me a quiz", 0)
-            .unwrap()
-    }
-
     fn occurrence(schedule: &Schedule, due_ms: i64) -> Occurrence {
-        Occurrence {
-            schedule_id: schedule.id.clone(),
-            due_ms,
-            manual_id: None,
-        }
+        Occurrence::due(&schedule.id, due_ms)
     }
 
     fn peer_copy(from: &Store, to: &Store, origin: &str) {
@@ -602,27 +573,23 @@ mod tests {
     fn one_missed_decision_runs_the_latest_and_a_revision_cancels_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
-        let s = create(&store);
+        let s = store.hourly_fixture();
         let early = occurrence(&s, 0);
         let late = occurrence(&s, 3_600_000);
-        let batch = [early.clone(), late.clone()];
+        let older = [early.clone()];
         let state = |occurrence| store.run(occurrence).unwrap().map(|run| run.state);
-        assert!(
-            !store
-                .decide_missed("a", &batch, &s.version, true, 1)
-                .unwrap()
-        );
-        assert!(store.runs().unwrap().is_empty());
-        let decide = |run| {
+        let run_latest = |now| {
             store
-                .decide_missed("a", &batch, &s.version, run, 3_600_000)
+                .request_run("a", &late, &s.version, &older, now)
                 .unwrap()
         };
-        assert!(decide(true));
+        // Not due yet: nothing is queued and nothing is skipped.
+        assert!(!run_latest(1));
+        assert!(store.runs().unwrap().is_empty());
+        assert!(run_latest(3_600_000));
         assert_eq!(state(&early), Some(RunState::Skipped));
         assert_eq!(state(&late), Some(RunState::Requested));
-        assert!(!decide(true));
-        assert!(!decide(false));
+        assert!(!run_latest(3_600_000));
         let paused = store
             .set_schedule_status("a", &s.id, ScheduleStatus::Paused, 3_600_001)
             .unwrap();
@@ -648,7 +615,7 @@ mod tests {
     fn a_claim_skips_the_older_occurrences_it_stands_in_for() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
-        let s = create(&store);
+        let s = store.hourly_fixture();
         let [first, second, latest] = [0, 3_600_000, 7_200_000].map(|due| occurrence(&s, due));
         let now = 7_200_001;
         assert!(store.claim_run("b", &first, &s.version, &[], now).unwrap());
@@ -684,8 +651,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
         let store = Store::open(&path).unwrap();
-        let s = create(&store);
-        assert!(store.conversation("chat").unwrap().is_some());
+        let s = store.hourly_fixture();
         let due = occurrence(&s, 0);
         assert!(store.claim_run("a", &due, &s.version, &[], 1).unwrap());
         drop(store);
@@ -722,7 +688,7 @@ mod tests {
     fn edits_keep_the_destination_and_paused_state_and_fail_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
-        let s = create(&store);
+        let s = store.hourly_fixture();
         let paused = store
             .set_schedule_status("a", &s.id, ScheduleStatus::Paused, 1)
             .unwrap();
@@ -761,11 +727,11 @@ mod tests {
     fn manual_requests_are_independent_and_require_an_explicit_request() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
-        let s = create(&store);
+        let s = store.hourly_fixture();
         let mut manual = occurrence(&s, 0);
         manual.manual_id = Some("manual-request".into());
         assert!(!store.claim_run("a", &manual, &s.version, &[], 0).unwrap());
-        assert!(store.request_run("a", &manual, &s.version, 0).unwrap());
+        assert!(store.request_run("a", &manual, &s.version, &[], 0).unwrap());
         assert_eq!(store.requested_runs().unwrap().len(), 1);
         assert!(store.claim_run("b", &manual, &s.version, &[], 0).unwrap());
         assert!(store.requested_runs().unwrap().is_empty());
@@ -782,7 +748,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = Store::open(&dir.path().join("a")).unwrap();
         let b = Store::open(&dir.path().join("b")).unwrap();
-        let s = create(&a);
+        let s = a.hourly_fixture();
         let due = occurrence(&s, 0);
         peer_copy(&a, &b, "a");
         for (store, origin) in [(&a, "a"), (&b, "b")] {

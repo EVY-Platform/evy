@@ -37,13 +37,13 @@ impl Recurrence {
         Ok((start, zone))
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         self.parsed().map(|_| ())
     }
 
     /// Earliest UTC instant strictly later than `after_ms`. Nonexistent recurring wall times are
     /// skipped. Hourly schedules visit both instants in a repeated hour. Other rules use the first.
-    pub fn next_after(&self, after_ms: i64) -> Result<Option<i64>> {
+    pub(crate) fn next_after(&self, after_ms: i64) -> Result<Option<i64>> {
         let (start, zone) = self.parsed()?;
         let interval = match self.frequency {
             Frequency::Once => {
@@ -127,6 +127,15 @@ pub struct Occurrence {
 }
 
 impl Occurrence {
+    /// A regular occurrence, as opposed to a manual run.
+    pub fn due(schedule_id: &str, due_ms: i64) -> Self {
+        Self {
+            schedule_id: schedule_id.to_owned(),
+            due_ms,
+            manual_id: None,
+        }
+    }
+
     pub(crate) fn prompt_text(&self, text: &str) -> String {
         format!(
             "[EVY scheduled run, due {}]\n\n{text}",
@@ -142,7 +151,6 @@ pub enum RunState {
     Started,
     Completed { turn_id: String },
     Failed { error: String },
-    FailedBeforeDispatch { error: String },
     Interrupted,
     Skipped,
 }
@@ -152,6 +160,7 @@ pub struct Run {
     pub occurrence: Occurrence,
     pub version: String,
     pub state: RunState,
+    /// When the state was recorded. Nothing reads it yet; records carry no other wall time.
     pub at_ms: i64,
     pub host: String,
 }

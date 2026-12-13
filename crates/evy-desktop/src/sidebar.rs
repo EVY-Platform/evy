@@ -13,7 +13,6 @@ use gpui::{
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 
-use crate::HEADER_HEIGHT;
 use crate::chrome::WindowChrome as _;
 use crate::format::relative_time;
 use crate::theme::{TEXT_SM, TEXT_XS, c, palette};
@@ -27,10 +26,7 @@ pub const SIDEBAR_DIVIDER_WIDTH: f32 = 6.;
 
 /// Width the divider may settle on: at least [`MIN_SIDEBAR_WIDTH`], and no wider than the
 /// window minus the divider, the debug panel and a usable chat column.
-pub fn clamp_sidebar_width(width: f32, window_width: f32, debug_width: f32) -> f32 {
-    if window_width <= 0. {
-        return width.max(MIN_SIDEBAR_WIDTH);
-    }
+pub(crate) fn clamp_sidebar_width(width: f32, window_width: f32, debug_width: f32) -> f32 {
     let max = (window_width - debug_width - SIDEBAR_DIVIDER_WIDTH - MIN_CHAT_WIDTH)
         .max(MIN_SIDEBAR_WIDTH);
     width.clamp(MIN_SIDEBAR_WIDTH, max)
@@ -247,8 +243,6 @@ impl Render for Sidebar {
                     .id("sidebar-titlebar")
                     .test_support()
                     .titlebar_strip(window, cx)
-                    .h(px(HEADER_HEIGHT))
-                    .flex_none()
                     .pl(px(84.))
                     .pr_4()
                     .justify_end()

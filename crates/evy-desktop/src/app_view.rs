@@ -16,9 +16,9 @@ use evy_host::api::{Command, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
 use gpui::{
     AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -53,7 +53,6 @@ pub struct AppView {
     debug: Entity<DebugPanel>,
     debug_open: bool,
     sidebar_width: Pixels,
-    sidebar_drag: Option<SidebarDrag>,
     screen_fit: ScreenFit,
     shutdown: ShutdownState,
     done: Option<oneshot::Receiver<()>>,
@@ -130,7 +129,6 @@ impl AppView {
             debug,
             debug_open: false,
             sidebar_width: px(SIDEBAR_WIDTH),
-            sidebar_drag: None,
             screen_fit: ScreenFit::default(),
             shutdown: ShutdownState::Running,
             done: Some(done),
@@ -294,17 +292,21 @@ impl AppView {
         self.screen_fit.toggle(window, cx);
     }
 
-    fn effective_sidebar_width(&self, window: &Window) -> Pixels {
+    fn clamp_sidebar(&self, width: Pixels, window: &Window) -> Pixels {
         let debug_width = if self.debug_open {
             DEBUG_PANEL_WIDTH
         } else {
             0.
         };
         px(clamp_sidebar_width(
-            self.sidebar_width.as_f32(),
+            width.as_f32(),
             window.viewport_size().width.as_f32(),
             debug_width,
         ))
+    }
+
+    fn effective_sidebar_width(&self, window: &Window) -> Pixels {
+        self.clamp_sidebar(self.sidebar_width, window)
     }
 
     fn sidebar_divider(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -318,51 +320,20 @@ impl AppView {
             .cursor_col_resize()
             .flex()
             .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, _| {
-                    this.sidebar_drag = Some(SidebarDrag {
-                        origin_x: event.position.x,
-                        origin_width: this.effective_sidebar_width(window),
-                    });
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
-                    this.sidebar_drag = None;
-                }),
-            )
             .on_drag(SidebarResize, |_: &SidebarResize, _, _, cx| {
                 cx.new(|_| ResizeAffordance)
             })
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<SidebarResize>, window, cx| {
-                    let Some(drag) = this.sidebar_drag else {
-                        return;
-                    };
-                    let next = drag.origin_width + (event.event.position.x - drag.origin_x);
-                    let debug_width = if this.debug_open {
-                        DEBUG_PANEL_WIDTH
-                    } else {
-                        0.
-                    };
-                    this.sidebar_width = px(clamp_sidebar_width(
-                        next.as_f32(),
-                        window.viewport_size().width.as_f32(),
-                        debug_width,
-                    ));
+                    // The sidebar starts at the window's left edge, so the divider's centre sits
+                    // half a divider past the sidebar's width.
+                    let width = event.event.position.x - px(SIDEBAR_DIVIDER_WIDTH / 2.);
+                    this.sidebar_width = this.clamp_sidebar(width, window);
                     cx.notify();
                 }),
             )
             .child(div().w(px(1.)).h_full().bg(c(palette::BORDER)))
     }
-}
-
-#[derive(Clone, Copy)]
-struct SidebarDrag {
-    origin_x: Pixels,
-    origin_width: Pixels,
 }
 
 struct SidebarResize;

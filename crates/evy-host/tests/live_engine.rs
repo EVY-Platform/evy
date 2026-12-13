@@ -13,16 +13,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{SocketAddr, UdpSocket};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use evy_host::api::{Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeState};
-use evy_host::config::{DataLayout, HostConfig, host_id};
+use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle, EngineParts};
 use evy_host::model::{MODEL_NAME, OLLAMA_ENDPOINT, OllamaConfig, OllamaManager};
 use evy_host::runtime::docker::Docker;
-use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind, container_name};
+use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::store::Store;
 use evy_host::sync::SyncConfig;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -31,6 +30,7 @@ use tokio::time::timeout;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
+use support::live::{ContainerGuard, Dir};
 
 /// Startup (prepare + start, model load) and switches.
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
@@ -52,92 +52,6 @@ const LONG: &str = "Write a story of about 800 words about a ferry crossing the 
 // ---------------------------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------------------------
-
-/// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
-/// host ID and container names before the engine starts).
-struct Dir {
-    _tmp: Option<tempfile::TempDir>,
-    path: PathBuf,
-    host_id: String,
-}
-
-impl Dir {
-    fn new() -> Dir {
-        let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-        let path = tmp.path().join("host");
-        let host_id = host_id(&DataLayout::new(&path).load_or_create_secret_key().unwrap());
-        Dir {
-            _tmp: Some(tmp),
-            path,
-            host_id,
-        }
-    }
-
-    fn containers(&self) -> Vec<String> {
-        RuntimeKind::ALL
-            .iter()
-            .map(|k| container_name(&self.host_id, *k))
-            .collect()
-    }
-}
-
-/// Removes every container of the given hosts on drop (also on panic): Hermes gets a graceful
-/// `docker stop` first so its gateway releases session locks.
-struct ContainerGuard {
-    names: Vec<String>,
-}
-
-impl ContainerGuard {
-    fn new(dirs: &[&Dir]) -> ContainerGuard {
-        ContainerGuard {
-            names: dirs.iter().flat_map(|d| d.containers()).collect(),
-        }
-    }
-
-    /// (g) None of this test's containers is left.
-    async fn assert_none_left(&self) {
-        let docker = Docker::locate().expect("docker");
-        // `docker run --rm` (Pi) may still be removing a container for a moment.
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let mut left = Vec::new();
-            for name in &self.names {
-                left.extend(
-                    docker
-                        .ps_names(name)
-                        .await
-                        .unwrap()
-                        .into_iter()
-                        .filter(|n| n == name),
-                );
-            }
-            if left.is_empty() {
-                eprintln!("no container left of {:?}", self.names);
-                return;
-            }
-            assert!(Instant::now() < deadline, "containers left: {left:?}");
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
-}
-
-impl Drop for ContainerGuard {
-    fn drop(&mut self) {
-        let Ok(docker) = Docker::locate() else {
-            return;
-        };
-        for name in &self.names {
-            if name.ends_with("-hermes") {
-                let _ = std::process::Command::new(docker.binary())
-                    .args(["stop", "-t", "10", name])
-                    .output();
-            }
-            let _ = std::process::Command::new(docker.binary())
-                .args(["rm", "-f", name])
-                .output();
-        }
-    }
-}
 
 /// How the engine is built.
 enum Build {

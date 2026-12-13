@@ -766,18 +766,17 @@ impl Shared {
         offers.mark_changed();
         loop {
             let record = tokio::select! {
-                record = feed.recv() => Some(record),
-                _ = offers.changed() => None,
-            };
-            let Some(record) = record else {
-                let offer = offers.borrow_and_update().clone();
-                if let Some(offer) = offer {
-                    // Records first: the peer reads this offer as "you now hold everything I
-                    // had written", including a dispatch this host started.
-                    self.send_missing(send, known, peer, epoch).await?;
-                    write_frame(send, &Frame::Scheduler(offer)).await?;
+                record = feed.recv() => record,
+                _ = offers.changed() => {
+                    let offer = offers.borrow_and_update().clone();
+                    if let Some(offer) = offer {
+                        // Records first: the peer reads this offer as "you now hold everything
+                        // I had written", including a dispatch this host started.
+                        self.send_missing(send, known, peer, epoch).await?;
+                        write_frame(send, &Frame::Scheduler(offer)).await?;
+                    }
+                    continue;
                 }
-                continue;
             };
             match record {
                 Ok(record) => {

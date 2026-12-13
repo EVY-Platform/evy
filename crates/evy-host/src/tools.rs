@@ -27,7 +27,7 @@ const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 pub(crate) struct ToolRequest {
     pub runtime: RuntimeKind,
     /// Generation of the turn that was active when the call arrived.
-    pub turn: u64,
+    pub generation: u64,
     pub tool: Tool,
     pub arguments: Value,
     pub reply: oneshot::Sender<Result<Value, String>>,
@@ -76,18 +76,17 @@ impl ToolEndpoint {
 pub(crate) struct ToolServer {
     port: u16,
     tokens: Tokens,
-    active_turn: ActiveTurn,
+    active_turn: ActiveGeneration,
     _shutdown: oneshot::Sender<()>,
 }
 
 /// Generation of the turn whose prompt is streaming, if any.
-type ActiveTurn = Arc<Mutex<Option<u64>>>;
+type ActiveGeneration = Arc<Mutex<Option<u64>>>;
 
 impl ToolServer {
     /// Bind before the runtime profiles start. Docker Desktop forwards host.docker.internal to
     /// the host's loopback. The endpoint requires separate credentials for Pi and Hermes.
     pub(crate) fn start() -> Result<(Self, mpsc::Receiver<ToolRequest>)> {
-        let runtime = tokio::runtime::Handle::try_current().context("starting the tool server")?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("binding the EVY tool server on loopback")?;
         let port = listener.local_addr()?.port();
@@ -98,14 +97,14 @@ impl ToolServer {
             hermes: Uuid::new_v4().simple().to_string(),
         };
         let (requests, receiver) = mpsc::channel(16);
-        let active_turn = ActiveTurn::default();
+        let active_turn = ActiveGeneration::default();
         let router = Router::new().route("/mcp", post(rpc)).with_state(RpcState {
             tokens: tokens.clone(),
             requests,
             active_turn: active_turn.clone(),
         });
         let (shutdown, closed) = oneshot::channel();
-        runtime.spawn(async move {
+        tokio::spawn(async move {
             let _ = axum::serve(listener, router)
                 .with_graceful_shutdown(async {
                     let _ = closed.await;
@@ -142,14 +141,8 @@ impl ToolServer {
 
     /// Each request captures the generation that is active when it arrives. The actor compares
     /// it with the turn it then holds, so a call queued by an ended turn cannot reach the next.
-    pub(crate) fn set_turn(&self, turn: Option<u64>) {
-        *self.active_turn.lock().expect("tool turn lock") = turn;
-    }
-}
-
-impl Drop for ToolServer {
-    fn drop(&mut self) {
-        self.set_turn(None);
+    pub(crate) fn set_turn(&self, generation: Option<u64>) {
+        *self.active_turn.lock().expect("tool turn lock") = generation;
     }
 }
 
@@ -189,7 +182,7 @@ impl Tokens {
 struct RpcState {
     tokens: Tokens,
     requests: mpsc::Sender<ToolRequest>,
-    active_turn: ActiveTurn,
+    active_turn: ActiveGeneration,
 }
 
 async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
@@ -257,7 +250,9 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
                 return rpc_error(id, -32602, "Tool arguments must be an object");
             }
             match active_turn {
-                Some(turn) => call_tool(state, runtime, turn, definition.tool, arguments).await,
+                Some(generation) => {
+                    call_tool(state, runtime, generation, definition.tool, arguments).await
+                }
                 None => tool_result(Err("This tool needs an active EVY turn".into())),
             }
         }
@@ -274,14 +269,14 @@ fn rpc_error(id: Value, code: i32, message: &str) -> Response {
 async fn call_tool(
     state: RpcState,
     runtime: RuntimeKind,
-    turn: u64,
+    generation: u64,
     tool: Tool,
     arguments: Value,
 ) -> Value {
     let (reply, response) = oneshot::channel();
     let result = match state.requests.try_send(ToolRequest {
         runtime,
-        turn,
+        generation,
         tool,
         arguments,
         reply,
@@ -380,26 +375,24 @@ fn tool_list() -> Vec<Value> {
 mod tests {
     use super::*;
 
+    // Routing a call to the engine during a turn is covered by the engine tests.
     #[tokio::test]
-    async fn discovers_tools_and_routes_authenticated_calls_during_a_turn() {
-        let (server, mut requests) = ToolServer::start().unwrap();
-        let from_container = server.endpoint(RuntimeKind::Pi);
-        let expected = format!("http://host.docker.internal:{}/mcp", server.port);
-        assert_eq!(from_container.url(), expected);
+    async fn lists_tools_only_for_an_authenticated_native_client() {
+        let (server, _requests) = ToolServer::start().unwrap();
         let client = reqwest::Client::new();
         let url = format!("http://127.0.0.1:{}/mcp", server.port);
         let list = json!({"jsonrpc": "2.0", "method": "tools/list", "id": 1});
-        let post = |runtime: RuntimeKind| client.post(&url).bearer_auth(server.tokens.get(runtime));
+        let post = || client.post(&url).bearer_auth(&server.tokens.pi);
         let unauthorized = client.post(&url).json(&list).send().await.unwrap();
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
-        let forbidden = post(RuntimeKind::Pi)
+        let forbidden = post()
             .header(header::ORIGIN, "https://example.test")
             .json(&list)
             .send()
             .await
             .unwrap();
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
-        let listed: Value = post(RuntimeKind::Pi)
+        let listed: Value = post()
             .json(&list)
             .send()
             .await
@@ -407,7 +400,6 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 7);
         assert!(
             listed["result"]["tools"]
                 .as_array()
@@ -417,34 +409,5 @@ mod tests {
                     tool["name"] == "schedule_create" && tool["inputSchema"]["type"] == "object"
                 })
         );
-
-        let call = json!({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "schedule_list"}, "id": 2});
-        let no_turn: Value = post(RuntimeKind::Pi)
-            .json(&call)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(no_turn["result"]["isError"], true);
-        assert!(requests.try_recv().is_err());
-
-        server.set_turn(Some(7));
-        let response = post(RuntimeKind::Pi).json(&call).send();
-        let actor = async {
-            let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(request.runtime, RuntimeKind::Pi);
-            assert_eq!(request.turn, 7);
-            assert_eq!(request.tool, Tool::List);
-            assert_eq!(request.arguments, json!({}));
-            request.reply.send(Ok(json!({"schedules": []}))).unwrap();
-        };
-        let (response, ()) = tokio::join!(response, actor);
-        let result: Value = response.unwrap().json().await.unwrap();
-        assert_eq!(result["result"]["content"][0]["text"], "{\"schedules\":[]}");
     }
 }

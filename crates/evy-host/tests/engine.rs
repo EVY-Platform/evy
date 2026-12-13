@@ -2024,11 +2024,21 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
 }
 
 fn schedule_for(host: &Host, frequency: Frequency, baseline: i64, due: i64) -> Schedule {
+    schedule_in(host, &new_id(), frequency, baseline, due)
+}
+
+fn schedule_in(
+    host: &Host,
+    conversation_id: &str,
+    frequency: Frequency,
+    baseline: i64,
+    due: i64,
+) -> Schedule {
     host.store
         .create_schedule(
             &host.snap().host_id,
             &ConversationBody {
-                id: new_id(),
+                id: conversation_id.to_owned(),
                 title: "Check in".into(),
                 created_at_ms: baseline,
             },
@@ -2093,7 +2103,6 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     assert!(host.turn_ids(&schedule.conversation_id).is_empty());
     host.switch(RuntimeKind::Hermes).await;
     let decision = Command::ResolveMissed {
-        occurrences: group.occurrences.clone(),
         version: group.version.clone(),
         run: true,
     };
@@ -2169,23 +2178,7 @@ async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
     host.switch(RuntimeKind::Hermes).await;
     fakes.hermes.fail_next_import();
     let now = now_ms();
-    host.store
-        .create_schedule(
-            &host.snap().host_id,
-            &ConversationBody {
-                id: conversation.clone(),
-                title: "Check in".into(),
-                created_at_ms: now,
-            },
-            Recurrence {
-                frequency: Frequency::Once,
-                start_local: format_utc_ms(now + 400).trim_end_matches('Z').into(),
-                timezone: "Etc/UTC".into(),
-            },
-            "Check in",
-            now,
-        )
-        .unwrap();
+    schedule_in(&host, &conversation, Frequency::Once, now, now + 400);
     host.wait_logged("turn not started:").await;
     wait_until("scheduled turn finished after retry", || {
         host.turn_ids(&conversation).len() == 2

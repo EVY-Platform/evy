@@ -27,7 +27,6 @@ use gpui_kit::component::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::HEADER_HEIGHT;
 use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, short_id, thousands, timestamp};
 use crate::theme::{MONO_FONT, TEXT_MONO, TEXT_SM, TEXT_XS, c, palette};
@@ -559,8 +558,6 @@ impl Render for DebugPanel {
                     .id("debug-titlebar")
                     .test_support()
                     .titlebar_strip(window, cx)
-                    .h(px(HEADER_HEIGHT))
-                    .flex_none()
                     .px_4()
                     .justify_between()
                     .border_b_1()

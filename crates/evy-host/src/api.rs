@@ -39,11 +39,8 @@ pub enum Command {
     AddPeer(String),
     /// Remove a peer from the allowlist and close its connection.
     RemovePeer(String),
-    ResolveMissed {
-        occurrences: Vec<Occurrence>,
-        version: String,
-        run: bool,
-    },
+    /// Answer the missed-run question for one schedule version: one catch-up run, or none.
+    ResolveMissed { version: String, run: bool },
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
 }
@@ -284,7 +281,6 @@ pub struct HostSnapshot {
     pub switch: Option<SwitchStatus>,
     pub active_turn: Option<ActiveTurn>,
     pub missed_schedules: Vec<MissedSchedule>,
-    pub scheduled_turn: Option<Occurrence>,
 }
 
 impl HostSnapshot {
@@ -309,7 +305,6 @@ impl HostSnapshot {
             switch: None,
             active_turn: None,
             missed_schedules: Vec::new(),
-            scheduled_turn: None,
         }
     }
 
@@ -528,6 +523,8 @@ pub struct ActiveTurn {
     pub started_at_ms: i64,
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
+    /// A schedule started this turn, not a message from me.
+    pub scheduled: bool,
 }
 
 #[cfg(test)]

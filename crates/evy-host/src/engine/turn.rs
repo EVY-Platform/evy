@@ -1,6 +1,6 @@
 //! One turn: ensure-session + prompt + record.
 //!
-//! 1. **Admit** ([`Core::send_prompt`]): capture `base` = the conversation's ordered canonical
+//! 1. **Admit** ([`Core::admit_prompt`]): capture `base` = the conversation's ordered canonical
 //!    turn IDs and choose a [`SessionPlan`] for (conversation, runtime):
 //!
 //!    | Native session row | Action before prompting |
@@ -34,6 +34,9 @@ use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_promp
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
+
+/// The most tool calls one turn shows and stores. Later ones still run.
+const MAX_TOOL_ACTIVITIES: usize = 32;
 
 /// The active turn (at most one per host).
 pub(super) struct Turn {
@@ -261,10 +264,6 @@ impl Core {
             Runtime::Failed { error } => Some(format!("EVY can't answer right now: {error}")),
             _ => Some("EVY is getting ready. Try again in a moment.".to_owned()),
         }
-    }
-
-    pub(super) fn send_prompt(&mut self, conversation_id: Option<String>, text: String) {
-        self.admit_prompt(conversation_id, text, None);
     }
 
     pub(super) fn admit_prompt(
@@ -499,7 +498,7 @@ impl Core {
                     stored.input = activity.input.or_else(|| stored.input.take());
                     stored.output = activity.output.or_else(|| stored.output.take());
                     stored.clone()
-                } else if turn.tool_activity.len() < 32 {
+                } else if turn.tool_activity.len() < MAX_TOOL_ACTIVITIES {
                     turn.tool_activity.push(activity.clone());
                     activity
                 } else {
@@ -603,7 +602,7 @@ impl Core {
         }
     }
 
-    /// The one place a turn ends.
+    /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
         let Some(turn) = self.turn.take() else {
             return;

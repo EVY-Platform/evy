@@ -13,7 +13,7 @@
 
 pub mod app_view;
 pub mod chat_view;
-pub mod chrome;
+mod chrome;
 pub mod debug_panel;
 pub mod format;
 pub mod sidebar;
@@ -103,7 +103,7 @@ pub fn window_options(name: &str, fullscreen: bool, cx: &App) -> WindowOptions {
             appears_transparent: true,
             traffic_light_position: Some(point(px(18.), px(19.))),
         }),
-        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(720.), px(480.))),
         ..Default::default()
     }

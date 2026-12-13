@@ -133,7 +133,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Write a generated profile containing an ephemeral credential with owner-only permissions.
 #[cfg(unix)]
-pub(crate) fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
+fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
     write_atomic_with(path, bytes, |name| {

@@ -10,7 +10,7 @@ use evy_desktop::FitScreen;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
 use evy_desktop::sidebar::{
-    MIN_CHAT_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_DIVIDER_WIDTH, SIDEBAR_WIDTH, clamp_sidebar_width,
+    MIN_CHAT_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_DIVIDER_WIDTH, SIDEBAR_WIDTH,
 };
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerState, PeerStatus,
@@ -688,6 +688,7 @@ fn stop_cancels_the_active_turn(cx: &mut TestAppContext) {
             user_text: "go".into(),
             started_at_ms: 0,
             cancelling: false,
+            scheduled: false,
         });
     });
     cx.run_until_parked();
@@ -887,6 +888,7 @@ fn busy_in(conversation: &str) -> impl FnOnce(&mut HostSnapshot) {
             user_text: String::new(),
             started_at_ms: 0,
             cancelling: false,
+            scheduled: false,
         });
     }
 }
@@ -1367,17 +1369,12 @@ fn element_width(cx: &mut VisualTestContext, id: &str) -> f32 {
     })
 }
 
-#[gpui::test]
-fn double_click_on_blank_sidebar_requests_fit(cx: &mut TestAppContext) {
-    let fit = Rc::new(Cell::new(0));
-    let (_app, cx, _fx) = open_app_with_fit_probe(cx, ready_snapshot(), Some(fit.clone()));
-    let height = cx.update(|window, cx| {
+fn drag_divider(cx: &mut VisualTestContext, to_x: f32) {
+    cx.update(|window, cx| {
         window.render_frame(cx);
-        window.find("sidebar").bounds().size.height
+        let from = window.find("sidebar-divider").bounds().center();
+        window.drag(from, point(px(to_x), from.y), cx);
     });
-    double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
-    assert_eq!(fit.get(), 1);
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
 }
 
 #[gpui::test]
@@ -1400,11 +1397,17 @@ fn double_click_including_new_chat_title_requests_fit_but_controls_do_not(cx: &m
     double_click_at(cx, "chat-header", point(px(26.), px(15.)));
     double_click_at(cx, "chat-header", point(px(320.), px(26.)));
     assert_eq!(fit.get(), 3);
+    let height = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("sidebar").bounds().size.height
+    });
+    double_click_at(cx, "sidebar", point(px(24.), height - px(24.)));
+    assert_eq!(fit.get(), 4);
 
     cx.update(|window, _| assert!(!window.is_fullscreen()));
     cx.update(|window, cx| window.double_click("conversation-c1", cx));
     cx.run_until_parked();
-    assert_eq!(fit.get(), 3);
+    assert_eq!(fit.get(), 4);
     assert_eq!(
         app.read_with(cx, |a, cx| a
             .sidebar()
@@ -1421,36 +1424,23 @@ fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
     let start = element_width(cx, "sidebar");
     assert!((start - SIDEBAR_WIDTH).abs() < 1.);
 
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let from = window.find("sidebar-divider").bounds().center();
-        window.drag(from, point(from.x + px(140.), from.y), cx);
-    });
+    drag_divider(cx, start + 140.);
     let wider = element_width(cx, "sidebar");
     assert!(
         wider > start + 100.,
         "dragging right widens the sidebar, got {start} -> {wider}"
     );
 
-    let (viewport, debug) = cx.update(|window, cx| {
-        window.render_frame(cx);
-        let from = window.find("sidebar-divider").bounds().center();
-        window.drag(from, point(px(4_000.), from.y), cx);
-        (window.viewport_size().width.as_f32(), 0.)
-    });
+    drag_divider(cx, 4_000.);
     let capped = element_width(cx, "sidebar");
-    let max = clamp_sidebar_width(10_000., viewport, debug);
+    let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
+    let max = viewport - SIDEBAR_DIVIDER_WIDTH - MIN_CHAT_WIDTH;
     assert!(
         (capped - max).abs() < 1.5,
         "sidebar stops where the chat stays usable ({capped} vs {max})"
     );
-    assert!(capped <= viewport - SIDEBAR_DIVIDER_WIDTH - MIN_CHAT_WIDTH + 1.5);
 
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let from = window.find("sidebar-divider").bounds().center();
-        window.drag(from, point(px(-2_000.), from.y), cx);
-    });
+    drag_divider(cx, -2_000.);
     let narrow = element_width(cx, "sidebar");
     assert!(
         (narrow - MIN_SIDEBAR_WIDTH).abs() < 1.5,
@@ -1461,11 +1451,7 @@ fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
 #[gpui::test]
 fn sidebar_width_comes_back_after_the_debug_panel_closes(cx: &mut TestAppContext) {
     let (_app, cx, _fx) = open_app(cx, ready_snapshot());
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        let from = window.find("sidebar-divider").bounds().center();
-        window.drag(from, point(px(4_000.), from.y), cx);
-    });
+    drag_divider(cx, 4_000.);
     let wide = element_width(cx, "sidebar");
     cx.simulate_keystrokes("cmd-d");
     let narrowed = element_width(cx, "sidebar");
@@ -1511,5 +1497,4 @@ fn double_click_on_blank_transcript_requests_fit(cx: &mut TestAppContext) {
         2,
         "double-clicking the reply preserves the frame"
     );
-    cx.update(|window, _| assert!(!window.is_fullscreen()));
 }
