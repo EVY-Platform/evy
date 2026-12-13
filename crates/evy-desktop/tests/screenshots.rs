@@ -1067,9 +1067,13 @@ mod live {
                 .collect(),
         );
         let addrs = [free_loopback_addr()?, free_loopback_addr()?];
+        // The machine's own settings, as the app resolves them, so Docker is found where this
+        // Mac keeps it (PATH, the home directory) and overrides apply.
+        let settings =
+            evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?;
         let config = |me: usize, name: &str, runtime: RuntimeKind| {
             let other = 1 - me;
-            let mut c = HostConfig::new(name, &dirs[me]);
+            let mut c = HostConfig::new(name, &dirs[me]).with_settings(settings.clone());
             c.runtime = Some(runtime);
             c.no_relay = true;
             c.sync_bind = Some(addrs[me]);
