@@ -211,17 +211,11 @@ impl DebugPanel {
         let memory = sample.available_memory_bytes.map_or_else(
             || "Unknown".to_string(),
             |bytes| {
-                let amount = if bytes >= 1 << 30 {
+                if bytes >= 1 << 30 {
                     format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
                 } else {
                     format!("{} MiB", bytes >> 20)
-                };
-                let preference = if rank.enough_memory {
-                    "sufficient"
-                } else {
-                    "low"
-                };
-                format!("{amount} · {preference}")
+                }
             },
         );
         let network = match rank.connectivity {

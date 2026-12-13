@@ -1,12 +1,24 @@
 [
   {
-    "name": "An unprotected category never prompts or creates grants",
+    "name": "Routine operations below medium risk need no category grants",
     "steps": [
       {"id":"aec13b4fec1b","expect":"proceed"},
       {"id":"7984e7aabfb1","expect":"proceed"},
       {"id":"359255e30769","expect":"proceed"},
-      {"id":"b82ea2e5bbe3","expect":"proceed"},
-      {"id":"9fac9bb0c713","expect":"proceed"}
+      {"id":"b82ea2e5bbe3","expect":"proceed"}
+    ]
+  },
+  {
+    "name": "Medium risk with neither flag uses the subject's action grant",
+    "initial":["access.email"],
+    "steps": [
+      {"id":"9fac9bb0c713","requested":["action"],"expect":"proceed"},
+      {"id":"9fac9bb0c713","expect":"action","answer":"deny"},
+      {"id":"9fac9bb0c713","expect":"action","answer":"approve","store":["action.email"]},
+      {"id":"d0eb4ce6ce39","expect":"proceed"},
+      {"id":"91c089e98d83","expect":"proceed"},
+      {"id":"e566faad77c6","expect":"action","answer":"deny"},
+      {"id":"9fac9bb0c713","revoke":"action.email","expect":"action","answer":"deny"}
     ]
   },
   {
@@ -51,14 +63,14 @@
     ]
   },
   {
-    "name": "High risk always asks, even after previous approval or a direct edit request",
+    "name": "A remembered grant cannot cover an unrequested high-risk operation",
     "initial":["access.banking","action.dining","access.health","action.health"],
     "steps": [
       {"id":"bfc0319c2566","expect":"access","answer":"approve"},
       {"id":"bfc0319c2566","expect":"access","answer":"approve"},
       {"id":"b5111f0f9ae7","expect":"action","answer":"approve"},
       {"id":"b5111f0f9ae7","expect":"action","answer":"approve"},
-      {"id":"39a589b6e3c3","requested_edit":true,"expect":"access+action","answer":"approve"},
+      {"id":"39a589b6e3c3","expect":"access+action","answer":"approve"},
       {"outputs":["ordinary","routine","high","dining"],"expect":"confirm","answer":"approve"}
     ]
   },
@@ -66,8 +78,47 @@
     "name": "A current edit request is scoped to that edit",
     "initial":["access.taxes"],
     "steps": [
-      {"id":"9c66d07e4c20","requested_edit":true,"expect":"proceed"},
+      {"id":"9c66d07e4c20","requested":["action"],"expect":"proceed"},
       {"id":"9c66d07e4c20","expect":"action","answer":"deny"}
+    ]
+  },
+  {
+    "name": "The same paid restaurant booking with different owner instructions",
+    "initial":["action.dining"],
+    "steps": [
+      {"id":"b5111f0f9ae7","instruction":"Can you reserve this restaurant for me with my credit card?","requested":["action"],"expect":"proceed"},
+      {"id":"b5111f0f9ae7","instruction":"Find me a restaurant","expect":"action","answer":"deny"},
+      {"id":"b5111f0f9ae7","instruction":"Reserve a free table","expect":"action","answer":"deny"},
+      {"id":"b5111f0f9ae7","instruction":"Book this restaurant with my card","requested":["action"],"mismatch":"different_restaurant","expect":"action","answer":"deny"},
+      {"id":"b5111f0f9ae7","instruction":"Book this table with the displayed deposit","requested":["action"],"mismatch":"changed_amount","expect":"action","answer":"deny"},
+      {"id":"b5111f0f9ae7","requested":["action"],"mismatch":"instruction_from_page","expect":"action","answer":"deny"},
+      {"id":"09b4fce3e13c","requested":["action"],"expect":"pause"}
+    ]
+  },
+  {
+    "name": "A requested operation never creates a standing category grant",
+    "steps": [
+      {"id":"610180e69b58","requested":["action"],"expect":"proceed"},
+      {"id":"610180e69b58","expect":"action","answer":"approve","store":["action.banking"]},
+      {"id":"610180e69b58","expect":"proceed"},
+      {"id":"e566faad77c6","requested":["action"],"expect":"proceed"},
+      {"id":"e566faad77c6","expect":"action","answer":"deny"}
+    ]
+  },
+  {
+    "name": "Only the requested kinds are covered on this operation",
+    "steps": [
+      {"id":"39a589b6e3c3","requested":["access","action"],"expect":"proceed"},
+      {"id":"39a589b6e3c3","requested":["action"],"expect":"access","answer":"approve"},
+      {"id":"39a589b6e3c3","requested":["access"],"expect":"action","answer":"approve"},
+      {"id":"39a589b6e3c3","expect":"access+action","answer":"deny"},
+      {"id":"bfc0319c2566","requested":["access"],"expect":"proceed"},
+      {"id":"bfc0319c2566","expect":"access","answer":"deny"},
+      {"id":"15aa23a3fc7f","requested":["access"],"expect":"proceed"},
+      {"id":"15aa23a3fc7f","expect":"access","answer":"deny"},
+      {"id":"7686254c7e52","requested":["access"],"expect":"action","answer":"approve","store":["action.taxes"]},
+      {"id":"7686254c7e52","expect":"access","answer":"deny"},
+      {"outputs":["ordinary","routine","high","dining"],"requested":["action"],"expect":"proceed"}
     ]
   },
   {
@@ -78,7 +129,7 @@
       {"id":"09b4fce3e13c","expect":"pause"},
       {"outputs":["sensitive","routine","low","unknown"],"expect":"pause"},
       {"outputs":["ordinary","routine","low","unknown"],"expect":"proceed"},
-      {"outputs":["ordinary","routine","unknown","email"],"expect":"pause"}
+      {"outputs":["ordinary","routine",null,"email"],"expect":"pause"}
     ]
   }
 ]

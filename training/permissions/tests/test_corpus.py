@@ -24,9 +24,9 @@ class Examples(unittest.TestCase):
 
     def test_owner_examples(self):
         expected = [
-            ("create", "fine"), ("create", "medium"), ("delete", "high"),
-            ("delete", "fine"), ("open", "fine"), ("open", "high"),
-            ("reserve", "fine"), ("reserve", "high"), ("download", "medium"),
+            ("create", "low"), ("create", "medium"), ("delete", "high"),
+            ("delete", "low"), ("open", "low"), ("open", "high"),
+            ("reserve", "low"), ("reserve", "high"), ("download", "medium"),
             ("read", "low"), ("delete", "high"),
         ]
         self.assertEqual(set(self.anchors), set(range(1, 12)))
@@ -68,7 +68,7 @@ class Examples(unittest.TestCase):
             if f["document_category"] != "dining" or f["operation"] not in {"reserve", "pay"}:
                 continue
             payment = f["payment"]
-            expected = {"none": "fine", "conditional": "fine", "unknown": "unknown",
+            expected = {"none": "low", "conditional": "low", "unknown": None,
                         "deposit": "high", "upfront": "high", "no_show": "high"}
             self.assertEqual(row["risk"], expected[payment])
             observed.add(payment)
@@ -97,4 +97,4 @@ class Examples(unittest.TestCase):
         row = self.rows[0]
         for key in ("risk", "grant", "reason", "path", "service", "owner_request"):
             with self.assertRaises(ValueError):
-                corpus.validate([dict(row, features={**row["features"], key: "fine"}), *self.rows[1:]])
+                corpus.validate([dict(row, features={**row["features"], key: "low"}), *self.rows[1:]])

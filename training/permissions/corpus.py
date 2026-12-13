@@ -10,7 +10,7 @@ from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "data"
 WORKFLOWS = ("files", "web", "messaging", "accounts", "shell")
-RISKS = ("fine", "low", "medium", "high", "unknown")
+RISKS = ("low", "medium", "high")
 ACCESS = ("ordinary", "sensitive", "unknown")
 ACTION = ("routine", "consequential", "unknown")
 CATEGORIES = (
@@ -77,13 +77,17 @@ def validate(rows):
         split = row["split"]
         if split not in SPLITS or partitions.setdefault(row["group"], split) != split:
             raise ValueError(f"{uid} invalid split or group crosses partitions")
-        if any(row[name] not in classes for name, classes in TARGETS.items()):
-            raise ValueError(f"{uid} unexpected label")
         partial = "unknown" in vector
+        for name, classes in TARGETS.items():
+            if name == "risk" and row[name] is None and partial:
+                continue  # Retain incomplete examples for permission replay.
+            if row[name] not in classes:
+                raise ValueError(f"{uid} unexpected {name} label")
         if (features["evidence"] != ("partial" if partial else "verified")
                 or (not partial and any(row[name] == "unknown" for name in TARGETS))):
             raise ValueError(f"{uid} inconsistent missing evidence")
-        levels.add((row["workflow"], row["risk"]))
+        if row["risk"] is not None:
+            levels.add((row["workflow"], row["risk"]))
         pairs.add((row["access"], row["action"]))
     if levels != set(product(WORKFLOWS, RISKS)) or pairs != set(product(ACCESS, ACTION)):
         raise ValueError("Missing workflow ratings or access/action combinations")
@@ -102,7 +106,7 @@ def export_csv(rows, path):
 
 
 def export_training(rows, root):
-    """Write one target per CSV in identical example order for each partition."""
+    """Keep partition order and omit rows missing the exported target."""
     for target in TARGETS:
         folder = root / target
         folder.mkdir(parents=True, exist_ok=True)
@@ -111,7 +115,7 @@ def export_training(rows, root):
                 writer = csv.DictWriter(stream, fieldnames=(*FEATURES, target))
                 writer.writeheader()
                 for row in rows:
-                    if row["split"] == split:
+                    if row["split"] == split and row[target] is not None:
                         writer.writerow({**row["features"], target: row[target]})
 
 
@@ -126,7 +130,8 @@ if __name__ == "__main__":
           f"{len({r['group'] for r in rows})} split groups")
     for workflow in (*WORKFLOWS, "total"):
         counts = Counter(r["risk"] for r in rows if workflow in {r["workflow"], "total"})
-        print(f"{workflow:10}", " ".join(f"{k}={counts[k]}" for k in RISKS))
+        print(f"{workflow:10}", " ".join(f"{k}={counts[k]}" for k in RISKS),
+              f"unrated={counts[None]}")
     if args.csv:
         export_csv(rows, args.csv)
     if args.training:
