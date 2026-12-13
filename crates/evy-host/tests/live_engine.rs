@@ -1,6 +1,6 @@
 //! Live engine tests: the real engine with the real Pi and Hermes adapters, the real Ollama
 //! manager and (for two hosts) real Iroh sync on loopback. Every test is `#[ignore]` (needs Docker,
-//! the runtime images and Ollama serving `qwen3.5:9b-mlx`) and they must run one at a time:
+//! the runtime images and Ollama serving the packaged model for this OS) and they must run one at a time:
 //!
 //! `cargo test -p evy-host --test live_engine -- --ignored --test-threads=1 --nocapture`
 //!
@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use evy_host::api::{Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeState};
 use evy_host::config::operational::millis;
+use evy_host::config::{Os, PerOs};
 use evy_host::contracts::OLLAMA;
 use evy_host::engine::{Engine, EngineHandle, EngineParts};
 use evy_host::model::{OllamaConfig, OllamaManager};
@@ -62,8 +63,8 @@ struct Fixture {
     /// A recall slower than this suggests a blocked session.
     #[serde(rename = "recall_max_ms", deserialize_with = "millis")]
     recall_max: Duration,
-    /// The Ollama runner expected in `/api/ps`.
-    runner: String,
+    /// The Ollama runner `/api/ps` reports for the packaged model. The name differs by OS.
+    runner: PerOs<String>,
     /// Command line of the Hermes gateway process, which survives its ACP process.
     hermes_gateway: String,
     scripts: Scripts,
@@ -663,10 +664,14 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     guard.assert_none_left().await;
 }
 
-/// (f) While each runtime answers, `/api/ps` reports the model on the `mlx` runner.
+/// (f) While each runtime answers, `/api/ps` reports the packaged model on the runner this OS expects.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Docker and Ollama"]
-async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
+async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
+    let runner = FX
+        .runner
+        .get(Os::current().expect("this operating system is supported"))
+        .as_str();
     let dir = Dir::new();
     let guard = ContainerGuard::new(&[&dir]);
     let mut host = Host::start(
@@ -692,14 +697,14 @@ async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
             "while {kind} answers: /api/ps model {} runner {} context_length {}",
             ps["name"], ps["runner"], ps["context_length"]
         );
-        assert_eq!(ps["runner"], FX.runner.as_str(), "{ps}");
+        assert_eq!(ps["runner"], runner, "{ps}");
         let context = ps["context_length"].as_u64().expect("context_length");
         assert!(context > 0);
         host.finish(&c, start, began).await.ok();
         conv = Some(c);
         let snap = host
             .wait_snap("model status from /api/ps", TIMING.timeout(), |s| {
-                s.model.loaded && s.model.runner.as_deref() == Some(FX.runner.as_str())
+                s.model.loaded && s.model.runner.as_deref() == Some(runner)
             })
             .await;
         eprintln!(

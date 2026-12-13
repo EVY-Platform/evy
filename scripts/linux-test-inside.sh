@@ -139,11 +139,11 @@ clippy_all() {
 # README.md "Run tests", with the live model from config.
 live_tests() {
     run_as_user env "EVY_MODEL=${LIVE_MODEL}" \
-        cargo test -p evy-host --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
+        cargo test --workspace --locked --no-fail-fast --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
 }
 
 live_screenshots() {
-    run_as_user env EVY_LIVE=1 cargo test -p evy-desktop --test screenshots --locked
+    run_as_user env EVY_LIVE=1 cargo test --workspace --locked --test screenshots
 }
 
 # Screenshots land in $CARGO_TARGET_DIR/screenshots (live scenes under live/).
@@ -263,7 +263,7 @@ window_smoke() {
     local data="${TARGET}/${WINDOW_DATA_DIR}" bin="${TARGET}/${EVY_BIN}"
     rm -rf "$data"
     mkdir -p "$data"
-    cargo build -p evy-desktop --locked || return 1
+    cargo build --workspace --locked --bins || return 1
     # `--` keeps `--window-capture` from being read as an xvfb-run option.
     xvfb-run -a -- "$0" --window-capture "$data" "$bin"
 }

@@ -90,6 +90,8 @@ The live tests need Docker and Ollama:
 cargo test -p evy-host --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
 ```
 
+`--no-fail-fast` runs every live binary even when one fails.
+
 ### Test on Linux
 
 `scripts/linux-test.sh <ubuntu|arch> [--live] [--clean]` builds EVY in an Ubuntu or Arch container and runs the tests there. You only need Docker and `jq` on your machine.
