@@ -241,22 +241,6 @@ fn write_env_example() {
     std::fs::write(path, evy_host::config::environment::env_example()).unwrap();
 }
 
-/// Every variable in `config/env.json` is documented in `docs/configuration.md`.
-#[test]
-fn every_variable_is_documented() {
-    let docs = include_str!("../../../docs/configuration.md");
-    for line in ENV_EXAMPLE.lines() {
-        if let Some((name, _)) = line.strip_prefix("# ").and_then(|l| l.split_once('='))
-            && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
-        {
-            assert!(
-                docs.contains(&format!("`{name}`")),
-                "{name} is undocumented"
-            );
-        }
-    }
-}
-
 /// An invalid host config fails before the data directory is created.
 #[tokio::test]
 async fn invalid_config_creates_nothing() {

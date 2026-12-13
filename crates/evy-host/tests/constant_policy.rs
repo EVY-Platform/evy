@@ -1,5 +1,5 @@
 //! Source policy: no hand-assigned application constants in handwritten code (see
-//! `docs/configuration.md`, "Keeping values out of code"). A narrow set of high-confidence checks
+//! `README.md`, "Run tests"). A narrow set of high-confidence checks
 //! over every Rust source, shell script, Python script and Dockerfile in the workspace, tests
 //! included. The examples in `config/fixtures/host/constant_policy.json` pin what each rule
 //! catches and what it deliberately leaves alone.
@@ -485,7 +485,7 @@ fn workspace_has_no_hardcoded_constants() {
     }
     assert!(
         report.is_empty(),
-        "{} hardcoded values (move each to its resource; see docs/configuration.md):\n{}",
+        "{} hardcoded values (move each to its resource; see README.md#run-tests):\n{}",
         report.len(),
         report.join("\n")
     );
