@@ -9,9 +9,8 @@ use std::time::Duration;
 use evy_desktop::FitScreen;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
-use evy_desktop::sidebar::{
-    MIN_CHAT_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_DIVIDER_WIDTH, SIDEBAR_WIDTH,
-};
+use evy_desktop::debug_panel::{DEBUG_PANEL_WIDTH, MIN_DEBUG_PANEL_WIDTH};
+use evy_desktop::sidebar::{DIVIDER_WIDTH, MIN_CHAT_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerState, PeerStatus,
     RuntimeState, SwitchStatus, SwitchStep,
@@ -25,6 +24,7 @@ use gpui::{
     ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
     px,
 };
+use gpui_kit::base::TextSelection;
 use gpui_kit::component::Root;
 use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -1369,10 +1369,10 @@ fn element_width(cx: &mut VisualTestContext, id: &str) -> f32 {
     })
 }
 
-fn drag_divider(cx: &mut VisualTestContext, to_x: f32) {
+fn drag_divider(cx: &mut VisualTestContext, id: &'static str, to_x: f32) {
     cx.update(|window, cx| {
         window.render_frame(cx);
-        let from = window.find("sidebar-divider").bounds().center();
+        let from = window.find(id).bounds().center();
         window.drag(from, point(px(to_x), from.y), cx);
     });
 }
@@ -1424,23 +1424,23 @@ fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
     let start = element_width(cx, "sidebar");
     assert!((start - SIDEBAR_WIDTH).abs() < 1.);
 
-    drag_divider(cx, start + 140.);
+    drag_divider(cx, "sidebar-divider", start + 140.);
     let wider = element_width(cx, "sidebar");
     assert!(
         wider > start + 100.,
         "dragging right widens the sidebar, got {start} -> {wider}"
     );
 
-    drag_divider(cx, 4_000.);
+    drag_divider(cx, "sidebar-divider", 4_000.);
     let capped = element_width(cx, "sidebar");
     let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
-    let max = viewport - SIDEBAR_DIVIDER_WIDTH - MIN_CHAT_WIDTH;
+    let max = viewport - DIVIDER_WIDTH - MIN_CHAT_WIDTH;
     assert!(
         (capped - max).abs() < 1.5,
         "sidebar stops where the chat stays usable ({capped} vs {max})"
     );
 
-    drag_divider(cx, -2_000.);
+    drag_divider(cx, "sidebar-divider", -2_000.);
     let narrow = element_width(cx, "sidebar");
     assert!(
         (narrow - MIN_SIDEBAR_WIDTH).abs() < 1.5,
@@ -1451,7 +1451,7 @@ fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
 #[gpui::test]
 fn sidebar_width_comes_back_after_the_debug_panel_closes(cx: &mut TestAppContext) {
     let (_app, cx, _fx) = open_app(cx, ready_snapshot());
-    drag_divider(cx, 4_000.);
+    drag_divider(cx, "sidebar-divider", 4_000.);
     let wide = element_width(cx, "sidebar");
     cx.simulate_keystrokes("cmd-d");
     let narrowed = element_width(cx, "sidebar");
@@ -1465,6 +1465,69 @@ fn sidebar_width_comes_back_after_the_debug_panel_closes(cx: &mut TestAppContext
         (restored - wide).abs() < 1.5,
         "the chosen width returns, {wide} vs {restored}"
     );
+}
+
+#[gpui::test]
+fn dragging_the_debug_divider_resizes_the_panel_beside_an_unchanged_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let (_app, cx, _fx) = open_app(cx, ready_snapshot());
+    cx.simulate_keystrokes("cmd-d");
+    let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
+    let start = element_width(cx, "debug-panel");
+    assert!((start - DEBUG_PANEL_WIDTH).abs() < 1.);
+
+    drag_divider(cx, "debug-divider", viewport - start - 100.);
+    let wider = element_width(cx, "debug-panel");
+    assert!(
+        (wider - start - 100.).abs() < 5.,
+        "dragging left widens the panel, got {start} -> {wider}"
+    );
+
+    drag_divider(cx, "debug-divider", -2_000.);
+    let capped = element_width(cx, "debug-panel");
+    let max = viewport - SIDEBAR_WIDTH - 2. * DIVIDER_WIDTH - MIN_CHAT_WIDTH;
+    assert!(
+        (capped - max).abs() < 1.5,
+        "the panel stops where the chat stays usable ({capped} vs {max})"
+    );
+    assert!((element_width(cx, "sidebar") - SIDEBAR_WIDTH).abs() < 1.);
+
+    drag_divider(cx, "debug-divider", 4_000.);
+    let narrow = element_width(cx, "debug-panel");
+    assert!(
+        (narrow - MIN_DEBUG_PANEL_WIDTH).abs() < 1.5,
+        "the panel keeps a readable width, got {narrow}"
+    );
+}
+
+#[gpui::test]
+fn dragging_across_my_message_selects_its_text(cx: &mut TestAppContext) {
+    let (_app, cx, fx) = open_app(cx, ready_snapshot());
+    add_conversation(&fx.store, ME, "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        ME,
+        "c1",
+        "t1",
+        "When does the ferry leave?",
+        "At 07:30.",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+
+    let selected = cx.update(|window, cx| {
+        window.render_frame(cx);
+        let bubble = window.find("transcript-0").bounds();
+        let y = bubble.center().y;
+        window.drag(point(bubble.left(), y), point(bubble.right(), y), cx);
+        window.render_frame(cx);
+        TextSelection::selected_text(window, cx)
+    });
+    assert_eq!(selected, "When does the ferry leave?");
 }
 
 #[gpui::test]

@@ -16,7 +16,7 @@ use evy_host::api::{Command, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;
 use gpui::{
     AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -27,9 +27,9 @@ use gpui_kit::component::input::Enter;
 
 use crate::chat_view::{ChatEvent, ChatView};
 use crate::chrome::ScreenFit;
-use crate::debug_panel::{DEBUG_PANEL_WIDTH, DebugPanel};
+use crate::debug_panel::{DEBUG_PANEL_WIDTH, DebugPanel, MIN_DEBUG_PANEL_WIDTH};
 use crate::sidebar::{
-    SIDEBAR_DIVIDER_WIDTH, SIDEBAR_WIDTH, Sidebar, SidebarEvent, clamp_sidebar_width,
+    DIVIDER_WIDTH, MIN_CHAT_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH, Sidebar, SidebarEvent,
 };
 use crate::theme::{c, palette};
 use crate::{FitScreen, NewChat, Quit, ToggleDebugPanel, ToggleFullscreen};
@@ -52,7 +52,9 @@ pub struct AppView {
     chat: Entity<ChatView>,
     debug: Entity<DebugPanel>,
     debug_open: bool,
-    sidebar_width: Pixels,
+    /// The widths I chose by dragging. [`Self::panel_widths`] is what the window has room for.
+    sidebar_width: f32,
+    debug_width: f32,
     screen_fit: ScreenFit,
     shutdown: ShutdownState,
     done: Option<oneshot::Receiver<()>>,
@@ -128,7 +130,8 @@ impl AppView {
             chat,
             debug,
             debug_open: false,
-            sidebar_width: px(SIDEBAR_WIDTH),
+            sidebar_width: SIDEBAR_WIDTH,
+            debug_width: DEBUG_PANEL_WIDTH,
             screen_fit: ScreenFit::default(),
             shutdown: ShutdownState::Running,
             done: Some(done),
@@ -292,43 +295,60 @@ impl AppView {
         self.screen_fit.toggle(window, cx);
     }
 
-    fn clamp_sidebar(&self, width: Pixels, window: &Window) -> Pixels {
-        let debug_width = if self.debug_open {
-            DEBUG_PANEL_WIDTH
-        } else {
-            0.
-        };
-        px(clamp_sidebar_width(
-            width.as_f32(),
-            window.viewport_size().width.as_f32(),
-            debug_width,
-        ))
+    /// The sidebar's width and, while it is open, the debug panel's: the chosen widths, narrowed
+    /// so the chat keeps [`MIN_CHAT_WIDTH`] where the window allows. The debug panel gets its
+    /// room first.
+    fn panel_widths(&self, window: &Window) -> (f32, Option<f32>) {
+        let window_width = window.viewport_size().width.as_f32();
+        let debug = self.debug_open.then(|| {
+            let room = window_width - MIN_SIDEBAR_WIDTH - 2. * DIVIDER_WIDTH;
+            clamp_panel(self.debug_width, MIN_DEBUG_PANEL_WIDTH, room)
+        });
+        let debug_space = debug.map_or(0., |width| width + DIVIDER_WIDTH);
+        let room = window_width - DIVIDER_WIDTH - debug_space;
+        let sidebar = clamp_panel(self.sidebar_width, MIN_SIDEBAR_WIDTH, room);
+        (sidebar, debug)
     }
 
-    fn effective_sidebar_width(&self, window: &Window) -> Pixels {
-        self.clamp_sidebar(self.sidebar_width, window)
+    fn drag_sidebar(&mut self, pointer_x: f32, window: &Window) {
+        // The sidebar starts at the window's left edge, so the divider's centre sits half a
+        // divider past its width.
+        self.sidebar_width = pointer_x - DIVIDER_WIDTH / 2.;
+        // Keep only what fits, so dragging back responds at once.
+        self.sidebar_width = self.panel_widths(window).0;
     }
 
-    fn sidebar_divider(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn drag_debug(&mut self, pointer_x: f32, window: &Window) {
+        // The mirror image: the panel ends at the window's right edge. It stops where the chat
+        // would get too narrow beside the sidebar as it is now.
+        let window_width = window.viewport_size().width.as_f32();
+        let (sidebar, _) = self.panel_widths(window);
+        let room = window_width - sidebar - 2. * DIVIDER_WIDTH;
+        let width = window_width - pointer_x - DIVIDER_WIDTH / 2.;
+        self.debug_width = clamp_panel(width, MIN_DEBUG_PANEL_WIDTH, room);
+    }
+
+    /// A drag handle between two columns. `drag` tells its drags from the other divider's.
+    fn divider<T: 'static>(
+        id: &'static str,
+        drag: T,
+        on_move: fn(&mut Self, f32, &Window),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<T> {
         div()
-            .id("sidebar-divider")
+            .id(id)
             .test_support()
             .occlude()
-            .w(px(SIDEBAR_DIVIDER_WIDTH))
+            .w(px(DIVIDER_WIDTH))
             .h_full()
             .flex_none()
             .cursor_col_resize()
             .flex()
             .justify_center()
-            .on_drag(SidebarResize, |_: &SidebarResize, _, _, cx| {
-                cx.new(|_| ResizeAffordance)
-            })
+            .on_drag(drag, |_: &T, _, _, cx| cx.new(|_| ResizeAffordance))
             .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<SidebarResize>, window, cx| {
-                    // The sidebar starts at the window's left edge, so the divider's centre sits
-                    // half a divider past the sidebar's width.
-                    let width = event.event.position.x - px(SIDEBAR_DIVIDER_WIDTH / 2.);
-                    this.sidebar_width = this.clamp_sidebar(width, window);
+                cx.listener(move |this, event: &DragMoveEvent<T>, window, cx| {
+                    on_move(this, event.event.position.x.as_f32(), window);
                     cx.notify();
                 }),
             )
@@ -336,7 +356,15 @@ impl AppView {
     }
 }
 
+/// A side panel's width: at least `min`, and no wider than leaves the chat [`MIN_CHAT_WIDTH`] of
+/// the `room` the two share.
+fn clamp_panel(width: f32, min: f32, room: f32) -> f32 {
+    width.clamp(min, (room - MIN_CHAT_WIDTH).max(min))
+}
+
 struct SidebarResize;
+
+struct DebugResize;
 
 struct ResizeAffordance;
 
@@ -354,7 +382,7 @@ impl Focusable for AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar_width = self.effective_sidebar_width(window);
+        let (sidebar_width, debug_width) = self.panel_widths(window);
         div()
             .id("app")
             .key_context("EvyApp")
@@ -375,13 +403,32 @@ impl Render for AppView {
             .text_color(c(palette::FG))
             .child(
                 div()
-                    .w(sidebar_width)
+                    .w(px(sidebar_width))
                     .flex_none()
                     .h_full()
                     .child(self.sidebar.clone()),
             )
-            .child(self.sidebar_divider(cx))
+            .child(Self::divider(
+                "sidebar-divider",
+                SidebarResize,
+                Self::drag_sidebar,
+                cx,
+            ))
             .child(self.chat.clone())
-            .when(self.debug_open, |el| el.child(self.debug.clone()))
+            .when_some(debug_width, |el, width| {
+                el.child(Self::divider(
+                    "debug-divider",
+                    DebugResize,
+                    Self::drag_debug,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .w(px(width))
+                        .flex_none()
+                        .h_full()
+                        .child(self.debug.clone()),
+                )
+            })
     }
 }

@@ -671,6 +671,12 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
     scene.cx.run_until_parked();
     scene.open_conversation(FERRY)?;
     scene.open_debug();
+    // The log is the panel's last section: show the end of the scroll.
+    scene.cx.update_window(scene.window, |_, window, cx| {
+        window.render_frame(cx);
+        let to_end = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-3000.)));
+        window.scroll("debug-sections", to_end, cx);
+    })?;
     Ok(())
 }
 
@@ -1072,7 +1078,7 @@ mod live {
         )?;
         a.set_debug_open(cx, true);
         a.capture(cx, &out.join("04-debug-panel.png"))?;
-        // The sections scroll: model and peers, then store and switch, in two more shots.
+        // The sections scroll: model and peers, then store, switch and the log, in two more shots.
         a.scroll_debug_sections(cx, 560.)?;
         a.capture(cx, &out.join("04b-debug-panel-scrolled.png"))?;
         a.scroll_debug_sections(cx, 2000.)?;

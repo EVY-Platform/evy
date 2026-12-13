@@ -29,6 +29,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -771,7 +772,9 @@ impl ChatView {
         };
         let body = match row {
             Row::Mine {
-                text, scheduled, ..
+                key,
+                text,
+                scheduled,
             } => h_flex()
                 .w_full()
                 .justify_end()
@@ -799,7 +802,7 @@ impl ChatView {
                                     .child("Scheduled prompt"),
                             )
                         })
-                        .child(text),
+                        .child(SelectableText::new(key, text)),
                 )
                 .into_any_element(),
             Row::Reply {

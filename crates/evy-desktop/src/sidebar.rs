@@ -20,17 +20,10 @@ use crate::theme::{TEXT_SM, TEXT_XS, c, palette};
 pub const SIDEBAR_WIDTH: f32 = 220.;
 /// Narrowest sidebar that still shows "New chat" and a truncated title.
 pub const MIN_SIDEBAR_WIDTH: f32 = 168.;
-/// Chat column kept beside the sidebar, including while the debug panel is open.
+/// Chat column kept between the sidebar and the debug panel.
 pub const MIN_CHAT_WIDTH: f32 = 320.;
-pub const SIDEBAR_DIVIDER_WIDTH: f32 = 6.;
-
-/// Width the divider may settle on: at least [`MIN_SIDEBAR_WIDTH`], and no wider than the
-/// window minus the divider, the debug panel and a usable chat column.
-pub(crate) fn clamp_sidebar_width(width: f32, window_width: f32, debug_width: f32) -> f32 {
-    let max = (window_width - debug_width - SIDEBAR_DIVIDER_WIDTH - MIN_CHAT_WIDTH)
-        .max(MIN_SIDEBAR_WIDTH);
-    width.clamp(MIN_SIDEBAR_WIDTH, max)
-}
+/// The drag handle beside the sidebar, and the one beside the debug panel.
+pub const DIVIDER_WIDTH: f32 = 6.;
 
 /// What the sidebar asks the root view to do.
 #[derive(Clone, Debug, PartialEq, Eq)]

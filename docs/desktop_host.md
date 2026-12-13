@@ -26,7 +26,7 @@ cargo run -p evy-desktop -- --name A --data-dir target/dev-hosts/a
 
 Without `--data-dir`, the data lives in `~/Library/Application Support/EVY/default`. The window opens straight away and shows progress while the runtime starts. I can send once the header says "Ready · qwen3.5:2b-mlx".
 
-Double-click the chat header or blank space to fit the window between the menu bar and Dock. Double-click again to restore the previous size. Drag the divider beside the chat list to resize it.
+Double-click the chat header or blank space to fit the window between the menu bar and Dock. Double-click again to restore the previous size. Drag the divider beside the chat list or the debug panel to resize it.
 
 | Flag | What it does |
 | --- | --- |
@@ -59,7 +59,7 @@ There is no separate one-host script: `cargo run -p evy-desktop -- …` already 
 
 ## What the debug panel shows
 
-⌘D or the "Debug" button opens the panel on the right. Its sections scroll, and the log stays at the bottom.
+⌘D or the "Debug" button opens the panel on the right. Drag its left edge to resize it. Its sections scroll together, and the log is the last one.
 
 - **Host**: name, host ID ("Copy my host ID"), data directory, app version, selected runtime, active turn.
 - **Runtime**: kind and state, image, container, pinned versions, what the agent reported (name, version, protocol, capabilities), native session, context use, last turn time, restarts, start time, and "Restart runtime".
@@ -67,7 +67,7 @@ There is no separate one-host script: `cargo run -p evy-desktop -- …` already 
 - **Peers**: each allowlisted host with its state, network path, last sync and records sent and received, plus "Add peer".
 - **Store**: conversations, turns, records, runtime sessions, and the last record held from each host.
 - **Switch**: the switch in progress (from, to, step) or the last failed one.
-- **Log**: the last 500 engine log lines, following new ones. The same lines are in `logs/host.log`.
+- **Log**: the last 500 engine log lines. The panel follows new ones while it is scrolled to the end. The same lines are in `logs/host.log`.
 
 ## How switching and sync behave
 

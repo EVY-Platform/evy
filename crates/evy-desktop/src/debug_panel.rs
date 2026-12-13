@@ -1,7 +1,7 @@
-//! Debug panel, cmd-D or the header button, 380 px on the right: Host, Runtime, Model, Peers
-//! ("Copy my host ID", "Add peer"), Store (counts, per-origin cursors), Switch, a "Restart runtime"
-//! button, and a scrolling Log (last 500 lines, auto-follow). Renders every `HostSnapshot` field.
-//! Jargon is fine here.
+//! Debug panel, cmd-D or the header button, on the right (380 px until I drag its divider): Host,
+//! Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store (counts, per-origin cursors),
+//! Switch, a "Restart runtime" button, and the Log (last 500 lines) as the last section of the
+//! same scroll. Renders every `HostSnapshot` field. Jargon is fine here.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -32,6 +32,8 @@ use crate::format::{clock, duration_ms, short_id, thousands, timestamp};
 use crate::theme::{MONO_FONT, TEXT_MONO, TEXT_SM, TEXT_XS, c, palette};
 
 pub const DEBUG_PANEL_WIDTH: f32 = 380.;
+/// Narrowest panel that still shows a key beside a readable value.
+pub const MIN_DEBUG_PANEL_WIDTH: f32 = 280.;
 /// Log lines kept in memory and shown.
 pub const LOG_CAP: usize = 500;
 
@@ -39,7 +41,7 @@ pub struct DebugPanel {
     commands: UnboundedSender<Command>,
     snapshot: HostSnapshot,
     log: VecDeque<LogLine>,
-    log_scroll: ScrollHandle,
+    scroll: ScrollHandle,
     peer_input: Entity<InputState>,
     peer_error: Option<SharedString>,
     copied: bool,
@@ -68,7 +70,7 @@ impl DebugPanel {
             commands,
             snapshot,
             log: VecDeque::with_capacity(LOG_CAP),
-            log_scroll: ScrollHandle::new(),
+            scroll: ScrollHandle::new(),
             peer_input,
             peer_error: None,
             copied: false,
@@ -90,17 +92,17 @@ impl DebugPanel {
         cx.notify();
     }
 
-    /// Append a log line (capped at [`LOG_CAP`]); follows the tail if it was showing it.
+    /// Append a log line (capped at [`LOG_CAP`]). The panel follows the tail if it was scrolled
+    /// to the end; one that is closed or shorter than its window stays where it is.
     pub fn push_log(&mut self, line: LogLine, cx: &mut Context<Self>) {
-        let offset = self.log_scroll.offset();
-        let max = self.log_scroll.max_offset();
-        let following = -offset.y >= max.y - px(24.);
+        let max = self.scroll.max_offset().y;
+        let following = max > px(0.) && -self.scroll.offset().y >= max - px(24.);
         if self.log.len() == LOG_CAP {
             self.log.pop_front();
         }
         self.log.push_back(line);
         if following {
-            self.log_scroll.scroll_to_bottom();
+            self.scroll.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -468,76 +470,58 @@ impl DebugPanel {
         section("Switch", rows).into_any_element()
     }
 
-    fn render_log(&self) -> impl IntoElement {
-        v_flex()
-            .flex_none()
-            .h(px(260.))
-            .border_t_1()
-            .border_color(c(palette::BORDER))
-            .child(
-                h_flex()
-                    .px_4()
-                    .py_2()
-                    .justify_between()
-                    .child(section_title("Log"))
-                    .child(
-                        div()
-                            .text_color(c(palette::SUBTLE_FG))
-                            .child(format!("{} lines", self.log.len())),
-                    ),
-            )
+    fn log_section(&self) -> impl IntoElement {
+        let title = h_flex()
+            .justify_between()
+            .child(section_title("Log"))
             .child(
                 div()
-                    .id("debug-log")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.log_scroll)
-                    .px_4()
-                    .pb_2()
-                    .font_family(MONO_FONT)
-                    .text_size(px(TEXT_MONO))
-                    .line_height(px(17.))
-                    .when(self.log.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_color(c(palette::SUBTLE_FG))
-                                .child("No log lines yet."),
-                        )
-                    })
-                    .children(self.log.iter().map(|l| {
-                        let level = match l.level {
-                            LogLevel::Debug => palette::SUBTLE_FG,
-                            LogLevel::Info => palette::MUTED_FG,
-                            LogLevel::Warn => palette::YELLOW,
-                            LogLevel::Error => palette::RED,
-                        };
-                        div().text_color(c(palette::SECONDARY_FG)).child(
-                            h_flex()
-                                .items_start()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(c(palette::SUBTLE_FG))
-                                        .child(clock(l.ts_ms)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(36.))
-                                        .text_color(c(level))
-                                        .child(l.level.as_str()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(format!("{}: {}", l.source, l.message)),
-                                ),
-                        )
-                    })),
-            )
+                    .text_color(c(palette::SUBTLE_FG))
+                    .child(format!("{} lines", self.log.len())),
+            );
+        let lines = v_flex()
+            .font_family(MONO_FONT)
+            .text_size(px(TEXT_MONO))
+            .line_height(px(17.))
+            .text_color(c(palette::SECONDARY_FG))
+            .when(self.log.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_color(c(palette::SUBTLE_FG))
+                        .child("No log lines yet."),
+                )
+            })
+            .children(self.log.iter().map(|l| {
+                let level = match l.level {
+                    LogLevel::Debug => palette::SUBTLE_FG,
+                    LogLevel::Info => palette::MUTED_FG,
+                    LogLevel::Warn => palette::YELLOW,
+                    LogLevel::Error => palette::RED,
+                };
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(c(palette::SUBTLE_FG))
+                            .child(clock(l.ts_ms)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(36.))
+                            .text_color(c(level))
+                            .child(l.level.as_str()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(format!("{}: {}", l.source, l.message)),
+                    )
+            }));
+        v_flex().px_4().py_3().gap_2().child(title).child(lines)
     }
 }
 
@@ -546,12 +530,9 @@ impl Render for DebugPanel {
         let now = now_ms();
         v_flex()
             .id("debug-panel")
-            .w(px(DEBUG_PANEL_WIDTH))
-            .flex_none()
-            .h_full()
+            .test_support()
+            .size_full()
             .bg(c(palette::PANEL))
-            .border_l_1()
-            .border_color(c(palette::BORDER))
             .text_size(px(TEXT_XS))
             .child(
                 h_flex()
@@ -584,14 +565,15 @@ impl Render for DebugPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .child(self.host_section(now, cx))
                     .child(self.runtime_section(now, cx))
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))
                     .child(self.store_section())
-                    .child(self.switch_section(now)),
+                    .child(self.switch_section(now))
+                    .child(self.log_section()),
             )
-            .child(self.render_log())
     }
 }
 
