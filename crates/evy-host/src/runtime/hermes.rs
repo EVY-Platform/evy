@@ -797,36 +797,63 @@ mod tests {
 
     /// A failed `docker run -d` (a timed-out client may have left the gateway running) stops the
     /// container gracefully and keeps the run's error, even when that cleanup fails too.
+    ///
+    /// The recorded `docker run` is pinned per OS: bridge mode leaves the network unnamed, and
+    /// Linux also passes `--user` because the container runs as this process.
     #[tokio::test]
     async fn a_failed_gateway_run_stops_the_container_and_keeps_its_error() {
-        use crate::runtime::docker::tests::{calls, fake_docker};
+        use crate::runtime::docker::tests::{calls, fake_docker_for};
         let g = &FX.gateway;
         let tmp = tempfile::tempdir().unwrap();
-        let a = adapter(tmp.path());
-
-        let (dir, docker) = fake_docker(&g.run_fails);
-        let err = a
-            .run_gateway(&docker, &LogSink::discard())
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains(&g.run_error), "{err:#}");
-        let argv = calls(&dir);
-        assert!(
-            argv[0].starts_with(&with_container(&g.run_call)),
-            "{argv:?}"
-        );
         let cleanup: Vec<String> = g.cleanup_calls.iter().map(|c| with_container(c)).collect();
-        assert_eq!(argv[1..], cleanup);
 
-        let (dir, docker) = fake_docker(&g.run_and_stop_fail);
-        let (log, mut lines) = LogSink::channel();
-        let err = a.run_gateway(&docker, &log).await.unwrap_err();
-        assert!(err.to_string().contains(&g.run_error), "{err:#}");
-        assert!(!format!("{err:#}").contains(&g.stop_error), "{err:#}");
-        let warning = lines.try_recv().unwrap();
-        assert!(warning.message.contains(&g.stop_error), "{warning:?}");
-        // Never a hard kill: no `rm -f` while the graceful stop has not succeeded.
-        assert_eq!(calls(&dir)[1..], cleanup[..1]);
+        for os in [crate::config::Os::Macos, crate::config::Os::Linux] {
+            let a = adapter_for(tmp.path(), os);
+
+            let (dir, docker) = fake_docker_for(&g.run_fails, os);
+            let err = a
+                .run_gateway(&docker, &LogSink::discard())
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(&g.run_error), "{os:?} {err:#}");
+            let argv = calls(&dir);
+            assert!(
+                argv[0].starts_with(&gateway_run_prefix(os)),
+                "{os:?} {argv:?}"
+            );
+            if os == crate::config::Os::Linux {
+                let user =
+                    docker::host_user_arg(crate::config::Settings::defaults_for(os).docker())
+                        .expect("linux containers run as the host user");
+                assert!(argv[0].contains(&format!(" -u {user} ")), "{os:?} {argv:?}");
+            }
+            assert_eq!(argv[1..], cleanup, "{os:?}");
+
+            let (dir, docker) = fake_docker_for(&g.run_and_stop_fail, os);
+            let (log, mut lines) = LogSink::channel();
+            let err = a.run_gateway(&docker, &log).await.unwrap_err();
+            assert!(err.to_string().contains(&g.run_error), "{os:?} {err:#}");
+            assert!(
+                !format!("{err:#}").contains(&g.stop_error),
+                "{os:?} {err:#}"
+            );
+            let warning = lines.try_recv().unwrap();
+            assert!(
+                warning.message.contains(&g.stop_error),
+                "{os:?} {warning:?}"
+            );
+            // Never a hard kill: no `rm -f` while the graceful stop has not succeeded.
+            assert_eq!(calls(&dir)[1..], cleanup[..1], "{os:?}");
+        }
+    }
+
+    /// `docker run` prefix for `os`. Host networking is inserted before `--name`; `--user` follows
+    /// the name, so the Linux test checks that flag on the rest of the line.
+    fn gateway_run_prefix(os: crate::config::Os) -> String {
+        match os {
+            crate::config::Os::Macos => with_container(&FX.gateway.run_call),
+            crate::config::Os::Linux => with_container("run -d --network=host --name {container}"),
+        }
     }
 
     /// Readiness probes run one at a time, at least the configured poll apart, all within one

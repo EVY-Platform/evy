@@ -1147,7 +1147,17 @@ pub(crate) mod tests {
 
     /// A fake `docker` running `body` under `/bin/sh`. `$D` is a scratch dir; every call's argv is
     /// appended to `$D/argv` (one call per line). Also used by the adapters' tests.
+    ///
+    /// Settings are this build's OS. A test that compares a `docker run` or `docker exec` line
+    /// uses [`fake_docker_for`] so the recorded arguments stay the same on either machine.
     pub(crate) fn fake_docker(body: &str) -> (tempfile::TempDir, Docker) {
+        fake_docker_for(body, crate::config::Os::current().unwrap())
+    }
+
+    pub(crate) fn fake_docker_for(
+        body: &str,
+        os: crate::config::Os,
+    ) -> (tempfile::TempDir, Docker) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("docker");
@@ -1157,7 +1167,7 @@ pub(crate) mod tests {
         );
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (dir, docker_at(script))
+        (dir, docker_for(script, os))
     }
 
     pub(crate) fn calls(dir: &tempfile::TempDir) -> Vec<String> {
@@ -1373,24 +1383,33 @@ esac"#,
 
     #[tokio::test]
     async fn run_detached_returns_the_id() {
-        let (dir, docker) = fake_docker("echo 'Unable to find image locally'\necho 'abc123def'");
+        let script = "echo 'Unable to find image locally'\necho 'abc123def'";
         let spec = RunSpec {
             name: "evy-x".into(),
             image: "img:1".into(),
             mounts: vec![Mount::new("/h", "/data")],
             ..RunSpec::default()
         };
+        let (dir, docker) = fake_docker_for(script, crate::config::Os::Macos);
         assert_eq!(docker.run_detached(&spec).await.unwrap(), "abc123def");
         assert_eq!(
             calls(&dir),
             v(&["run -d --name evy-x --mount type=bind,source=/h,target=/data img:1"])
         );
-
         let unnamed = RunSpec {
             image: "img:1".into(),
             ..RunSpec::default()
         };
         assert!(docker.run_detached(&unnamed).await.is_err());
+
+        let (dir, docker) = fake_docker_for(script, crate::config::Os::Linux);
+        assert_eq!(docker.run_detached(&spec).await.unwrap(), "abc123def");
+        assert_eq!(
+            calls(&dir),
+            v(&[
+                "run -d --network=host --name evy-x --mount type=bind,source=/h,target=/data img:1"
+            ])
+        );
     }
 
     #[tokio::test]
