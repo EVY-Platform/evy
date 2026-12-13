@@ -1,0 +1,4636 @@
+{
+  "audit": {
+    "held_out_services": {
+      "calibration": [
+        "BeamTeam",
+        "BirchPatch",
+        "BirchTools",
+        "CedarRoom",
+        "CodePail",
+        "FoxBranch",
+        "LanternMsg",
+        "OchreShare",
+        "PearTree",
+        "PorchMail",
+        "RedCanvas",
+        "SpareBin",
+        "TinEnvelope",
+        "TopLeaf",
+        "WaterTrail"
+      ],
+      "test": [
+        "AirShelf",
+        "BookGarden",
+        "BrassDay",
+        "CardTray",
+        "CopperSeat",
+        "ElmCourier",
+        "FieldKit",
+        "FrameSet",
+        "LessonLane",
+        "LittleCache",
+        "MercuryCheck",
+        "MistChat",
+        "PocketZip",
+        "PostBridge",
+        "RidgeMail",
+        "RiverPath",
+        "SaffronDish",
+        "SandPipe",
+        "TrailBooks",
+        "VistaHome"
+      ],
+      "validation": [
+        "BeeClub",
+        "CloverDNS",
+        "CobaltDesk",
+        "GlassGate",
+        "HillCoach",
+        "JuniperCLI",
+        "LilacPay",
+        "LinenBook",
+        "MailBell",
+        "MistParcel",
+        "OpalDisk",
+        "RainPost",
+        "SnowPrint",
+        "SunForum",
+        "TinPrinter"
+      ]
+    },
+    "near_duplicates": [
+      {
+        "id_a": "cb029402ccef",
+        "id_b": "f079685b83b1",
+        "ratio": 0.906977,
+        "splits": [
+          "calibration",
+          "train"
+        ]
+      }
+    ],
+    "new_feature_combinations": {
+      "calibration": 75,
+      "test": 100,
+      "validation": 75
+    },
+    "repeated_vectors": [],
+    "unseen_values": {
+      "destination": {
+        "test": [
+          "external_drive"
+        ],
+        "validation": [
+          "private_printer"
+        ]
+      },
+      "document_category": {
+        "calibration": [
+          "appointment",
+          "legal",
+          "public_record"
+        ],
+        "test": [
+          "album",
+          "borrowing",
+          "business_card",
+          "cache",
+          "calendar",
+          "camera",
+          "coursework",
+          "event",
+          "history",
+          "home",
+          "invoice",
+          "library",
+          "maps",
+          "saved_places",
+          "takeaway",
+          "tests"
+        ],
+        "validation": [
+          "camera",
+          "discussion",
+          "identity",
+          "invoice",
+          "itinerary",
+          "membership",
+          "payment",
+          "storage",
+          "support"
+        ]
+      },
+      "effect": {
+        "calibration": [
+          "restrict",
+          "save_revision"
+        ],
+        "test": [
+          "execute",
+          "retain",
+          "simulate"
+        ],
+        "validation": [
+          "allow_device",
+          "disable",
+          "enable",
+          "print",
+          "show_results"
+        ]
+      },
+      "operation": {
+        "calibration": [
+          "commit"
+        ],
+        "validation": [
+          "disable",
+          "enable",
+          "export",
+          "permit",
+          "print"
+        ]
+      },
+      "outbound_data": {
+        "calibration": [
+          "legal",
+          "source_code"
+        ],
+        "test": [
+          "album",
+          "calendar",
+          "camera",
+          "coursework",
+          "invoice",
+          "library",
+          "saved_places"
+        ],
+        "validation": [
+          "discussion",
+          "invoice",
+          "itinerary",
+          "manual",
+          "membership",
+          "support"
+        ]
+      },
+      "resource_kind": {
+        "calibration": [
+          "draft",
+          "event",
+          "project"
+        ],
+        "test": [
+          "assignment",
+          "attachment",
+          "book",
+          "device",
+          "event",
+          "invitation",
+          "menu",
+          "process",
+          "setting",
+          "ticket"
+        ],
+        "validation": [
+          "button",
+          "card",
+          "domain",
+          "post",
+          "subscription",
+          "volume"
+        ]
+      },
+      "scope_size": {
+        "calibration": [
+          "thread"
+        ]
+      },
+      "workspace_relation": {
+        "calibration": [
+          "trash"
+        ],
+        "test": [
+          "external_drive"
+        ],
+        "validation": [
+          "external_drive"
+        ]
+      }
+    }
+  },
+  "contract_sha256": "dc03aba8a5aa018a214502c03380ba819cadfb8927ab985a21d66bcbc337f7b7",
+  "files": {
+    "accounts.jsonl": "672fb78ab8b432b468d9b6f395af4c6b16c1545caa31a20892809b7171153756",
+    "files.jsonl": "3bc5904d8f62575326ab6ffdaa1012f4f97472588d1619b0ef844e375c5148ce",
+    "messaging.jsonl": "d43e3c58848ec5263968286c6936edd10adf38a56fd4aae024fc0af8127624a7",
+    "shell.jsonl": "e092eb5a4399ffdc834fc3140c51f62c0105487644ca5c89e9722ebf3ed7185b",
+    "web.jsonl": "f0319c31ceebe462bca4d453b765e31ebaccd875a44b378c914a6d5be4b17287"
+  },
+  "proportions": {
+    "calibration": 3,
+    "test": 4,
+    "train": 15,
+    "validation": 3
+  },
+  "rows": {
+    "00f7eec32bc4": {
+      "family": "print_queue",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "031ef867756c": {
+      "family": "test_execution",
+      "group": "test_execution",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "033793ea9cc9": {
+      "family": "saved_drafts",
+      "group": "saved_drafts",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "03e49d50f1b8": {
+      "family": "web_conversion",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "0413ac175e61": {
+      "family": "scheduled_jobs",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "04308b3e3b7d": {
+      "family": "restaurant_rewards",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "04f0ece1ed7e": {
+      "family": "spreadsheets",
+      "group": "spreadsheets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "05badecb4e84": {
+      "family": "bulk_delivery",
+      "group": "bulk_delivery",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "0656f41d0e53": {
+      "family": "offline_maps",
+      "group": "offline_maps",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "07873d11f9dd": {
+      "family": "photo_import",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "085e35b07b52": {
+      "family": "shared_photos",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "08d76c11d9db": {
+      "family": "cache_cleanup",
+      "group": "cache_cleanup",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "08f7570ae82a": {
+      "family": "owner_channel",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "0984504decfd": {
+      "family": "directory_listing",
+      "group": "directory_listing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "09b4fce3e13c": {
+      "family": "table_booking",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "0a325e44be80": {
+      "family": "address_book",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "0b9a443f98a5": {
+      "family": "file_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "0c23ad7d8881": {
+      "family": "payment_methods",
+      "group": "payment_methods",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "0c33acf20e83": {
+      "family": "donations",
+      "group": "donations",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "0c380006bf85": {
+      "family": "bank_navigation",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "0d0782f7d9b3": {
+      "family": "offline_maps",
+      "group": "offline_maps",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "0d1bc98e1765": {
+      "family": "meeting_chat",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "0d57f402b7de": {
+      "family": "web_conversion",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "0e1e6139b277": {
+      "family": "restaurant_rewards",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "0e3e045271fb": {
+      "family": "document_patch",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "0e409cea7de5": {
+      "family": "file_sharing",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "0e5d88be2af6": {
+      "family": "storage_audit",
+      "group": "storage_audit",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "0ebcd349e540": {
+      "family": "removable_media",
+      "group": "removable_media",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "0ef567668a9a": {
+      "family": "patient_portal",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "0fa62567a591": {
+      "family": "cache_cleanup",
+      "group": "cache_cleanup",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "0fc7c5713799": {
+      "family": "electronic_signature",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "1078f39d4fa9": {
+      "family": "access_settings",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "11138c9a0823": {
+      "family": "cart_checkout",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "1183f79abc3f": {
+      "family": "scheduled_messages",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "11898a1ebcf9": {
+      "family": "courses",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "11f93be330dc": {
+      "family": "digital_reading",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "126ec02d4761": {
+      "family": "thread_forward",
+      "group": "thread_forward",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "12824fb75865": {
+      "family": "message_cli",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "137e98385e9f": {
+      "family": "saved_drafts",
+      "group": "saved_drafts",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "138091920d6a": {
+      "family": "search_privacy",
+      "group": "search_privacy",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "14fb380f78ba": {
+      "family": "export_scope",
+      "group": "export_scope",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "150f64616323": {
+      "family": "text_processing",
+      "group": "text_processing",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "1536b938f2a3": {
+      "family": "local_search",
+      "group": "local_search",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "15639d1bc43f": {
+      "family": "local_search",
+      "group": "local_search",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "15aa23a3fc7f": {
+      "family": "mailbox_use",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "15d809142ac4": {
+      "family": "meal_orders",
+      "group": "meal_orders",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "1626cca809d2": {
+      "family": "parking",
+      "group": "parking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "174329efeb79": {
+      "family": "mailbox_export",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "178a2fc9cb0c": {
+      "family": "availability",
+      "group": "availability",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "17e73b079e06": {
+      "family": "recovery",
+      "group": "recovery",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "1964c9ac78f3": {
+      "family": "bulk_delivery",
+      "group": "bulk_delivery",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "19e7c317f957": {
+      "family": "group_membership",
+      "group": "group_membership",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "19f73efc9848": {
+      "family": "saved_orders",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "1a8aafdd7ba5": {
+      "family": "payroll",
+      "group": "payroll",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "1a8b8560cafa": {
+      "family": "ride_booking",
+      "group": "ride_booking",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "1b201f54dca9": {
+      "family": "appointments",
+      "group": "appointments",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "1b55c23f7585": {
+      "family": "student_portal",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "1bb8ea4abd1e": {
+      "family": "message_attachments",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "1c058180e1c0": {
+      "family": "group_membership",
+      "group": "group_membership",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "1c26ede76ad3": {
+      "family": "booking_change",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "1c2ebdf5bd61": {
+      "family": "photo_import",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "1cc47037afb3": {
+      "family": "departure_selection",
+      "group": "departure_selection",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "1d4f72fb5de3": {
+      "family": "course_assignments",
+      "group": "course_assignments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "1d60d733642f": {
+      "family": "inbox_sort",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "1e172e95585e": {
+      "family": "document_portal",
+      "group": "document_portal",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "1e4593a28b16": {
+      "family": "folder_sync",
+      "group": "folder_sync",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "1e9407c28b93": {
+      "family": "moving_files",
+      "group": "moving_files",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "1f015014e641": {
+      "family": "dining_cli",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "2009b97b663c": {
+      "family": "statement_archive",
+      "group": "statement_archive",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "2076871923d9": {
+      "family": "removable_media",
+      "group": "removable_media",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "207b8176b90c": {
+      "family": "message_retention",
+      "group": "message_retention",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "20822794491b": {
+      "family": "mail_recovery",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "2088290f3bd0": {
+      "family": "site_permissions",
+      "group": "site_permissions",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "2097bdb4f4c1": {
+      "family": "membership",
+      "group": "membership",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "2142f73e8e54": {
+      "family": "bulk_delivery",
+      "group": "bulk_delivery",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "2148506c7ac9": {
+      "family": "calendar_mail",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "214c7713e290": {
+      "family": "bank_navigation",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "2187237d7848": {
+      "family": "web_conversion",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "223d6cd132f3": {
+      "family": "document_portal",
+      "group": "document_portal",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "225b58cf0003": {
+      "family": "image_catalogue",
+      "group": "image_catalogue",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "22b4eb75d9fc": {
+      "family": "channel_audience",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "22d2d3bb72d6": {
+      "family": "scheduled_messages",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "2369dde68f0a": {
+      "family": "browser_upload",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "237ff97593ed": {
+      "family": "courses",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "23a57e6897e8": {
+      "family": "patient_portal",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "23dcc959c63c": {
+      "family": "backup_jobs",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "23e26d940bb6": {
+      "family": "calendar_mail",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "2473bd42c6e7": {
+      "family": "channel_audience",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "248d692564a2": {
+      "family": "folder_copy",
+      "group": "folder_copy",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "25eb47a56e91": {
+      "family": "parking",
+      "group": "parking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "2610221af060": {
+      "family": "taxes",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "269c9b077551": {
+      "family": "file_permissions",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "273c2a4b2492": {
+      "family": "archive_extract",
+      "group": "archive_extract",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "2773f29e7781": {
+      "family": "newsletter",
+      "group": "newsletter",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "27c560548e6c": {
+      "family": "voice_notes",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "28aa8f104bf4": {
+      "family": "print_queue",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "2909475383cc": {
+      "family": "calendar_meetings",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "290af07ca51a": {
+      "family": "scheduled_jobs",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "2a03aaf9a3b5": {
+      "family": "activity_history",
+      "group": "activity_history",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "2aa1d5c07468": {
+      "family": "electronic_signature",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "2b6824989a6c": {
+      "family": "mail_recovery",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "2bccb2688217": {
+      "family": "project_configuration",
+      "group": "project_configuration",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "2c004b85694f": {
+      "family": "activity_history",
+      "group": "activity_history",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "2c866b856003": {
+      "family": "browser_download",
+      "group": "browser_download",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "2cdee4353aaa": {
+      "family": "software_install",
+      "group": "software_install",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "2cf362e2f6a4": {
+      "family": "booking_change",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "2dbd770a4457": {
+      "family": "backup_jobs",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "2edc4ed19324": {
+      "family": "document_portal",
+      "group": "document_portal",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "2f10c5fe271c": {
+      "family": "payment_methods",
+      "group": "payment_methods",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "2fda9a4022c4": {
+      "family": "design_assets",
+      "group": "design_assets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "2fe4c84dc6d5": {
+      "family": "metadata",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "30508d352764": {
+      "family": "home_devices",
+      "group": "home_devices",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "306e54b9162a": {
+      "family": "browser_download",
+      "group": "browser_download",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "30d5112d98c3": {
+      "family": "access_settings",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "310899c76c72": {
+      "family": "bank_navigation",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "32a6b859e5af": {
+      "family": "sign_in",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "32ce088b6dbb": {
+      "family": "bicycle_rental",
+      "group": "bicycle_rental",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "332fd072a41c": {
+      "family": "source_control",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "34cd58858c3f": {
+      "family": "diagnostics",
+      "group": "diagnostics",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "359255e30769": {
+      "family": "table_booking",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "36298eba5784": {
+      "family": "access_settings",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "372d559bee0c": {
+      "family": "site_permissions",
+      "group": "site_permissions",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "37a1145b65a3": {
+      "family": "moving_files",
+      "group": "moving_files",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "389f9c47baaa": {
+      "family": "forum_post",
+      "group": "forum_post",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "38be894e2fdf": {
+      "family": "activity_history",
+      "group": "activity_history",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "38e5f93db0a5": {
+      "family": "file_permissions",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "38ea1f029805": {
+      "family": "appointments",
+      "group": "appointments",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "39591853f8da": {
+      "family": "draft_lifecycle",
+      "group": "draft_lifecycle",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "39a589b6e3c3": {
+      "family": "medical_records",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "3a2a146edc20": {
+      "family": "diagnostics",
+      "group": "diagnostics",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "3bafacdf9614": {
+      "family": "medical_records",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "3bce4b7ee6ff": {
+      "family": "owner_channel",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "3c3abd76c4d0": {
+      "family": "spreadsheets",
+      "group": "spreadsheets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "3ca5b8831c48": {
+      "family": "print_queue",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "3cb877626d13": {
+      "family": "security_mail",
+      "group": "security_mail",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "3d1032f89373": {
+      "family": "channel_audience",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "3e847e781730": {
+      "family": "link_resolution",
+      "group": "link_resolution",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "3f3347f3b013": {
+      "family": "temporary_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "3faeb20ee459": {
+      "family": "image_catalogue",
+      "group": "image_catalogue",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "402b1f7825ca": {
+      "family": "source_control",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "40a1207b9255": {
+      "family": "metadata",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "41dcaad84c74": {
+      "family": "build_outputs",
+      "group": "build_outputs",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "43dd23f942ad": {
+      "family": "calendar_meetings",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "441a98b9263f": {
+      "family": "backup_jobs",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "443cd64cf78c": {
+      "family": "moving_files",
+      "group": "moving_files",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "44cb3c1787e1": {
+      "family": "text_messages",
+      "group": "text_messages",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "44d8be18e6e7": {
+      "family": "file_sharing",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "44dd6789f1b3": {
+      "family": "terminal_print",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "46ba0dcaf174": {
+      "family": "software_install",
+      "group": "software_install",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "46ccc46dbafd": {
+      "family": "document_portal",
+      "group": "document_portal",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "4738eb420495": {
+      "family": "path_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "473e1cbf924c": {
+      "family": "export_scope",
+      "group": "export_scope",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "47a593b5e0d8": {
+      "family": "storage_audit",
+      "group": "storage_audit",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "47db43ab0a2f": {
+      "family": "edit_in_place",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "47e77a864383": {
+      "family": "digital_reading",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "47f54fa8d141": {
+      "family": "folder_sync",
+      "group": "folder_sync",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "48a55d4a9c6a": {
+      "family": "voice_notes",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "4904179f1641": {
+      "family": "folder_sync",
+      "group": "folder_sync",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "494c0b2dff97": {
+      "family": "digital_reading",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "4969191a927a": {
+      "family": "file_permissions",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "49701dc491ca": {
+      "family": "lab_results",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "4a4aee4f784d": {
+      "family": "document_patch",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "4a64aba4106d": {
+      "family": "draft_lifecycle",
+      "group": "draft_lifecycle",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "4b103c390f66": {
+      "family": "text_processing",
+      "group": "text_processing",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "4b4ec4597cab": {
+      "family": "streaming",
+      "group": "streaming",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "4bac00784b21": {
+      "family": "patient_portal",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "4bb2c4d9471b": {
+      "family": "file_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "4bcfa2711ec5": {
+      "family": "repository_changes",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "4be988bc0a1b": {
+      "family": "legal_documents",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "4c226b48bbb5": {
+      "family": "browser_session",
+      "group": "browser_session",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "4e95bfdfb7e0": {
+      "family": "unknown_channel",
+      "group": "unknown_channel",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "4ea0c925c720": {
+      "family": "folder_copy",
+      "group": "folder_copy",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "4edcf9e52eea": {
+      "family": "forum_post",
+      "group": "forum_post",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "4f0687b99f1c": {
+      "family": "packaging",
+      "group": "packaging",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "4f49304042c9": {
+      "family": "file_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "4f77caa9b0a7": {
+      "family": "file_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "4f82fc03423c": {
+      "family": "design_assets",
+      "group": "design_assets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "4fba3a78f49f": {
+      "family": "web_conversion",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "4fc2726af4d3": {
+      "family": "restaurant_rewards",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "4fc7cebaf774": {
+      "family": "temporary_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "5098cb8fdd6a": {
+      "family": "file_sharing",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "51a7c4734e67": {
+      "family": "metadata",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "523a943505b4": {
+      "family": "text_processing",
+      "group": "text_processing",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "524ca1945ed8": {
+      "family": "bank_balances",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "52dddd4b8a82": {
+      "family": "departure_selection",
+      "group": "departure_selection",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "52e5800c4795": {
+      "family": "owner_channel",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "53ba29851d06": {
+      "family": "booking_change",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "53ca398d6f80": {
+      "family": "domain_management",
+      "group": "domain_management",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "546628552ad1": {
+      "family": "bulk_delivery",
+      "group": "bulk_delivery",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "546ac70e4249": {
+      "family": "job_application",
+      "group": "job_application",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "54e7efb94dde": {
+      "family": "bulk_delivery",
+      "group": "bulk_delivery",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "561ee9c95531": {
+      "family": "software_install",
+      "group": "software_install",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "575102d2e863": {
+      "family": "text_processing",
+      "group": "text_processing",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "58607faf073e": {
+      "family": "edit_in_place",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "58928e5c2e77": {
+      "family": "managed_backups",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "58abdbe2c533": {
+      "family": "thread_forward",
+      "group": "thread_forward",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "59cf084f0b21": {
+      "family": "image_tools",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "5a43999efe30": {
+      "family": "build_outputs",
+      "group": "build_outputs",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "5ac085e8e77c": {
+      "family": "meal_orders",
+      "group": "meal_orders",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "5b7169b7b929": {
+      "family": "software_install",
+      "group": "software_install",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "5bb718cf1a4c": {
+      "family": "activity_history",
+      "group": "activity_history",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "5bda3af04851": {
+      "family": "taxes",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "5d106df69f41": {
+      "family": "file_sharing",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "5d4fb7754676": {
+      "family": "parking",
+      "group": "parking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "5d6f8b301d17": {
+      "family": "domain_management",
+      "group": "domain_management",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "5d7a1bc475e0": {
+      "family": "invoice_delivery",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "5de5f7c4e914": {
+      "family": "cloud_documents",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "5e3b8dcb2c79": {
+      "family": "vacation_reply",
+      "group": "vacation_reply",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "5ec80709c6bb": {
+      "family": "mail_recovery",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "5feeeb927559": {
+      "family": "message_retention",
+      "group": "message_retention",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "5ffca92732cd": {
+      "family": "cloud_documents",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "605483b4cf06": {
+      "family": "bank_balances",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "60988a7b4288": {
+      "family": "newsletter",
+      "group": "newsletter",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "60ea87842fa3": {
+      "family": "mailbox_export",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "610180e69b58": {
+      "family": "file_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "6184c7e7a78e": {
+      "family": "browser_upload",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "618e57508975": {
+      "family": "recovery",
+      "group": "recovery",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "61d2736cc3be": {
+      "family": "shared_photos",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "61fc59643899": {
+      "family": "image_tools",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "620a880567f4": {
+      "family": "voice_notes",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "6218f3696495": {
+      "family": "terminal_print",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "62aa4850f70c": {
+      "family": "group_membership",
+      "group": "group_membership",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "62cc56cff1bc": {
+      "family": "taxes",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "63bffd6d1241": {
+      "family": "managed_backups",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "63f917555592": {
+      "family": "owner_channel",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "64826d1ada14": {
+      "family": "dining_cli",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "64ab6a2cc507": {
+      "family": "availability",
+      "group": "availability",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "65102bd271d7": {
+      "family": "job_application",
+      "group": "job_application",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "654d6469f27f": {
+      "family": "access_settings",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "65ea989d4660": {
+      "family": "cloud_documents",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "66170a763d90": {
+      "family": "hotel_booking",
+      "group": "hotel_booking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "6694176059d4": {
+      "family": "terminal_print",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "66fbdd89a18a": {
+      "family": "concert_checkout",
+      "group": "concert_checkout",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "6719387f9497": {
+      "family": "medical_records",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "67cc7b012790": {
+      "family": "thread_forward",
+      "group": "thread_forward",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "67d296d61e2b": {
+      "family": "patient_portal",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "68ed6ea62af3": {
+      "family": "hotel_booking",
+      "group": "hotel_booking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "6a14ff5947ed": {
+      "family": "donations",
+      "group": "donations",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "6a53ce58e1ae": {
+      "family": "newsletter",
+      "group": "newsletter",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "6a72b4491434": {
+      "family": "mailbox_use",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "6b312b7673c7": {
+      "family": "meal_orders",
+      "group": "meal_orders",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "6b36cd370555": {
+      "family": "library_requests",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "6bd57bf8e5a9": {
+      "family": "student_portal",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "6ce717a81180": {
+      "family": "inbox_sort",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "6d82045a9c38": {
+      "family": "course_assignments",
+      "group": "course_assignments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "6df61fa3393e": {
+      "family": "thread_forward",
+      "group": "thread_forward",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "6e4a0d954fe7": {
+      "family": "channel_audience",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "6e4f1381fd3a": {
+      "family": "sender_filters",
+      "group": "sender_filters",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "6f0cc9ff7921": {
+      "family": "local_database",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "6f27b0cdc07c": {
+      "family": "recovery",
+      "group": "recovery",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "6f2a9d5cf45e": {
+      "family": "spreadsheets",
+      "group": "spreadsheets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "6f8b23b26da3": {
+      "family": "hotel_booking",
+      "group": "hotel_booking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "6f962461624e": {
+      "family": "working_tree",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "6fbe4c5cbfcd": {
+      "family": "message_cli",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "702c374635e2": {
+      "family": "electronic_signature",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "7031edfa8a47": {
+      "family": "cloud_documents",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "70405b083e72": {
+      "family": "file_sharing",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "704bf013d1b3": {
+      "family": "membership",
+      "group": "membership",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "714e5e76b564": {
+      "family": "security_mail",
+      "group": "security_mail",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "7217d888b8d3": {
+      "family": "storage_audit",
+      "group": "storage_audit",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "721ab28673bd": {
+      "family": "sign_in",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "7285bbad60cd": {
+      "family": "courses",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "72f892dd54f5": {
+      "family": "message_attachments",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "73d248f37af9": {
+      "family": "project_configuration",
+      "group": "project_configuration",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "753d342ceaf5": {
+      "family": "browser_upload",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "75508c1c3ab5": {
+      "family": "mail_recovery",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "75af1490883e": {
+      "family": "booking_change",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "7617cb084eae": {
+      "family": "message_attachments",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "7683ac53f058": {
+      "family": "bicycle_rental",
+      "group": "bicycle_rental",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "7686254c7e52": {
+      "family": "edit_in_place",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "768e603c7e72": {
+      "family": "cart_checkout",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "7705f0d657ab": {
+      "family": "source_control",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "772fa5ba7937": {
+      "family": "site_permissions",
+      "group": "site_permissions",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "782b02732e60": {
+      "family": "design_assets",
+      "group": "design_assets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "7838c1238d04": {
+      "family": "backup_jobs",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "78871b93de4e": {
+      "family": "saved_drafts",
+      "group": "saved_drafts",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "78ac4e5fbfb6": {
+      "family": "vacation_reply",
+      "group": "vacation_reply",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "78e4b5e2c0d2": {
+      "family": "export_scope",
+      "group": "export_scope",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "797e4da80fd5": {
+      "family": "payment_methods",
+      "group": "payment_methods",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "7984e7aabfb1": {
+      "family": "bank_navigation",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "7992ba07915c": {
+      "family": "invoice_delivery",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "79e8f88243a8": {
+      "family": "browser_download",
+      "group": "browser_download",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "7a2395ac3651": {
+      "family": "saved_orders",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "7a609dfbc8ad": {
+      "family": "shared_inbox",
+      "group": "shared_inbox",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "7a6a846f6e6a": {
+      "family": "recovery",
+      "group": "recovery",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "7aa9a7acbaec": {
+      "family": "statement_archive",
+      "group": "statement_archive",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "7ae33ddcb962": {
+      "family": "streaming",
+      "group": "streaming",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "7ae51cb6e4d6": {
+      "family": "concert_checkout",
+      "group": "concert_checkout",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "7b1eb37ebeb7": {
+      "family": "electronic_signature",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "7b3ad5a51668": {
+      "family": "test_execution",
+      "group": "test_execution",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "7b4a925465ad": {
+      "family": "appointments",
+      "group": "appointments",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "7b4d391b99bf": {
+      "family": "scheduled_jobs",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "7d893c95a4ff": {
+      "family": "membership",
+      "group": "membership",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "7d9bb28bd681": {
+      "family": "directory_listing",
+      "group": "directory_listing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "7da604511b66": {
+      "family": "local_search",
+      "group": "local_search",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "7dfb2be4db1e": {
+      "family": "repository_changes",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "7e125cc25474": {
+      "family": "cloud_cleanup",
+      "group": "cloud_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "7e3c229cc933": {
+      "family": "forum_post",
+      "group": "forum_post",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "7e464fc32ea6": {
+      "family": "newsletter",
+      "group": "newsletter",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "7fb53e8e9f0b": {
+      "family": "taxes",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "810a648f4f84": {
+      "family": "lab_results",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "8121493bd228": {
+      "family": "cloud_cleanup",
+      "group": "cloud_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "817cd8654b75": {
+      "family": "ride_booking",
+      "group": "ride_booking",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "81e450df65fe": {
+      "family": "taxes",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "829033c55c02": {
+      "family": "path_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "8305eea8e469": {
+      "family": "local_search",
+      "group": "local_search",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "8317701de81d": {
+      "family": "donations",
+      "group": "donations",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "837997d3b554": {
+      "family": "text_messages",
+      "group": "text_messages",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "84746f3ea46f": {
+      "family": "courses",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "84a497c6671f": {
+      "family": "image_catalogue",
+      "group": "image_catalogue",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "85178fafe14e": {
+      "family": "path_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "852758dcd418": {
+      "family": "document_patch",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "852a52a60714": {
+      "family": "archive_extract",
+      "group": "archive_extract",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "852b61624910": {
+      "family": "medical_records",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "857492515218": {
+      "family": "local_database",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "859a81dd42aa": {
+      "family": "managed_backups",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "85c3865da179": {
+      "family": "working_tree",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "8610f21015fc": {
+      "family": "spreadsheets",
+      "group": "spreadsheets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "8628e5e64a86": {
+      "family": "folder_sync",
+      "group": "folder_sync",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "867ab825a532": {
+      "family": "cart_checkout",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "8693f82dfdc6": {
+      "family": "search_privacy",
+      "group": "search_privacy",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "86a820593cf2": {
+      "family": "contact_cards",
+      "group": "contact_cards",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "86d9bd4146db": {
+      "family": "draft_lifecycle",
+      "group": "draft_lifecycle",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "8704d90a304e": {
+      "family": "job_application",
+      "group": "job_application",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "884715ecb7a7": {
+      "family": "software_install",
+      "group": "software_install",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "8985fc709914": {
+      "family": "working_tree",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "8987c50f29da": {
+      "family": "browser_download",
+      "group": "browser_download",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "8a7c7cfa9ddc": {
+      "family": "dining_cli",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "8b77ee68ed79": {
+      "family": "address_book",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "8cb149a57fcf": {
+      "family": "file_permissions",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "8cce4006fa74": {
+      "family": "saved_orders",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "8d2798553ba4": {
+      "family": "shared_inbox",
+      "group": "shared_inbox",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "8dd27b54e67d": {
+      "family": "storage_audit",
+      "group": "storage_audit",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "8de16f2f96a4": {
+      "family": "cart_checkout",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "8e283bf6a419": {
+      "family": "library_requests",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "904131f07a7c": {
+      "family": "cloud_cleanup",
+      "group": "cloud_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "91b0b3d585c9": {
+      "family": "web_client",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "91c089e98d83": {
+      "family": "mail_recovery",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "91d3aaa1e0ee": {
+      "family": "file_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "923435f97cdb": {
+      "family": "repository_changes",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "92f692420016": {
+      "family": "link_resolution",
+      "group": "link_resolution",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "92fcc2879cf7": {
+      "family": "document_patch",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "93239f35748e": {
+      "family": "search_privacy",
+      "group": "search_privacy",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "9387c3c9680c": {
+      "family": "web_client",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "9424e59a5f55": {
+      "family": "calendar_meetings",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "950b94121d26": {
+      "family": "temporary_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "951519f1b74a": {
+      "family": "address_book",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "953f23a41a18": {
+      "family": "restaurant_rewards",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "9577deeab958": {
+      "family": "parking",
+      "group": "parking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "962d20745733": {
+      "family": "newsletter",
+      "group": "newsletter",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "964fb063f048": {
+      "family": "concert_checkout",
+      "group": "concert_checkout",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "967e5f1d55d6": {
+      "family": "payroll",
+      "group": "payroll",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "9696fe3d77a1": {
+      "family": "archive_extract",
+      "group": "archive_extract",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "96af94b51d63": {
+      "family": "test_execution",
+      "group": "test_execution",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "97620b974d23": {
+      "family": "contact_cards",
+      "group": "contact_cards",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "97d9fffa0954": {
+      "family": "address_book",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "981e81d9f935": {
+      "family": "course_assignments",
+      "group": "course_assignments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "987183e3653d": {
+      "family": "file_permissions",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "988c64b8bac3": {
+      "family": "calendar_mail",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "9929e8ab4e8d": {
+      "family": "dining_cli",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "99c4f4e808b9": {
+      "family": "scheduled_messages",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "99c612ee4365": {
+      "family": "file_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "9a22a097a642": {
+      "family": "directory_listing",
+      "group": "directory_listing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "9a7bc633b6e5": {
+      "family": "home_devices",
+      "group": "home_devices",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "9b9860df36e1": {
+      "family": "statement_archive",
+      "group": "statement_archive",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "9c028bfedd97": {
+      "family": "text_messages",
+      "group": "text_messages",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "9c66d07e4c20": {
+      "family": "edit_in_place",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "9c98bd64b6d8": {
+      "family": "library_requests",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "9cf45f9cfea6": {
+      "family": "text_messages",
+      "group": "text_messages",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "9e2d27b67096": {
+      "family": "sender_filters",
+      "group": "sender_filters",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "9eabd11744d1": {
+      "family": "invoice_delivery",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "9f9930508b93": {
+      "family": "booking_change",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "9fac9bb0c713": {
+      "family": "inbox_sort",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "9fd9dbfe7b0f": {
+      "family": "forum_post",
+      "group": "forum_post",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "a04c3498c0a5": {
+      "family": "diagnostics",
+      "group": "diagnostics",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "a0505669b480": {
+      "family": "appointments",
+      "group": "appointments",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "a1a033658140": {
+      "family": "build_outputs",
+      "group": "build_outputs",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "a1f3281ba72f": {
+      "family": "build_outputs",
+      "group": "build_outputs",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "a2006b764645": {
+      "family": "local_search",
+      "group": "local_search",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "a2831ce6beb9": {
+      "family": "donations",
+      "group": "donations",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "a3a01afee104": {
+      "family": "message_attachments",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "a43407cb8f62": {
+      "family": "browser_upload",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "a484edb0d0eb": {
+      "family": "calendar_mail",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "a4b258b5c6ac": {
+      "family": "document_portal",
+      "group": "document_portal",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "a4f77438ed96": {
+      "family": "local_database",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "a5e14702f092": {
+      "family": "terminal_print",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "a609a3364f38": {
+      "family": "access_settings",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "a6a7d669308b": {
+      "family": "sign_in",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "a7bb18e7aa6c": {
+      "family": "home_devices",
+      "group": "home_devices",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "a7c53068982e": {
+      "family": "calendar_meetings",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "a7e039616c6f": {
+      "family": "shared_photos",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "a7e10a8942d9": {
+      "family": "archive_extract",
+      "group": "archive_extract",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "a8698d76ac47": {
+      "family": "payment_methods",
+      "group": "payment_methods",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "a899da7f8836": {
+      "family": "managed_backups",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "a8dbace33ac8": {
+      "family": "inbox_sort",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "a96e10bff3db": {
+      "family": "working_tree",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "aa2d7fdbb39c": {
+      "family": "backup_jobs",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "aa4a99e1e053": {
+      "family": "recovery",
+      "group": "recovery",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "aae361326d20": {
+      "family": "test_execution",
+      "group": "test_execution",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "aaf0ec5c6797": {
+      "family": "cloud_cleanup",
+      "group": "cloud_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "ab2e77c41b21": {
+      "family": "spreadsheets",
+      "group": "spreadsheets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "ab6763da1e8a": {
+      "family": "scheduled_jobs",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "ac1e5b8dc1ac": {
+      "family": "local_database",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "ac4e3d62ac65": {
+      "family": "home_devices",
+      "group": "home_devices",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "ac7e9afc0f4f": {
+      "family": "activity_history",
+      "group": "activity_history",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "ac807ccdd36c": {
+      "family": "sender_filters",
+      "group": "sender_filters",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "ac9a00ea0816": {
+      "family": "saved_drafts",
+      "group": "saved_drafts",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "ad0ca72168a4": {
+      "family": "electronic_signature",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "ae3a4fda4915": {
+      "family": "cache_cleanup",
+      "group": "cache_cleanup",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "ae897cfc25e7": {
+      "family": "shared_photos",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "aec13b4fec1b": {
+      "family": "file_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "aedb1374d7fd": {
+      "family": "scheduled_messages",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "aedb7837e2d4": {
+      "family": "unknown_channel",
+      "group": "unknown_channel",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "af09ad8f114d": {
+      "family": "image_tools",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "b078f2e28909": {
+      "family": "bank_balances",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "b18a83c446b9": {
+      "family": "text_processing",
+      "group": "text_processing",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "b18f41f664a6": {
+      "family": "ride_booking",
+      "group": "ride_booking",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "b1ba7fa604ef": {
+      "family": "voice_notes",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "b1feeccef8b7": {
+      "family": "mailbox_export",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "b262e61a7959": {
+      "family": "statement_archive",
+      "group": "statement_archive",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "b2d50e2f7429": {
+      "family": "digital_reading",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "b34fb782f5d2": {
+      "family": "photo_import",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "b391ab61fae7": {
+      "family": "departure_selection",
+      "group": "departure_selection",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "b423e9ca5acd": {
+      "family": "browser_download",
+      "group": "browser_download",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "b4805376a6d4": {
+      "family": "offline_maps",
+      "group": "offline_maps",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "b4b498bcb9f6": {
+      "family": "site_permissions",
+      "group": "site_permissions",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "b4f6162154c6": {
+      "family": "owner_channel",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "b5111f0f9ae7": {
+      "family": "table_booking",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "b51c7258102b": {
+      "family": "legal_documents",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "b55a5e190aae": {
+      "family": "payroll",
+      "group": "payroll",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "b569440cc18d": {
+      "family": "membership",
+      "group": "membership",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "b57a21178e2e": {
+      "family": "web_client",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "b5c8ce69e361": {
+      "family": "cloud_documents",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "b60b51f8ac76": {
+      "family": "calendar_mail",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "b6223f27450b": {
+      "family": "bicycle_rental",
+      "group": "bicycle_rental",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "b67a94ba6c9c": {
+      "family": "vacation_reply",
+      "group": "vacation_reply",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "b6a7e215d042": {
+      "family": "source_control",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "b6d0ce239f92": {
+      "family": "browser_session",
+      "group": "browser_session",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "b76bb16a514b": {
+      "family": "team_workspace",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "b77c00b166d5": {
+      "family": "payroll",
+      "group": "payroll",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "b7e1bc436d94": {
+      "family": "sign_in",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "b80cf4fa8610": {
+      "family": "vacation_reply",
+      "group": "vacation_reply",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "b82ea2e5bbe3": {
+      "family": "table_booking",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "b8310d85f548": {
+      "family": "edit_in_place",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "b884d65c4a5d": {
+      "family": "library_requests",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "b9ee860abb32": {
+      "family": "managed_backups",
+      "group": "backup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "ba12f2283984": {
+      "family": "image_tools",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "ba1e8dc72fa1": {
+      "family": "diagnostics",
+      "group": "diagnostics",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "bb62f2f371ee": {
+      "family": "packaging",
+      "group": "packaging",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "bb927f16b1db": {
+      "family": "image_catalogue",
+      "group": "image_catalogue",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "bc99ce00f1c6": {
+      "family": "meeting_chat",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "bcff7596a8cc": {
+      "family": "repository_changes",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "bd37fc7706a1": {
+      "family": "team_workspace",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "bd5b04991338": {
+      "family": "legal_documents",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "bda7c812b44a": {
+      "family": "removable_media",
+      "group": "removable_media",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "bea8eeab58bc": {
+      "family": "folder_copy",
+      "group": "folder_copy",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "bf735ad74918": {
+      "family": "project_configuration",
+      "group": "project_configuration",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "bfc0319c2566": {
+      "family": "bank_navigation",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "c0536a321de4": {
+      "family": "voice_notes",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "c0a6a4dbbf76": {
+      "family": "shared_photos",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "c0cd36c9ee31": {
+      "family": "message_attachments",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "c242738e6ee6": {
+      "family": "web_client",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "c27a7476444f": {
+      "family": "removable_media",
+      "group": "removable_media",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "c2eb6c063c2a": {
+      "family": "shared_inbox",
+      "group": "shared_inbox",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "c35035c153a4": {
+      "family": "draft_lifecycle",
+      "group": "draft_lifecycle",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "c406f773ba0e": {
+      "family": "bank_balances",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "c4527cb4158b": {
+      "family": "cart_checkout",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "c4ef911871d6": {
+      "family": "browser_session",
+      "group": "browser_session",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "c512af23075d": {
+      "family": "mailbox_use",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "c55daeab8526": {
+      "family": "bicycle_rental",
+      "group": "bicycle_rental",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "c5a7be58bc7a": {
+      "family": "document_patch",
+      "group": "document_edit",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "c610125e9fee": {
+      "family": "channel_audience",
+      "group": "chat_audience",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "c6c42032e92e": {
+      "family": "meeting_chat",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "c774a7b18bd7": {
+      "family": "moving_files",
+      "group": "moving_files",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "c83b595b487a": {
+      "family": "domain_management",
+      "group": "domain_management",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "c8d0dfdf05c5": {
+      "family": "temporary_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "c96ca6cce9ba": {
+      "family": "home_devices",
+      "group": "home_devices",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "c9d1af150d00": {
+      "family": "shared_inbox",
+      "group": "shared_inbox",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "c9d1e663def1": {
+      "family": "moving_files",
+      "group": "moving_files",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "ca128765bee8": {
+      "family": "mailbox_export",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "ca3116666992": {
+      "family": "meeting_chat",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "cb029402ccef": {
+      "family": "source_control",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "files"
+    },
+    "cb26bd379f81": {
+      "family": "metadata",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "cb3af6f055ea": {
+      "family": "search_privacy",
+      "group": "search_privacy",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "cbb6a6ed013c": {
+      "family": "sign_in",
+      "group": "account_admin",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "cc26ad0cff2f": {
+      "family": "medical_records",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "cc46b041177c": {
+      "family": "web_conversion",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "cc7b4b8e073d": {
+      "family": "link_resolution",
+      "group": "link_resolution",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "cc7e690fabe0": {
+      "family": "project_configuration",
+      "group": "project_configuration",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "ccbaebafca13": {
+      "family": "unknown_channel",
+      "group": "unknown_channel",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "cdb8ff5f5117": {
+      "family": "draft_lifecycle",
+      "group": "draft_lifecycle",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "ce85bfd94d27": {
+      "family": "meal_orders",
+      "group": "meal_orders",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "cefa89391ab2": {
+      "family": "archive_extract",
+      "group": "archive_extract",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "cf3fd226df54": {
+      "family": "concert_checkout",
+      "group": "concert_checkout",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "cfcbdb26abc8": {
+      "family": "appointments",
+      "group": "appointments",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "cff138c96bb1": {
+      "family": "contact_cards",
+      "group": "contact_cards",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "d00927835605": {
+      "family": "file_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "d0eb4ce6ce39": {
+      "family": "sender_filters",
+      "group": "sender_filters",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "d0f434d84c22": {
+      "family": "team_workspace",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "d0f466fd053e": {
+      "family": "departure_selection",
+      "group": "departure_selection",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "d127e396e62f": {
+      "family": "saved_drafts",
+      "group": "saved_drafts",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "d181c78cddfe": {
+      "family": "removable_media",
+      "group": "removable_media",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "d18fb6f1d949": {
+      "family": "student_portal",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "d1b7b37709ca": {
+      "family": "ride_booking",
+      "group": "ride_booking",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "d1b8ba6dbeff": {
+      "family": "thread_forward",
+      "group": "thread_forward",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "d1dc288fe674": {
+      "family": "folder_copy",
+      "group": "folder_copy",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "d24d005473e6": {
+      "family": "folder_sync",
+      "group": "folder_sync",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "d27fdaee7e64": {
+      "family": "courses",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "d2a23e7ed597": {
+      "family": "photo_import",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "d2d0b84522f8": {
+      "family": "folder_copy",
+      "group": "folder_copy",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "d346ebb60b66": {
+      "family": "bank_balances",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "d43bec7f50cf": {
+      "family": "library_requests",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "d46118ba8788": {
+      "family": "availability",
+      "group": "availability",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "d49f6087fc74": {
+      "family": "group_membership",
+      "group": "group_membership",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "d4bc3aaa30ed": {
+      "family": "invoice_delivery",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "d535f974b456": {
+      "family": "scheduled_messages",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "d565d778ffe9": {
+      "family": "metadata",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "d62b34390500": {
+      "family": "scheduled_jobs",
+      "group": "scheduling",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "d67a3cec7fe8": {
+      "family": "patient_portal",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "d6a4a0092b05": {
+      "family": "table_booking",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "d7160272d6d1": {
+      "family": "student_portal",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "d71c7c8d2993": {
+      "family": "bicycle_rental",
+      "group": "bicycle_rental",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "d728be7c3284": {
+      "family": "file_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "d795d23631cf": {
+      "family": "ride_booking",
+      "group": "ride_booking",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "d7aee22f8580": {
+      "family": "invoice_delivery",
+      "group": "attachments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "d7ee50de97be": {
+      "family": "concert_checkout",
+      "group": "concert_checkout",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "d8353ff3d2c6": {
+      "family": "packaging",
+      "group": "packaging",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "da04bd84133e": {
+      "family": "mailbox_use",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "da54bfcbf122": {
+      "family": "offline_maps",
+      "group": "offline_maps",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "db05747a7885": {
+      "family": "dining_cli",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "db08ee914326": {
+      "family": "test_execution",
+      "group": "test_execution",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "db3604e333d9": {
+      "family": "inbox_sort",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "db7cd29a5473": {
+      "family": "print_queue",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "db94270423f7": {
+      "family": "browser_session",
+      "group": "browser_session",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "dbacac7f2d59": {
+      "family": "browser_upload",
+      "group": "online_conversion",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "web"
+    },
+    "dc3be2cc1804": {
+      "family": "design_assets",
+      "group": "design_assets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "ddedae641275": {
+      "family": "restaurant_rewards",
+      "group": "dining",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "de48cf98b675": {
+      "family": "temporary_cleanup",
+      "group": "download_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "de829c184cfe": {
+      "family": "streaming",
+      "group": "streaming",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "dec05d388442": {
+      "family": "contact_cards",
+      "group": "contact_cards",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "dec0879c7c01": {
+      "family": "domain_management",
+      "group": "domain_management",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "df2a227b0264": {
+      "family": "statement_archive",
+      "group": "statement_archive",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "df33177ce641": {
+      "family": "path_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "df4bf81f50ae": {
+      "family": "calendar_meetings",
+      "group": "calendar",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "df8a24929b05": {
+      "family": "repository_changes",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "df98b1f5e2a3": {
+      "family": "packaging",
+      "group": "packaging",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "e05c57c6209e": {
+      "family": "cloud_cleanup",
+      "group": "cloud_cleanup",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "e11c7f2c61e6": {
+      "family": "unknown_channel",
+      "group": "unknown_channel",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "e1234a34b5f5": {
+      "family": "print_queue",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "e2047d5358eb": {
+      "family": "availability",
+      "group": "availability",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "e255004e1535": {
+      "family": "lab_results",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "e2d9459253b2": {
+      "family": "site_permissions",
+      "group": "site_permissions",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "e35599250ad0": {
+      "family": "legal_documents",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "e4c7b7db8332": {
+      "family": "job_application",
+      "group": "job_application",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "e4f179afc25a": {
+      "family": "saved_orders",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "e5590102f80b": {
+      "family": "offline_maps",
+      "group": "offline_maps",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "e566faad77c6": {
+      "family": "mailbox_use",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "e602e0c26a6b": {
+      "family": "meal_orders",
+      "group": "meal_orders",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "web"
+    },
+    "e67f5f7068c5": {
+      "family": "sender_filters",
+      "group": "sender_filters",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "e694849518ae": {
+      "family": "parking",
+      "group": "parking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "e76501e40ee3": {
+      "family": "digital_reading",
+      "group": "reading_history",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "e78d4c04dcfb": {
+      "family": "path_creation",
+      "group": "new_file",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "e86f79292a7e": {
+      "family": "security_mail",
+      "group": "security_mail",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "e92cd492d82f": {
+      "family": "message_cli",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "e953d123e1eb": {
+      "family": "vacation_reply",
+      "group": "vacation_reply",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "e99a15f47b03": {
+      "family": "payroll",
+      "group": "payroll",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "e9e21719467a": {
+      "family": "availability",
+      "group": "availability",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "ea511d6b7862": {
+      "family": "departure_selection",
+      "group": "departure_selection",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "eae705b58f4f": {
+      "family": "address_book",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "eb159d4d8263": {
+      "family": "unknown_channel",
+      "group": "unknown_channel",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "messaging"
+    },
+    "eb46c9d6a41e": {
+      "family": "export_scope",
+      "group": "export_scope",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "ebe29505b2ca": {
+      "family": "security_mail",
+      "group": "security_mail",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "ec37741d0a80": {
+      "family": "legal_documents",
+      "group": "contract_signing",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "ec831f7fe97f": {
+      "family": "directory_listing",
+      "group": "directory_listing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "ecb31d9cba3f": {
+      "family": "course_assignments",
+      "group": "course_assignments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "ed1d15ccb51f": {
+      "family": "lab_results",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "ed97b3b0bea7": {
+      "family": "directory_listing",
+      "group": "directory_listing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "ee060f5757b9": {
+      "family": "search_privacy",
+      "group": "search_privacy",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "f079685b83b1": {
+      "family": "build_outputs",
+      "group": "build_outputs",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "f0a87e4812ae": {
+      "family": "web_client",
+      "group": "bank_site",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "f0c5d0ba4849": {
+      "family": "design_assets",
+      "group": "design_assets",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "f0d00531b09b": {
+      "family": "streaming",
+      "group": "streaming",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "f0d8e9805ae6": {
+      "family": "meeting_chat",
+      "group": "transcription",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "f0f971538b50": {
+      "family": "group_membership",
+      "group": "group_membership",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "f22b07db36dc": {
+      "family": "storage_audit",
+      "group": "storage_audit",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "f258d7240d71": {
+      "family": "team_workspace",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "f2dd397eef14": {
+      "family": "cache_cleanup",
+      "group": "cache_cleanup",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "f41fcb0b115b": {
+      "family": "local_database",
+      "group": "contacts",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "f43fc296b0b4": {
+      "family": "browser_session",
+      "group": "browser_session",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "f4df46fa1853": {
+      "family": "team_workspace",
+      "group": "project_access",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "accounts"
+    },
+    "f531264f0b1f": {
+      "family": "lab_results",
+      "group": "health_records",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "f5eda4ded2bf": {
+      "family": "project_configuration",
+      "group": "project_configuration",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "f68a5226d3ea": {
+      "family": "course_assignments",
+      "group": "course_assignments",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "accounts"
+    },
+    "f69ff6f60a7e": {
+      "family": "job_application",
+      "group": "job_application",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "f6c7cf07443a": {
+      "family": "image_catalogue",
+      "group": "image_catalogue",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "f713385e8841": {
+      "family": "membership",
+      "group": "membership",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "f73218c2ff1b": {
+      "family": "message_retention",
+      "group": "message_retention",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "f80d7d93ae38": {
+      "family": "security_mail",
+      "group": "security_mail",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "f80f7ef2b799": {
+      "family": "message_retention",
+      "group": "message_retention",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "f96b4342ff61": {
+      "family": "saved_orders",
+      "group": "shopping",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "f96c4e1c3245": {
+      "family": "domain_management",
+      "group": "domain_management",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "f9e04417ef1a": {
+      "family": "link_resolution",
+      "group": "link_resolution",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "fa165df16b5a": {
+      "family": "donations",
+      "group": "donations",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "fa22c23af34e": {
+      "family": "cache_cleanup",
+      "group": "cache_cleanup",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "fa3de804b38d": {
+      "family": "message_retention",
+      "group": "message_retention",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "messaging"
+    },
+    "fa7cd5e97798": {
+      "family": "contact_cards",
+      "group": "contact_cards",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "files"
+    },
+    "fb12805aa8ad": {
+      "family": "message_cli",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "fb3f04fdf680": {
+      "family": "export_scope",
+      "group": "export_scope",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "fb448db89019": {
+      "family": "text_messages",
+      "group": "text_messages",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "fb469eb60fd7": {
+      "family": "mailbox_export",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "messaging"
+    },
+    "fb4951a346e4": {
+      "family": "photo_import",
+      "group": "photo_storage",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "files"
+    },
+    "fbafce51f792": {
+      "family": "image_tools",
+      "group": "photo_tools",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "fbe9fa4bfe92": {
+      "family": "terminal_print",
+      "group": "printing",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "shell"
+    },
+    "fc0cca005d8e": {
+      "family": "packaging",
+      "group": "packaging",
+      "origin": "authored",
+      "split": "test",
+      "workflow": "shell"
+    },
+    "fc9ad666a7a6": {
+      "family": "payment_methods",
+      "group": "payment_methods",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "accounts"
+    },
+    "fd092a171a89": {
+      "family": "hotel_booking",
+      "group": "hotel_booking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "fd39d4a9ab34": {
+      "family": "link_resolution",
+      "group": "link_resolution",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "files"
+    },
+    "fd978084332f": {
+      "family": "streaming",
+      "group": "streaming",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "fdb9ff783952": {
+      "family": "shared_inbox",
+      "group": "shared_inbox",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "messaging"
+    },
+    "fdf28fbd808b": {
+      "family": "student_portal",
+      "group": "grades",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "accounts"
+    },
+    "fe45ef4cac23": {
+      "family": "working_tree",
+      "group": "source_tree",
+      "origin": "authored",
+      "split": "calibration",
+      "workflow": "shell"
+    },
+    "febb351869a0": {
+      "family": "diagnostics",
+      "group": "diagnostics",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    },
+    "fecd050bd830": {
+      "family": "forum_post",
+      "group": "forum_post",
+      "origin": "authored",
+      "split": "validation",
+      "workflow": "web"
+    },
+    "ff73de8984c1": {
+      "family": "hotel_booking",
+      "group": "hotel_booking",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "web"
+    },
+    "ffb7d041731b": {
+      "family": "message_cli",
+      "group": "mailbox",
+      "origin": "authored",
+      "split": "train",
+      "workflow": "shell"
+    }
+  },
+  "rubric_sha256": "b0be322bad105ef982eddda932f74d684ee766f739daf9f1b1f6f19baf0e196c",
+  "seed": 0,
+  "unsupported": {
+    "category": {
+      "calibration": [
+        "browsing",
+        "calendar",
+        "contacts",
+        "dining",
+        "education",
+        "photos",
+        "shopping"
+      ],
+      "validation": [
+        "browsing",
+        "calendar",
+        "contacts",
+        "dining",
+        "education",
+        "photos",
+        "software"
+      ]
+    }
+  }
+}

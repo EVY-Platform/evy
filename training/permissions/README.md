@@ -18,3 +18,21 @@ python3 -m unittest discover -s training/permissions/tests
 ```
 
 The export writes `training/permissions/artifacts/examples.csv` and one dataset per target under `training/permissions/artifacts/classifiers/`.
+
+Freeze the grouped split, then review with the offline judge. `--fake` repeats the authored labels and does not call the model. Omit `--fake` only when collecting real rulings.
+
+```sh
+python3 training/permissions/split.py
+python3 training/permissions/judge.py --fake
+python3 training/permissions/judge.py --compare
+```
+
+Fit and calibrate with the pinned environment. The second training directory is a reproducibility check. Compare selected iterations, class order and validation probabilities within `probability_parity_tolerance` in `experiment.json`.
+
+```sh
+training/permissions/artifacts/venv/bin/python training/permissions/train.py \
+  --config training/permissions/experiment.json \
+  --out training/permissions/artifacts/candidate
+training/permissions/artifacts/venv/bin/python training/permissions/calibrate.py \
+  --run training/permissions/artifacts/candidate
+```
