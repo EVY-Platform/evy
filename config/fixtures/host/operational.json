@@ -21,18 +21,18 @@
       4000,
       8000,
       16000
-    ],
-    "pending": {
-      "pi_stop_poll_ms": 100,
-      "model_start_poll_ms": 200,
-      "hermes_ready_retry_ms": 500,
-      "acp_drain_after_exit_ms": 2000,
-      "peer_startup_grace_ms": 4000
-    }
+    ]
   },
   "missed_listed": 100,
   "title_chars": 60,
   "store_subscribe_capacity": 4096,
   "sync_page": 200,
-  "hermes_stop_timeout_secs": 10
+  "hermes_stop_timeout_secs": 10,
+  "deliberate_changes": {
+    "pi_stop_poll_ms": 250,
+    "model_start_poll_ms": 250,
+    "hermes_ready_retry_ms": 250,
+    "acp_drain_after_exit_ms": 3000,
+    "peer_startup_grace_ms": 5000
+  }
 }

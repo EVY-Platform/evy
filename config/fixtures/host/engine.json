@@ -183,13 +183,15 @@
       "title_chars": 6,
       "restart_attempts": 2,
       "restart_delay_ms": 10,
-      "grace_ms": 100
+      "grace_ms": 100,
+      "poll_ms": 10
     },
     "b": {
       "title_chars": 40,
       "restart_attempts": 3,
       "restart_delay_ms": 20,
-      "grace_ms": 200
+      "grace_ms": 200,
+      "poll_ms": 20
     },
     "failing_starts": 10
   }

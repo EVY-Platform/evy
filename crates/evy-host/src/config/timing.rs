@@ -21,7 +21,8 @@ pub(crate) static PACKAGED: LazyLock<Timing> =
 #[serde(deny_unknown_fields)]
 pub struct Timing {
     /// Polling cadence: Pi's container removal check, model start checks, Hermes readiness
-    /// retries and the first sync reconnect delay.
+    /// retries and the first sync reconnect delay. At most the grace, command, startup and
+    /// background refresh durations.
     #[serde(rename = "poll_ms", deserialize_with = "millis")]
     pub poll: Duration,
     /// Scheduler tick and sync path refresh.
@@ -30,10 +31,12 @@ pub struct Timing {
     /// Model connect, sync dial and scheduler probe deadline.
     #[serde(rename = "connect_timeout_ms", deserialize_with = "millis")]
     pub connect_timeout: Duration,
-    /// Hermes probe exit, sync shutdown and the scheduler's setup retry.
+    /// Hermes probe exit, sync shutdown, the scheduler's setup retry and how long late ACP
+    /// output is still read after the agent exited.
     #[serde(rename = "cleanup_retry_ms", deserialize_with = "millis")]
     pub cleanup_retry: Duration,
-    /// Engine stop and shutdown waits, ACP kill wait and Pi stop wait.
+    /// Engine stop and shutdown waits, ACP kill wait, Pi stop wait and how long a host with
+    /// peers waits for their first election offer.
     #[serde(rename = "grace_ms", deserialize_with = "millis")]
     pub grace: Duration,
     /// Model HTTP requests and SQLite's busy timeout.
@@ -69,24 +72,6 @@ pub struct Timing {
     /// Supervised runtime restart delays; one attempt per entry, then `Failed`.
     #[serde(rename = "restart_backoff_ms", deserialize_with = "millis_list")]
     pub restart_backoff: Vec<Duration>,
-    /// Values that still differ from their shared group.
-    pub pending: Pending,
-}
-
-/// Defaults that differ from the shared value of their group.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pending {
-    #[serde(rename = "pi_stop_poll_ms", deserialize_with = "millis")]
-    pub pi_stop_poll: Duration,
-    #[serde(rename = "model_start_poll_ms", deserialize_with = "millis")]
-    pub model_start_poll: Duration,
-    #[serde(rename = "hermes_ready_retry_ms", deserialize_with = "millis")]
-    pub hermes_ready_retry: Duration,
-    #[serde(rename = "acp_drain_after_exit_ms", deserialize_with = "millis")]
-    pub acp_drain_after_exit: Duration,
-    #[serde(rename = "peer_startup_grace_ms", deserialize_with = "millis")]
-    pub peer_startup_grace: Duration,
 }
 
 impl Timing {
@@ -97,7 +82,6 @@ impl Timing {
 
     /// Positive durations, whole Docker seconds and ordered polling bounds.
     pub(crate) fn validate(&self) -> Result<()> {
-        let p = &self.pending;
         let durations = [
             ("poll", self.poll),
             ("tick", self.tick),
@@ -114,11 +98,6 @@ impl Timing {
             ("refresh interval", self.refresh_interval),
             ("offline gap", self.offline_gap),
             ("rank refresh", self.rank_refresh),
-            ("Pi stop poll", p.pi_stop_poll),
-            ("model start poll", p.model_start_poll),
-            ("Hermes ready retry", p.hermes_ready_retry),
-            ("ACP drain after exit", p.acp_drain_after_exit),
-            ("peer startup grace", p.peer_startup_grace),
         ];
         for (what, value) in durations {
             if value.is_zero() {
@@ -136,30 +115,14 @@ impl Timing {
         if self.restart_backoff.windows(2).any(|w| w[1] < w[0]) {
             bail!("the engine restart backoff must not decrease");
         }
-        for (poll, bound, what) in [
-            (
-                self.poll,
-                self.background_refresh,
-                "poll must not exceed the background refresh",
-            ),
-            (
-                p.pi_stop_poll,
-                self.grace,
-                "Pi stop poll must not exceed the grace",
-            ),
-            (
-                p.model_start_poll,
-                self.command_timeout,
-                "model start poll must not exceed the command timeout",
-            ),
-            (
-                p.hermes_ready_retry,
-                self.startup_timeout,
-                "Hermes ready retry must not exceed the startup timeout",
-            ),
+        for (bound, what) in [
+            (self.grace, "grace"),
+            (self.command_timeout, "command timeout"),
+            (self.startup_timeout, "startup timeout"),
+            (self.background_refresh, "background refresh"),
         ] {
-            if poll > bound {
-                bail!("the {what}");
+            if self.poll > bound {
+                bail!("the poll must not exceed the {what}");
             }
         }
         if self.tick > self.offline_gap {

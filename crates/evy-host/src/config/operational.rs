@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer};
 
-pub use super::timing::{Pending, Timing};
+pub use super::timing::Timing;
 
 const ENGINE_JSON: &str = include_str!("../../../../config/engine.json");
 const SYNC_JSON: &str = include_str!("../../../../config/sync.json");
@@ -319,7 +319,7 @@ impl Operational {
                 scheduler: SchedulerSettings {
                     log_source: s.log_source.clone(),
                     tick: t.tick,
-                    peer_startup_grace: t.pending.peer_startup_grace,
+                    peer_startup_grace: t.grace,
                     setup_retry: t.cleanup_retry,
                     offline_gap: t.offline_gap,
                     rank_refresh: t.rank_refresh,
@@ -334,7 +334,7 @@ impl Operational {
                     log_source: a.log_source.clone(),
                     agent_log_source: a.agent_log_source.clone(),
                     initialize_timeout: t.operation_timeout,
-                    drain_after_exit: t.pending.acp_drain_after_exit,
+                    drain_after_exit: t.cleanup_retry,
                     kill_wait: t.grace,
                     list_pages: a.list_pages,
                     tool_payload_bytes: a.tool_payload_bytes,
@@ -366,13 +366,13 @@ impl Operational {
             pi: PiLifecycle {
                 log_source: self.pi.log_source.clone(),
                 stop_wait: t.grace,
-                stop_poll: t.pending.pi_stop_poll,
+                stop_poll: t.poll,
                 session_id_bytes: self.pi.session_id_bytes,
             },
             hermes: HermesLifecycle {
                 log_source: self.hermes.log_source.clone(),
                 ready_timeout: t.startup_timeout,
-                ready_retry: t.pending.hermes_ready_retry,
+                ready_retry: t.poll,
                 probe_shutdown_grace: t.cleanup_retry,
                 stop_timeout_secs: t.bounded_wait_secs(),
                 import_timeout: t.long_operation_timeout,
@@ -484,7 +484,7 @@ mod tests {
             (
                 "scheduler peer startup grace",
                 |s| s.engine().scheduler.peer_startup_grace,
-                |t| t.pending.peer_startup_grace,
+                |t| t.grace,
             ),
             (
                 "scheduler setup retry",
@@ -514,7 +514,7 @@ mod tests {
             (
                 "ACP drain after exit",
                 |s| s.engine().acp.drain_after_exit,
-                |t| t.pending.acp_drain_after_exit,
+                |t| t.cleanup_retry,
             ),
             ("ACP kill wait", |s| s.engine().acp.kill_wait, |t| t.grace),
             (
@@ -568,7 +568,7 @@ mod tests {
             (
                 "model start poll",
                 |s| s.model().timing().start_poll,
-                |t| t.pending.model_start_poll,
+                |t| t.poll,
             ),
             (
                 "model poll interval",
@@ -596,21 +596,13 @@ mod tests {
                 |t| t.command_timeout,
             ),
             ("Pi stop wait", |s| s.pi().stop_wait, |t| t.grace),
-            (
-                "Pi stop poll",
-                |s| s.pi().stop_poll,
-                |t| t.pending.pi_stop_poll,
-            ),
+            ("Pi stop poll", |s| s.pi().stop_poll, |t| t.poll),
             (
                 "Hermes ready timeout",
                 |s| s.hermes().ready_timeout,
                 |t| t.startup_timeout,
             ),
-            (
-                "Hermes ready retry",
-                |s| s.hermes().ready_retry,
-                |t| t.pending.hermes_ready_retry,
-            ),
+            ("Hermes ready retry", |s| s.hermes().ready_retry, |t| t.poll),
             (
                 "Hermes probe exit",
                 |s| s.hermes().probe_shutdown_grace,
@@ -646,6 +638,20 @@ mod tests {
             assert_eq!(read(&s), source(&timing), "{what}");
         }
         check_derived(&s, &timing);
+        // The five defaults that joined their shared group.
+        let changed = &want["deliberate_changes"];
+        let ms = |key: &str| Duration::from_millis(changed[key].as_u64().unwrap());
+        assert_eq!(s.pi().stop_poll, ms("pi_stop_poll_ms"));
+        assert_eq!(s.model().timing().start_poll, ms("model_start_poll_ms"));
+        assert_eq!(s.hermes().ready_retry, ms("hermes_ready_retry_ms"));
+        assert_eq!(
+            s.engine().acp.drain_after_exit,
+            ms("acp_drain_after_exit_ms")
+        );
+        assert_eq!(
+            s.engine().scheduler.peer_startup_grace,
+            ms("peer_startup_grace_ms")
+        );
         let count = |key: &str| want[key].as_u64().unwrap() as usize;
         assert_eq!(s.engine().scheduler.missed_listed, count("missed_listed"));
         assert_eq!(s.engine().title_chars, count("title_chars"));
@@ -746,18 +752,20 @@ mod tests {
                 Box::new(move |o| o.timing.tick = o.timing.offline_gap + overshoot),
             ),
             (
-                "background refresh",
-                Box::new(move |o| o.timing.poll = o.timing.background_refresh + overshoot),
-            ),
-            (
-                "Hermes ready retry",
+                "poll must not exceed the background refresh",
                 Box::new(move |o| {
-                    o.timing.pending.hermes_ready_retry = o.timing.startup_timeout + overshoot
+                    o.timing.background_refresh = o.timing.poll;
+                    o.timing.poll += overshoot;
+                    o.timing.grace = o.timing.poll;
                 }),
             ),
             (
-                "Pi stop poll",
-                Box::new(move |o| o.timing.pending.pi_stop_poll = o.timing.grace + overshoot),
+                "poll must not exceed the grace",
+                Box::new(move |o| o.timing.grace = o.timing.poll - overshoot),
+            ),
+            (
+                "poll must not exceed the command timeout",
+                Box::new(move |o| o.timing.command_timeout = o.timing.poll - overshoot),
             ),
         ];
         for (named, adjust) in cases {

@@ -345,6 +345,9 @@ struct HostTuning {
     /// The shared grace: shutdown's wait for a cancelled turn, among others.
     #[serde(rename = "grace_ms", deserialize_with = "millis")]
     grace: Duration,
+    /// The shared polling cadence, scaled with the grace it must not exceed.
+    #[serde(rename = "poll_ms", deserialize_with = "millis")]
+    poll: Duration,
 }
 
 impl HostTuning {
@@ -354,6 +357,7 @@ impl HostTuning {
                 o.engine.title_chars = self.title_chars;
                 o.timing.restart_backoff = vec![self.restart_delay; self.restart_attempts];
                 o.timing.grace = self.grace;
+                o.timing.poll = self.poll;
             })
             .unwrap()
     }

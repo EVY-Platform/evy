@@ -69,14 +69,7 @@
       "restart_backoff_ms": [
         53,
         59
-      ],
-      "pending": {
-        "pi_stop_poll_ms": 2,
-        "model_start_poll_ms": 4,
-        "hermes_ready_retry_ms": 6,
-        "acp_drain_after_exit_ms": 8,
-        "peer_startup_grace_ms": 9
-      }
+      ]
     },
     "other_host": {
       "poll_ms": 103,
@@ -97,14 +90,7 @@
       "restart_backoff_ms": [
         153,
         159
-      ],
-      "pending": {
-        "pi_stop_poll_ms": 102,
-        "model_start_poll_ms": 104,
-        "hermes_ready_retry_ms": 106,
-        "acp_drain_after_exit_ms": 108,
-        "peer_startup_grace_ms": 109
-      }
+      ]
     },
     "accepted": {
       "enough_memory_bytes": 13,

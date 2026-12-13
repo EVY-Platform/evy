@@ -667,7 +667,7 @@ fn model_timing(t: &Timing) -> ModelTiming {
         request_timeout: t.request_timeout,
         connect_timeout: t.connect_timeout,
         pull_idle_timeout: t.long_operation_timeout,
-        start_poll: t.pending.model_start_poll,
+        start_poll: t.poll,
         poll_interval: t.background_refresh,
         start_timeout: t.command_timeout,
     }

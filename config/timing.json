@@ -14,12 +14,11 @@
   "refresh_interval_ms": 50,
   "offline_gap_ms": 60000,
   "rank_refresh_ms": 30000,
-  "restart_backoff_ms": [1000, 2000, 4000, 8000, 16000],
-  "pending": {
-    "pi_stop_poll_ms": 100,
-    "model_start_poll_ms": 200,
-    "hermes_ready_retry_ms": 500,
-    "acp_drain_after_exit_ms": 2000,
-    "peer_startup_grace_ms": 4000
-  }
+  "restart_backoff_ms": [
+    1000,
+    2000,
+    4000,
+    8000,
+    16000
+  ]
 }
