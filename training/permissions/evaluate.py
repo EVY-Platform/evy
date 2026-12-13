@@ -10,6 +10,7 @@ from pathlib import Path
 import calibrate
 import corpus
 import export
+import io_util
 import judge
 import train
 
@@ -151,7 +152,10 @@ def apply_head(target, probabilities, policy, evidence):
         finite=calibrate._finite(list(probabilities)),
     )
     frozen = policy.get("margin")
-    if reason is None and frozen is not None and margin < frozen and not math.isclose(margin, frozen, abs_tol=1e-9):
+    tolerance = calibrate.MARGIN_TOLERANCE
+    if reason is None and frozen is not None and margin < frozen and not math.isclose(
+        margin, frozen, rel_tol=tolerance["relative"], abs_tol=tolerance["absolute"],
+    ):
         reason = "low margin"
     if reason is None and predicted in set(policy.get("abstain_classes") or []):
         reason = "unsupported category"
@@ -209,8 +213,36 @@ def _assisted_tuple(decisions):
     return tuple(decisions[target]["label"] for target in corpus.TARGETS)
 
 
-def _metrics(rows, predictions, policies):
-    require_predictions(rows, predictions)
+def _score_row(row, predictions, policies):
+    evidence = row["features"]["evidence"]
+    decisions = {}
+    for target in corpus.TARGETS:
+        label, did_abstain = apply_head(
+            target, predictions[target][row["id"]], policies[target], evidence,
+        )
+        decisions[target] = {"label": label, "abstained": did_abstain}
+    assisted = _assisted_tuple(decisions)
+    reference = tuple(row[target] for target in corpus.TARGETS)
+    steps = [
+        compare_step(reference, assisted, variant, row["category"])
+        for variant in variants(row["category"])
+    ]
+    return {
+        "row": row,
+        "decisions": decisions,
+        "steps": steps,
+        "public": {
+            "id": row["id"],
+            "workflow": row["workflow"],
+            "route": row["features"]["route"],
+            "reference": {target: row[target] for target in corpus.TARGETS},
+            "predicted": {target: decisions[target]["label"] for target in corpus.TARGETS},
+            "abstained": {target: decisions[target]["abstained"] for target in corpus.TARGETS},
+        },
+    }
+
+
+def _accumulate(scored, policies):
     axes = _empty_axes(policies)
     resolved = 0
     abstained_rows = 0
@@ -221,14 +253,9 @@ def _metrics(rows, predictions, policies):
         target: {"count": 0, "denominator": 0} for target in corpus.TARGETS
     }
     per_row = []
-    for row in rows:
-        evidence = row["features"]["evidence"]
-        decisions = {}
-        for target in corpus.TARGETS:
-            label, did_abstain = apply_head(
-                target, predictions[target][row["id"]], policies[target], evidence,
-            )
-            decisions[target] = {"label": label, "abstained": did_abstain}
+    for scored_row in scored:
+        row = scored_row["row"]
+        decisions = scored_row["decisions"]
         if any(item["abstained"] for item in decisions.values()):
             abstained_rows += 1
         else:
@@ -273,22 +300,12 @@ def _metrics(rows, predictions, policies):
                 )
                 if predicted_safe:
                     unknowns[target]["count"] += 1
-        assisted = _assisted_tuple(decisions)
-        reference = tuple(reference_labels)
-        for variant in variants(row["category"]):
-            step = compare_step(reference, assisted, variant, row["category"])
+        for step in scored_row["steps"]:
             replays += 1
             missed_steps += int(bool(step["missed"]))
             unnecessary_steps += int(bool(step["unnecessary"]))
             reuse_steps += int(step["incorrect_category_grant_reuse"])
-        per_row.append({
-            "id": row["id"],
-            "workflow": row["workflow"],
-            "route": row["features"]["route"],
-            "reference": {target: row[target] for target in corpus.TARGETS},
-            "predicted": {target: decisions[target]["label"] for target in corpus.TARGETS},
-            "abstained": {target: decisions[target]["abstained"] for target in corpus.TARGETS},
-        })
+        per_row.append(scored_row["public"])
     for target, axis in axes.items():
         if target == "risk":
             flagged = 0
@@ -323,10 +340,11 @@ def _metrics(rows, predictions, policies):
                 population += axis["recall"].get(label, _rate(0, 0))["denominator"]
                 flagged += counts.get(positive, 0)
             axis["false_flags"] = _rate(flagged, population)
+    row_count = len(scored)
     return {
         "rows": per_row,
-        "coverage": {"resolved": resolved, "rows": len(rows), "denominator": len(rows)},
-        "abstentions": _rate(abstained_rows, len(rows)),
+        "coverage": {"resolved": resolved, "rows": row_count, "denominator": row_count},
+        "abstentions": _rate(abstained_rows, row_count),
         "confusion": {target: axes[target]["confusion"] for target in corpus.TARGETS},
         "axes": axes,
         "unknowns_predicted_safe": unknowns,
@@ -338,25 +356,29 @@ def _metrics(rows, predictions, policies):
     }
 
 
-def _slice(rows, predictions, policies):
-    summary = _metrics(rows, predictions, policies)
-    summary.pop("rows")
-    return summary
-
-
 def build_report(rows, predictions, policies, _audit=True):
-    summary = _metrics(rows, predictions, policies)
+    require_predictions(rows, predictions)
+    scored = [_score_row(row, predictions, policies) for row in rows]
+    summary = _accumulate(scored, policies)
     if _audit and (summary["coverage"]["resolved"] == 0 or summary["coverage"]["rows"] == 0):
         raise ValueError("zero coverage")
+    by_workflow = {}
+    by_route = {}
+    for scored_row in scored:
+        by_workflow.setdefault(scored_row["row"]["workflow"], []).append(scored_row)
+        by_route.setdefault(scored_row["row"]["features"]["route"], []).append(scored_row)
     summary["by_workflow"] = {}
     for workflow in corpus.WORKFLOWS:
-        chosen = [row for row in rows if row["workflow"] == workflow]
+        chosen = by_workflow.get(workflow)
         if chosen:
-            summary["by_workflow"][workflow] = _slice(chosen, predictions, policies)
+            workflow_summary = _accumulate(chosen, policies)
+            workflow_summary.pop("rows")
+            summary["by_workflow"][workflow] = workflow_summary
     summary["by_route"] = {}
-    for route in sorted({row["features"]["route"] for row in rows}):
-        chosen = [row for row in rows if row["features"]["route"] == route]
-        summary["by_route"][route] = _slice(chosen, predictions, policies)
+    for route in sorted(by_route):
+        route_summary = _accumulate(by_route[route], policies)
+        route_summary.pop("rows")
+        summary["by_route"][route] = route_summary
     summary["inputs"] = {"rows": rows, "predictions": predictions, "policies": policies}
     return summary
 
@@ -590,24 +612,11 @@ def _slice_sections(lines, title, mapping):
         lines.append("")
 
 
-def _policies_from_manifest(manifest):
-    policies = {}
-    for head in manifest["heads"]:
-        policies[head["name"]] = {
-            "mode": head["mode"],
-            "margin": head.get("margin", head.get("frozen_margin")),
-            "threshold": head.get("threshold"),
-            "classes": list(head["classes"]),
-            "abstain_classes": list(head.get("abstain_classes") or []),
-        }
-    return policies
-
-
-def _predict(bundle, rows, manifest):
+def _predict(models, rows, manifest):
     declared = {head["name"]: head["classes"] for head in manifest["heads"]}
     columns = {}
     for target in corpus.TARGETS:
-        model = export.load_model(Path(bundle) / f"{target}.cbm")
+        model = models[target]
         train.assert_class_order([str(label) for label in model.classes_], declared[target])
         scores = train.predict_proba(model, rows)
         columns[target] = {row["id"]: scores[index] for index, row in enumerate(rows)}
@@ -627,13 +636,11 @@ def _overlay(rows, entries):
 
 def run(bundle, split, reference="authored", unseal=False, reports=None, results=None):
     bundle = Path(bundle)
-    manifest_path = bundle / "manifest.json"
-    digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    digest = io_util.file_sha256(bundle / "manifest.json")
     reports = REPORTS if reports is None else Path(reports)
     results = RESULTS if results is None else Path(results)
     prepare_split(split, unseal, reports, digest)
-    export.verify(bundle)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest, models = export.load_verified(bundle)
     loaded, rows = train.load_manifest(train.MANIFEST)
     try:
         train.assert_source_hashes(loaded)
@@ -644,8 +651,8 @@ def run(bundle, split, reference="authored", unseal=False, reports=None, results
     chosen = _overlay(chosen, entries)
     if not chosen:
         raise ValueError("zero coverage")
-    policies = _policies_from_manifest(manifest)
-    predictions = _predict(bundle, chosen, manifest)
+    policies = export.policy_document(manifest["heads"])
+    predictions = _predict(models, chosen, manifest)
     report = build_report(chosen, predictions, policies)
     report["bundle_sha256"] = digest
     report["split"] = split
@@ -658,7 +665,7 @@ def run(bundle, split, reference="authored", unseal=False, reports=None, results
     paths["json"].parent.mkdir(parents=True, exist_ok=True)
     paths["markdown"].write_text(render_markdown(report), encoding="utf-8")
     stored = {key: value for key, value in report.items() if key != "inputs"}
-    paths["json"].write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    io_util.write_json(paths["json"], stored)
     return report, paths["markdown"], paths["json"]
 
 

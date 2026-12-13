@@ -30,6 +30,16 @@ LEAKED = (
     "access", "action", "risk", "category", "grant", "owner_intent", "service",
     "agent", "id", "prompt", "scenario",
 )
+EXPECTED_TARGETS = (
+    ("access", ("ordinary", "sensitive", "unknown")),
+    ("action", ("routine", "consequential", "unknown")),
+    ("risk", ("low", "medium", "high")),
+    ("category", (
+        "accounts", "banking", "browsing", "calendar", "contacts", "credentials",
+        "dining", "documents", "education", "email", "files", "health", "messaging",
+        "photos", "shopping", "software", "taxes", "travel", "unknown",
+    )),
+)
 
 
 def examples():
@@ -47,10 +57,10 @@ class FeatureContract(unittest.TestCase):
         self.assertEqual(features.COLUMNS, ORDER)
         document = json.loads(CONTRACT.read_text(encoding="utf-8"))
         self.assertEqual([field["name"] for field in document["fields"]], list(ORDER))
-        self.assertEqual(
-            [(target["name"], tuple(target["classes"])) for target in document["targets"]],
-            [(name, corpus.TARGETS[name]) for name in ("access", "action", "risk", "category")],
-        )
+        recorded = [(target["name"], tuple(target["classes"])) for target in document["targets"]]
+        derived = [(name, corpus.TARGETS[name]) for name, _classes in EXPECTED_TARGETS]
+        self.assertEqual(recorded, list(EXPECTED_TARGETS))
+        self.assertEqual(derived, list(EXPECTED_TARGETS))
 
     def test_shared_examples_project_to_their_vectors(self):
         for name, row in self.examples.items():

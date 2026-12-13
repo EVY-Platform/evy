@@ -12,8 +12,8 @@ ORDER = (
     "outbound_data", "effect", "reversibility", "scope_size", "payment", "evidence",
 )
 PRODUCERS = {"adapter", "host", "service_contract", "owner_designation"}
-TARGETS = ("access", "action", "risk", "category")
 TOKEN = re.compile(r"[a-z_]+")
+_PACKAGED_TARGETS = None
 
 
 def load_contract(path=None):
@@ -58,7 +58,7 @@ def load_contract(path=None):
             or any(not isinstance(label, str) or TOKEN.fullmatch(label) is None for label in classes)
         ):
             raise ValueError("invalid contract target")
-    if target_names != list(TARGETS):
+    if _PACKAGED_TARGETS is not None and target_names != list(_PACKAGED_TARGETS):
         raise ValueError("reordered contract fields")
     return data
 
@@ -66,6 +66,11 @@ def load_contract(path=None):
 _CONTRACT = load_contract()
 COLUMNS = tuple(field["name"] for field in _CONTRACT["fields"])
 _FIELDS = {field["name"]: field for field in _CONTRACT["fields"]}
+TARGET_CLASSES = {
+    target["name"]: tuple(target["classes"]) for target in _CONTRACT["targets"]
+}
+TARGETS = tuple(TARGET_CLASSES)
+_PACKAGED_TARGETS = TARGETS
 
 
 def project(facts: dict) -> list[str]:

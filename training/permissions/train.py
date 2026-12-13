@@ -13,6 +13,7 @@ from pathlib import Path
 
 import corpus
 import features
+import io_util
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -493,10 +494,6 @@ def train_target(rows, manifest, config, target, out_dir, regression=None):
     return validation
 
 
-def _sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
 def _git_revision():
     try:
         revision = subprocess.check_output(
@@ -515,13 +512,13 @@ def write_run_manifest(out_dir, config, manifest_path, results):
 
     revision, dirty = _git_revision()
     digest = {
-        "experiment": _sha256(ROOT / "experiment.json"),
-        "split_manifest": _sha256(manifest_path),
-        "contract": _sha256(features.CONTRACT),
-        "rubric": _sha256(ROOT / "rubric.md"),
+        "experiment": io_util.file_sha256(ROOT / "experiment.json"),
+        "split_manifest": io_util.file_sha256(manifest_path),
+        "contract": io_util.file_sha256(features.CONTRACT),
+        "rubric": io_util.file_sha256(ROOT / "rubric.md"),
     }
     for name in corpus.WORKFLOWS:
-        digest[f"{name}.jsonl"] = _sha256(DATA / f"{name}.jsonl")
+        digest[f"{name}.jsonl"] = io_util.file_sha256(DATA / f"{name}.jsonl")
     heads = {}
     for target, validation in results.items():
         selected = validation["selected"]
@@ -555,18 +552,16 @@ def write_run_manifest(out_dir, config, manifest_path, results):
         "input_digests": digest,
         "heads": heads,
     }
-    (out_dir / "run_manifest.json").write_text(
-        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8",
-    )
+    io_util.write_json(out_dir / "run_manifest.json", document)
     return document
 
 
 def load_manifest(path):
     manifest = json.loads(Path(path).read_text(encoding="utf-8"))
     assert_source_hashes(manifest)
-    if manifest.get("contract_sha256") != _sha256(features.CONTRACT):
+    if manifest.get("contract_sha256") != io_util.file_sha256(features.CONTRACT):
         raise ValueError("stale contract hash")
-    if manifest.get("rubric_sha256") != _sha256(ROOT / "rubric.md"):
+    if manifest.get("rubric_sha256") != io_util.file_sha256(ROOT / "rubric.md"):
         raise ValueError("stale rubric hash")
     rows = iter_workflow_rows()
     by_id = {row["id"]: row for row in rows}

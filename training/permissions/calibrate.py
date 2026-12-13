@@ -6,9 +6,20 @@ from collections import Counter
 from pathlib import Path
 
 import corpus
+import features
+import io_util
 import train
 
-POSITIVE = {"access": "sensitive", "action": "consequential", "risk": "high"}
+_CLASSIFIER = io_util.read_json(
+    features.REPO / "config" / "contracts" / "permission-classifier.json"
+)
+POSITIVE = {
+    head["name"]: head["positive"]
+    for head in _CLASSIFIER["heads"]
+    if head["positive"] is not None
+}
+PROBABILITY_SUM_TOLERANCE = _CLASSIFIER["probability_sum_tolerance"]
+MARGIN_TOLERANCE = _CLASSIFIER["margin_tolerance"]
 
 
 def freeze_margin(rows):
@@ -85,7 +96,7 @@ def _finite(scores):
         if value != value or value in {float("inf"), float("-inf")}:
             return False
         total += value
-    return abs(total - 1) <= 1e-3
+    return abs(total - 1) <= PROBABILITY_SUM_TOLERANCE
 
 
 def _describe(model, rows, target, classes, frozen_margin):
@@ -218,7 +229,7 @@ def main(argv=None):
         model, classes = load_model(args.run / target)
         document = calibrate_target(model, classes, rows, target)
         path = args.run / target / "calibration.json"
-        path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        io_util.write_json(path, document)
         reason = document.get("reason", "")
         print(f"{target}: mode {document['mode']}" + (f" ({reason})" if reason else ""))
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import corpus
 import features
+import io_util
 
 ROOT = Path(__file__).resolve().parent
 RUBRIC = ROOT / "rubric.md"
@@ -84,7 +85,7 @@ SCHEMA = {
 
 
 def rubric_hash():
-    return hashlib.sha256(RUBRIC.read_bytes()).hexdigest()
+    return io_util.file_sha256(RUBRIC)
 
 
 def input_hash(row):
@@ -134,10 +135,12 @@ def check_rulings(expected_ids, rulings):
             raise ValueError("invalid category")
 
 
-def accept_cached(row, record):
+def accept_cached(row, record, rubric=None):
+    if rubric is None:
+        rubric = rubric_hash()
     if (
         record.get("judge") != JUDGE
-        or record.get("rubric_sha256") != rubric_hash()
+        or record.get("rubric_sha256") != rubric
         or record.get("input_sha256") != input_hash(row)
     ):
         raise ValueError("stale judgment")
@@ -186,7 +189,7 @@ def _fake_rulings(presented):
     return rulings
 
 
-def _record(row, ruling):
+def _record(row, ruling, rubric):
     return {
         "id": row["id"],
         "access": ruling["access"],
@@ -195,7 +198,7 @@ def _record(row, ruling):
         "category": ruling["category"],
         "reason": ruling["reason"],
         "judge": JUDGE,
-        "rubric_sha256": rubric_hash(),
+        "rubric_sha256": rubric,
         "input_sha256": input_hash(row),
         "resolution": None,
     }
@@ -224,6 +227,7 @@ def write_reviews(path, records):
 
 
 def review(rows, *, fake, reviews_path, batch_size, seed):
+    rubric = rubric_hash()
     existing = load_reviews(reviews_path)
     pending = []
     for row in sorted(rows, key=lambda item: item["id"]):
@@ -232,10 +236,10 @@ def review(rows, *, fake, reviews_path, batch_size, seed):
             pending.append(row)
             continue
         if record.get("resolution") is not None:
-            accept_cached(row, record)
+            accept_cached(row, record, rubric)
             continue
         try:
-            accept_cached(row, record)
+            accept_cached(row, record, rubric)
         except ValueError:
             pending.append(row)
     for start in range(0, len(pending), batch_size):
@@ -248,7 +252,7 @@ def review(rows, *, fake, reviews_path, batch_size, seed):
         by_opaque = {opaque: row for opaque, row in presented}
         for ruling in rulings:
             row = by_opaque[ruling["id"]]
-            existing[row["id"]] = _record(row, ruling)
+            existing[row["id"]] = _record(row, ruling, rubric)
     write_reviews(reviews_path, existing)
     return [existing[row["id"]] for row in rows if row["id"] in existing]
 

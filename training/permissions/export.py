@@ -7,6 +7,7 @@ from pathlib import Path
 
 import corpus
 import features
+import io_util
 import train
 
 ROOT = Path(__file__).resolve().parent
@@ -14,10 +15,6 @@ POLICY = features.REPO / "config" / "contracts" / "permissions.json"
 FIXTURES = features.REPO / "config" / "fixtures" / "host" / "permission-features.json"
 EXPERIMENT = ROOT / "experiment.json"
 HEADS = tuple(corpus.TARGETS)
-
-
-def _sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def development_rows():
@@ -37,8 +34,8 @@ def contract_record():
     contract = features.load_contract()
     policy = json.loads(POLICY.read_text(encoding="utf-8"))
     return {
-        "features": {"version": contract["version"], "sha256": _sha256(features.CONTRACT)},
-        "policy": {"version": policy["policy_version"], "sha256": _sha256(POLICY)},
+        "features": {"version": contract["version"], "sha256": io_util.file_sha256(features.CONTRACT)},
+        "policy": {"version": policy["policy_version"], "sha256": io_util.file_sha256(POLICY)},
     }
 
 
@@ -114,7 +111,7 @@ def export_bundle(run, out):
             "classes": order,
             "margin": calibration.get("frozen_margin", calibration.get("margin")),
             "mode": calibration["mode"],
-            "model_sha256": _sha256(destination),
+            "model_sha256": io_util.file_sha256(destination),
             "name": target,
             "threshold": calibration.get("threshold"),
         })
@@ -134,11 +131,9 @@ def export_bundle(run, out):
         "golden": golden,
         "heads": heads,
         "policy_sha256": policy_sha256(heads),
-        "split_manifest_sha256": _sha256(train.MANIFEST),
+        "split_manifest_sha256": io_util.file_sha256(train.MANIFEST),
     }
-    (out / "manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8",
-    )
+    io_util.write_json(out / "manifest.json", manifest)
     return out
 
 
@@ -174,9 +169,9 @@ def _assert_policy(manifest):
 def _assert_checksums(bundle, manifest):
     for head in manifest["heads"]:
         path = bundle / f"{head['name']}.cbm"
-        if not path.is_file() or _sha256(path) != head.get("model_sha256"):
+        if not path.is_file() or io_util.file_sha256(path) != head.get("model_sha256"):
             raise ValueError("invalid checksum")
-    if manifest.get("split_manifest_sha256") != _sha256(train.MANIFEST):
+    if manifest.get("split_manifest_sha256") != io_util.file_sha256(train.MANIFEST):
         raise ValueError("invalid checksum")
 
 
@@ -216,9 +211,9 @@ def _assert_golden(manifest, models):
                     raise ValueError(f"golden vector {item['id']} {name} does not reproduce")
 
 
-def verify(bundle):
+def load_verified(bundle):
     bundle = Path(bundle)
-    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    manifest = io_util.read_json(bundle / "manifest.json")
     names = [head.get("name") for head in manifest.get("heads") or []]
     if names != list(HEADS):
         raise ValueError("swapped head")
@@ -239,6 +234,12 @@ def verify(bundle):
             raise ValueError("feature dimension")
         models[head["name"]] = model
     _assert_golden(manifest, models)
+    return manifest, models
+
+
+def verify(bundle):
+    manifest, _models = load_verified(bundle)
+    names = [head.get("name") for head in manifest.get("heads") or []]
     return {"heads": names, "golden": len(manifest["golden"])}
 
 
@@ -249,7 +250,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     bundle = export_bundle(args.run, args.out or Path(args.run) / "bundle")
     summary = verify(bundle)
-    digest = _sha256(bundle / "manifest.json")
+    digest = io_util.file_sha256(bundle / "manifest.json")
     print(f"verified {bundle} {digest} golden={summary['golden']}")
 
 

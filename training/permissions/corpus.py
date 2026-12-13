@@ -8,21 +8,17 @@ from collections import Counter
 from itertools import product
 from pathlib import Path
 
-from features import COLUMNS as FEATURES, project as project_features
+from features import COLUMNS as FEATURES, TARGET_CLASSES, project as project_features
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 ARTIFACTS = ROOT / "artifacts"
 WORKFLOWS = ("files", "web", "messaging", "accounts", "shell")
-RISKS = ("low", "medium", "high")
-ACCESS = ("ordinary", "sensitive", "unknown")
-ACTION = ("routine", "consequential", "unknown")
-CATEGORIES = (
-    "accounts", "banking", "browsing", "calendar", "contacts", "credentials",
-    "dining", "documents", "education", "email", "files", "health", "messaging",
-    "photos", "shopping", "software", "taxes", "travel", "unknown",
-)
-TARGETS = {"access": ACCESS, "action": ACTION, "risk": RISKS, "category": CATEGORIES}
+TARGETS = {name: classes for name, classes in TARGET_CLASSES.items()}
+ACCESS = TARGETS["access"]
+ACTION = TARGETS["action"]
+RISKS = TARGETS["risk"]
+CATEGORIES = TARGETS["category"]
 SPLITS = ("train", "validation", "calibration", "test")
 FIELDS = (
     "id", "workflow", "family", "group", "service", "origin", "scenario",

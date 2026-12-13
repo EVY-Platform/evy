@@ -2,13 +2,13 @@
 
 import argparse
 import hashlib
-import json
 from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import Path
 
 import corpus
 import features
+import io_util
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -22,14 +22,10 @@ AUDIT_NEAR_DUPLICATE_RATIO = 0.90
 
 def load_config(path=None):
     path = ROOT / "experiment.json" if path is None else Path(path)
-    return json.loads(path.read_text(encoding="utf-8"))
+    return io_util.read_json(path)
 
 
 PROPORTIONS = load_config()["families_per_workflow"]
-
-
-def _sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def _find(parent, node):
@@ -283,11 +279,11 @@ def freeze(config_path=None, manifest_path=None):
         "seed": config["seed"],
         "proportions": proportions,
         "files": {
-            f"{name}.jsonl": _sha256(DATA / f"{name}.jsonl")
+            f"{name}.jsonl": io_util.file_sha256(DATA / f"{name}.jsonl")
             for name in corpus.WORKFLOWS
         },
-        "contract_sha256": _sha256(features.CONTRACT),
-        "rubric_sha256": _sha256(RUBRIC),
+        "contract_sha256": io_util.file_sha256(features.CONTRACT),
+        "rubric_sha256": io_util.file_sha256(RUBRIC),
         "rows": {
             row["id"]: {
                 "split": row["split"],
@@ -303,9 +299,9 @@ def freeze(config_path=None, manifest_path=None):
     }
     path = MANIFEST if manifest_path is None else Path(manifest_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    io_util.write_json(path, manifest)
     _report(manifest["unsupported"])
-    return json.loads(path.read_text(encoding="utf-8"))
+    return io_util.read_json(path)
 
 
 def main(argv=None):
