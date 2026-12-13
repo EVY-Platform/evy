@@ -43,6 +43,7 @@
     }
   },
   "cargo_environment": {
-    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only"
+    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+    "CARGO_INCREMENTAL": "0"
   }
 }

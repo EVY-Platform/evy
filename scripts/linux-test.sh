@@ -174,7 +174,8 @@ run_container() {
     if [ "$live" = 1 ]; then
         args+=(--privileged -v "${docker_volume}:${docker_data}")
     fi
-    # Full debug info would not fit a Docker Desktop disk; line tables keep backtraces readable.
+    # Full debug info and incremental caches would not fit a Docker Desktop disk; line tables keep
+    # backtraces readable.
     local pair
     while IFS= read -r pair; do
         args+=(-e "$pair")

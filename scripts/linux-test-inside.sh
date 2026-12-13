@@ -66,9 +66,9 @@ load_config() {
 # runuser keeps the group list (the test user is in `docker`). Pass the
 # toolchain environment explicitly: without -l, runuser still replaces HOME.
 run_as_user() {
-    # Cargo profile overrides come from config/linux-test.json via the outer script.
+    # Cargo build overrides come from config/linux-test.json via the outer script.
     local profile=() name
-    for name in $(compgen -e | grep '^CARGO_PROFILE_' || true); do
+    for name in $(compgen -e | grep -E '^CARGO_(PROFILE_|INCREMENTAL)' || true); do
         profile+=("${name}=${!name}")
     done
     runuser -u "$TEST_USER" -- env \
