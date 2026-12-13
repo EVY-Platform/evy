@@ -1,13 +1,29 @@
 """Reference cases for the future Rust policy engine. No classifier or live grants."""
 
+import importlib.util
 import json
 import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+PERMISSIONS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PERMISSIONS))
 import corpus
-from evaluate import prompt
+
+
+def _prompt():
+    loaded = sys.modules.get("permissions_evaluate")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location(
+            "permissions_evaluate", PERMISSIONS / "evaluate.py",
+        )
+        loaded = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = loaded
+        spec.loader.exec_module(loaded)
+    return loaded.prompt
+
+
+prompt = _prompt()
 
 
 class Replays(unittest.TestCase):

@@ -1,6 +1,7 @@
 """The owner intent cases and their scorer. Standard library only."""
 
 import contextlib
+import importlib.util
 import io
 import json
 import sys
@@ -11,8 +12,12 @@ from pathlib import Path
 
 PERMISSIONS = Path(__file__).resolve().parents[1]
 ROOT = PERMISSIONS.parents[1]
-sys.path.insert(0, str(PERMISSIONS / "intent"))
-import evaluate
+# Loaded by path: the CatBoost scorer beside this package is also called `evaluate`.
+_SPEC = importlib.util.spec_from_file_location("intent_evaluate", PERMISSIONS / "intent/evaluate.py")
+evaluate = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(evaluate)
+sys.path.insert(0, str(PERMISSIONS))
+import corpus
 
 CASES = PERMISSIONS / "intent/cases.jsonl"
 CASE_FIELDS = {"id", "family", "scenario", "variant", "split", "message", "selections",
@@ -160,7 +165,7 @@ class IntentCases(unittest.TestCase):
 
     def test_no_overlap_with_the_catboost_data(self):
         families, ids, texts = set(), set(), set()
-        for path in (PERMISSIONS / "data").glob("*.jsonl"):
+        for path in (corpus.DATA / f"{workflow}.jsonl" for workflow in corpus.WORKFLOWS):
             for line in path.read_text().splitlines():
                 row = json.loads(line)
                 families.add(row["family"])

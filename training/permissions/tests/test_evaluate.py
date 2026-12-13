@@ -1,15 +1,30 @@
 """Assisted replay stays comparable to the reference rules, with honest denominators."""
 
+import importlib.util
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import evaluate
+PERMISSIONS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PERMISSIONS))
 import features
 import judge
+
+
+def _load(name):
+    loaded = sys.modules.get(name)
+    if loaded is not None:
+        return loaded
+    spec = importlib.util.spec_from_file_location(name, PERMISSIONS / "evaluate.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+evaluate = _load("permissions_evaluate")
 
 HEADS = ("access", "action", "risk", "category")
 
