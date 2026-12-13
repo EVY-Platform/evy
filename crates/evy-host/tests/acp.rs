@@ -3,8 +3,9 @@
 //! Every test spawns the real fake agent binary (`env!("CARGO_BIN_EXE_evy-fake-agent")`) over
 //! stdio, so the client's wire format is checked by the agent's typed schema parsing too.
 //!
-//! Timings, prompts and expected replies live in `config/fixtures/host/acp.json`; the fake
-//! agent's keywords and scripted texts come from `config/fixtures/host/fake.json` ([`FAKE`]).
+//! Timings under test, prompts and expected replies live in `config/fixtures/host/acp.json`; the
+//! fake agent's keywords and scripted texts come from `config/fixtures/host/fake.json` ([`FAKE`]),
+//! and the generic waits from the shared test defaults ([`TIMING`]).
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -18,6 +19,10 @@ use evy_host::runtime::fake::FAKE;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
+
+#[path = "../../test-support/timing.rs"]
+mod timing;
+use timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
@@ -42,15 +47,10 @@ struct Fixture {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Timeouts {
-    /// Bound on every single step (spawn, next event, shutdown).
-    #[serde(rename = "step_ms", deserialize_with = "millis")]
-    step: Duration,
     #[serde(rename = "pending_probe_ms", deserialize_with = "millis")]
     pending_probe: Duration,
     #[serde(rename = "closed_again_ms", deserialize_with = "millis")]
     closed_again: Duration,
-    #[serde(rename = "paused_consumer_ms", deserialize_with = "millis")]
-    paused_consumer: Duration,
     #[serde(rename = "kill_grace_ms", deserialize_with = "millis")]
     kill_grace: Duration,
     #[serde(rename = "exit_bound_ms", deserialize_with = "millis")]
@@ -153,9 +153,9 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
         .connection
 });
 
-/// Bound on one step.
+/// Bound on every single step (spawn, next event, shutdown).
 fn t() -> Duration {
-    FX.timeouts.step
+    TIMING.timeout()
 }
 
 struct Agent {
@@ -443,7 +443,7 @@ async fn replay_isolation_with_paused_consumer() {
     );
     let rx = a.conn.prompt(&h.session, &h.fresh);
     // Consumer deliberately paused: let everything arrive before reading.
-    tokio::time::sleep(FX.timeouts.paused_consumer).await;
+    tokio::time::sleep(TIMING.settle()).await;
     let (events, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert_eq!(message_text(&events), FAKE.replies.echo(&h.fresh));

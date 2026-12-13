@@ -3,11 +3,11 @@
 //! overrides are ignored). Requires Docker; no model, accounts or free port needed.
 //! Run with `cargo test -p evy-host --test live_tools -- --ignored --nocapture`.
 //!
-//! Prompts, scripted model answers and timings live in `config/fixtures/host/live_tools.json`.
+//! Prompts and scripted model answers live in `config/fixtures/host/live_tools.json`; waits are
+//! the shared test defaults ([`TIMING`]).
 
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::{StatusCode, header};
@@ -15,7 +15,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use evy_host::api::{Command, Event, LogLevel, RuntimeState};
-use evy_host::config::operational::millis;
 use evy_host::config::{Environment, HostConfig, Settings};
 use evy_host::contracts::ACP;
 use evy_host::engine::{Engine, EngineHandle};
@@ -30,6 +29,7 @@ use tokio::time::timeout;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::live::{ContainerGuard, Dir};
+use support::timing::TIMING;
 
 /// `config/fixtures/host/live_tools.json`.
 #[derive(Deserialize)]
@@ -44,7 +44,6 @@ struct Fixture {
     isolated_targets: Vec<String>,
     /// The `config/env.json` target that points EVY at the fixture.
     origin_target: String,
-    timeouts: Timeouts,
     profiles: Profiles,
     prompts: Prompts,
     answers: Answers,
@@ -54,15 +53,6 @@ struct Fixture {
     schedule: Value,
     ollama: Ollama,
     completion: Completion,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Timeouts {
-    #[serde(rename = "ready_ms", deserialize_with = "millis")]
-    ready: Duration,
-    #[serde(rename = "turn_ms", deserialize_with = "millis")]
-    turn: Duration,
 }
 
 /// Managed profile files, relative to the data directory.
@@ -232,7 +222,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     );
 
     host.commands.send(Command::Shutdown).unwrap();
-    timeout(FX.timeouts.turn, host.done)
+    timeout(TIMING.shutdown(), host.done)
         .await
         .expect("engine shutdown timed out")
         .expect("engine dropped shutdown notification");
@@ -259,7 +249,7 @@ fn prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
 
 async fn wait_ready(host: &mut EngineHandle, runtime: RuntimeKind) {
     let state = timeout(
-        FX.timeouts.ready,
+        TIMING.live(),
         host.snapshot.wait_for(|snapshot| {
             snapshot.runtime.kind == runtime
                 && snapshot.switch.is_none()
@@ -281,7 +271,7 @@ async fn wait_ready(host: &mut EngineHandle, runtime: RuntimeKind) {
 }
 
 async fn wait_turn(host: &mut EngineHandle, scheduled: bool) -> TurnBody {
-    let turn = timeout(FX.timeouts.turn, async {
+    let turn = timeout(TIMING.live(), async {
         let mut started = false;
         while let Some(event) = host.events.recv().await {
             match event {

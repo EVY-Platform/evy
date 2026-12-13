@@ -76,14 +76,9 @@
     "start_timeout_ms": 3000,
     "pull_idle_timeout_ms": 1000,
     "short_start_timeout_ms": 500,
-    "wait_ms": 10000,
-    "retry_poll_ms": 20,
     "stall_bound_ms": 5000,
-    "marker_wait_ms": 5000,
-    "never_started_ms": 300,
     "winner_delay_ms": 600,
-    "polling_ms": 250,
-    "stopped_ms": 400
+    "polling_ms": 250
   },
   "pulls": {
     "progress": {
@@ -278,10 +273,6 @@
     ],
     "kill": "kill",
     "log_dir": "../../target/live-ollama",
-    "gone_poll_ms": 200,
-    "gone_timeout_ms": 20000,
-    "ready_timeout_ms": 60000,
-    "loaded_timeout_ms": 15000,
     "chat_path": "/v1/chat/completions",
     "chat": {
       "reasoning_effort": "none",

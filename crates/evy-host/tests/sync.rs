@@ -1,8 +1,9 @@
 //! Two `SyncService`s in one process, no relays, `static_addrs` on loopback (owner: Task 4).
 //!
 //! Every host has its own temp `Store` and secret key; addresses come from `bound_addrs()` and
-//! are handed to the other side with `add_static_addrs`. Waits poll with timeouts. Timings, sizes
-//! and synthetic record contents are test data in `config/fixtures/host/sync.json`.
+//! are handed to the other side with `add_static_addrs`. Waits poll with the shared test defaults
+//! ([`TIMING`]); sync's exceptions to them, sizes and synthetic record contents are test data in
+//! `config/fixtures/host/sync.json`.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -21,6 +22,10 @@ use evy_host::sync::{SchedulerOffer, SchedulerRank, SyncConfig, SyncService};
 use iroh::SecretKey;
 use serde::Deserialize;
 
+#[path = "../../test-support/timing.rs"]
+mod timing;
+use timing::{Exceptions, TIMING, Timing};
+
 // ---------------------------------------------------------------------------------------------
 // Fixture
 // ---------------------------------------------------------------------------------------------
@@ -34,7 +39,12 @@ struct Fixture {
     /// Loopback with an OS-assigned port.
     bind: SocketAddr,
     turn: TurnFixture,
-    timeouts: Timeouts,
+    /// Where sync's waits differ from the shared ones: `settle_ms` spans several reconnect
+    /// attempts (`sync_reconnect_delays_ms`), which the shared settle does not.
+    timing: Exceptions,
+    /// Upper bound on a sync shutdown (asserted).
+    #[serde(rename = "shutdown_max_ms", deserialize_with = "millis")]
+    shutdown_max: Duration,
     /// Assistant text lengths of ordinary synthetic turns.
     bodies: Bodies,
     one_record_page: OneRecordPage,
@@ -54,32 +64,6 @@ struct TurnFixture {
     user_text: String,
     /// Repeated to the requested assistant text length.
     filler: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Timeouts {
-    #[serde(rename = "poll_ms", deserialize_with = "millis")]
-    poll: Duration,
-    #[serde(rename = "shutdown_ms", deserialize_with = "millis")]
-    shutdown: Duration,
-    #[serde(rename = "connect_ms", deserialize_with = "millis")]
-    connect: Duration,
-    #[serde(rename = "converge_ms", deserialize_with = "millis")]
-    converge: Duration,
-    /// A peer noticing a departure, a refusal or a scheduler offer.
-    #[serde(rename = "peer_change_ms", deserialize_with = "millis")]
-    peer_change: Duration,
-    /// A path appearing or a session closing.
-    #[serde(rename = "close_ms", deserialize_with = "millis")]
-    close: Duration,
-    #[serde(rename = "restart_converge_ms", deserialize_with = "millis")]
-    restart_converge: Duration,
-    #[serde(rename = "backlog_converge_ms", deserialize_with = "millis")]
-    backlog_converge: Duration,
-    /// How long to keep watching that nothing flows.
-    #[serde(rename = "settle_ms", deserialize_with = "millis")]
-    settle: Duration,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +104,9 @@ struct Concurrent {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DroppedBacklog {
+    /// Polls fast enough to see the backlog part-way: at the shared interval all of it can land
+    /// between two polls.
+    timing: Exceptions,
     records: usize,
     body: usize,
     /// Records the receiver holds before the connection is dropped.
@@ -141,6 +128,9 @@ struct SchedulerScenario {
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../config/fixtures/host/sync.json")).unwrap()
 });
+
+/// The shared waits with sync's exceptions.
+static T: LazyLock<Timing> = LazyLock::new(|| TIMING.except(&FX.timing));
 
 fn offer_generation(round: usize) -> String {
     fill(
@@ -224,7 +214,7 @@ impl Host {
         let t0 = Instant::now();
         svc.shutdown().await;
         assert!(
-            t0.elapsed() < FX.timeouts.shutdown,
+            t0.elapsed() < FX.shutdown_max,
             "shutdown took {:?}",
             t0.elapsed()
         );
@@ -328,7 +318,7 @@ async fn start_pair(a: &mut Host, b: &mut Host) -> Duration {
     b.start(&[&aid]).await;
     let t0 = Instant::now();
     introduce(a, b);
-    wait_until("A and B connect", FX.timeouts.connect, || {
+    wait_until("A and B connect", T.timeout(), || {
         a.connected_to(&bid) && b.connected_to(&aid)
     })
     .await;
@@ -344,7 +334,16 @@ fn all_records(store: &Store) -> Vec<Record> {
     out
 }
 
-async fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
+async fn wait_until(what: &str, timeout: Duration, done: impl FnMut() -> bool) {
+    wait_until_every(what, timeout, T.poll(), done).await;
+}
+
+async fn wait_until_every(
+    what: &str,
+    timeout: Duration,
+    poll: Duration,
+    mut done: impl FnMut() -> bool,
+) {
     let deadline = Instant::now() + timeout;
     loop {
         if done() {
@@ -353,7 +352,7 @@ async fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> boo
         if Instant::now() > deadline {
             panic!("timed out after {timeout:?} waiting for: {what}");
         }
-        tokio::time::sleep(FX.timeouts.poll).await;
+        tokio::time::sleep(poll).await;
     }
 }
 
@@ -393,7 +392,7 @@ async fn a_one_record_page_still_converges() {
         a.append_turn(&c.id, FX.bodies.medium);
     }
     start_pair(&mut a, &mut b).await;
-    converge(&a, &b, 6, FX.timeouts.converge).await;
+    converge(&a, &b, 6, T.timeout()).await;
     a.stop().await;
     b.stop().await;
 }
@@ -409,16 +408,16 @@ async fn records_from_a_reach_b_backlog_then_live() {
 
     let first_connect = start_pair(&mut a, &mut b).await;
     eprintln!("first connect (loopback, static addrs): {first_connect:?}");
-    converge(&a, &b, 4, FX.timeouts.converge).await;
+    converge(&a, &b, 4, T.timeout()).await;
 
     // Live: a commit after the session is up.
     let t = a.append_turn(&c.id, FX.bodies.medium);
-    converge(&a, &b, 5, FX.timeouts.converge).await;
+    converge(&a, &b, 5, T.timeout()).await;
     assert_eq!(b.store.turns(&c.id).unwrap().last().unwrap(), &t);
     assert_eq!(b.store.conversation(&c.id).unwrap().unwrap().title, "hello");
 
     let aid = a.id.clone();
-    wait_until("B reports a path to A", FX.timeouts.close, || {
+    wait_until("B reports a path to A", T.short_timeout(), || {
         b.peer(&aid).is_some_and(|p| p.path.is_some())
     })
     .await;
@@ -452,14 +451,14 @@ async fn both_directions_without_echo() {
     b.append_turn(&cb.id, FX.bodies.small);
 
     start_pair(&mut a, &mut b).await;
-    converge(&a, &b, 5, FX.timeouts.converge).await;
+    converge(&a, &b, 5, T.timeout()).await;
 
     // Live in both directions, interleaved.
     for _ in 0..5 {
         a.append_turn(&cb.id, FX.bodies.small);
         b.append_turn(&ca.id, FX.bodies.small);
     }
-    converge(&a, &b, 15, FX.timeouts.converge).await;
+    converge(&a, &b, 15, T.timeout()).await;
     assert_eq!(
         a.store.turns(&ca.id).unwrap(),
         b.store.turns(&ca.id).unwrap()
@@ -489,7 +488,7 @@ async fn restarted_host_catches_up_as_dialer_and_as_acceptor() {
         let mut acceptor = Host::with_key("E", keys[1].clone());
         let c = dialer.new_conversation("restart");
         start_pair(&mut dialer, &mut acceptor).await;
-        converge(&dialer, &acceptor, 1, FX.timeouts.converge).await;
+        converge(&dialer, &acceptor, 1, T.timeout()).await;
 
         let (stays, restarts) = if restart_dialer {
             (&mut acceptor, &mut dialer)
@@ -498,11 +497,9 @@ async fn restarted_host_catches_up_as_dialer_and_as_acceptor() {
         };
         restarts.stop().await;
         let rid = restarts.id.clone();
-        wait_until(
-            "the survivor sees the peer go",
-            FX.timeouts.peer_change,
-            || !stays.connected_to(&rid),
-        )
+        wait_until("the survivor sees the peer go", T.timeout(), || {
+            !stays.connected_to(&rid)
+        })
         .await;
 
         // Appended while the peer is down.
@@ -514,7 +511,7 @@ async fn restarted_host_catches_up_as_dialer_and_as_acceptor() {
         // Restart on a new ephemeral port with the same key and data.
         restarts.start(&[&stays.id]).await;
         introduce(stays, restarts);
-        converge(stays, restarts, 11, FX.timeouts.restart_converge).await;
+        converge(stays, restarts, 11, T.sync()).await;
         assert_eq!(
             restarts.store.turns(&c.id).unwrap(),
             stays.store.turns(&c.id).unwrap()
@@ -522,7 +519,7 @@ async fn restarted_host_catches_up_as_dialer_and_as_acceptor() {
 
         // And the restarted host's own new records flow back.
         restarts.append_turn(&c.id, FX.bodies.small);
-        converge(stays, restarts, 12, FX.timeouts.converge).await;
+        converge(stays, restarts, 12, T.timeout()).await;
 
         dialer.stop().await;
         acceptor.stop().await;
@@ -557,7 +554,7 @@ async fn large_offline_backlogs_on_both_sides_converge() {
 
     let t0 = Instant::now();
     start_pair(&mut a, &mut b).await;
-    converge(&a, &b, 2 * n as u64, FX.timeouts.backlog_converge).await;
+    converge(&a, &b, 2 * n as u64, T.sync()).await;
     eprintln!(
         "2 × {n} × {body} B backlogs converged in {:?} (from start)",
         t0.elapsed()
@@ -593,19 +590,15 @@ async fn a_host_not_on_the_allowlist_is_refused() {
     introduce(&a, &stranger);
 
     let aid = a.id.clone();
-    wait_until(
-        "the stranger's dial is refused",
-        FX.timeouts.peer_change,
-        || {
-            stranger
-                .peer(&aid)
-                .and_then(|p| p.last_error)
-                .is_some_and(|e| e.contains("not allowlisted"))
-        },
-    )
+    wait_until("the stranger's dial is refused", T.timeout(), || {
+        stranger
+            .peer(&aid)
+            .and_then(|p| p.last_error)
+            .is_some_and(|e| e.contains("not allowlisted"))
+    })
     .await;
     // Give it a few more attempts; nothing may ever flow either way.
-    tokio::time::sleep(FX.timeouts.settle).await;
+    tokio::time::sleep(T.settle()).await;
     let p = stranger.peer(&a.id).unwrap();
     assert_ne!(p.state, PeerState::Connected);
     assert_eq!((p.records_sent, p.records_received), (0, 0));
@@ -626,7 +619,7 @@ async fn remove_peer_closes_the_session() {
         let mut acceptor = Host::with_key("E", keys[1].clone());
         let c = dialer.new_conversation("soon removed");
         start_pair(&mut dialer, &mut acceptor).await;
-        converge(&dialer, &acceptor, 1, FX.timeouts.converge).await;
+        converge(&dialer, &acceptor, 1, T.timeout()).await;
 
         let (remover, other) = if remove_on_dialer {
             (&dialer, &acceptor)
@@ -639,7 +632,7 @@ async fn remove_peer_closes_the_session() {
         let rid = remover.id.clone();
         wait_until(
             "the other side sees the connection close",
-            FX.timeouts.close,
+            T.short_timeout(),
             || !other.connected_to(&rid),
         )
         .await;
@@ -647,13 +640,13 @@ async fn remove_peer_closes_the_session() {
         // Nothing flows any more, in either direction.
         remover.append_turn(&c.id, FX.bodies.small);
         other.append_turn(&c.id, FX.bodies.small);
-        tokio::time::sleep(FX.timeouts.settle).await;
+        tokio::time::sleep(T.settle()).await;
         assert!(!other.connected_to(&rid));
         assert_eq!((remover.count(), other.count()), (2, 2));
 
         // Allowlisting again resumes from the cursors.
         remover.sync().add_peer(&other.id).unwrap();
-        converge(remover, other, 3, FX.timeouts.connect).await;
+        converge(remover, other, 3, T.timeout()).await;
 
         dialer.stop().await;
         acceptor.stop().await;
@@ -668,7 +661,7 @@ async fn concurrent_appends_to_the_same_conversation_converge() {
     let mut b = Host::new("B");
     let c = a.new_conversation("shared");
     start_pair(&mut a, &mut b).await;
-    converge(&a, &b, 1, FX.timeouts.converge).await;
+    converge(&a, &b, 1, T.timeout()).await;
 
     // Both hosts append to the same conversation at the same time, while receiving live.
     let writer = |store: Arc<Store>, origin: String, conv: String| {
@@ -687,7 +680,7 @@ async fn concurrent_appends_to_the_same_conversation_converge() {
     wb.await.unwrap();
 
     let total = 1 + 2 * per_host as u64;
-    converge(&a, &b, total, FX.timeouts.restart_converge).await;
+    converge(&a, &b, total, T.sync()).await;
     let (ta, tb) = (a.store.turns(&c.id).unwrap(), b.store.turns(&c.id).unwrap());
     assert_eq!(ta.len(), 2 * per_host);
     assert_eq!(ta, tb);
@@ -733,9 +726,10 @@ async fn dropped_connection_mid_backlog_resumes_without_duplicates() {
         .unwrap();
 
         start_pair(&mut sender, &mut receiver).await;
-        wait_until(
+        wait_until_every(
             "part of the backlog arrives",
-            FX.timeouts.restart_converge,
+            T.sync(),
+            T.except(&scenario.timing).poll(),
             || receiver.count() >= scenario.partial,
         )
         .await;
@@ -743,7 +737,7 @@ async fn dropped_connection_mid_backlog_resumes_without_duplicates() {
         // Drop the connection from the receiving side mid-backlog.
         receiver.sync().remove_peer(&sender.id);
         let rid = receiver.id.clone();
-        wait_until("the sender's session ends", FX.timeouts.close, || {
+        wait_until("the sender's session ends", T.short_timeout(), || {
             !sender.connected_to(&rid)
         })
         .await;
@@ -754,7 +748,7 @@ async fn dropped_connection_mid_backlog_resumes_without_duplicates() {
         );
 
         receiver.sync().add_peer(&sender.id).unwrap();
-        converge(&sender, &receiver, n as u64, FX.timeouts.backlog_converge).await;
+        converge(&sender, &receiver, n as u64, T.sync()).await;
         assert_eq!(receiver.store.turns(&c.id).unwrap().len(), n - 1);
         // The new session started from the receiver's durable cursor: it inserted exactly the rest.
         let after = receiver.peer(&sender.id).unwrap();
@@ -818,10 +812,7 @@ async fn static_addrs_from_config_are_used() {
     a.sync()
         .add_static_addrs(&b.id, &svc_b.bound_addrs())
         .unwrap();
-    wait_until("B receives A's record", FX.timeouts.peer_change, || {
-        b.count() == 1
-    })
-    .await;
+    wait_until("B receives A's record", T.timeout(), || b.count() == 1).await;
     svc_b.shutdown().await;
     a.stop().await;
 }
@@ -866,7 +857,7 @@ async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
         let written = a.origin_count(&aid);
         let generation = offer_generation(round);
         a.sync().advertise_scheduler(offer(generation.clone(), &[]));
-        wait_until("B sees A's offer", FX.timeouts.peer_change, || {
+        wait_until("B sees A's offer", T.timeout(), || {
             generation_seen(&b).as_ref() == Some(&generation)
         })
         .await;
@@ -880,20 +871,20 @@ async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
     let last = offer_generation(scenario.rounds - 1);
     let echo = offer(scenario.echo_generation.clone(), &[(&aid, &last)]);
     b.sync().advertise_scheduler(echo.clone());
-    wait_until("A sees B's echo", FX.timeouts.peer_change, || {
+    wait_until("A sees B's echo", T.timeout(), || {
         a.sync().scheduler_peers() == [(bid.clone(), Some(echo.clone()))]
     })
     .await;
 
     // A peer that goes away takes its vote with it, and a returning one must offer again.
     b.stop().await;
-    wait_until("A drops B's offer", FX.timeouts.peer_change, || {
+    wait_until("A drops B's offer", T.timeout(), || {
         a.sync().scheduler_peers().is_empty()
     })
     .await;
     b.start(&[&aid]).await;
     introduce(&a, &b);
-    wait_until("A and B reconnect", FX.timeouts.connect, || {
+    wait_until("A and B reconnect", T.timeout(), || {
         a.connected_to(&bid) && b.connected_to(&aid)
     })
     .await;

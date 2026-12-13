@@ -1,7 +1,5 @@
 {
   "host_name": "live",
-  "turn_timeout_ms": 180000,
-  "shutdown_grace_ms": 5000,
   "temp_suffix": ".tmp",
   "agents": {
     "pi": "pi-acp",

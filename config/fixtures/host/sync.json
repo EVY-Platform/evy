@@ -7,17 +7,10 @@
     "user_text": "question {id}",
     "filler": "x"
   },
-  "timeouts": {
-    "poll_ms": 20,
-    "shutdown_ms": 5000,
-    "connect_ms": 15000,
-    "converge_ms": 10000,
-    "peer_change_ms": 10000,
-    "close_ms": 5000,
-    "restart_converge_ms": 20000,
-    "backlog_converge_ms": 30000,
+  "timing": {
     "settle_ms": 1500
   },
+  "shutdown_max_ms": 5000,
   "bodies": {
     "small": 10,
     "medium": 100,
@@ -37,6 +30,9 @@
     "pause_ms": 2
   },
   "dropped_backlog": {
+    "timing": {
+      "poll_ms": 20
+    },
     "records": 3000,
     "body": 4096,
     "partial": 100

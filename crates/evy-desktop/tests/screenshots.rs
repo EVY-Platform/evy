@@ -11,7 +11,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use evy_desktop::app_view::AppView;
@@ -33,7 +32,12 @@ use gpui::{
 use gpui_kit::test::TestWindowExt as _;
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// Scenario data and live-run timings (`config/fixtures/desktop/screenshots.json`).
+#[path = "../../test-support/timing.rs"]
+mod timing;
+use timing::{Exceptions, TIMING, Timing};
+
+/// Scenario data and the live run's exceptions to the shared test waits
+/// (`config/fixtures/desktop/screenshots.json`).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -82,37 +86,23 @@ struct LogLines {
 #[serde(deny_unknown_fields)]
 struct LiveFixture {
     loopback: std::net::IpAddr,
-    timeouts_ms: Timeouts,
-    #[serde(deserialize_with = "evy_host::config::operational::millis")]
-    poll_ms: Duration,
-    prompts: Prompts,
+    /// `poll_ms`: the UI is pumped faster than the shared poll so the capture catches the
+    /// switch mid-way, a step the shared interval can miss.
+    timing: Exceptions,
 }
 
+/// `config/fixtures/host/recall.json`: the code planted on Pi and recalled on Hermes.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Timeouts {
-    #[serde(deserialize_with = "evy_host::config::operational::millis")]
-    ready: Duration,
-    #[serde(deserialize_with = "evy_host::config::operational::millis")]
-    turn: Duration,
-    #[serde(deserialize_with = "evy_host::config::operational::millis")]
-    sync: Duration,
-    #[serde(deserialize_with = "evy_host::config::operational::millis")]
-    shutdown: Duration,
-    #[serde(deserialize_with = "evy_host::config::operational::millis")]
-    chat_open: Duration,
-    #[serde(deserialize_with = "evy_host::config::operational::millis")]
-    switch_visible: Duration,
-    #[serde(deserialize_with = "evy_host::config::operational::millis")]
-    store_counts: Duration,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Prompts {
+struct Recall {
+    code: String,
     plant: String,
     ask: String,
 }
+
+static RECALL: LazyLock<Recall> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../config/fixtures/host/recall.json")).unwrap()
+});
 
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
@@ -827,7 +817,7 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
 /// `06-host-b`.
 mod live {
     use std::net::{SocketAddr, UdpSocket};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use anyhow::bail;
     use evy_desktop::app_view::ShutdownState;
@@ -839,9 +829,8 @@ mod live {
 
     use super::*;
 
-    fn timeouts() -> &'static Timeouts {
-        &FX.live.timeouts_ms
-    }
+    /// The shared waits with the live run's exceptions.
+    static T: LazyLock<Timing> = LazyLock::new(|| TIMING.except(&FX.live.timing));
 
     /// One host: its window and the engine ends the scenes need.
     struct Live {
@@ -982,7 +971,7 @@ mod live {
             if started.elapsed() > limit {
                 bail!("timed out after {limit:?} waiting for {what}");
             }
-            std::thread::sleep(FX.live.poll_ms);
+            std::thread::sleep(T.poll());
         }
     }
 
@@ -1132,12 +1121,7 @@ mod live {
                 cx.update(|cx| app.read(cx).shutdown_state()) == ShutdownState::Finished
             })
         };
-        wait(
-            &mut cx,
-            "both hosts shut down",
-            timeouts().shutdown,
-            finished,
-        )?;
+        wait(&mut cx, "both hosts shut down", T.shutdown(), finished)?;
         drop(a.commands);
         drop(b.commands);
         let left = containers.left();
@@ -1149,23 +1133,23 @@ mod live {
     }
 
     fn scenes(cx: &mut HeadlessAppContext, a: &Live, b: &Live, out: &Path) -> Result<()> {
-        wait(cx, "A ready on Pi", timeouts().ready, |_| {
+        wait(cx, "A ready on Pi", T.live(), |_| {
             a.ready_on(RuntimeKind::Pi)
         })?;
-        wait(cx, "B ready on Hermes", timeouts().ready, |_| {
+        wait(cx, "B ready on Hermes", T.live(), |_| {
             b.ready_on(RuntimeKind::Hermes)
         })?;
-        wait(cx, "A and B connected", timeouts().sync, |_| {
+        wait(cx, "A and B connected", T.sync(), |_| {
             a.connected() && b.connected()
         })?;
 
         // 01: a real reply on Pi, in a new chat.
-        a.type_and_send(cx, &FX.live.prompts.plant)?;
-        wait(cx, "A's new chat opened", timeouts().chat_open, |cx| {
+        a.type_and_send(cx, &RECALL.plant)?;
+        wait(cx, "A's new chat opened", T.timeout(), |cx| {
             a.open_conversation(cx).is_some()
         })?;
         let conv = a.open_conversation(cx).expect("checked");
-        wait(cx, "Pi's reply", timeouts().turn, |cx| {
+        wait(cx, "Pi's reply", T.live(), |cx| {
             a.turns(&conv) == 1 && a.ready_on(RuntimeKind::Pi) && a.rows(cx) == 2
         })?;
         a.capture(cx, &out.join("01-pi-reply.png"))?;
@@ -1174,7 +1158,7 @@ mod live {
         a.commands
             .send(Command::SwitchRuntime(RuntimeKind::Hermes))?;
         // Prefer the Start step (Pi stopping, Hermes starting); Prepare is over in ~0.1 s.
-        wait(cx, "the switch to show", timeouts().switch_visible, |_| {
+        wait(cx, "the switch to show", T.timeout(), |_| {
             a.snap()
                 .switch
                 .is_some_and(|s| matches!(s.step, SwitchStep::Start | SwitchStep::Commit))
@@ -1185,11 +1169,11 @@ mod live {
         a.capture(cx, &out.join("02-switching.png"))?;
 
         // 03: the same chat continues on Hermes and recalls the code.
-        wait(cx, "A ready on Hermes", timeouts().ready, |_| {
+        wait(cx, "A ready on Hermes", T.live(), |_| {
             a.ready_on(RuntimeKind::Hermes)
         })?;
-        a.type_and_send(cx, &FX.live.prompts.ask)?;
-        wait(cx, "Hermes's reply", timeouts().turn, |cx| {
+        a.type_and_send(cx, &RECALL.ask)?;
+        wait(cx, "Hermes's reply", T.live(), |cx| {
             a.turns(&conv) == 2 && a.ready_on(RuntimeKind::Hermes) && a.rows(cx) == 4
         })?;
         let turns = a.store.turns(&conv)?;
@@ -1198,7 +1182,7 @@ mod live {
             turns[1].assistant_text,
             turns.iter().map(|t| t.runtime).collect::<Vec<_>>()
         );
-        if !turns[1].assistant_text.contains("ZX-4471") {
+        if !turns[1].assistant_text.contains(&RECALL.code) {
             bail!(
                 "Hermes did not recall the code: {:?}",
                 turns[1].assistant_text
@@ -1207,15 +1191,10 @@ mod live {
         a.capture(cx, &out.join("03-hermes-continues.png"))?;
 
         // 04: the debug panel with real runtime, model, peer, store and log data.
-        wait(
-            cx,
-            "store counts and model status",
-            timeouts().store_counts,
-            |_| {
-                let s = a.snap();
-                s.counts.turns == 2 && s.model.runner.is_some()
-            },
-        )?;
+        wait(cx, "store counts and model status", T.timeout(), |_| {
+            let s = a.snap();
+            s.counts.turns == 2 && s.model.runner.is_some()
+        })?;
         a.set_debug_open(cx, true);
         a.capture(cx, &out.join("04-debug-panel.png"))?;
         // The sections scroll: model and peers, then store, switch and the log, in two more shots.
@@ -1226,19 +1205,15 @@ mod live {
         a.set_debug_open(cx, false);
 
         // 05 + 06: B (Hermes) continues the synced chat; A shows B's reply tagged with its origin.
-        wait(cx, "B has the chat", timeouts().sync, |_| {
-            b.turns(&conv) == 2
-        })?;
+        wait(cx, "B has the chat", T.sync(), |_| b.turns(&conv) == 2)?;
         b.open(cx, &conv)?;
         b.type_and_send(cx, "Thanks! Reply with exactly: noted")?;
-        wait(cx, "B's reply", timeouts().turn, |cx| {
+        wait(cx, "B's reply", T.live(), |cx| {
             b.turns(&conv) == 3 && b.ready_on(RuntimeKind::Hermes) && b.rows(cx) == 6
         })?;
-        wait(cx, "A has B's reply", timeouts().sync, |_| {
-            a.turns(&conv) == 3
-        })?;
+        wait(cx, "A has B's reply", T.sync(), |_| a.turns(&conv) == 3)?;
         // The store has it; the view reloads on the engine's (coalesced) `StoreChanged`.
-        wait(cx, "A's chat shows B's reply", timeouts().sync, |cx| {
+        wait(cx, "A's chat shows B's reply", T.sync(), |cx| {
             a.rows(cx) == 6
         })?;
         a.capture(cx, &out.join("05-host-a.png"))?;

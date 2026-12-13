@@ -1,13 +1,4 @@
 {
-  "ready_timeout_ms": 240000,
-  "turn_timeout_ms": 240000,
-  "shutdown_timeout_ms": 60000,
-  "sync_timeout_ms": 60000,
-  "admission_timeout_ms": 10000,
-  "counts_timeout_ms": 5000,
-  "draining_timeout_ms": 30000,
-  "model_status_timeout_ms": 15000,
-  "snapshot_poll_ms": 100,
   "tail_events": 25,
   "loopback": "127.0.0.1:0",
   "hosts": {

@@ -85,10 +85,8 @@
   },
   "connection": {
     "timeouts": {
-      "step_ms": 10000,
       "pending_probe_ms": 50,
       "closed_again_ms": 100,
-      "paused_consumer_ms": 300,
       "kill_grace_ms": 300,
       "exit_bound_ms": 5000,
       "spawn_failure_bound_ms": 10000,

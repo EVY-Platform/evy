@@ -417,6 +417,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::timing::TIMING;
 
     /// `config/fixtures/host/hermes.json`. `{container}`, `{staging}` and `{seen}` in scripts and
     /// expected calls are filled in by the tests.
@@ -502,10 +503,6 @@ mod tests {
         fail_stderr: String,
         slow_session_id: String,
         slow_script: String,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        poll_ms: Duration,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        settle_ms: Duration,
     }
 
     #[derive(Deserialize)]
@@ -771,11 +768,11 @@ mod tests {
             _ = &mut import => panic!("the stalled import finished"),
             _ = async {
                 while !path.exists() {
-                    tokio::time::sleep(f.poll_ms).await;
+                    tokio::time::sleep(TIMING.poll()).await;
                 }
             } => {}
         }
-        tokio::time::sleep(f.settle_ms).await;
+        tokio::time::sleep(TIMING.settle()).await;
         assert!(path.exists(), "staged while the import runs");
         drop(import);
         assert!(!path.exists());

@@ -1,0 +1,9 @@
+{
+  "poll_ms": 100,
+  "settle_ms": 500,
+  "short_timeout_ms": 5000,
+  "timeout_ms": 15000,
+  "shutdown_ms": 30000,
+  "sync_ms": 60000,
+  "live_ms": 240000
+}

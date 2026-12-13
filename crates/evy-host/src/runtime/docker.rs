@@ -621,6 +621,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::config::Settings;
     use crate::config::environment::Environment;
+    use crate::timing::TIMING;
 
     /// The `tests` section of `config/fixtures/host/docker.json`: inputs and timings of these
     /// tests (the rest of that file is the expected packaged settings).
@@ -664,12 +665,6 @@ pub(crate) mod tests {
         #[serde(deserialize_with = "crate::config::operational::millis")]
         slow_exec_timeout_ms: Duration,
         stop_grace_secs: u32,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        interactive_exit_ms: Duration,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        removal_deadline_ms: Duration,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        removal_poll_ms: Duration,
     }
 
     static TEST_DATA: std::sync::LazyLock<TestData> =
@@ -1710,11 +1705,10 @@ esac"#,
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(b"hello through docker\n").await.unwrap();
         drop(stdin);
-        let out =
-            tokio::time::timeout(TEST_DATA.live.interactive_exit_ms, child.wait_with_output())
-                .await
-                .expect("cat exits after stdin closes")
-                .unwrap();
+        let out = tokio::time::timeout(TIMING.live(), child.wait_with_output())
+            .await
+            .expect("cat exits after stdin closes")
+            .unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -1725,7 +1719,7 @@ esac"#,
             "hello through docker\n"
         );
         // `--rm` removes it once the client has returned.
-        let deadline = Instant::now() + TEST_DATA.live.removal_deadline_ms;
+        let deadline = Instant::now() + TIMING.timeout();
         while docker
             .ps_names(&cat_name)
             .await
@@ -1733,7 +1727,7 @@ esac"#,
             .contains(&cat_name)
         {
             assert!(Instant::now() < deadline, "{cat_name} was not removed");
-            tokio::time::sleep(TEST_DATA.live.removal_poll_ms).await;
+            tokio::time::sleep(TIMING.poll()).await;
         }
         assert!(
             docker

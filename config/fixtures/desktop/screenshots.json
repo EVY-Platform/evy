@@ -24,19 +24,8 @@
   },
   "live": {
     "loopback": "127.0.0.1",
-    "timeouts_ms": {
-      "ready": 240000,
-      "turn": 240000,
-      "sync": 60000,
-      "shutdown": 60000,
-      "chat_open": 10000,
-      "switch_visible": 30000,
-      "store_counts": 15000
-    },
-    "poll_ms": 20,
-    "prompts": {
-      "plant": "My ferry booking code is ZX-4471. Please remember it.",
-      "ask": "What is my ferry booking code? Reply with just the code."
+    "timing": {
+      "poll_ms": 20
     }
   },
   "model": "qwen3.5:2b-mlx"

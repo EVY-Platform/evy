@@ -10,10 +10,6 @@
     "pi_context_length"
   ],
   "origin_target": "ollama_url",
-  "timeouts": {
-    "ready_ms": 240000,
-    "turn_ms": 60000
-  },
   "profiles": {
     "pi_models": "runtimes/pi/home/agent/models.json",
     "hermes_config": "runtimes/hermes/data/profiles/evy/config.yaml"

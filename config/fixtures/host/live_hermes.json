@@ -4,7 +4,6 @@
   "config_path_suffix": "profiles/evy/config.yaml",
   "import_dir": "runtimes/hermes/data/evy-import",
   "reimport_error": "revision_conflict",
-  "ask": "What is my ferry booking code? Reply with the code only.",
   "history": [
     {
       "user": "Please remember this: my ferry booking code is {code}.",

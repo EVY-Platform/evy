@@ -1,18 +1,9 @@
 {
   "model_change": {
     "variable": "EVY_MODEL",
-    "model": "evy-test/other:1b",
-    "plant": "my code is ZX-4471",
-    "recall": "recall code",
-    "recalled": "Your code is ZX-4471."
+    "model": "evy-test/other:1b"
   },
-  "timing": {
-    "wait_ms": 20000,
-    "poll_ms": 10,
-    "settle_ms": 200,
-    "rollback_stop_wait_ms": 5000,
-    "diagnostic_events": 30
-  },
+  "diagnostic_events": 30,
   "chunk_delays": {
     "streaming_ms": 20,
     "drain_ms": 40,

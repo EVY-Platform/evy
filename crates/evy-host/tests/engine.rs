@@ -40,10 +40,12 @@ use tokio::time::timeout;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
+use support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
-/// `config/fixtures/host/engine.json`: this file's timings, layout, prompts and expectations.
+/// `config/fixtures/host/engine.json`: this file's timing stimuli, layout, prompts and
+/// expectations. Generic waits are the shared test defaults ([`TIMING`]).
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../config/fixtures/host/engine.json")).unwrap()
 });
@@ -52,7 +54,8 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 #[serde(deny_unknown_fields)]
 struct Fixture {
     model_change: ModelChange,
-    timing: Timing,
+    /// Recent non-chunk events shown when a wait times out.
+    diagnostic_events: usize,
     chunk_delays: ChunkDelays,
     restart_backoff: Backoff,
     layout: Layout,
@@ -79,26 +82,6 @@ struct ModelChange {
     /// The documented model override.
     variable: String,
     model: String,
-    plant: String,
-    recall: String,
-    recalled: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Timing {
-    /// Upper bound for any single wait.
-    #[serde(rename = "wait_ms", deserialize_with = "millis")]
-    wait: Duration,
-    #[serde(rename = "poll_ms", deserialize_with = "millis")]
-    poll: Duration,
-    /// Time given to an unwanted action to happen before asserting it did not.
-    #[serde(rename = "settle_ms", deserialize_with = "millis")]
-    settle: Duration,
-    #[serde(rename = "rollback_stop_wait_ms", deserialize_with = "millis")]
-    rollback_stop_wait: Duration,
-    /// Recent non-chunk events shown when a wait times out.
-    diagnostic_events: usize,
 }
 
 /// Fake-agent chunk delays (ms) for turns that must still be streaming at some point.
@@ -511,12 +494,12 @@ impl Host {
     }
 
     async fn pull(&mut self) {
-        let event = timeout(FX.timing.wait, self.events.recv())
+        let event = timeout(TIMING.timeout(), self.events.recv())
             .await
             .unwrap_or_else(|_| {
                 panic!(
                     "no event within {:?}; seen: {:#?}",
-                    FX.timing.wait,
+                    TIMING.timeout(),
                     self.tail()
                 )
             })
@@ -529,7 +512,7 @@ impl Host {
             .iter()
             .rev()
             .filter(|e| !matches!(e, Event::Chunk { .. }))
-            .take(FX.timing.diagnostic_events)
+            .take(FX.diagnostic_events)
             .collect()
     }
 
@@ -569,7 +552,7 @@ impl Host {
         pred: impl Fn(&HostSnapshot) -> bool,
     ) -> HostSnapshot {
         let mut rx = self.snapshot.clone();
-        let waited = timeout(FX.timing.wait, async {
+        let waited = timeout(TIMING.timeout(), async {
             rx.wait_for(|s| pred(s)).await.map(|s| s.clone())
         })
         .await;
@@ -663,7 +646,7 @@ impl Host {
 
     async fn wait_done(&mut self) {
         let done = self.done.take().expect("already stopped");
-        timeout(FX.timing.wait, done)
+        timeout(TIMING.timeout(), done)
             .await
             .expect("engine did not stop in time")
             .expect("engine exited without signalling done");
@@ -753,13 +736,13 @@ async fn lock_released(dir: &Path, what: &str) {
 }
 
 async fn wait_until(what: &str, f: impl Fn() -> bool) {
-    let deadline = tokio::time::Instant::now() + FX.timing.wait;
+    let deadline = tokio::time::Instant::now() + TIMING.timeout();
     while !f() {
         assert!(
             tokio::time::Instant::now() < deadline,
             "timed out waiting for {what}"
         );
-        tokio::time::sleep(FX.timing.poll).await;
+        tokio::time::sleep(TIMING.poll()).await;
     }
 }
 
@@ -1487,7 +1470,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     assert!(refused.contains("can't answer"), "{refused}");
     assert!(refused.contains("scripted start failure"), "{refused}");
 
-    tokio::time::sleep(FX.timing.settle).await;
+    tokio::time::sleep(TIMING.settle()).await;
     assert_eq!(fakes.pi.starts(), 2, "a failed rollback is not retried");
     assert_eq!(fakes.hermes.starts(), 0);
     host.shutdown().await;
@@ -1643,9 +1626,9 @@ async fn quitting_during_a_rollback_stops_both_runtimes() {
             .is_some_and(|w| w.step == SwitchStep::RollBack && w.error.is_none())
     })
     .await;
-    timeout(FX.timing.rollback_stop_wait, async {
+    timeout(TIMING.short_timeout(), async {
         while fakes.hermes.stops() == 0 {
-            tokio::time::sleep(FX.timing.poll).await;
+            tokio::time::sleep(TIMING.poll()).await;
         }
     })
     .await
@@ -1816,8 +1799,8 @@ async fn a_planned_stop_during_a_switch_is_not_supervised() {
 
     host.switch(RuntimeKind::Hermes).await;
     wait_until("old Pi agent exits", || !alive(pi_pid)).await;
-    // Ten times the restart delay: a supervised restart would have happened by now.
-    tokio::time::sleep(FX.timing.settle).await;
+    // Many times the restart delay: a supervised restart would have happened by now.
+    tokio::time::sleep(TIMING.settle()).await;
     assert_eq!(fakes.pi.starts(), 1);
     let snap = host.snap();
     assert_eq!(snap.runtime.restart_count, 0);
@@ -1964,7 +1947,7 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
     let fakes = Fakes::new(tmp.path());
     let dir = tmp.path().join(&FX.layout.host);
     let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
-    let first = host.prompt(None, &case.plant).await;
+    let first = host.prompt(None, &FX.recall.code.plant).await;
     let conv = first.conversation_id.clone();
     let before = host.store.turns(&conv).unwrap();
     host.shutdown().await;
@@ -1994,8 +1977,8 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
         .unwrap()
         .unwrap();
     assert!(row.dirty, "the cached session is stale");
-    let reply = host.prompt(Some(&conv), &case.recall).await;
-    assert_eq!(reply.ok(), case.recalled);
+    let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
+    assert_eq!(reply.ok(), FX.recall.code.answer);
     let imports = fakes.pi.imports();
     assert_eq!(imports.len(), 1);
     assert_ne!(imports[0].session_id, row.session_id);
@@ -2009,7 +1992,7 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
 
     // Same model again: the new session is reused, nothing more is imported.
     let mut host = Host::ready(&dir, &fakes, opts()).await;
-    host.prompt(Some(&conv), &case.recall).await.ok();
+    host.prompt(Some(&conv), &FX.recall.code.ask).await.ok();
     assert_eq!(fakes.pi.imports().len(), 1);
     host.shutdown().await;
 }
@@ -2145,7 +2128,7 @@ async fn peers_are_saved_and_applied_live() {
     let peer3 = key_id(&tmp.path().join(p3));
     host.send(Command::AddPeer(peer3.clone()));
     host.wait_logged("peer not added: saving peers").await;
-    tokio::time::sleep(FX.timing.settle).await;
+    tokio::time::sleep(TIMING.settle()).await;
     let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
     assert_eq!(ids.len(), 2, "{ids:?}");
     assert!(ids.contains(&peer1) && !ids.contains(&peer3), "{ids:?}");

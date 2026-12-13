@@ -35,37 +35,14 @@ use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_
 use support::live::{
     ADAPTERS, ContainerGuard, Dir, LIVE, RECALL, fixture, live_config, live_settings,
 };
+use support::timing::TIMING;
 
-/// `config/fixtures/host/live_engine.json`.
+/// `config/fixtures/host/live_engine.json`. Generic waits are the shared test defaults
+/// ([`TIMING`]): startup, switches and turns get the live bound (the first turn after a switch may
+/// load the model), graceful shutdown the shutdown bound, sync the sync bound.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    /// Startup (prepare + start, model load) and switches.
-    #[serde(rename = "ready_timeout_ms", deserialize_with = "millis")]
-    ready_timeout: Duration,
-    /// One turn on the local model (generous: the first turn after a switch may load the model).
-    #[serde(rename = "turn_timeout_ms", deserialize_with = "millis")]
-    turn_timeout: Duration,
-    /// Graceful shutdown (cancel, ACP close, `docker stop -t`).
-    #[serde(rename = "shutdown_timeout_ms", deserialize_with = "millis")]
-    shutdown_timeout: Duration,
-    /// Sync between two engines on loopback.
-    #[serde(rename = "sync_timeout_ms", deserialize_with = "millis")]
-    sync_timeout: Duration,
-    /// A prompt's admission or refusal, and a refused switch.
-    #[serde(rename = "admission_timeout_ms", deserialize_with = "millis")]
-    admission_timeout: Duration,
-    /// Store counts refreshed in the snapshot.
-    #[serde(rename = "counts_timeout_ms", deserialize_with = "millis")]
-    counts_timeout: Duration,
-    /// A switch requested mid-turn shows the runtime draining.
-    #[serde(rename = "draining_timeout_ms", deserialize_with = "millis")]
-    draining_timeout: Duration,
-    /// The snapshot's model status catches up with `/api/ps`.
-    #[serde(rename = "model_status_timeout_ms", deserialize_with = "millis")]
-    model_status_timeout: Duration,
-    #[serde(rename = "snapshot_poll_ms", deserialize_with = "millis")]
-    snapshot_poll: Duration,
     /// Events shown when a wait times out.
     tail_events: usize,
     /// Loopback address with an OS-assigned port, for the sync sockets.
@@ -297,13 +274,13 @@ impl Host {
                 self.snapshot.borrow(),
                 self.tail()
             );
-            tokio::time::sleep(FX.snapshot_poll).await;
+            tokio::time::sleep(TIMING.poll()).await;
         }
     }
 
     async fn wait_ready(&mut self, kind: RuntimeKind) -> Duration {
         let started = Instant::now();
-        self.wait_snap(&format!("{kind} ready"), FX.ready_timeout, |s| {
+        self.wait_snap(&format!("{kind} ready"), TIMING.live(), |s| {
             s.runtime.kind == kind && s.runtime.state == RuntimeState::Ready && s.switch.is_none()
         })
         .await;
@@ -322,7 +299,7 @@ impl Host {
     /// Waits for the `TurnStarted` of a prompt already sent; returns (conversation, runtime, index).
     async fn wait_started(&mut self) -> (String, RuntimeKind, usize) {
         match self
-            .wait_event("TurnStarted", FX.admission_timeout, is_admission)
+            .wait_event("TurnStarted", TIMING.timeout(), is_admission)
             .await
         {
             Event::TurnStarted {
@@ -336,7 +313,7 @@ impl Host {
 
     /// Waits for the first message chunk of `conversation_id`.
     async fn wait_chunk(&mut self, conversation_id: &str) {
-        self.wait_event("first chunk", FX.turn_timeout, |e| {
+        self.wait_event("first chunk", TIMING.live(), |e| {
             is_message_chunk(e, conversation_id)
         })
         .await;
@@ -344,7 +321,7 @@ impl Host {
 
     /// Waits for the end of the turn that started at event index `start`.
     async fn finish(&mut self, conversation_id: &str, start: usize, began: Instant) -> Reply {
-        self.wait_event("turn end", FX.turn_timeout, |e| {
+        self.wait_event("turn end", TIMING.live(), |e| {
             is_turn_end(e, conversation_id)
         })
         .await;
@@ -378,7 +355,7 @@ impl Host {
     async fn switch(&mut self, to: RuntimeKind) -> Duration {
         let started = Instant::now();
         self.send(Command::SwitchRuntime(to));
-        self.wait_snap(&format!("switched to {to}"), FX.ready_timeout, |s| {
+        self.wait_snap(&format!("switched to {to}"), TIMING.live(), |s| {
             s.selected_runtime == to
                 && s.runtime.kind == to
                 && s.runtime.state == RuntimeState::Ready
@@ -395,13 +372,10 @@ impl Host {
         let started = Instant::now();
         self.send(Command::Shutdown);
         let done = self.done.take().expect("already stopped");
-        timeout(FX.shutdown_timeout, done)
+        timeout(TIMING.shutdown(), done)
             .await
             .unwrap_or_else(|_| {
-                panic!(
-                    "[{}] shutdown took over {:?}",
-                    self.name, FX.shutdown_timeout
-                )
+                panic!("[{}] shutdown took over {:?}", self.name, TIMING.shutdown())
             })
             .expect("engine exited without signalling done");
         self.drain();
@@ -475,7 +449,7 @@ async fn synced_pair(a_dir: &Dir, b_dir: &Dir) -> (Host, Host) {
     for (host, peer) in [(&mut a, &b_dir.host_id), (&mut b, &a_dir.host_id)] {
         let peer = peer.clone();
         let snap = host
-            .wait_snap("peer connected", FX.sync_timeout, |s| {
+            .wait_snap("peer connected", TIMING.sync(), |s| {
                 s.peers
                     .iter()
                     .any(|p| p.id == peer && p.state == PeerState::Connected)
@@ -490,7 +464,7 @@ async fn wait_turns(host: &mut Host, conversation_id: &str, n: usize) {
     let started = Instant::now();
     let conv = conversation_id.to_owned();
     let store = host.store.clone();
-    host.wait_snap(&format!("{n} turns in {conv}"), FX.sync_timeout, |_| {
+    host.wait_snap(&format!("{n} turns in {conv}"), TIMING.sync(), |_| {
         store.turns(&conv).map(|t| t.len()).unwrap_or(0) >= n
     })
     .await;
@@ -536,7 +510,7 @@ async fn chat_on_pi() {
     assert_eq!(turns[0].model, live_settings().model().id());
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     let snap = host
-        .wait_snap("counts refreshed", FX.counts_timeout, |s| {
+        .wait_snap("counts refreshed", TIMING.short_timeout(), |s| {
             s.counts.turns == 1
         })
         .await;
@@ -721,7 +695,7 @@ async fn ollama_serves_the_model_on_mlx_for_both_runtimes() {
         host.finish(&c, start, began).await.ok();
         conv = Some(c);
         let snap = host
-            .wait_snap("model status from /api/ps", FX.model_status_timeout, |s| {
+            .wait_snap("model status from /api/ps", TIMING.timeout(), |s| {
                 s.model.loaded && s.model.runner.as_deref() == Some(FX.runner.as_str())
             })
             .await;
@@ -798,16 +772,12 @@ fn kill_hermes_acp(name: &str) {
 
 /// Wait until supervision has replaced a killed runtime.
 async fn wait_restarted(host: &mut Host, before: u32) {
-    host.wait_snap(
-        "runtime restarted after docker kill",
-        FX.ready_timeout,
-        |s| {
-            s.runtime.restart_count > before
-                && s.runtime.state == RuntimeState::Ready
-                && s.switch.is_none()
-                && s.active_turn.is_none()
-        },
-    )
+    host.wait_snap("runtime restarted after docker kill", TIMING.live(), |s| {
+        s.runtime.restart_count > before
+            && s.runtime.state == RuntimeState::Ready
+            && s.switch.is_none()
+            && s.active_turn.is_none()
+    })
     .await;
 }
 
@@ -832,7 +802,7 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     assert_eq!(runtime, RuntimeKind::Pi);
     host.wait_chunk(&conv).await;
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    host.wait_snap("draining", FX.draining_timeout, |s| {
+    host.wait_snap("draining", TIMING.timeout(), |s| {
         s.runtime.state == RuntimeState::Draining
     })
     .await;
@@ -840,7 +810,7 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     let refused = host
         .wait_event(
             "refused prompt",
-            FX.admission_timeout,
+            TIMING.timeout(),
             |e| matches!(e, Event::TurnFailed { conversation_id, .. } if conversation_id == &conv),
         )
         .await;
@@ -902,7 +872,7 @@ async fn a_second_switch_while_one_is_running_is_refused() {
     let refused = host
         .wait_event(
             "refused switch",
-            FX.admission_timeout,
+            TIMING.timeout(),
             |e| matches!(e, Event::Log(line) if line.message.contains("refused")),
         )
         .await;
@@ -987,7 +957,7 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     a.wait_ready(RuntimeKind::Pi).await;
     b.wait_ready(RuntimeKind::Hermes).await;
     let peer = b_dir.host_id.clone();
-    a.wait_snap("B connected", FX.sync_timeout, |s| {
+    a.wait_snap("B connected", TIMING.sync(), |s| {
         s.peers
             .iter()
             .any(|p| p.id == peer && p.state == PeerState::Connected)

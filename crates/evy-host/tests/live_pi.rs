@@ -6,11 +6,10 @@
 //! and removes its container even when it fails. Prompts are literal: the model is a 2B one.
 
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
 use evy_host::api::{LogLevel, LogSink};
-use evy_host::config::operational::millis;
 use evy_host::config::{Environment, HostConfig, Settings};
 use evy_host::contracts::{ACP, RUNTIMES, fill};
 use evy_host::runtime::docker::Docker;
@@ -21,21 +20,12 @@ use tokio::sync::mpsc;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::live::{ADAPTERS, LIVE, RECALL, fixture};
+use support::timing::TIMING;
 
 /// `config/fixtures/host/live_pi.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    /// How long `import_and_load` waits for the connection's replay summary after the load
-    /// returned.
-    #[serde(rename = "summary_timeout_ms", deserialize_with = "millis")]
-    summary_timeout: Duration,
-    /// From `session/cancel` to the turn's `Done`.
-    #[serde(rename = "cancel_timeout_ms", deserialize_with = "millis")]
-    cancel_timeout: Duration,
-    /// Pause after killing the client, before cleaning up.
-    #[serde(rename = "crash_settle_ms", deserialize_with = "millis")]
-    crash_settle: Duration,
     /// Temp dir prefix; the colon, comma and space check that the bind mounts take any valid
     /// macOS path.
     dir_prefix: String,
@@ -183,7 +173,7 @@ impl Harness {
     /// Graceful shutdown as the engine does it, then `stop`; asserts nothing is left.
     async fn finish(&self, conn: AcpConnection) {
         let t = Instant::now();
-        conn.shutdown(ADAPTERS.shutdown_grace).await;
+        conn.shutdown(TIMING.short_timeout()).await;
         self.adapter.stop().await.unwrap();
         eprintln!("shutdown + stop: {:.2?}", t.elapsed());
         assert!(self.container_names().await.is_empty());
@@ -258,7 +248,7 @@ async fn ask(conn: &AcpConnection, session_id: &str, text: &str) -> (String, Tur
     let t = Instant::now();
     let mut rx = conn.prompt(session_id, text);
     let mut reply = String::new();
-    let outcome = tokio::time::timeout(ADAPTERS.turn_timeout, async {
+    let outcome = tokio::time::timeout(TIMING.live(), async {
         while let Some(event) = rx.recv().await {
             match event {
                 TurnEvent::MessageChunk(s) => reply.push_str(&s),
@@ -291,7 +281,7 @@ async fn import_and_load(h: &Harness, conn: &AcpConnection, session_id: &str) {
     eprintln!("import + load {session_id}: {:.2?}", t.elapsed());
     // The load replayed the history (a user and an assistant message per turn) and the
     // connection dropped it.
-    let dropped = tokio::time::timeout(FX.summary_timeout, replays.recv())
+    let dropped = tokio::time::timeout(TIMING.short_timeout(), replays.recv())
         .await
         .expect("no replay summary after session/load")
         .expect("log task ended");
@@ -411,7 +401,7 @@ async fn d_cancel_then_fresh_import() {
     let mut rx = conn.prompt(&sid, &FX.long_prompt);
     // Wait until the answer is streaming, then cancel it.
     let mut partial = String::new();
-    tokio::time::timeout(ADAPTERS.turn_timeout, async {
+    tokio::time::timeout(TIMING.live(), async {
         while partial.len() < FX.cancel_after_chars {
             match rx.recv().await.expect("stream ended") {
                 TurnEvent::MessageChunk(s) => partial.push_str(&s),
@@ -424,7 +414,7 @@ async fn d_cancel_then_fresh_import() {
     .expect("no chunk");
     let t = Instant::now();
     conn.cancel(&sid);
-    let outcome = tokio::time::timeout(FX.cancel_timeout, async {
+    let outcome = tokio::time::timeout(TIMING.shutdown(), async {
         while let Some(event) = rx.recv().await {
             if let TurnEvent::Done(outcome) = event {
                 return outcome;
@@ -478,7 +468,7 @@ async fn g_prompt_beyond_the_former_window() {
     let t = Instant::now();
     let mut rx = conn.prompt(&sid, &prompt);
     let (mut reply, mut usage) = (String::new(), None);
-    let outcome = tokio::time::timeout(ADAPTERS.turn_timeout, async {
+    let outcome = tokio::time::timeout(TIMING.live(), async {
         while let Some(event) = rx.recv().await {
             match event {
                 TurnEvent::MessageChunk(s) => reply.push_str(&s),
@@ -512,7 +502,7 @@ async fn f_stop_and_cleanup_leave_no_container() {
     assert_eq!(h.container_names().await, vec![h.container.clone()]);
     // A crash: the client is killed without a graceful shutdown.
     drop(conn);
-    tokio::time::sleep(FX.crash_settle).await;
+    tokio::time::sleep(TIMING.settle()).await;
     eprintln!(
         "after killing the client, containers: {:?}",
         h.container_names().await

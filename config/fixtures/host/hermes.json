@@ -70,9 +70,7 @@
     "fail_script": "cat > /dev/null; echo boom >&2; exit 1",
     "fail_stderr": "boom",
     "slow_session_id": "evy-slow",
-    "slow_script": "sleep 10",
-    "poll_ms": 10,
-    "settle_ms": 100
+    "slow_script": "sleep 10"
   },
   "gateway": {
     "run_fails": "case \"$1\" in\n  run) echo 'run went wrong' >&2; exit 125 ;;\nesac",

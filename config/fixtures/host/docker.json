@@ -27,10 +27,7 @@
     "pipe_input": { "line": "line of input\n", "repeat": 20000 },
     "live": {
       "slow_exec_timeout_ms": 500,
-      "stop_grace_secs": 1,
-      "interactive_exit_ms": 60000,
-      "removal_deadline_ms": 10000,
-      "removal_poll_ms": 100
+      "stop_grace_secs": 1
     }
   }
 }

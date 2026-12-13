@@ -1,7 +1,5 @@
 {
   "data_dir": "host",
-  "containers_gone_timeout_ms": 15000,
-  "containers_gone_poll_ms": 250,
   "pong": {
     "prompt": "Reply with exactly: pong",
     "reply": "pong"

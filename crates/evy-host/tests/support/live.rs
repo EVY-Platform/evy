@@ -3,14 +3,15 @@
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{RuntimeKind, container_name};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+
+use super::timing::TIMING;
 
 /// Parses an embedded test fixture; only a broken fixture can fail.
 pub fn fixture<T: DeserializeOwned>(name: &str, text: &str) -> T {
@@ -23,11 +24,6 @@ pub fn fixture<T: DeserializeOwned>(name: &str, text: &str) -> T {
 pub struct Live {
     /// Name of the host data dir inside a test's temp dir.
     pub data_dir: String,
-    /// How long `docker run --rm` may take to remove a stopped container.
-    #[serde(rename = "containers_gone_timeout_ms", deserialize_with = "millis")]
-    pub containers_gone_timeout: Duration,
-    #[serde(rename = "containers_gone_poll_ms", deserialize_with = "millis")]
-    pub containers_gone_poll: Duration,
     pub pong: Pong,
 }
 
@@ -74,11 +70,6 @@ pub static RECALL: LazyLock<Recall> = LazyLock::new(|| {
 pub struct Adapters {
     /// Host name of the adapter tests' config.
     pub host_name: String,
-    #[serde(rename = "turn_timeout_ms", deserialize_with = "millis")]
-    pub turn_timeout: Duration,
-    /// Graceful ACP connection shutdown.
-    #[serde(rename = "shutdown_grace_ms", deserialize_with = "millis")]
-    pub shutdown_grace: Duration,
     /// Suffix of temp files a profile write must not leave behind.
     pub temp_suffix: String,
     /// Expected `agentInfo.name` per runtime.
@@ -158,7 +149,7 @@ impl ContainerGuard {
     pub async fn assert_none_left(&self) {
         let docker = Docker::locate(live_settings().docker()).expect("docker");
         // `docker run --rm` (Pi) may still be removing a container for a moment.
-        let deadline = Instant::now() + LIVE.containers_gone_timeout;
+        let deadline = Instant::now() + TIMING.timeout();
         loop {
             let mut left = Vec::new();
             for name in self.names() {
@@ -179,7 +170,7 @@ impl ContainerGuard {
                 return;
             }
             assert!(Instant::now() < deadline, "containers left: {left:?}");
-            tokio::time::sleep(LIVE.containers_gone_poll).await;
+            tokio::time::sleep(TIMING.poll()).await;
         }
     }
 }

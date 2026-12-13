@@ -779,6 +779,7 @@ mod tests {
     use crate::config::endpoints::parse_ollama_origin;
     use crate::config::operational::millis;
     use crate::contracts::fill;
+    use crate::timing::TIMING;
 
     /// `config/fixtures/host/model.json`.
     #[derive(Deserialize)]
@@ -863,23 +864,15 @@ mod tests {
         pull_idle_timeout: Duration,
         #[serde(rename = "short_start_timeout_ms", deserialize_with = "millis")]
         short_start_timeout: Duration,
-        /// How long a test waits for a status.
-        #[serde(rename = "wait_ms", deserialize_with = "millis")]
-        wait: Duration,
-        #[serde(rename = "retry_poll_ms", deserialize_with = "millis")]
-        retry_poll: Duration,
+        /// Upper bound on how long a stalled pull may take to fail.
         #[serde(rename = "stall_bound_ms", deserialize_with = "millis")]
         stall_bound: Duration,
-        #[serde(rename = "marker_wait_ms", deserialize_with = "millis")]
-        marker_wait: Duration,
-        #[serde(rename = "never_started_ms", deserialize_with = "millis")]
-        never_started: Duration,
+        /// How long the other host's serve keeps not answering after ours died.
         #[serde(rename = "winner_delay_ms", deserialize_with = "millis")]
         winner_delay: Duration,
+        /// Time the manager is left polling before it is shut down.
         #[serde(rename = "polling_ms", deserialize_with = "millis")]
         polling: Duration,
-        #[serde(rename = "stopped_ms", deserialize_with = "millis")]
-        stopped: Duration,
     }
 
     #[derive(Deserialize)]
@@ -1011,14 +1004,6 @@ mod tests {
         stop: Vec<String>,
         kill: String,
         log_dir: String,
-        #[serde(rename = "gone_poll_ms", deserialize_with = "millis")]
-        gone_poll: Duration,
-        #[serde(rename = "gone_timeout_ms", deserialize_with = "millis")]
-        gone_timeout: Duration,
-        #[serde(rename = "ready_timeout_ms", deserialize_with = "millis")]
-        ready_timeout: Duration,
-        #[serde(rename = "loaded_timeout_ms", deserialize_with = "millis")]
-        loaded_timeout: Duration,
         chat_path: String,
         chat: Value,
         runner: String,
@@ -1346,7 +1331,7 @@ mod tests {
         pred: impl FnMut(&ModelStatus) -> bool,
     ) -> ModelStatus {
         let mut rx = m.status();
-        match tokio::time::timeout(FX.timing.wait, rx.wait_for(pred)).await {
+        match tokio::time::timeout(TIMING.timeout(), rx.wait_for(pred)).await {
             Ok(Ok(s)) => s.clone(),
             _ => panic!(
                 "timed out waiting for {what}; last: {:?}",
@@ -1382,9 +1367,9 @@ mod tests {
 
     /// Waits until `/api/pull` was called `attempts` times.
     async fn pull_attempts(fake: &Fake, attempts: usize) {
-        tokio::time::timeout(FX.timing.wait, async {
+        tokio::time::timeout(TIMING.timeout(), async {
             while fake.pull_bodies.lock().unwrap().len() < attempts {
-                tokio::time::sleep(FX.timing.retry_poll).await;
+                tokio::time::sleep(TIMING.poll()).await;
             }
         })
         .await
@@ -1666,7 +1651,7 @@ mod tests {
         };
         assert!(message.contains("unavailable"), "{message}");
         assert!(!s.managed);
-        tokio::time::sleep(FX.timing.never_started).await;
+        tokio::time::sleep(TIMING.settle()).await;
         assert!(
             !tmp.path().join(&FX.serve.spawned).exists(),
             "spawned a serve"
@@ -1864,9 +1849,9 @@ mod tests {
 
         wait_for(&m, "Starting", |s| s.state == ModelState::Starting).await;
         let marker = tmp.path().join(&FX.serve.spawned);
-        tokio::time::timeout(FX.timing.marker_wait, async {
+        tokio::time::timeout(TIMING.short_timeout(), async {
             while !marker.exists() {
-                tokio::time::sleep(FX.timing.retry_poll).await;
+                tokio::time::sleep(TIMING.poll()).await;
             }
         })
         .await
@@ -1902,9 +1887,9 @@ mod tests {
         m.start(LogSink::discard());
 
         let marker = tmp.path().join(&FX.serve.spawned);
-        tokio::time::timeout(FX.timing.marker_wait, async {
+        tokio::time::timeout(TIMING.short_timeout(), async {
             while !marker.exists() {
-                tokio::time::sleep(FX.timing.retry_poll).await;
+                tokio::time::sleep(TIMING.poll()).await;
             }
         })
         .await
@@ -1978,7 +1963,7 @@ mod tests {
         m.shutdown().await;
         let calls = fake.ps_calls.load(Ordering::SeqCst);
         assert!(calls >= 1);
-        tokio::time::sleep(FX.timing.stopped).await;
+        tokio::time::sleep(TIMING.settle()).await;
         assert_eq!(fake.ps_calls.load(Ordering::SeqCst), calls);
         m.shutdown().await; // idempotent
     }
@@ -2016,10 +2001,10 @@ mod tests {
                 .await
                 .is_ok()
             {
-                tokio::time::sleep(live.gone_poll).await;
+                tokio::time::sleep(TIMING.poll()).await;
             }
         };
-        tokio::time::timeout(live.gone_timeout, gone)
+        tokio::time::timeout(TIMING.timeout(), gone)
             .await
             .expect("old ollama serve did not stop");
 
@@ -2028,7 +2013,7 @@ mod tests {
         m.start(log);
         let mut rx = m.status();
         let s = tokio::time::timeout(
-            live.ready_timeout,
+            TIMING.live(),
             rx.wait_for(|s| {
                 s.state == ModelState::Ready || matches!(s.state, ModelState::Failed(_))
             }),
@@ -2054,7 +2039,7 @@ mod tests {
             .unwrap();
         println!("reply: {}", reply["choices"][0]["message"]["content"]);
 
-        let s = tokio::time::timeout(live.loaded_timeout, rx.wait_for(|s| s.loaded))
+        let s = tokio::time::timeout(TIMING.timeout(), rx.wait_for(|s| s.loaded))
             .await
             .expect("loaded in time")
             .unwrap()

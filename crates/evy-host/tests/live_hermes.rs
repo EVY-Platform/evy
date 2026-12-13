@@ -22,6 +22,7 @@ use serde::Deserialize;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::live::{ADAPTERS, LIVE, RECALL, fixture};
+use support::timing::TIMING;
 
 /// `config/fixtures/host/live_hermes.json`.
 #[derive(Debug, Deserialize)]
@@ -38,7 +39,6 @@ struct Fixture {
     import_dir: String,
     /// In the error of an import over an existing session id.
     reimport_error: String,
-    ask: String,
     /// Imported history; `{code}` is the recall code.
     history: Vec<Exchange>,
     extra_turn: Exchange,
@@ -158,7 +158,7 @@ impl Harness {
 
     /// Graceful: close the ACP connection, then stop the container.
     async fn stop(&self, conn: AcpConnection) {
-        conn.shutdown(ADAPTERS.shutdown_grace).await;
+        conn.shutdown(TIMING.short_timeout()).await;
         let started = Instant::now();
         self.adapter
             .stop()
@@ -229,7 +229,7 @@ async fn run_prompt(
     let mut rx = conn.prompt(session_id, text);
     let mut reply = String::new();
     let mut first = None;
-    let outcome = tokio::time::timeout(ADAPTERS.turn_timeout, async {
+    let outcome = tokio::time::timeout(TIMING.live(), async {
         while let Some(event) = rx.recv().await {
             match event {
                 TurnEvent::MessageChunk(t) => {
@@ -259,7 +259,7 @@ async fn assert_pong(conn: &AcpConnection, session_id: &str) {
 }
 
 async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
-    let (reply, outcome, _) = run_prompt(conn, session_id, &FX.ask).await;
+    let (reply, outcome, _) = run_prompt(conn, session_id, &RECALL.ask).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert!(reply.contains(&RECALL.code), "{reply:?}");
     // Nothing from the history replayed by `session/load` leaks into the reply.
@@ -360,7 +360,7 @@ async fn cancel_then_prompt_a_fresh_import() {
     let mut rx = conn.prompt(&session, &FX.cancel_prompt);
     // Cancel once the reply is streaming.
     let started = Instant::now();
-    let outcome = tokio::time::timeout(ADAPTERS.turn_timeout, async {
+    let outcome = tokio::time::timeout(TIMING.live(), async {
         let mut cancelled_at = None;
         while let Some(event) = rx.recv().await {
             match event {
@@ -457,7 +457,7 @@ async fn ready_when_start_returns() {
     let StartedRuntime { conn, .. } = h.start().await;
     let session = conn.new_session(&h.cwd()).await.unwrap();
     assert_pong(&conn, &session).await;
-    conn.shutdown(ADAPTERS.shutdown_grace).await;
+    conn.shutdown(TIMING.short_timeout()).await;
 
     let started = Instant::now();
     h.adapter.cleanup().await.unwrap();
