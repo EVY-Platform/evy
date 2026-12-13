@@ -23,6 +23,7 @@ use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::contracts::{MCP, RPC, fill};
 use evy_host::engine::{Engine, EngineHooks, EngineParts};
+use evy_host::host_rank::{Connectivity, HostRank};
 use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
@@ -2324,7 +2325,11 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
 }
 
 /// Two engines on loopback. B has the lower ID, so B dials A at A's `sync.addr`.
-async fn synced_pair(tmp: &Path) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf) {
+async fn synced_pair(
+    tmp: &Path,
+    rank_a: Option<HostRank>,
+    rank_b: Option<HostRank>,
+) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf) {
     let [host_1, host_2] = &FX.layout.pair_hosts;
     let (mut dir_a, mut dir_b) = (tmp.join(host_1), tmp.join(host_2));
     if key_id(&dir_b) > key_id(&dir_a) {
@@ -2343,6 +2348,10 @@ async fn synced_pair(tmp: &Path) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf)
         Opts {
             name: &FX.hosts.a,
             sync: sync_a,
+            hooks: EngineHooks {
+                host_rank: rank_a,
+                ..EngineHooks::default()
+            },
             ..Opts::default()
         },
     )
@@ -2365,6 +2374,10 @@ async fn synced_pair(tmp: &Path) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf)
             name: &FX.hosts.b,
             runtime: Some(RuntimeKind::Hermes),
             sync: sync_b,
+            hooks: EngineHooks {
+                host_rank: rank_b,
+                ..EngineHooks::default()
+            },
             ..Opts::default()
         },
     )
@@ -2381,7 +2394,7 @@ async fn synced_pair(tmp: &Path) -> (Host, Host, Fakes, Fakes, PathBuf, PathBuf)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut a, mut b, fakes_a, fakes_b, dir_a, dir_b) = synced_pair(tmp.path()).await;
+    let (mut a, mut b, fakes_a, fakes_b, dir_a, dir_b) = synced_pair(tmp.path(), None, None).await;
 
     // A turn on A appears on B.
     let told = a.prompt(None, &FX.recall.code.plant).await;
@@ -2470,26 +2483,37 @@ fn schedule_in(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut a, mut b, _, _, _, _) = synced_pair(tmp.path()).await;
+    let rank_a = HostRank {
+        plugged_in: true,
+        enough_memory: true,
+        connectivity: Connectivity::Ethernet,
+        ..HostRank::default()
+    };
+    let rank_b = HostRank {
+        connectivity: Connectivity::Wifi,
+        ..rank_a
+    };
+    let (mut a, mut b, _, _, _, _) = synced_pair(tmp.path(), Some(rank_a), Some(rank_b)).await;
+    assert!(a.snap().host_id > b.snap().host_id);
     let now = now_ms();
     let schedule = schedule_for(
-        &a,
+        &b,
         Frequency::Once,
         now,
         now + FX.scheduling.replicated_due_in_ms,
     );
-    wait_until("schedule synced to B", || {
-        b.store.schedule(&schedule.id).unwrap().is_some()
+    wait_until("schedule synced to A", || {
+        a.store.schedule(&schedule.id).unwrap().is_some()
     })
     .await;
     wait_until("both hosts have the scheduled reply", || {
         let a_turns = a.store.turns(&schedule.conversation_id).unwrap();
-        !a_turns.is_empty() && a_turns == b.store.turns(&schedule.conversation_id).unwrap()
+        a_turns.len() == 1 && a_turns == b.store.turns(&schedule.conversation_id).unwrap()
     })
     .await;
     let row = &a.store.turn_rows(&schedule.conversation_id).unwrap()[0];
-    assert_eq!(row.origin, b.snap().host_id);
-    assert_eq!(row.turn.runtime, RuntimeKind::Hermes);
+    assert_eq!(row.origin, a.snap().host_id);
+    assert_eq!(row.turn.runtime, RuntimeKind::Pi);
     assert_eq!(row.turn.user_text, FX.schedule.prompt);
     let occurrence = row.turn.scheduled.as_ref().unwrap();
     assert_eq!(occurrence.schedule_id, schedule.id);

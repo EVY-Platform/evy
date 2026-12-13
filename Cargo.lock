@@ -2288,6 +2288,7 @@ dependencies = [
  "chrono-tz",
  "clap",
  "data-encoding",
+ "frust-connectivity",
  "futures",
  "iana-time-zone",
  "iroh",
@@ -2302,6 +2303,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "syn 2.0.119",
+ "sysinfo 0.40.5",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -2541,6 +2543,30 @@ dependencies = [
  "cc",
  "libc",
  "pkg-config",
+]
+
+[[package]]
+name = "frust-connectivity"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ac2f79dd618fe8b2054ca953542c97dff85cf6af4eb2ecb0c94bf5856dd3faf"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "frust-plugin",
+ "jni 0.22.4",
+ "log",
+]
+
+[[package]]
+name = "frust-plugin"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24cb22312fed88c736a2d3a269599adac3d8cea2d12688865a47c8284dceac64"
+dependencies = [
+ "jni 0.22.4",
+ "ndk-context",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -6261,6 +6287,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8735,6 +8771,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysinfo"
+version = "0.40.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad"
+dependencies = [
+ "libc",
+ "memchr",
+ "ntapi",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "system-configuration"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11201,7 +11251,7 @@ dependencies = [
  "rand 0.8.8",
  "screencapturekit",
  "screencapturekit-sys",
- "sysinfo",
+ "sysinfo 0.31.4",
  "tao-core-video-sys",
  "windows 0.61.3",
  "windows-capture",

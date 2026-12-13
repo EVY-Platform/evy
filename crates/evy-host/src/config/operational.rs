@@ -114,6 +114,7 @@ pub struct EngineSettings {
     pub refresh_interval: Duration,
     pub limits: EngineLimits,
     pub scheduler: SchedulerSettings,
+    pub host_rank: HostRankSettings,
     pub acp: AcpSettings,
     pub store: StoreSettings,
 }
@@ -128,11 +129,17 @@ pub struct SchedulerSettings {
     pub setup_retry: Duration,
     /// A gap between ticks longer than this means the host was asleep or closed.
     pub offline_gap: Duration,
-    /// How often the host's own rank (power and memory) is measured again.
-    pub rank_refresh: Duration,
     pub limits: SchedulerLimits,
+}
+
+/// Settings used to measure and rank this host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostRankSettings {
+    /// How often the host's rank is measured again.
+    pub rank_refresh: Duration,
     /// A preferred host loses its preference below half the required memory.
     pub low_memory_bytes: u64,
+    pub enough_memory_bytes: u64,
     pub probe_timeout: Duration,
     pub power_probe: PowerProbe,
     pub memory_probe: MemoryProbe,
@@ -231,7 +238,7 @@ impl Operational {
         let t = &self.timing;
         let l = &self.limits;
         let host = &super::defaults::HOST;
-        let probes = &host.scheduler;
+        let probes = &host.host_rank;
         Views {
             engine: EngineSettings {
                 restart_backoff: t.restart_delays().unwrap_or_default(),
@@ -244,9 +251,12 @@ impl Operational {
                     peer_startup_grace: t.grace,
                     setup_retry: t.cleanup_retry,
                     offline_gap: t.offline_gap,
-                    rank_refresh: t.rank_refresh,
                     limits: l.scheduler,
+                },
+                host_rank: HostRankSettings {
+                    rank_refresh: t.rank_refresh,
                     low_memory_bytes: l.low_memory_bytes(),
+                    enough_memory_bytes: l.host_rank.enough_memory_bytes,
                     probe_timeout: t.connect_timeout,
                     power_probe: probes.power_probe.clone(),
                     memory_probe: probes.memory_probe.clone(),
@@ -365,8 +375,8 @@ mod tests {
         assert_eq!(engine.scheduler.peer_startup_grace, timing.grace);
         assert_eq!(engine.scheduler.setup_retry, timing.cleanup_retry);
         assert_eq!(engine.scheduler.offline_gap, timing.offline_gap);
-        assert_eq!(engine.scheduler.rank_refresh, timing.rank_refresh);
-        assert_eq!(engine.scheduler.probe_timeout, timing.connect_timeout);
+        assert_eq!(engine.host_rank.rank_refresh, timing.rank_refresh);
+        assert_eq!(engine.host_rank.probe_timeout, timing.connect_timeout);
         assert_eq!(engine.acp.initialize_timeout, timing.operation_timeout);
         assert_eq!(engine.acp.drain_after_exit, timing.cleanup_retry);
         assert_eq!(engine.acp.kill_wait, timing.grace);
@@ -437,13 +447,13 @@ mod tests {
         assert_eq!(RuntimeKind::Pi.as_str(), sources["pi"]);
         assert_eq!(RuntimeKind::Hermes.as_str(), sources["hermes"]);
         let count = |key: &str| want[key].as_u64().unwrap() as usize;
-        let scheduler = &s.engine().scheduler;
+        let host_rank = &s.engine().host_rank;
         assert_eq!(
-            scheduler.limits.enough_memory_bytes as usize,
+            host_rank.enough_memory_bytes as usize,
             count("enough_memory_bytes")
         );
         assert_eq!(
-            scheduler.low_memory_bytes as usize,
+            host_rank.low_memory_bytes as usize,
             count("low_memory_bytes")
         );
         assert_eq!(s.pi().session_id_bytes, count("session_id_bytes"));
@@ -482,7 +492,7 @@ mod tests {
     fn small_distinct_limits_are_accepted() {
         let a = &CASES.accepted;
         let s = Settings::defaults_with(|o| {
-            o.limits.scheduler.enough_memory_bytes = a.enough_memory_bytes;
+            o.limits.host_rank.enough_memory_bytes = a.enough_memory_bytes;
             o.limits.store.subscribe_capacity = a.subscribe_capacity;
             o.limits.sync.page = a.sync_page;
         })
@@ -496,12 +506,12 @@ mod tests {
     fn the_low_memory_level_is_half_the_enough_level() {
         let odd = &CASES.odd_memory;
         let s = Settings::defaults_with(|o| {
-            o.limits.scheduler.enough_memory_bytes = odd.enough_memory_bytes
+            o.limits.host_rank.enough_memory_bytes = odd.enough_memory_bytes
         })
         .unwrap();
-        assert_eq!(s.engine().scheduler.low_memory_bytes, odd.low_memory_bytes);
+        assert_eq!(s.engine().host_rank.low_memory_bytes, odd.low_memory_bytes);
         for &enough in &CASES.memory_without_lower_level {
-            let err = Settings::defaults_with(|o| o.limits.scheduler.enough_memory_bytes = enough)
+            let err = Settings::defaults_with(|o| o.limits.host_rank.enough_memory_bytes = enough)
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("enough memory level"), "{enough}: {err}");

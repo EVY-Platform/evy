@@ -265,6 +265,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       <tbody>
         <tr><td class="k">Desktop app</td><td>Window controls, sidebar, chat, composer, tool status, missed-run choices, debug panel and quit sequence.</td><td>Reads the store directly. A double-click on a title bar or blank chat or sidebar area dispatches <code>FitScreen</code>. Outside full screen, <code>AppView</code> calls <code>window.zoom_window()</code> to toggle native zoom.</td></tr>
         <tr><td class="k">Engine loop</td><td>The active turn, scheduler, tool decisions, current runtime and ACP connection, switching, supervision, snapshot and shutdown.</td><td>Spawned tasks prepare, start, stop, import and load. Each reports back with an operation ID.</td></tr>
+        <tr><td class="k">Host rank</td><td>Power, memory, connection type and CPU capacity. The engine keeps the latest reading even when the host is busy.</td><td>Each consumer decides which hosts can do the work.</td></tr>
         <tr><td class="k">Tool server</td><td>The local MCP endpoint, runtime authentication and forwarding tool calls to the engine.</td><td>The engine checks the active turn and performs all schedule changes.</td></tr>
         <tr><td class="k">Store</td><td>The record log, chat and schedule projections, settings and runtime session map.</td><td>Does not select a host or send prompts.</td></tr>
         <tr><td class="k">Runtime adapters</td><td>Images, containers, config files, history import, graceful stop. One adapter per runtime behind the <code>RuntimeAdapter</code> trait.</td><td>They do not decide when to create, load or import a session. The engine does.</td></tr>
@@ -284,11 +285,12 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       <thead><tr><th>File</th><th>Responsibility</th><th>Lines</th></tr></thead>
       <tbody>
         <tr><th scope="rowgroup" colspan="3">crates/evy-host/src/ · Host and engine</th></tr>
-        <tr><td><a href="../crates/evy-host/src/lib.rs"><code>lib.rs</code></a></td><td>Public host modules and exports.</td><td class="n">26</td></tr>
+        <tr><td><a href="../crates/evy-host/src/lib.rs"><code>lib.rs</code></a></td><td>Public host modules and exports.</td><td class="n">27</td></tr>
         <tr><td><a href="../crates/evy-host/src/api.rs"><code>api.rs</code></a></td><td>Commands, events, <code>HostSnapshot</code>, status types and <code>LogSink</code>.</td><td class="n">655</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup, supervision, peers, snapshots and shutdown.</td><td class="n">1,389</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup, supervision, peers, snapshots and shutdown.</td><td class="n">1,402</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a></td><td>Prompt admission, session choice, streaming and commit.</td><td class="n">758</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td><td>Tools, election, due and missed runs, claims and recovery.</td><td class="n">844</td></tr>
+        <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td><td>Host resource measurements, preference order and tie-breaking.</td><td class="n">352</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td><td>Tools, election, due and missed runs, claims and recovery.</td><td class="n">694</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/switch.rs"><code>engine/switch.rs</code></a></td><td>Runtime preparation, draining, launch, commit and rollback.</td><td class="n">284</td></tr>
         <tr><td><a href="../crates/evy-host/src/store.rs"><code>store.rs</code></a></td><td>SQLite transactions, commit feed, settings and cached sessions.</td><td class="n">793</td></tr>
         <tr><td><a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Schedule revisions, claims and visibility of competing results.</td><td class="n">879</td></tr>
@@ -297,17 +299,17 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/tools.rs"><code>tools.rs</code></a></td><td>Loopback MCP server, tool definitions and authentication.</td><td class="n">531</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td><td>ACP client over child process stdin and stdout.</td><td class="n">1,217</td></tr>
         <tr><td><a href="../crates/evy-host/src/model.rs"><code>model.rs</code></a></td><td>Ollama discovery, startup, model downloads and status.</td><td class="n">2,060</td></tr>
-        <tr><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td><td>Iroh connections, record replication and scheduler offers.</td><td class="n">1,240</td></tr>
+        <tr><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td><td>Iroh connections, record replication and scheduler offers.</td><td class="n">1,239</td></tr>
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="3">crates/evy-host/src/ · Configuration and contracts</th></tr>
-        <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings and defines <code>HostConfig</code>, data paths, the lock and host key.</td><td class="n">1,099</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings and defines <code>HostConfig</code>, data paths, the lock and host key.</td><td class="n">1,103</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/defaults.rs"><code>config/defaults.rs</code></a></td><td>Packaged settings, validation and environment targets.</td><td class="n">517</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/environment.rs"><code>config/environment.rs</code></a></td><td>Captures permitted variables, parses values and renders <code>.env.example</code>.</td><td class="n">240</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/endpoints.rs"><code>config/endpoints.rs</code></a></td><td>Validates Ollama origins and gateways and derives container URLs.</td><td class="n">279</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/timing.rs"><code>config/timing.rs</code></a></td><td>Durations, retry delays and whole-second conversions.</td><td class="n">153</td></tr>
-        <tr><td><a href="../crates/evy-host/src/config/limits.rs"><code>config/limits.rs</code></a></td><td>Component limits and the lower memory threshold.</td><td class="n">136</td></tr>
-        <tr><td><a href="../crates/evy-host/src/config/operational.rs"><code>config/operational.rs</code></a></td><td>Maps timings and limits to components and defines log sources.</td><td class="n">596</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/limits.rs"><code>config/limits.rs</code></a></td><td>Component limits and the lower memory threshold.</td><td class="n">142</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/operational.rs"><code>config/operational.rs</code></a></td><td>Maps timings and limits to components and defines log sources.</td><td class="n">606</td></tr>
         <tr><td><a href="../crates/evy-host/src/contracts.rs"><code>contracts.rs</code></a></td><td>Typed resources for protocols, storage and runtime compatibility.</td><td class="n">818</td></tr>
       </tbody>
       <tbody>
@@ -353,7 +355,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>Settings</th><th>What they control</th></tr></thead>
       <tbody>
-        <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>Data layout, runtime fallback, local tool port, scheduler probes and sync defaults.</td></tr>
+        <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>Data layout, runtime fallback, local tool port, host rank probes and sync defaults.</td></tr>
         <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model, reasoning effort, context sizes and executable lookup.</td></tr>
         <tr><td><a href="../config/docker.json"><code>config/docker.json</code></a></td><td>Gateway policy, container workspace, image rendering and Docker CLI defaults.</td></tr>
         <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Shared durations and backoff parameters. Each host derives its own <a href="#limits">timeouts and retry delays</a>.</td></tr>
@@ -690,11 +692,21 @@ sequenceDiagram
     <figcaption>A cursor is the last contiguous <code>seq</code> a host holds from one origin. The reader raises its view of the peer's cursor before inserting a record, so a record received from a peer is never sent back to it.</figcaption>
   </figure>
   <p>When a chat from A is first continued on B, B imports the synced history into its own runtime. The next turn carries B’s host ID as its origin and flows back to A.</p>
+  <h3 id="host-rank">How EVY ranks hosts</h3>
+  <p>The engine samples this Mac every 30 seconds and keeps the latest <a href="../crates/evy-host/src/host_rank.rs"><code>HostRank</code></a> available to the rest of the host. A consumer first decides which hosts are eligible. The first difference in the following list decides which eligible host wins.</p>
+  <ol>
+    <li><strong>Power.</strong> Prefer a Mac on AC power.</li>
+    <li><strong>Memory.</strong> Prefer a host with at least 1 GiB available. It keeps that preference until available memory falls below 512 MiB.</li>
+    <li><strong>Connectivity.</strong> Prefer Ethernet, then Wi-Fi, then a metered connection, then an unknown or missing route. Cellular counts as metered. So does any route macOS marks as expensive or constrained, including some Wi-Fi hotspots.</li>
+    <li><strong>Compute.</strong> Prefer more idle logical cores, estimated from CPU usage over the sampling interval. On multicore hosts, changes smaller than one core from the last reported count leave that estimate unchanged. If equal, prefer more logical cores, then the higher CPU frequency reported at startup.</li>
+    <li><strong>Tie.</strong> Choose the lowest host ID so peers with the same candidates agree.</li>
+  </ol>
   <h3 id="election">Choosing a host for scheduled prompts</h3>
   <p>Both peers must advertise scheduler support in <code>Hello</code> or sync stops. Schedule revisions and run events travel as ordinary records. Before sending a live <code>Scheduler</code> offer, the writer sends any missing records, including claims it has already saved. An offer stays valid until replaced or disconnected, even if a peer is slow.</p>
   <ol>
     <li>Each host reports when it opened, its chosen host and an optional rank. To advertise a rank, a host needs an active runtime, a ready model and a free turn. It stays eligible while preparing a scheduled turn, until it claims the run. Shutdown and the drain phase of a switch block new runs.</li>
-    <li>Each engine prefers AC power, then sufficient available memory, then the lowest host ID. A host gains the memory preference at 1 GiB available and keeps it down to 512 MiB. With configured peers, the engine waits five seconds at startup and then requires an offer from every connected peer. A host with no configured peers skips that delay.</li>
+    <li>With configured peers, the engine waits five seconds at startup and then requires an offer from every connected peer. A host with no configured peers skips that delay.</li>
+    <li>Each engine compares eligible hosts by <a href="#host-rank">host rank</a>. If any connected peer lacks support for the new fields, all peers use the original order of power, memory and host ID, even when the older peer is busy.</li>
     <li>The winner waits for every connected peer to select it and acknowledge its current offer generation. The engine checks this agreement again just before claiming a run.</li>
   </ol>
   <p><strong>During a network partition, both sides can run the same occurrence.</strong> After reconnecting, both logs retain the attempts. The store picks one result by outcome and event ID, so <code>visible_turns</code> shows the same single reply on both hosts.</p>
@@ -826,8 +838,8 @@ stateDiagram-v2
         <tr><td>Supervised restarts</td><td class="n">1, 2, 4, 8, 16 s</td><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td></tr>
         <tr><td>Snapshot refresh for store counts and peers</td><td class="n">every 50 ms at most</td><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td></tr>
         <tr><td>Scheduler tick · peer startup grace · setup retry</td><td class="n">1 s · 5 s · 3 s</td><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td></tr>
-        <tr><td>Memory preference gained · lost below</td><td class="n">1 GiB · 512 MiB</td><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td></tr>
-        <tr><td>Power and memory probe interval · probe timeout</td><td class="n">30 s · 2 s</td><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td></tr>
+        <tr><td>Memory preference gained · lost below</td><td class="n">1 GiB · 512 MiB</td><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td></tr>
+        <tr><td>Host rank refresh · power and memory probe timeout</td><td class="n">30 s · 2 s</td><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td></tr>
         <tr><td>MCP request size · body read · engine reply</td><td class="n">64 KiB · 10 s · 30 s</td><td><a href="../crates/evy-host/src/tools.rs"><code>tools.rs</code></a></td></tr>
         <tr><td>Recorded tool calls per turn · each input or output</td><td class="n">32 · 32 KiB</td><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a>, <a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td></tr>
         <tr><td>Sync dial attempt · backoff</td><td class="n">2 s · 250 ms to 5 s</td><td><a href="../crates/evy-host/src/sync.rs"><code>sync.rs</code></a></td></tr>
@@ -851,7 +863,8 @@ stateDiagram-v2
     <table>
       <thead><tr><th>File</th><th>What it exercises</th><th>Extra requirements</th></tr></thead>
       <tbody>
-        <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>evy-host/src/schedule.rs</code></a>, <a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a>, <a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Clock changes, ranking, revisions, claims and competing results after a partition.</td><td>None</td></tr>
+        <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>evy-host/src/host_rank.rs</code></a></td><td>Memory thresholds, network cost, CPU availability and tie-breaking.</td><td>None</td></tr>
+        <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>evy-host/src/schedule.rs</code></a>, <a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a>, <a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Clock changes, mixed-version elections, revisions, claims and competing results after a partition.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/image.rs"><code>evy-host/src/runtime/image.rs</code></a>, <a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Image pins and digests, profile rendering and session identity.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/tests/configuration.rs"><code>evy-host/tests/configuration.rs</code></a></td><td>Defaults, injected overrides, the environment example and validation before startup.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/tests/constant_policy.rs"><code>evy-host/tests/constant_policy.rs</code></a></td><td>Checks source, scripts and Dockerfiles for hardcoded settings, contracts and test inputs.</td><td>None</td></tr>

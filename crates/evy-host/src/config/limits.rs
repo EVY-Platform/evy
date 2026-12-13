@@ -18,6 +18,7 @@ pub(crate) static PACKAGED: LazyLock<Limits> =
 pub struct Limits {
     pub engine: EngineLimits,
     pub scheduler: SchedulerLimits,
+    pub host_rank: HostRankLimits,
     pub acp: AcpLimits,
     pub store: StoreLimits,
     pub sync: SyncLimits,
@@ -42,7 +43,12 @@ pub struct EngineLimits {
 pub struct SchedulerLimits {
     /// The most missed occurrences one question lists. The answer covers any beyond it too.
     pub missed_listed: usize,
-    /// Available memory that makes a host preferred for scheduled runs. It keeps that
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostRankLimits {
+    /// Available memory that makes a host preferred. It keeps that
     /// preference until memory falls below half this level.
     pub enough_memory_bytes: u64,
 }
@@ -94,7 +100,7 @@ impl Limits {
     /// The level available memory must fall below before a preferred host loses its preference:
     /// half the enough level, rounded down.
     pub fn low_memory_bytes(&self) -> u64 {
-        self.scheduler.enough_memory_bytes / 2
+        self.host_rank.enough_memory_bytes / 2
     }
 
     /// Positive limits and a positive low memory level strictly below the enough level.
@@ -126,9 +132,9 @@ impl Limits {
             }
         }
         let low = self.low_memory_bytes();
-        if low == 0 || low >= self.scheduler.enough_memory_bytes {
+        if low == 0 || low >= self.host_rank.enough_memory_bytes {
             bail!(
-                "the scheduler's enough memory level leaves no lower level to fall back to (half of it must be positive)"
+                "the host rank's enough memory level leaves no lower level to fall back to (half of it must be positive)"
             );
         }
         Ok(())

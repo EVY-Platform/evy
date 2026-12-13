@@ -9,6 +9,7 @@ pub mod api;
 pub mod config;
 pub mod contracts;
 pub mod engine;
+pub mod host_rank;
 pub mod model;
 pub mod record;
 pub mod runtime;

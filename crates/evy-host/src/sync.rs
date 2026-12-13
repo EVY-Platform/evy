@@ -51,6 +51,7 @@ use tokio_util::sync::CancellationToken;
 use crate::api::{LogSink, PeerPath, PeerPathKind, PeerState, PeerStatus};
 use crate::config::{Component, HostConfig, Settings, SyncSettings};
 use crate::contracts::{CloseCode, SYNC};
+use crate::host_rank::HostRank;
 use crate::record::{Record, now_ms};
 use crate::store::{InsertOutcome, Store};
 
@@ -966,17 +967,14 @@ impl PeerCursors {
 pub struct SchedulerOffer {
     pub open_since_ms: i64,
     /// Only hosts that can currently dispatch advertise a rank.
-    pub rank: Option<SchedulerRank>,
+    pub rank: Option<HostRank>,
+    /// Even a busy peer must agree on how eligible hosts are compared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extended_rank: bool,
     pub selected_host: Option<String>,
     /// Changes when this host's availability or choice changes. Peers echo the offer they saw.
     pub generation: String,
     pub seen: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SchedulerRank {
-    pub plugged_in: bool,
-    pub enough_memory: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

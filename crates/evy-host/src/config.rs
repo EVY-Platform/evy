@@ -47,8 +47,8 @@ pub use environment::Environment;
 pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
-    AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, Operational, PiLifecycle,
-    SchedulerSettings, StoreSettings, SyncSettings,
+    AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings, Operational,
+    PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use timing::Timing;
 

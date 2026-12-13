@@ -60,6 +60,7 @@ use crate::api::{ActiveTurn, Command, Event, HostSnapshot, LogLine, LogSink, Run
 use crate::config::{
     Component, EngineSettings, HostConfig, HostLock, host_id as host_id_of, short_id,
 };
+use crate::host_rank::{self, HostRank};
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
 use crate::record::{Record, now_ms};
 use crate::runtime::{
@@ -115,6 +116,8 @@ impl EngineParts {
 /// Test-only knobs. The defaults change nothing.
 #[derive(Clone, Debug, Default)]
 pub struct EngineHooks {
+    /// Supply a fixed rank instead of sampling the machine running the test.
+    pub host_rank: Option<HostRank>,
     /// While true, a turn whose reply finished (`end_turn`) is **not** committed: the engine stops
     /// abruptly instead, exactly as on host death between the runtime finishing and the commit.
     pub die_before_commit: Arc<AtomicBool>,
@@ -265,7 +268,16 @@ fn start_inner(
         .ok();
 
     let scheduler = Scheduler::new(&config.settings.engine().scheduler);
+    let mut tasks = JoinSet::new();
+    let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.unwrap_or_default());
+    if parts.hooks.host_rank.is_none() {
+        tasks.spawn(host_rank::monitor(
+            config.settings.engine().host_rank.clone(),
+            rank_tx,
+        ));
+    }
     let core = Core {
+        host_rank,
         host_id,
         config,
         store_feed: store.subscribe(),
@@ -287,7 +299,7 @@ fn start_inner(
         snap,
         host_log,
         sync: None,
-        tasks: JoinSet::new(),
+        tasks,
         last_op: 0,
         selected,
         kind: selected,
@@ -467,6 +479,7 @@ pub(crate) struct Core {
     store_changed: bool,
     /// Context length the Hermes warning was last logged for.
     context_warned: Option<u64>,
+    host_rank: watch::Receiver<HostRank>,
     scheduler: Scheduler,
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,

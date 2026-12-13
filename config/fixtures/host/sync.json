@@ -37,6 +37,11 @@
   },
   "scheduler": {
     "open_since_ms": 1,
+    "compute": {
+      "available_cores": 4,
+      "logical_cores": 8,
+      "frequency_mhz": 3200
+    },
     "rounds": 20,
     "turns_per_round": 25,
     "body": 64,

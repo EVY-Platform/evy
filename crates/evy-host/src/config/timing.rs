@@ -28,7 +28,7 @@ pub struct Timing {
     /// Scheduler tick, sync path refresh and the first engine restart delay.
     #[serde(rename = "tick_ms", deserialize_with = "millis")]
     pub tick: Duration,
-    /// Model connect, sync dial and scheduler probe deadline.
+    /// Model connect, sync dial and host rank probe deadline.
     #[serde(rename = "connect_timeout_ms", deserialize_with = "millis")]
     pub connect_timeout: Duration,
     /// Hermes probe exit, sync shutdown, the scheduler's setup retry and how long late ACP
@@ -67,7 +67,7 @@ pub struct Timing {
     /// A gap between scheduler ticks longer than this means the host was asleep or closed.
     #[serde(rename = "offline_gap_ms", deserialize_with = "millis")]
     pub offline_gap: Duration,
-    /// How often the host's own rank (power and memory) is measured again.
+    /// How often the host's own rank is measured again.
     #[serde(rename = "rank_refresh_ms", deserialize_with = "millis")]
     pub rank_refresh: Duration,
     /// Growth factor of the engine's restart delays and of sync's reconnect delays.

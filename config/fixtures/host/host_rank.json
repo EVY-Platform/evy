@@ -1,0 +1,18 @@
+{
+  "hosts": [
+    "a",
+    "b",
+    "c"
+  ],
+  "memory": {
+    "enough_bytes": 1001,
+    "low_bytes": 500
+  },
+  "cpu": {
+    "cores": 8,
+    "usage": 75,
+    "nearby_usage": 82,
+    "available": 2,
+    "frequency_mhz": 3200
+  }
+}

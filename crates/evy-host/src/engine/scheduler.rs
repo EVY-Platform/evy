@@ -1,26 +1,24 @@
 //! Schedule selection and admission belong to the same actor that owns ACP turns.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Core;
 use super::turn::TurnPhase;
 use crate::api::{MissedSchedule, ModelState};
-use crate::config::operational::{MemoryProbe, PowerProbe};
 use crate::config::{Component, SchedulerSettings};
+use crate::host_rank::{HostRank, select_host};
 use crate::record::{ConversationBody, format_utc_ms, new_id, now_ms};
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus};
 use crate::store::Store;
-use crate::sync::{SchedulerOffer, SchedulerRank};
+use crate::sync::SchedulerOffer;
 use crate::tools::{Change, Tool, ToolRequest};
 
 pub(super) struct ScheduledTurn {
@@ -56,9 +54,6 @@ pub(super) struct Scheduler {
     /// The `open_since` of the latest scan, which the live cursors were measured from.
     live_since: i64,
     setup_retries: HashMap<Occurrence, (String, Instant)>,
-    rank: SchedulerRank,
-    rank_refresh: Instant,
-    rank_probe: Option<oneshot::Receiver<SchedulerRank>>,
     offer: SchedulerOffer,
     pub(super) settings: SchedulerSettings,
 }
@@ -77,34 +72,11 @@ impl Scheduler {
             live_from: HashMap::new(),
             live_since: wall_time,
             setup_retries: HashMap::new(),
-            rank: SchedulerRank {
-                plugged_in: false,
-                enough_memory: false,
+            offer: SchedulerOffer {
+                extended_rank: true,
+                ..Default::default()
             },
-            rank_refresh: Instant::now(),
-            rank_probe: None,
-            offer: SchedulerOffer::default(),
         }
-    }
-
-    fn refresh_rank(&mut self) {
-        if let Some(probe) = &mut self.rank_probe
-            && let Ok(rank) = probe.try_recv()
-        {
-            self.rank = rank;
-            self.rank_probe = None;
-        }
-        if self.rank_refresh > Instant::now() {
-            return;
-        }
-        self.rank_refresh = Instant::now() + self.settings.rank_refresh;
-        let (tx, rx) = oneshot::channel();
-        self.rank_probe = Some(rx);
-        let was_enough = self.rank.enough_memory;
-        let settings = self.settings.clone();
-        tokio::spawn(async move {
-            let _ = tx.send(host_rank(&settings, was_enough).await);
-        });
     }
 }
 
@@ -178,14 +150,10 @@ impl Core {
             .sync
             .as_ref()
             .map_or_else(Vec::new, |sync| sync.scheduler_peers());
-        let rank = self.can_dispatch_schedules().then_some(self.scheduler.rank);
-        let local = rank.map(|rank| (rank, self.host_id.as_str()));
-        let winner = select_host(
-            peers
-                .iter()
-                .filter_map(|(id, offer)| offer.as_ref()?.rank.map(|rank| (rank, id.as_str())))
-                .chain(local),
-        );
+        let rank = self
+            .can_dispatch_schedules()
+            .then(|| *self.host_rank.borrow());
+        let winner = scheduler_host(&peers, rank, &self.host_id);
         let offer = &mut self.scheduler.offer;
         if offer.open_since_ms != self.scheduler.open_since_ms
             || offer.rank != rank
@@ -235,7 +203,6 @@ impl Core {
             self.scheduler.open_since_ms = now;
         }
         self.scheduler.last_tick_ms = now;
-        self.scheduler.refresh_rank();
         let election = self.elect_scheduler();
         let error = self
             .scan_schedules(now, &election)
@@ -574,16 +541,20 @@ fn apply_change(
     })
 }
 
-/// The most capable host that can dispatch now. Ties go to the lowest host ID, so every host
-/// makes the same choice from the same offers.
-fn select_host<'a>(candidates: impl Iterator<Item = (SchedulerRank, &'a str)>) -> Option<&'a str> {
-    candidates
-        .max_by(|(left_rank, left_id), (right_rank, right_id)| {
-            left_rank
-                .cmp(right_rank)
-                .then_with(|| right_id.cmp(left_id))
-        })
-        .map(|(_, host)| host)
+/// Old peers ignore the new fields. Match their comparison until all peers understand them.
+fn scheduler_host<'a>(
+    peers: &'a [(String, Option<SchedulerOffer>)],
+    local: Option<HostRank>,
+    id: &'a str,
+) -> Option<&'a str> {
+    let extended = peers
+        .iter()
+        .all(|(_, offer)| offer.as_ref().is_some_and(|o| o.extended_rank));
+    let comparable = |rank: HostRank| if extended { rank } else { rank.legacy() };
+    let remote = peers
+        .iter()
+        .filter_map(|(id, offer)| Some((comparable(offer.as_ref()?.rank?), id.as_str())));
+    select_host(remote.chain(local.map(|rank| (comparable(rank), id))))
 }
 
 /// The schedule's due occurrences in `(cursor, until]` that have no run yet, oldest first and
@@ -627,83 +598,6 @@ fn host_time_zone() -> Option<Tz> {
     iana_time_zone::get_timezone().ok()?.parse().ok()
 }
 
-async fn host_rank(settings: &SchedulerSettings, was_enough: bool) -> SchedulerRank {
-    // The current shipped desktop host is macOS. Unsupported readings have the lowest preference.
-    let PowerProbe {
-        program: power,
-        args: power_args,
-        plugged_in_marker,
-    } = &settings.power_probe;
-    let memory_probe = &settings.memory_probe;
-    let (battery, memory) = tokio::join!(
-        probe(power, power_args, settings.probe_timeout),
-        probe(
-            &memory_probe.program,
-            &memory_probe.args,
-            settings.probe_timeout
-        )
-    );
-    let available = memory
-        .as_deref()
-        .and_then(|stats| available_memory(stats, memory_probe));
-    SchedulerRank {
-        plugged_in: battery.is_some_and(|line| line.contains(plugged_in_marker.as_str())),
-        enough_memory: enough_memory(settings, available, was_enough),
-    }
-}
-
-/// A host keeps its preference until memory falls below the low level, so a reading near a
-/// single limit cannot flip the rank and restart the election.
-fn enough_memory(settings: &SchedulerSettings, available: Option<u64>, was_enough: bool) -> bool {
-    let needed = if was_enough {
-        settings.low_memory_bytes
-    } else {
-        settings.limits.enough_memory_bytes
-    };
-    available.is_some_and(|bytes| bytes >= needed)
-}
-
-async fn probe(command: &str, args: &[String], timeout: Duration) -> Option<String> {
-    let output = tokio::time::timeout(
-        timeout,
-        tokio::process::Command::new(command)
-            .args(args)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn available_memory(stats: &str, probe: &MemoryProbe) -> Option<u64> {
-    let mut lines = stats.lines();
-    let page_size: u64 = lines
-        .next()?
-        .split(probe.page_size_marker.as_str())
-        .nth(1)?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    let pages = lines
-        .filter_map(|line| {
-            let (label, value) = line.split_once(':')?;
-            probe
-                .available_labels
-                .iter()
-                .any(|wanted| wanted == label)
-                .then(|| value.trim().trim_end_matches('.').parse::<u64>().ok())
-                .flatten()
-        })
-        .sum::<u64>();
-    Some(pages.saturating_mul(page_size))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduleId {
@@ -720,24 +614,7 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
-        ranking: Ranking,
-        memory: Memory,
         unrun: Unrun,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Ranking {
-        hosts: [String; 3],
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Memory {
-        /// An odd enough level…
-        enough_bytes: u64,
-        /// …and the lower level derived from it (half, rounded down).
-        low_bytes: u64,
     }
 
     #[derive(Deserialize)]
@@ -759,48 +636,21 @@ mod tests {
     });
 
     #[test]
-    fn the_most_capable_host_wins_and_ties_go_to_the_lowest_id() {
-        let rank = |plugged_in, enough_memory| SchedulerRank {
-            plugged_in,
-            enough_memory,
+    fn even_a_busy_legacy_peer_must_agree_on_the_winner() {
+        use crate::host_rank::Connectivity;
+        let local = HostRank {
+            connectivity: Connectivity::Wifi,
+            ..Default::default()
         };
-        let pick =
-            |candidates: &[(SchedulerRank, &'static str)]| select_host(candidates.iter().copied());
-        let [a, b, c] = FX.ranking.hosts.each_ref().map(String::as_str);
-        assert_eq!(
-            pick(&[(rank(false, true), a), (rank(true, false), b)]),
-            Some(b)
-        );
-        assert_eq!(
-            pick(&[(rank(true, false), a), (rank(true, true), b)]),
-            Some(b)
-        );
-        assert_eq!(
-            pick(&[(rank(true, true), c), (rank(true, true), b)]),
-            Some(b)
-        );
-        assert_eq!(pick(&[]), None);
-    }
-
-    /// A host gains its preference at the enough level and keeps it down to the derived lower
-    /// level, so a reading near a single limit cannot flip the rank and restart the election.
-    #[test]
-    fn a_memory_reading_near_the_limit_does_not_flip_the_rank() {
-        let m = &FX.memory;
-        let settings = crate::config::Settings::defaults_with(|o| {
-            o.limits.scheduler.enough_memory_bytes = m.enough_bytes
-        })
-        .unwrap();
-        let s = &settings.engine().scheduler;
-        assert_eq!(s.low_memory_bytes, m.low_bytes);
-        // Gaining the preference: exactly at the enough level, not one byte below.
-        assert!(enough_memory(s, Some(m.enough_bytes), false));
-        assert!(!enough_memory(s, Some(m.enough_bytes - 1), false));
-        // Keeping it: exactly at the lower level, lost one byte below.
-        assert!(enough_memory(s, Some(m.enough_bytes - 1), true));
-        assert!(enough_memory(s, Some(m.low_bytes), true));
-        assert!(!enough_memory(s, Some(m.low_bytes - 1), true));
-        assert!(!enough_memory(s, None, true));
+        let peer = SchedulerOffer {
+            rank: Some(HostRank::default()),
+            extended_rank: true,
+            ..Default::default()
+        };
+        let mut peers = vec![("a".into(), Some(peer))];
+        assert_eq!(scheduler_host(&peers, Some(local), "b"), Some("b"));
+        peers.push(("c".into(), Some(SchedulerOffer::default())));
+        assert_eq!(scheduler_host(&peers, Some(local), "b"), Some("a"));
     }
 
     #[test]

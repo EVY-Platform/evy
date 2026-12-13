@@ -4,7 +4,9 @@
     "title_chars": 60
   },
   "scheduler": {
-    "missed_listed": 100,
+    "missed_listed": 100
+  },
+  "host_rank": {
     "enough_memory_bytes": 1073741824
   },
   "acp": {
