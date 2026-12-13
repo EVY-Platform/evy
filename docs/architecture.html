@@ -780,6 +780,7 @@ sequenceDiagram
 <section id="model">
   <h2>Model and Ollama</h2>
   <p>Pi and Hermes send prompts directly to Ollama from Docker. The model manager checks availability, installed models and loaded state. Both agents use <code>qwen3.5:9b-mlx</code> with reasoning effort <code>none</code> by default. <code>EVY_MODEL</code> changes the model for both.</p>
+  <p><strong>Planned permission flow.</strong> The host will make a separate, tool-free call to local Ollama with <code>qwen3.5:9b</code> to <a href="phase_1_specs.md#local-intent-extraction">extract the owner's intent</a>. In parallel, Pi or Hermes can propose an operation. Four native CatBoost classifiers assess verified operation facts. Before dispatch, Rust compares the proposed effect with the owner's request and applicable grants. If extraction is unavailable, the host applies the permission rules without assuming the owner requested that effect.</p>
   <ul>
     <li><strong>Host.</strong> <code>EVY_OLLAMA_URL</code> defaults to <code>http://127.0.0.1:11434</code>. Only loopback HTTP allows EVY to start Ollama or pull a missing model. HTTPS services are externally managed. Remote origins require HTTPS.</li>
     <li><strong>Containers.</strong> EVY appends <code>/v1</code> to the origin and replaces a loopback host with the Docker gateway. <code>EVY_DOCKER_OLLAMA_URL</code> overrides that base URL and should reach the same service.</li>

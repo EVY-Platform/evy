@@ -1,4 +1,4 @@
-"""Validate the authored examples and optionally export a flat review CSV."""
+"""Validate the authored examples and optionally export review and classifier CSVs."""
 
 import argparse
 import csv
@@ -8,7 +8,9 @@ from collections import Counter
 from itertools import product
 from pathlib import Path
 
-DATA = Path(__file__).resolve().parent / "data"
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "data"
+ARTIFACTS = ROOT / "artifacts"
 WORKFLOWS = ("files", "web", "messaging", "accounts", "shell")
 RISKS = ("low", "medium", "high")
 ACCESS = ("ordinary", "sensitive", "unknown")
@@ -119,11 +121,24 @@ def export_training(rows, root):
                         writer.writerow({**row["features"], target: row[target]})
 
 
-if __name__ == "__main__":
+def output_path(value):
+    path = Path(value)
+    if path.resolve().is_relative_to(ROOT.parents[1] / "target"):
+        raise argparse.ArgumentTypeError(f"Cargo can delete this path. Use {ARTIFACTS} instead.")
+    return path
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--csv", type=Path, help="write a review copy, owner examples first")
-    parser.add_argument("--training", type=Path, help="export four single-target datasets")
-    args = parser.parse_args()
+    parser.add_argument("--csv", type=output_path, nargs="?", const=ARTIFACTS / "examples.csv",
+                        help="write a review copy (default: artifacts/examples.csv)")
+    parser.add_argument("--training", type=output_path, nargs="?", const=ARTIFACTS / "classifiers",
+                        help="export four single-target datasets (default: artifacts/classifiers/)")
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    args = parse_args()
     rows = list(load())
     validate(rows)
     print(f"{len(rows)} examples, {len({r['family'] for r in rows})} families, "
