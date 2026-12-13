@@ -53,7 +53,7 @@ use std::future::Future;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -94,8 +94,6 @@ pub struct EngineHandle {
     /// Saved chats, read by the engine's history worker off the UI thread. Dropping every sender
     /// ends only that worker.
     pub history: mpsc::UnboundedSender<HistoryRequest>,
-    /// The same store the engine writes; safe to read from the UI thread.
-    pub store: Arc<Store>,
     /// Resolves when shutdown has fully finished (also if the engine loop ends for any reason).
     pub done: oneshot::Receiver<()>,
 }
@@ -140,6 +138,10 @@ pub struct EngineHooks {
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
     pub history_gate: Option<HistoryGate>,
+    /// Filled at start with the engine's own store, for injected engine tests only: they read
+    /// it and write to it so their writes reach the same commit feed as the engine's (a second
+    /// connection would not). Nothing in production reads it.
+    pub store_observer: Arc<OnceLock<Weak<Store>>>,
 }
 
 pub struct Engine;
@@ -217,6 +219,7 @@ fn start_inner(
             })
             .collect(),
     );
+    let _ = parts.hooks.store_observer.set(Arc::downgrade(&store));
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");
@@ -338,7 +341,6 @@ fn start_inner(
         events: events_rx,
         snapshot: snapshot_rx,
         history: history_tx,
-        store,
         done: done_rx,
     })
 }

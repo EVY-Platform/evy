@@ -1,5 +1,7 @@
 //! `#[gpui::test]` view tests. The root view gets fabricated `EngineHandle` parts (channels, a
-//! snapshot watch, a `done` oneshot) and a real temp `Store`; there is no engine.
+//! snapshot watch, a `done` oneshot); there is no engine. Saved chats come from a fake history
+//! responder (`support/history.rs`) that the test seeds through a temp `Store` and can hold, fail
+//! or release request by request.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -27,6 +29,10 @@ use gpui_kit::base::TextSelection;
 use gpui_kit::component::Root;
 use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
+
+#[path = "support/history.rs"]
+mod history_support;
+use history_support::{Asked, FakeHistory};
 
 /// Test data: host ids, shutdown timings, pointer positions and settings overrides
 /// (`config/fixtures/desktop/views.json`).
@@ -120,6 +126,7 @@ struct Harness {
     snapshot: watch::Sender<HostSnapshot>,
     done: Option<oneshot::Sender<()>>,
     store: Arc<Store>,
+    history: FakeHistory,
     _dir: tempfile::TempDir,
 }
 
@@ -249,6 +256,24 @@ fn open_app_with_settings<'a>(
     fit_requests: Option<Rc<Cell<usize>>>,
     settings: &'static DesktopSettings,
 ) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
+    open_app_inner(cx, snapshot, fit_requests, settings, false)
+}
+
+/// Like [`open_app`], with the history responder holding every request from the start.
+fn open_app_holding_history(
+    cx: &mut TestAppContext,
+    snapshot: HostSnapshot,
+) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
+    open_app_inner(cx, snapshot, None, desktop(), true)
+}
+
+fn open_app_inner<'a>(
+    cx: &'a mut TestAppContext,
+    snapshot: HostSnapshot,
+    fit_requests: Option<Rc<Cell<usize>>>,
+    settings: &'static DesktopSettings,
+    hold_history: bool,
+) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
     cx.update(|cx| evy_desktop::init_with(settings, cx));
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
@@ -262,12 +287,15 @@ fn open_app_with_settings<'a>(
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let (snapshot_tx, snapshot_rx) = watch::channel(snapshot);
     let (done_tx, done_rx) = oneshot::channel();
+    let (history_tx, history) = FakeHistory::start(store.clone(), cx.foreground_executor());
+    if hold_history {
+        history.hold();
+    }
     let handle = EngineHandle {
         commands: commands_tx,
         events: events_rx,
         snapshot: snapshot_rx,
-        history: mpsc::unbounded_channel().0,
-        store: store.clone(),
+        history: history_tx,
         done: done_rx,
     };
     let mut app = None;
@@ -287,6 +315,7 @@ fn open_app_with_settings<'a>(
         snapshot: snapshot_tx,
         done: Some(done_tx),
         store,
+        history,
         _dir: dir,
     };
     (app.unwrap(), vcx, fixture)
@@ -1002,6 +1031,34 @@ fn new_chat_clears_the_selection(cx: &mut TestAppContext) {
         assert_eq!(a.sidebar().read(cx).selected(), None);
         assert_eq!(a.chat().read(cx).title().as_ref(), "New chat");
     });
+}
+
+#[gpui::test]
+fn the_window_asks_for_the_chat_list_before_the_runtime_is_ready(cx: &mut TestAppContext) {
+    let mut preparing = ready_snapshot();
+    preparing.runtime.state = RuntimeState::Preparing {
+        step: "building image…".into(),
+    };
+    let (app, cx, fx) = open_app_holding_history(cx, preparing);
+    // Asked at once; New chat stays empty and nothing else is read.
+    assert_eq!(fx.history.held(), vec![Asked::List]);
+    assert_eq!(open_conversation(&app, cx), None);
+    // The window stays responsive while the reply is outstanding.
+    cx.simulate_input("draft");
+    assert_eq!(composer_text(&app, cx), "draft");
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    assert_eq!(fx.history.release(), Asked::List);
+    cx.run_until_parked();
+    app.read_with(cx, |a, cx| {
+        let sidebar = a.sidebar().read(cx);
+        assert_eq!(sidebar.conversations().len(), 1);
+        assert_eq!(
+            sidebar.selected(),
+            None,
+            "a list reply never selects a chat"
+        );
+    });
+    assert_eq!(fx.history.take_asked(), vec![Asked::List]);
 }
 
 #[gpui::test]

@@ -1,20 +1,22 @@
-//! Sidebar: "New chat" and the conversation list (title, relative time), reloaded from the
-//! store on `StoreChanged`. The root view sets the width.
+//! Sidebar: "New chat" and the conversation list (title, relative time). The list is asked of the
+//! engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
+//! applied when it comes (see [`crate::history`]). The selection is the chat view's, never taken
+//! from a list reply. The root view sets the width.
 
-use std::sync::Arc;
-
+use evy_host::api::{ConversationSummary, HistoryRequest};
 use evy_host::record::now_ms;
-use evy_host::store::{ConversationRow, Store};
 use gpui::{
     Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
     prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::chrome::WindowChrome as _;
 use crate::format::relative_time;
+use crate::history::{self, Requests};
 use crate::settings::{AppAction, current};
 
 /// What the sidebar asks the root view to do.
@@ -25,29 +27,47 @@ pub enum SidebarEvent {
 }
 
 pub struct Sidebar {
-    store: Arc<Store>,
+    history: UnboundedSender<HistoryRequest>,
+    host_id: String,
     host_name: SharedString,
-    conversations: Vec<ConversationRow>,
+    conversations: Vec<ConversationSummary>,
     selected: Option<String>,
     load_error: Option<String>,
+    /// A list has arrived (until then "No chats yet" would be a guess).
+    loaded: bool,
+    requests: Requests,
+    /// The read in flight and its follow-ups; dropped on close.
+    loading: Option<Task<()>>,
+    closing: bool,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(store: Arc<Store>, host_name: impl Into<SharedString>) -> Self {
+    /// Asks for the list at once, whatever the runtime is doing.
+    pub fn new(
+        history: UnboundedSender<HistoryRequest>,
+        host_id: impl Into<String>,
+        host_name: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut sidebar = Sidebar {
-            store,
+            history,
+            host_id: host_id.into(),
             host_name: host_name.into(),
             conversations: Vec::new(),
             selected: None,
             load_error: None,
+            loaded: false,
+            requests: Requests::default(),
+            loading: None,
+            closing: false,
         };
-        sidebar.load();
+        sidebar.reload(cx);
         sidebar
     }
 
-    pub fn conversations(&self) -> &[ConversationRow] {
+    pub fn conversations(&self) -> &[ConversationSummary] {
         &self.conversations
     }
 
@@ -55,19 +75,61 @@ impl Sidebar {
         self.selected.as_deref()
     }
 
-    fn load(&mut self) {
-        match self.store.conversations() {
-            Ok(rows) => {
-                self.conversations = rows;
-                self.load_error = None;
-            }
-            Err(e) => self.load_error = Some(format!("{e:#}")),
+    /// Ask the engine for the list again (one read in flight at most; see [`Requests`]).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        if let Some(generation) = self.requests.request() {
+            self.dispatch(generation, cx);
         }
     }
 
-    /// Re-read the conversation list from the store.
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.load();
+    /// Await the reply off the event pump, apply it, and serve the follow-up it asks for.
+    fn dispatch(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let history = self.history.clone();
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let mut generation = generation;
+            loop {
+                let reply = history::list(&history).await;
+                let next = this.update(cx, |this, cx| this.apply(generation, reply, cx));
+                match next {
+                    Ok(Some(follow_up)) => generation = follow_up,
+                    _ => return,
+                }
+            }
+        }));
+    }
+
+    fn apply(
+        &mut self,
+        generation: u64,
+        reply: Result<Vec<ConversationSummary>, String>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if self.closing {
+            return None;
+        }
+        let done = self.requests.complete(generation);
+        if done.current {
+            match reply {
+                Ok(rows) => {
+                    self.conversations = rows;
+                    self.load_error = None;
+                    self.loaded = true;
+                }
+                // The rows I had stay; the error says they may be stale.
+                Err(e) => self.load_error = Some(e),
+            }
+            cx.notify();
+        }
+        done.follow_up
+    }
+
+    /// Quitting: stop waiting for replies and ignore any that still come.
+    pub fn set_closing(&mut self, cx: &mut Context<Self>) {
+        self.closing = true;
+        self.loading = None;
         cx.notify();
     }
 
@@ -78,16 +140,26 @@ impl Sidebar {
         }
     }
 
-    pub fn set_host_name(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// The host's name and id from the snapshot. Another host id is another list: earlier replies
+    /// are stale and the list is asked for again.
+    pub fn set_host(&mut self, host_id: &str, name: &str, cx: &mut Context<Self>) {
         if self.host_name.as_ref() != name {
             self.host_name = name.to_string().into();
             cx.notify();
+        }
+        if self.host_id != host_id {
+            self.host_id = host_id.to_owned();
+            if !self.closing
+                && let Some(generation) = self.requests.retarget(true)
+            {
+                self.dispatch(generation, cx);
+            }
         }
     }
 
     fn render_row(
         &self,
-        row: &ConversationRow,
+        row: &ConversationSummary,
         now: i64,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -197,10 +269,10 @@ impl Render for Sidebar {
                         .text_size(t.text.small)
                         .text_color(t.palette.red)
                         .block_mouse_except_scroll()
-                        .child(format!("I couldn't load my chats: {e}")),
+                        .child(e),
                 )
             })
-            .when(self.conversations.is_empty(), |el| {
+            .when(self.loaded && self.conversations.is_empty(), |el| {
                 el.child(
                     div()
                         .px(t.spacing.xl)

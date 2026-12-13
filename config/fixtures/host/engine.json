@@ -162,6 +162,18 @@
       "removed": "removed"
     }
   },
+  "history": {
+    "scheduled_due_in_ms": 300,
+    "tool_activity": [
+      {
+        "id": "call-1",
+        "title": "evy_time",
+        "status": "completed",
+        "input": {},
+        "output": { "utc": "2099-01-04T09:00:00.000Z" }
+      }
+    ]
+  },
   "per_host_settings": {
     "a": {
       "title_chars": 6,

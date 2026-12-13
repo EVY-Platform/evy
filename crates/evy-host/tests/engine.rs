@@ -11,13 +11,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use evy_host::api::{
-    Command, Event, HostSnapshot, LogSink, ModelState, ModelStatus, PeerState, RuntimeState,
-    SwitchStep,
+    Command, ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
+    HostSnapshot, LogSink, ModelState, ModelStatus, PeerState, RuntimeState, SwitchStep,
+    ToolActivity,
 };
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
@@ -73,6 +74,7 @@ struct Fixture {
     tool_request_id: u64,
     tools: Tools,
     schedule_tools: ScheduleTools,
+    history: HistoryData,
     per_host_settings: PerHostSettings,
 }
 
@@ -306,6 +308,16 @@ struct Statuses {
     removed: String,
 }
 
+/// Saved chats read back through the engine's history queries.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryData {
+    /// Due time of a one-off schedule, relative to now (ms).
+    scheduled_due_in_ms: i64,
+    /// Tool calls of a turn synced from a peer.
+    tool_activity: Vec<ToolActivity>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PerHostSettings {
@@ -448,6 +460,10 @@ struct Host {
     /// Index of the latest `TurnStarted`.
     started_at: usize,
     snapshot: watch::Receiver<HostSnapshot>,
+    /// Saved-chat queries, as the UI sends them. `None` once the test drops it.
+    history: Option<mpsc::UnboundedSender<HistoryRequest>>,
+    /// The engine's own store (through [`EngineHooks::store_observer`]): reads see its state and
+    /// writes reach its commit feed.
     store: Arc<Store>,
     done: Option<oneshot::Receiver<()>>,
     /// The tool server's URL and each runtime's `Authorization` header.
@@ -466,7 +482,14 @@ impl Host {
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         parts.hooks = opts.hooks;
         let tool_endpoints = parts.hooks.tool_endpoints.clone();
+        // Fresh for every engine, even when a test reuses its hooks across restarts.
+        let observer = Arc::new(OnceLock::new());
+        parts.hooks.store_observer = observer.clone();
         let handle = Engine::start_with(config, parts).expect("engine start");
+        let store = observer
+            .get()
+            .and_then(Weak::upgrade)
+            .expect("the engine shares its store");
         Host {
             tool_endpoints,
             commands: Some(handle.commands),
@@ -475,7 +498,8 @@ impl Host {
             pos: 0,
             started_at: 0,
             snapshot: handle.snapshot,
-            store: handle.store,
+            history: Some(handle.history),
+            store,
             done: Some(handle.done),
         }
     }
@@ -687,6 +711,68 @@ impl Host {
         self.store.turn_ids(conversation_id).unwrap()
     }
 
+    fn ask(&self, request: HistoryRequest) {
+        self.history
+            .as_ref()
+            .expect("history sender dropped")
+            .send(request)
+            .expect("history worker gone");
+    }
+
+    /// Sends a chat-list query; the answer arrives on the returned receiver.
+    fn ask_list(&self) -> Answer<Vec<ConversationSummary>> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(HistoryRequest::List { reply });
+        answer
+    }
+
+    /// Sends an open-chat query; the answer arrives on the returned receiver.
+    fn ask_open(&self, conversation_id: &str) -> Answer<ConversationHistory> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(HistoryRequest::Open {
+            conversation_id: conversation_id.to_owned(),
+            reply,
+        });
+        answer
+    }
+
+    /// Every saved chat, as the chat list asks for it.
+    async fn list(&self) -> Vec<ConversationSummary> {
+        answered("the chat list", self.ask_list())
+            .await
+            .expect("the history worker dropped the reply")
+            .expect("the chat list failed")
+    }
+
+    /// One chat, as the chat view asks for it.
+    async fn open(&self, conversation_id: &str) -> ConversationHistory {
+        answered(
+            &format!("chat {conversation_id}"),
+            self.ask_open(conversation_id),
+        )
+        .await
+        .expect("the history worker dropped the reply")
+        .expect("opening the chat failed")
+    }
+
+    /// What the store holds for `conversation_id`, in the shape an open query returns.
+    fn saved_turns(&self, conversation_id: &str) -> Vec<ConversationTurn> {
+        self.store
+            .turn_rows(conversation_id)
+            .unwrap()
+            .into_iter()
+            .map(|row| ConversationTurn {
+                id: row.turn.id,
+                origin: row.origin,
+                user_text: row.turn.user_text,
+                assistant_text: row.turn.assistant_text,
+                runtime: row.turn.runtime,
+                scheduled: row.turn.scheduled.is_some(),
+                tool_activity: row.turn.tool_activity,
+            })
+            .collect()
+    }
+
     /// Calls an EVY tool over MCP with `runtime`'s credential, as its container does. Returns
     /// the tool's JSON result, or the error text the model would read.
     async fn call_tool(
@@ -726,6 +812,55 @@ impl Host {
             .runtime_session(conversation_id, kind)
             .unwrap()
             .expect("no runtime session row")
+    }
+}
+
+/// Where one history query is answered.
+type Answer<T> = oneshot::Receiver<Result<T, String>>;
+
+/// The query's answer (`Err` if the engine dropped its reply). Panics if none comes in time.
+async fn answered<T>(
+    what: &str,
+    answer: Answer<T>,
+) -> Result<Result<T, String>, oneshot::error::RecvError> {
+    timeout(TIMING.timeout(), answer)
+        .await
+        .unwrap_or_else(|_| panic!("no answer for {what} within {:?}", TIMING.timeout()))
+}
+
+/// A gate that holds every history read until the test releases it, one read per message.
+struct HistoryGate {
+    release: std::sync::mpsc::Sender<()>,
+    gate: evy_host::engine::HistoryGate,
+}
+
+impl HistoryGate {
+    fn new() -> HistoryGate {
+        let (release, held) = std::sync::mpsc::channel();
+        HistoryGate {
+            release,
+            gate: Arc::new(Mutex::new(held)),
+        }
+    }
+
+    fn hooks(&self) -> EngineHooks {
+        EngineHooks {
+            history_gate: Some(self.gate.clone()),
+            ..EngineHooks::default()
+        }
+    }
+
+    /// Waits until a read is held at the gate: a waiting read keeps the gate locked.
+    async fn wait_held(&self) {
+        wait_until("a history read to reach the gate", || {
+            matches!(self.gate.try_lock(), Err(TryLockError::WouldBlock))
+        })
+        .await;
+    }
+
+    /// Lets one read through.
+    fn release_one(&self) {
+        self.release.send(()).expect("the engine dropped the gate");
     }
 }
 
@@ -2927,4 +3062,345 @@ async fn two_engines_keep_their_own_operational_settings() {
     assert_eq!(fakes_b.pi.starts(), tuning.b.restart_attempts as usize + 1);
 
     tokio::join!(a.shutdown(), b.shutdown());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Saved history, through the engine's history queries
+// ---------------------------------------------------------------------------------------------
+
+/// Saves a turn under `origin` as if sync had delivered it from that peer.
+fn insert_peer_turn(host: &Host, origin: &str, turn: &TurnBody) {
+    let outcome = host
+        .store
+        .insert_remote(&Record {
+            id: turn.id.clone(),
+            origin: origin.to_owned(),
+            seq: FX.remote_turn.seq,
+            kind: RecordKind::Turn,
+            body: serde_json::to_value(turn).unwrap(),
+        })
+        .unwrap();
+    assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
+}
+
+/// The chat list is served from the moment the engine starts: while startup is held inside the
+/// runtime's prepare, the saved chats of an earlier run on the same data dir are listed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_lists_saved_chats_before_the_runtime_is_ready() {
+    let fixture = HostFixture::new();
+    let mut earlier = fixture.ready().await;
+    let told = earlier.prompt(None, &FX.prompts.greeting).await;
+    told.ok();
+    earlier.shutdown().await;
+    let saved: Vec<ConversationSummary> = earlier
+        .store
+        .conversations()
+        .unwrap()
+        .into_iter()
+        .map(|row| ConversationSummary {
+            id: row.id,
+            title: row.title,
+            updated_at_ms: row.updated_at_ms,
+            turn_count: row.turn_count,
+        })
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, told.conversation_id);
+    assert_eq!(saved[0].title, FX.prompts.greeting);
+    assert_eq!(saved[0].turn_count, 1);
+    drop(earlier);
+
+    let pi = &fixture.fakes.pi;
+    let (prepares, starts) = (pi.prepares(), pi.starts());
+    let prepare = pi.hold_next_prepare();
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    // Asked straight after start, as the window does.
+    assert_eq!(host.list().await, saved);
+    // Asked again while startup is known to be stuck in prepare: the runtime cannot be ready.
+    wait_until("startup reaches prepare", || pi.prepares() == prepares + 1).await;
+    assert_eq!(host.list().await, saved);
+    assert_ne!(host.snap().runtime.state, RuntimeState::Ready);
+    assert_eq!(pi.starts(), starts);
+
+    prepare.notify_one();
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+}
+
+/// A chat whose first turn is still streaming has no saved record yet: opening it is not an
+/// error. Neither is opening an id the store has never seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_opens_an_unsaved_chat_mid_turn_and_an_unknown_one_as_empty() {
+    let fixture = HostFixture::new();
+    fixture
+        .fakes
+        .pi
+        .set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
+    let mut host = fixture.ready().await;
+    let chat = host.begin(None, &FX.prompts.long).await;
+    host.wait_chunk(&chat).await;
+
+    let opened = host.open(&chat).await;
+    assert_eq!(
+        opened,
+        ConversationHistory {
+            conversation_id: chat.clone(),
+            title: None,
+            turns: Vec::new(),
+        }
+    );
+    assert!(host.list().await.is_empty());
+    let unknown = new_id();
+    assert_eq!(
+        host.open(&unknown).await,
+        ConversationHistory {
+            conversation_id: unknown,
+            title: None,
+            turns: Vec::new(),
+        }
+    );
+
+    // The turn was still running throughout: it is cancelled, not finished, and saves nothing.
+    assert!(host.store.conversation(&chat).unwrap().is_none());
+    host.send(Command::CancelTurn);
+    assert!(host.finish(&chat).await.cancelled);
+    assert_eq!(host.open(&chat).await, opened);
+    host.shutdown().await;
+}
+
+/// A saved chat opens with its title and its visible turns in canonical order: a scheduled run,
+/// then my reply, then a peer's turn with tool calls. Each field matches what the store holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let me = host.snap().host_id;
+    let now = now_ms();
+    let schedule = schedule_for(
+        &host,
+        Frequency::Once,
+        now,
+        now + FX.history.scheduled_due_in_ms,
+    );
+    let chat = schedule.conversation_id.clone();
+    let ran = host.wait_event(|e| is_turn_end(e, &chat)).await;
+    let Event::TurnFinished {
+        turn_id: scheduled_id,
+        ..
+    } = ran
+    else {
+        panic!("the scheduled run failed: {ran:?}");
+    };
+    let mine = host.prompt(Some(&chat), &FX.prompts.greeting).await;
+    mine.ok();
+    let other = key_id(&fixture.dir.with_file_name(&FX.layout.other_host));
+    let mut peer = remote_turn(&chat, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
+    peer.tool_activity = FX.history.tool_activity.clone();
+    insert_peer_turn(&host, &other, &peer);
+
+    let opened = host.open(&chat).await;
+    assert_eq!(opened.conversation_id, chat);
+    assert_eq!(opened.title.as_deref(), Some(FX.schedule.title.as_str()));
+    assert_eq!(opened.turns, host.saved_turns(&chat));
+    let ids: Vec<&str> = opened.turns.iter().map(|t| t.id.as_str()).collect();
+    let mine_id = mine.turn_id.clone().unwrap();
+    assert_eq!(ids, [scheduled_id.as_str(), &mine_id, &peer.id]);
+    let scheduled: Vec<bool> = opened.turns.iter().map(|t| t.scheduled).collect();
+    assert_eq!(scheduled, [true, false, false]);
+    let (run, reply, synced) = (&opened.turns[0], &opened.turns[1], &opened.turns[2]);
+    assert_eq!(run.user_text, FX.schedule.prompt);
+    assert_eq!(reply.user_text, FX.prompts.greeting);
+    assert_eq!(reply.assistant_text, mine.text);
+    for local in [run, reply] {
+        assert_eq!(local.origin, me);
+        assert_eq!(local.runtime, RuntimeKind::Pi);
+        assert!(local.tool_activity.is_empty());
+    }
+    assert_eq!(synced.origin, other);
+    assert_eq!(synced.tool_activity, FX.history.tool_activity);
+    assert_eq!(synced.assistant_text, FX.remote_turn.reply);
+
+    // The chat list agrees with the store and counts the visible turns.
+    let saved = host.store.conversation(&chat).unwrap().unwrap();
+    assert_eq!(
+        host.list().await,
+        [ConversationSummary {
+            id: chat,
+            title: FX.schedule.title.clone(),
+            updated_at_ms: saved.updated_at_ms,
+            turn_count: opened.turns.len() as u64,
+        }]
+    );
+    host.shutdown().await;
+}
+
+/// A peer's turn that completes while my second turn is still streaming sorts between my two
+/// turns, and carries the peer's host id where mine carry this host's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_shows_a_peer_turn_with_its_origin_between_mine() {
+    let fixture = HostFixture::new();
+    fixture
+        .fakes
+        .pi
+        .set_chunk_delay_ms(FX.chunk_delays.sync_race_ms);
+    let mut host = fixture.ready().await;
+    let me = host.snap().host_id;
+    let first = host.prompt(None, &FX.recall.code.plant).await;
+    let conv = first.conversation_id.clone();
+    host.begin(Some(&conv), &FX.prompts.long).await;
+    host.wait_chunk(&conv).await;
+    let other = key_id(&fixture.dir.with_file_name(&FX.layout.other_host));
+    let peer = remote_turn(&conv, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
+    insert_peer_turn(&host, &other, &peer);
+    let mine = host.finish(&conv).await;
+    mine.ok();
+
+    let opened = host.open(&conv).await;
+    assert_eq!(opened.title.as_deref(), Some(FX.recall.code.plant.as_str()));
+    assert_eq!(opened.turns, host.saved_turns(&conv));
+    let seen: Vec<(&str, &str, RuntimeKind)> = opened
+        .turns
+        .iter()
+        .map(|t| (t.id.as_str(), t.origin.as_str(), t.runtime))
+        .collect();
+    let (first_id, mine_id) = (first.turn_id.unwrap(), mine.turn_id.clone().unwrap());
+    assert_eq!(
+        seen,
+        [
+            (first_id.as_str(), me.as_str(), RuntimeKind::Pi),
+            (peer.id.as_str(), other.as_str(), RuntimeKind::Hermes),
+            (mine_id.as_str(), me.as_str(), RuntimeKind::Pi),
+        ]
+    );
+    assert_eq!(opened.turns[1].user_text, FX.recall.pet.plant);
+    assert_eq!(opened.turns[2].assistant_text, mine.text);
+    host.shutdown().await;
+}
+
+/// A held read delays only the queries behind it: the engine runs a whole turn meanwhile, the
+/// held read sees that turn once released, a request whose reply was dropped is never read,
+/// and later queries are answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_holds_a_read_skips_a_dropped_reply_and_answers_later_queries() {
+    let fixture = HostFixture::new();
+    let gate = HistoryGate::new();
+    let opts = Opts {
+        hooks: gate.hooks(),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let mut held = host.ask_list();
+    gate.wait_held().await;
+
+    let reply = host.prompt(None, &FX.prompts.greeting).await;
+    reply.ok();
+    let chat = reply.conversation_id.clone();
+    drop(host.ask_list());
+    let next = host.ask_open(&chat);
+    assert!(matches!(
+        held.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+
+    // One release per read. The held list runs now and sees the turn committed while it waited.
+    gate.release_one();
+    let listed = answered("the held list", held).await.unwrap().unwrap();
+    let listed: Vec<&str> = listed.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(listed, [chat.as_str()]);
+    // A second release is enough for the open behind the dropped request: that one was skipped
+    // (had it been read, it would have taken this release and the open would time out).
+    gate.release_one();
+    let opened = answered("the open after the dropped request", next)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(opened.turns, host.saved_turns(&chat));
+    assert_eq!(opened.title.as_deref(), Some(FX.prompts.greeting.as_str()));
+    gate.release_one();
+    assert_eq!(host.list().await.len(), 1);
+    host.shutdown().await;
+}
+
+/// Stopping with a read held and another queued, the history sender still alive: the running
+/// read is awaited before the lock goes (and answers), the queued one is refused unread, `done`
+/// resolves and the data dir can be locked again.
+///
+/// Startup is held inside the runtime's prepare throughout. Either exit abandons that launch,
+/// which drops the adapter's gate: proof that the engine has begun to exit (and signalled the
+/// history worker to stop) before the test releases the read.
+async fn history_exit_with_a_held_read(graceful: bool) {
+    let fixture = HostFixture::new();
+    let gate = HistoryGate::new();
+    let pi = &fixture.fakes.pi;
+    let prepare = pi.hold_next_prepare();
+    let opts = Opts {
+        hooks: gate.hooks(),
+        ..Opts::default()
+    };
+    let mut host = Host::start(&fixture.dir, &fixture.fakes, opts);
+    let held = host.ask_list();
+    gate.wait_held().await;
+    let queued = host.ask_list();
+    wait_until("startup reaches prepare", || pi.prepares() == 1).await;
+
+    if graceful {
+        host.send(Command::Shutdown);
+    } else {
+        host.commands = None;
+    }
+    wait_until("the engine abandons the launch", || {
+        Arc::strong_count(&prepare) == 1
+    })
+    .await;
+    // The read still runs: the engine keeps its lock and has not finished.
+    assert!(
+        DataLayout::new(&fixture.dir).lock().is_err(),
+        "the lock was released during a read"
+    );
+    let done = host.done.as_mut().expect("still running");
+    assert!(matches!(
+        done.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+
+    gate.release_one();
+    let answer = answered("the held read", held).await;
+    assert_eq!(answer.expect("the running read answers"), Ok(Vec::new()));
+    assert!(
+        answered("the queued read", queued).await.is_err(),
+        "the queued request was refused unread"
+    );
+    host.wait_done().await;
+    lock_released(&fixture.dir, "the lock released after the held read").await;
+    // The sender outlived the engine, and nothing more can be queued on it.
+    let (reply, _answer) = oneshot::channel();
+    let history = host.history.as_ref().expect("kept alive");
+    assert!(history.send(HistoryRequest::List { reply }).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_shutdown_awaits_a_held_read_and_refuses_the_queue() {
+    history_exit_with_a_held_read(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_abort_awaits_a_held_read_and_refuses_the_queue() {
+    history_exit_with_a_held_read(false).await;
+}
+
+/// Dropping every history sender ends only the history worker: prompts still run and commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_senders_dropped_while_running_leave_prompts_working() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    assert!(host.list().await.is_empty());
+    host.history = None;
+    let reply = host.prompt(None, &FX.prompts.greeting).await;
+    assert_eq!(reply.ok(), FAKE.replies.echo(&FX.prompts.greeting));
+    assert_eq!(
+        host.turn_ids(&reply.conversation_id),
+        [reply.turn_id.clone().unwrap()]
+    );
+    host.shutdown().await;
+    lock_released(&fixture.dir, "the lock released").await;
 }
