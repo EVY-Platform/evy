@@ -447,12 +447,10 @@ impl ChatView {
     }
 
     /// Quitting: stop waiting for history replies and ignore any that still come.
-    pub fn set_closing(&mut self, closing: bool, cx: &mut Context<Self>) {
-        self.closing = closing;
-        if closing {
-            self.requests.close();
-            self.loading = None;
-        }
+    pub fn set_closing(&mut self, cx: &mut Context<Self>) {
+        self.closing = true;
+        self.requests.close();
+        self.loading = None;
         cx.notify();
     }
 
@@ -666,7 +664,7 @@ impl ChatView {
     pub fn engine_stopped(&mut self, cx: &mut Context<Self>) {
         self.engine_gone = true;
         if let Some(active) = self.active.as_mut().filter(|a| a.failure.is_none()) {
-            active.failure = Some(("EVY closed.".into(), false));
+            active.failure = Some((history::engine_gone(), false));
             self.rebuild_rows(cx);
         }
         cx.notify();
@@ -734,7 +732,7 @@ impl ChatView {
         })
     }
 
-    /// Apply an answer if it is for the current generation and chat; drop it otherwise. Returns
+    /// Apply an answer if it is for the current generation (so the open chat); drop it otherwise. Returns
     /// the follow-up read to send, if one is due.
     fn apply_history(
         &mut self,
@@ -743,7 +741,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Option<OpenRead> {
         let done = self.requests.complete(read.generation);
-        if done.current && self.open.as_deref() == Some(read.conversation_id.as_str()) {
+        if done.current {
             match reply {
                 Ok(history) => self.show_saved(read, history, cx),
                 // The rows I had for this chat stay; the error says they may be stale.

@@ -176,27 +176,18 @@ async fn answer<T: Send + 'static>(
     if reply.is_closed() {
         return;
     }
-    let result = read(log, &what, f).await;
-    let _ = reply.send(result.map_err(|()| failed.to_owned()));
-}
-
-/// Run `f` on a blocking thread. Failures are logged here with their details.
-async fn read<T: Send + 'static>(
-    log: &LogSink,
-    what: &str,
-    f: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T, ()> {
-    match tokio::task::spawn_blocking(f).await {
+    let result = match tokio::task::spawn_blocking(f).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(e)) => {
             log.warn(Component::Engine, format!("reading {what}: {e:#}"));
-            Err(())
+            Err(failed.to_owned())
         }
         Err(e) => {
             log.error(Component::Engine, format!("reading {what} failed: {e}"));
-            Err(())
+            Err(failed.to_owned())
         }
-    }
+    };
+    let _ = reply.send(result);
 }
 
 #[cfg(test)]

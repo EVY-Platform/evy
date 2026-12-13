@@ -253,7 +253,7 @@ impl AppView {
         }
         self.shutdown = ShutdownState::Closing;
         let _ = self.commands.send(Command::Shutdown);
-        self.chat.update(cx, |chat, cx| chat.set_closing(true, cx));
+        self.chat.update(cx, |chat, cx| chat.set_closing(cx));
         self.sidebar.update(cx, |s, cx| s.set_closing(cx));
         let done = self.done.take();
         let cap = cx.background_executor().timer(desktop().shutdown.cap);

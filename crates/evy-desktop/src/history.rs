@@ -19,7 +19,7 @@ use gpui::{Context, Task};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 /// What a view shows when the engine is gone and cannot answer.
-fn engine_gone() -> String {
+pub fn engine_gone() -> String {
     "EVY closed.".to_owned()
 }
 
