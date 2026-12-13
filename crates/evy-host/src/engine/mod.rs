@@ -34,10 +34,12 @@
 //!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the lock is released and `done` resolves.
 
-// The permission engine is complete on its own and not yet called from the loop: the engine
-// integration connects it.
+// Parts of the permission engine the loop does not call yet (the local classifier, account
+// disconnection, audit pruning) stay allowed to be unused.
+mod approval;
 #[allow(dead_code)]
 pub(crate) mod classifier;
+pub(crate) mod facts;
 #[allow(dead_code)]
 pub(crate) mod grants;
 #[allow(dead_code)]
@@ -80,9 +82,11 @@ use crate::runtime::{
 };
 use crate::store::{Store, settings_keys};
 use crate::sync::{SyncConfig, SyncService};
-use crate::tools::permissions::{ExecutorRequest, PermissionReceiver};
+use crate::tools::permissions::{self as tools_permissions, ExecutorRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
 
+use grants::PermissionStore;
+use intent::IntentExtractor;
 use scheduler::Scheduler;
 use switch::Switch;
 use turn::{SessionReady, Turn};
@@ -109,6 +113,8 @@ pub struct EngineParts {
     pub sync: SyncConfig,
     /// Test-only knobs; production leaves them at their defaults.
     pub hooks: EngineHooks,
+    /// Proposes what the owner asked for in each interactive turn.
+    intent: Arc<dyn IntentExtractor>,
 }
 
 impl EngineParts {
@@ -122,9 +128,24 @@ impl EngineParts {
             model,
             sync,
             hooks: EngineHooks::default(),
+            intent: Arc::new(intent::Unavailable),
         }
     }
+
+    pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {
+        self.intent = intent;
+        self
+    }
+
+    /// Answer intent extraction from a script instead of a model, for tests: the owner's text
+    /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
+    pub fn with_intent_script(self, script: IntentScript) -> Self {
+        self.with_intent(Arc::new(approval::Scripted(script)))
+    }
 }
+
+/// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
+pub type IntentScript = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Test-only knobs. The defaults change nothing.
 #[derive(Clone, Debug, Default)]
@@ -179,6 +200,9 @@ impl Engine {
                 ))),
                 SyncConfig::from_host_config(config),
             )
+            // The one place a local intent extractor is chosen. None is wired yet, so no
+            // owner request covers anything by inference and every protected step asks.
+            .with_intent(Arc::new(intent::Unavailable))
         })
     }
 
@@ -343,6 +367,9 @@ fn start_inner(
         tool_server,
         tool_requests,
         permission_requests,
+        permissions: None,
+        intent: parts.intent,
+        memory_only: HashSet::new(),
     };
     rt.spawn(core.run(done_tx));
 
@@ -431,6 +458,12 @@ enum TaskMsg {
         conn_id: u64,
         result: Result<SessionReady>,
     },
+    /// What the owner asked for in the turn `generation` (`None`: no coverage).
+    Intent {
+        generation: u64,
+        conn_id: Option<u64>,
+        result: Option<(intent::OwnerInput, intent::Candidates)>,
+    },
 }
 
 #[allow(clippy::large_enum_variant)] // built and consumed once per loop iteration
@@ -441,6 +474,8 @@ enum Input {
     Tool(ToolRequest),
     /// From a runtime's gate, before a native tool runs.
     Permission(ExecutorRequest),
+    /// A gate stopped waiting for its answer.
+    GateLeft,
     /// From the active turn's stream (`None` if it closed without `Done`).
     Turn(Option<TurnEvent>),
     ConnClosed {
@@ -515,6 +550,12 @@ pub(crate) struct Core {
     tool_server: ToolServer,
     tool_requests: mpsc::Receiver<ToolRequest>,
     permission_requests: PermissionReceiver,
+    /// Grants, operations and audit history. `None` when it could not open: ordinary work
+    /// continues and every protected step pauses.
+    permissions: Option<PermissionStore>,
+    intent: Arc<dyn IntentExtractor>,
+    /// Operations dispatched without a store record (ordinary work while the store is down).
+    memory_only: HashSet<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -528,6 +569,8 @@ impl Core {
             self.reap_tasks();
             self.publish();
             let input = self.next_input().await;
+            // A question whose deadline passed is retired before any input can answer it.
+            self.expire_approvals();
             if let Some(exit) = self.handle(input) {
                 break exit;
             }
@@ -615,6 +658,8 @@ impl Core {
             }
         }
 
+        self.open_permissions();
+
         self.model.start(self.log.clone());
         let mut model = self.model.status();
         self.snap.model = model.borrow_and_update().clone();
@@ -635,12 +680,16 @@ impl Core {
     async fn next_input(&mut self) -> Input {
         let conn = self.running().map(|r| r.conn.clone());
         let deadline = self.next_deadline();
-        let stream = self.turn.as_mut().and_then(Turn::stream_mut);
+        let (stream, waiting) = match self.turn.as_mut() {
+            Some(turn) => turn.watch(),
+            None => (None, Vec::new()),
+        };
         tokio::select! {
             biased;
             cmd = self.commands.recv() => Input::Command(cmd),
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
+            () = gate_left(waiting) => Input::GateLeft,
             Some(request) = self.tool_requests.recv() => Input::Tool(request),
             Some(request) = self.permission_requests.recv() => Input::Permission(request),
             (conn_id, reason) = conn_closed(conn) => Input::ConnClosed { conn_id, reason },
@@ -659,9 +708,8 @@ impl Core {
             Input::Task(msg) => self.on_task(msg),
             Input::Turn(event) => return self.on_turn_event(event),
             Input::Tool(request) => self.on_tool_request(request),
-            // No native tool is enabled yet, so nothing is permitted: the approval state
-            // (engine/approval.rs) decides these.
-            Input::Permission(request) => request.refuse(),
+            Input::Permission(request) => self.on_permission(request),
+            Input::GateLeft => self.on_gate_left(),
             Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, reason),
             Input::StoreChanged => {
                 self.store_changed = true;
@@ -691,17 +739,29 @@ impl Core {
             Command::SendPrompt {
                 conversation_id,
                 text,
-            } => self.admit_prompt(conversation_id, text, None),
+            } => self.admit_prompt(conversation_id, text, Vec::new(), None),
+            Command::SendPromptWithSelections {
+                conversation_id,
+                text,
+                selections,
+            } => {
+                let selections = selections
+                    .into_iter()
+                    .filter_map(approval::selection)
+                    .collect();
+                self.admit_prompt(conversation_id, text, selections, None)
+            }
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
             Command::RestartRuntime => self.restart_runtime(),
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
-            // Wired by the approval state (engine/approval.rs).
-            Command::ResolvePermission { .. }
-            | Command::RevokeGrant { .. }
-            | Command::ShowPermissionHistory => {}
+            Command::ResolvePermission { request, decision } => {
+                self.resolve_permission(request, decision)
+            }
+            Command::RevokeGrant { grant } => self.revoke_grant(grant),
+            Command::ShowPermissionHistory => self.show_permission_history(),
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(Component::Engine, "shutdown requested");
@@ -743,10 +803,16 @@ impl Core {
                 conn_id,
                 result,
             } => self.on_session(op, conn_id, result),
+            TaskMsg::Intent {
+                generation,
+                conn_id,
+                result,
+            } => self.on_intent(generation, conn_id, result),
         }
     }
 
     fn on_timer(&mut self) -> Option<Exit> {
+        self.expire_approvals();
         let now = Instant::now();
         if self.scheduler.tick_at <= now {
             self.tick_scheduler();
@@ -791,10 +857,12 @@ impl Core {
             _ => None,
         };
         let closing = self.closing.filter(|_| self.turn.is_some());
+        let question = self.turn.as_ref().and_then(|t| t.approvals.deadline());
         [
             self.refresh_at,
             backoff,
             closing,
+            question,
             Some(self.scheduler.tick_at),
         ]
         .into_iter()
@@ -1133,6 +1201,11 @@ impl Core {
             cancelling: t.cancelling,
             scheduled: t.scheduled.is_some(),
         });
+        self.snap.pending_approvals = self
+            .turn
+            .as_ref()
+            .map(|t| t.approvals.views())
+            .unwrap_or_default();
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
         }
@@ -1370,6 +1443,14 @@ async fn recv_turn(stream: Option<&mut mpsc::UnboundedReceiver<TurnEvent>>) -> O
         Some(stream) => stream.recv().await,
         None => std::future::pending().await,
     }
+}
+
+/// Resolves when any of the gates still waiting for an answer has hung up.
+async fn gate_left(waiting: Vec<&mut oneshot::Sender<tools_permissions::PrepareReply>>) {
+    if waiting.is_empty() {
+        return std::future::pending().await;
+    }
+    futures::future::select_all(waiting.into_iter().map(|reply| Box::pin(reply.closed()))).await;
 }
 
 async fn conn_closed(conn: Option<Arc<AcpConnection>>) -> (u64, String) {

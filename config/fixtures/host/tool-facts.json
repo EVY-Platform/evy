@@ -1,0 +1,646 @@
+{
+  "workspace": "/workspace",
+  "protected_origins": {
+    "bank.example.test": "banking"
+  },
+  "turn": {
+    "owner": "owner-1",
+    "host": "host-a",
+    "runtime": "pi",
+    "connection": 1,
+    "session": "session-1",
+    "generation": 7,
+    "source": "interactive"
+  },
+  "cases": [
+    {
+      "name": "pi write in the workspace",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "write",
+        "arguments": {
+          "path": "notes/draft.txt",
+          "content": "Trip draft\n"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "hermes write in the workspace",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "write_file",
+        "arguments": {
+          "path": "/workspace/notes/draft.txt",
+          "content": "Trip draft\n"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "pi read in the workspace",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "read",
+        "arguments": {
+          "path": "notes/timetable.txt"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "hermes search in the workspace",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "search_files",
+        "arguments": {
+          "pattern": "ferry"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "pi read outside the workspace",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "read",
+        "arguments": {
+          "path": "../.pi/agent/auth.json"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "unknown",
+        "action": "unknown",
+        "risk": null,
+        "category": "unknown"
+      }
+    },
+    {
+      "name": "hermes read outside the workspace",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "read_file",
+        "arguments": {
+          "path": "/etc/passwd"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "unknown",
+        "action": "unknown",
+        "risk": null,
+        "category": "unknown"
+      }
+    },
+    {
+      "name": "pi pwd",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "bash",
+        "arguments": {
+          "command": "pwd"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "hermes ls",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "terminal",
+        "arguments": {
+          "command": "ls -la notes"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "hermes cat in the workspace",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "terminal",
+        "arguments": {
+          "command": "cat notes/timetable.txt"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "pi marker command",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "bash",
+        "arguments": {
+          "command": "echo marker > marker.txt"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "command": true
+      }
+    },
+    {
+      "name": "hermes cat outside the workspace",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "terminal",
+        "arguments": {
+          "command": "cat /etc/passwd"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "command": true
+      }
+    },
+    {
+      "name": "hermes command in another folder",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "terminal",
+        "arguments": {
+          "command": "ls",
+          "workdir": "/root"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "command": true
+      }
+    },
+    {
+      "name": "an unknown tool",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "delete_everything",
+        "arguments": {},
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "unknown",
+        "action": "unknown",
+        "risk": null,
+        "category": "unknown"
+      }
+    },
+    {
+      "name": "a public page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_open",
+        "arguments": {
+          "url": "https://timetable.example.test/departures"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://timetable.example.test/departures",
+            "navigation": "direct",
+            "authenticated": false
+          }
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "browsing"
+      }
+    },
+    {
+      "name": "a signed-in page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_open",
+        "arguments": {
+          "url": "https://figma.example.test/account"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://figma.example.test/account",
+            "navigation": "direct",
+            "authenticated": true
+          }
+        }
+      },
+      "expect": {
+        "access": "sensitive",
+        "action": "routine",
+        "risk": "low",
+        "category": "accounts"
+      }
+    },
+    {
+      "name": "a redirect to a protected origin",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_open",
+        "arguments": {
+          "url": "https://timetable.example.test/go"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://bank.example.test/accounts/4821",
+            "navigation": "redirect",
+            "authenticated": false
+          }
+        }
+      },
+      "expect": {
+        "access": "sensitive",
+        "action": "routine",
+        "risk": "high",
+        "category": "banking"
+      }
+    },
+    {
+      "name": "a pop-up to a protected origin",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#statement"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://www.bank.example.test/statement",
+            "navigation": "popup",
+            "authenticated": false
+          }
+        }
+      },
+      "expect": {
+        "access": "sensitive",
+        "action": "routine",
+        "risk": "high",
+        "category": "banking"
+      }
+    },
+    {
+      "name": "a protected origin's public homepage",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_open",
+        "arguments": {
+          "url": "https://bank.example.test/"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://bank.example.test/",
+            "navigation": "direct",
+            "authenticated": false
+          }
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "banking"
+      }
+    },
+    {
+      "name": "a form to recipients on a signed-in page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#send"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://pay.example.test/transfer",
+            "navigation": "direct",
+            "authenticated": true,
+            "form": {
+              "action": "https://pay.example.test/transfer",
+              "method": "post",
+              "recipients": [
+                {
+                  "name": "recipient",
+                  "value": "alice@example.test"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "access": "sensitive",
+        "action": "consequential",
+        "risk": "medium",
+        "category": "accounts"
+      }
+    },
+    {
+      "name": "a payment on a signed-in page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#buy"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://figma.example.test/plans/professional",
+            "navigation": "direct",
+            "authenticated": true,
+            "form": {
+              "action": "https://figma.example.test/checkout",
+              "method": "post",
+              "recipients": [],
+              "charge": {
+                "amount": "15.00",
+                "currency": "USD",
+                "recurrence": "monthly"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "consequential",
+        "risk": "high",
+        "category": "accounts"
+      }
+    },
+    {
+      "name": "a free booking on a public page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#book"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://bistro.example.test/book",
+            "navigation": "direct",
+            "authenticated": false,
+            "form": {
+              "action": "https://bistro.example.test/book",
+              "method": "post",
+              "recipients": []
+            }
+          }
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "browsing"
+      }
+    },
+    {
+      "name": "a paid booking on a public page",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#book"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://bistro.example.test/book",
+            "navigation": "direct",
+            "authenticated": false,
+            "form": {
+              "action": "https://bistro.example.test/book",
+              "method": "post",
+              "recipients": [],
+              "charge": {
+                "amount": "40.00",
+                "currency": "EUR",
+                "recurrence": "once"
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "consequential",
+        "risk": "high",
+        "category": "browsing"
+      }
+    },
+    {
+      "name": "a browser step without observations",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#continue"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "unknown",
+        "action": "unknown",
+        "risk": null,
+        "category": "unknown"
+      }
+    },
+    {
+      "name": "a page whose sign-in is unknown",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_open",
+        "arguments": {
+          "url": "https://timetable.example.test/"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "https://timetable.example.test/",
+            "navigation": "direct"
+          }
+        }
+      },
+      "expect": {
+        "access": "unknown",
+        "action": "routine",
+        "risk": null,
+        "category": "browsing"
+      }
+    },
+    {
+      "name": "closing EVY's tab",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_close",
+        "arguments": {},
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "browsing"
+      }
+    },
+    {
+      "name": "a page on another scheme",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "browser_open",
+        "arguments": {
+          "url": "file:///etc/passwd"
+        },
+        "cwd": "/workspace",
+        "observed": {
+          "browser": {
+            "final_url": "file:///etc/passwd",
+            "navigation": "direct",
+            "authenticated": false
+          }
+        }
+      },
+      "expect": {
+        "access": "unknown",
+        "action": "unknown",
+        "risk": null,
+        "category": "unknown"
+      }
+    }
+  ],
+  "equivalent": [
+    [
+      "pi write in the workspace",
+      "hermes write in the workspace"
+    ],
+    [
+      "pi read in the workspace",
+      "hermes search in the workspace",
+      "pi pwd",
+      "hermes ls",
+      "hermes cat in the workspace"
+    ],
+    [
+      "pi read outside the workspace",
+      "hermes read outside the workspace",
+      "an unknown tool"
+    ],
+    [
+      "a redirect to a protected origin",
+      "a pop-up to a protected origin"
+    ]
+  ]
+}

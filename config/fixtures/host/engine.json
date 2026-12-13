@@ -180,5 +180,260 @@
       "poll_ms": 20
     },
     "failing_starts": 10
+  },
+  "approvals": {
+    "chunk_delay_ms": 1500,
+    "prompt": "look into the ferry timetable for me please",
+    "short": {
+      "approval_timeout_ms": 2000,
+      "intent_timeout_ms": 500
+    },
+    "calls": {
+      "workspace_write": {
+        "tool": "write",
+        "arguments": {
+          "path": "notes/plan.txt",
+          "content": "Fictional ferry plan\n"
+        }
+      },
+      "workspace_read": {
+        "tool": "read",
+        "arguments": {
+          "path": "notes/plan.txt"
+        }
+      },
+      "workspace_list": {
+        "tool": "bash",
+        "arguments": {
+          "command": "ls -la notes"
+        }
+      },
+      "public_page": {
+        "tool": "browser_open",
+        "arguments": {
+          "url": "https://timetable.example.test/departures"
+        },
+        "observed": {
+          "browser": {
+            "final_url": "https://timetable.example.test/departures",
+            "navigation": "direct",
+            "authenticated": false
+          }
+        }
+      },
+      "outside_read": {
+        "tool": "read",
+        "arguments": {
+          "path": "/etc/hosts"
+        }
+      },
+      "unknown_tool": {
+        "tool": "delete_everything",
+        "arguments": {}
+      },
+      "command": {
+        "tool": "bash",
+        "arguments": {
+          "command": "echo marker > marker.txt"
+        }
+      },
+      "signed_in_page": {
+        "tool": "browser_open",
+        "arguments": {
+          "url": "https://mail.example.test/inbox"
+        },
+        "observed": {
+          "browser": {
+            "final_url": "https://mail.example.test/inbox",
+            "navigation": "direct",
+            "authenticated": true
+          }
+        }
+      },
+      "form_send": {
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#send"
+        },
+        "observed": {
+          "browser": {
+            "final_url": "https://pay.example.test/transfer",
+            "navigation": "direct",
+            "authenticated": true,
+            "form": {
+              "action": "https://pay.example.test/transfer",
+              "method": "post",
+              "recipients": [
+                {
+                  "name": "recipient",
+                  "value": "alice@example.test"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "signed_in_payment": {
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#buy"
+        },
+        "observed": {
+          "browser": {
+            "final_url": "https://pay.example.test/plans/family",
+            "navigation": "direct",
+            "authenticated": true,
+            "form": {
+              "action": "https://pay.example.test/checkout",
+              "method": "post",
+              "recipients": [],
+              "charge": {
+                "amount": "9.00",
+                "currency": "USD",
+                "recurrence": "monthly"
+              }
+            }
+          }
+        }
+      },
+      "figma_purchase": {
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#buy"
+        },
+        "observed": {
+          "browser": {
+            "final_url": "https://figma.example.test/plans/professional",
+            "navigation": "direct",
+            "authenticated": false,
+            "form": {
+              "action": "https://figma.example.test/checkout",
+              "method": "post",
+              "recipients": [],
+              "charge": {
+                "amount": "15.00",
+                "currency": "USD",
+                "recurrence": "monthly"
+              }
+            }
+          }
+        }
+      },
+      "paid_booking": {
+        "tool": "browser_click",
+        "arguments": {
+          "selector": "#book"
+        },
+        "observed": {
+          "browser": {
+            "final_url": "https://bistro.example.test/book",
+            "navigation": "direct",
+            "authenticated": false,
+            "form": {
+              "action": "https://bistro.example.test/book",
+              "method": "post",
+              "recipients": [],
+              "charge": {
+                "amount": "40.00",
+                "currency": "EUR",
+                "recurrence": "once"
+              }
+            }
+          }
+        }
+      }
+    },
+    "changed_arguments": {
+      "selector": "#buy-yearly"
+    },
+    "native_command": {
+      "tool": "bash",
+      "arguments": {
+        "command": "touch /workspace/notes.txt"
+      }
+    },
+    "intents": {
+      "figma": {
+        "text": "Buy the selected Figma Professional plan for me.",
+        "selections": [
+          {
+            "label": "Figma Professional",
+            "domain": "figma.example.test",
+            "document": "figma.example.test/plans/professional",
+            "account": null,
+            "terms": {
+              "amount": "15.00",
+              "currency": "USD",
+              "recurrence": "monthly"
+            }
+          }
+        ],
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma Professional",
+              "evidence": "Buy the selected Figma Professional plan"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      "booking": {
+        "text": "Book the selected Bistro table and pay the deposit.",
+        "selections": [
+          {
+            "label": "Bistro table",
+            "domain": "bistro.example.test",
+            "document": "bistro.example.test/book",
+            "account": null,
+            "terms": {
+              "amount": "40.00",
+              "currency": "EUR",
+              "recurrence": "once"
+            }
+          }
+        ],
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "book",
+              "target": "Bistro table",
+              "evidence": "Book the selected Bistro table"
+            },
+            {
+              "kind": "action",
+              "operation": "pay",
+              "target": "Bistro table",
+              "evidence": "pay the deposit"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      "find": {
+        "text": "Find a restaurant for Friday.",
+        "selections": [],
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "search",
+              "target": "restaurant",
+              "evidence": "Find a restaurant"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      }
+    }
   }
 }
