@@ -187,13 +187,10 @@ impl Host {
         }
     }
 
-    /// Narrow this host's sync settings before it starts.
-    fn adjust(&mut self, adjust: impl FnOnce(&mut evy_host::config::SyncSettings)) {
+    /// Narrow this host's operational settings before it starts.
+    fn adjust(&mut self, adjust: impl FnOnce(&mut evy_host::config::Operational)) {
         self.settings = Settings::defaults()
-            .with_operational(|o| {
-                o.sync = self.settings.clone();
-                adjust(&mut o.sync);
-            })
+            .with_operational(adjust)
             .unwrap()
             .sync()
             .clone();
@@ -389,8 +386,8 @@ fn sorted_keys(n: usize) -> Vec<SecretKey> {
 async fn a_one_record_page_still_converges() {
     let mut a = Host::new("A");
     let mut b = Host::new("B");
-    a.adjust(|s| s.page = FX.one_record_page.page);
-    b.adjust(|s| s.page = FX.one_record_page.page);
+    a.adjust(|o| o.sync.page = FX.one_record_page.page);
+    b.adjust(|o| o.sync.page = FX.one_record_page.page);
     let c = a.new_conversation("paged");
     for _ in 0..5 {
         a.append_turn(&c.id, FX.bodies.medium);

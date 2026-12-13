@@ -1,6 +1,4 @@
 {
   "log_source": "pi",
-  "stop_wait_ms": 5000,
-  "stop_poll_ms": 100,
   "session_id_bytes": 200
 }

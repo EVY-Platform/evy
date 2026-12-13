@@ -1210,7 +1210,7 @@ esac"#,
     async fn configured_command_timeout_bounds_default_calls() {
         let limit = TEST_DATA.short_limit_ms;
         let settings = Settings::defaults()
-            .with_operational(|o| o.docker.command_timeout = limit)
+            .with_operational(|o| o.timing.command_timeout = limit)
             .unwrap();
         let (dir, _) = fake_docker(&TEST_DATA.stall_script);
         let docker = Docker::with_binary(dir.path().join("docker"), settings.docker());

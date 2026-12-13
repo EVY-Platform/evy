@@ -342,8 +342,9 @@ struct HostTuning {
     restart_attempts: usize,
     #[serde(rename = "restart_delay_ms", deserialize_with = "millis")]
     restart_delay: Duration,
-    #[serde(rename = "shutdown_turn_wait_ms", deserialize_with = "millis")]
-    shutdown_turn_wait: Duration,
+    /// The shared grace: shutdown's wait for a cancelled turn, among others.
+    #[serde(rename = "grace_ms", deserialize_with = "millis")]
+    grace: Duration,
 }
 
 impl HostTuning {
@@ -351,8 +352,8 @@ impl HostTuning {
         evy_host::config::Settings::defaults()
             .with_operational(|o| {
                 o.engine.title_chars = self.title_chars;
-                o.engine.restart_backoff = vec![self.restart_delay; self.restart_attempts];
-                o.engine.shutdown_turn_wait = self.shutdown_turn_wait;
+                o.timing.restart_backoff = vec![self.restart_delay; self.restart_attempts];
+                o.timing.grace = self.grace;
             })
             .unwrap()
     }

@@ -10,18 +10,15 @@
     "pi_tokens": 32768,
     "hermes_minimum_tokens": 64000
   },
-  "timing": {
-    "request_timeout_ms": 5000,
-    "connect_timeout_ms": 2000,
-    "pull_idle_timeout_ms": 120000,
-    "start_poll_ms": 200,
-    "poll_interval_ms": 5000,
-    "start_timeout_ms": 15000
-  },
   "binary": {
     "executable": "ollama",
-    "fallback_paths": ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"],
-    "serve_args": ["serve"],
+    "fallback_paths": [
+      "/opt/homebrew/bin/ollama",
+      "/usr/local/bin/ollama"
+    ],
+    "serve_args": [
+      "serve"
+    ],
     "context_variable": "OLLAMA_CONTEXT_LENGTH",
     "host_variable": "OLLAMA_HOST"
   },

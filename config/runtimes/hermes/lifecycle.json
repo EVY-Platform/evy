@@ -1,9 +1,4 @@
 {
   "log_source": "hermes",
-  "ready_timeout_ms": 60000,
-  "ready_retry_ms": 500,
-  "probe_shutdown_grace_ms": 3000,
-  "stop_timeout_secs": 10,
-  "import_timeout_ms": 120000,
   "session_id_bytes": 128
 }

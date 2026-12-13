@@ -50,23 +50,73 @@
     ]
   },
   "operational": {
-    "accepted": {
+    "distinct": {
+      "poll_ms": 3,
+      "tick_ms": 5,
+      "connect_timeout_ms": 7,
+      "cleanup_retry_ms": 11,
+      "grace_ms": 13,
+      "request_timeout_ms": 17,
+      "bounded_wait_ms": 2000,
+      "command_timeout_ms": 19,
+      "operation_timeout_ms": 23,
+      "startup_timeout_ms": 29,
+      "long_operation_timeout_ms": 31,
+      "background_refresh_ms": 37,
+      "refresh_interval_ms": 41,
+      "offline_gap_ms": 43,
+      "rank_refresh_ms": 47,
       "restart_backoff_ms": [
-        1,
-        3
+        53,
+        59
       ],
-      "scheduler_tick_ms": 7,
-      "offline_gap_ms": 11,
+      "pending": {
+        "pi_stop_poll_ms": 2,
+        "model_start_poll_ms": 4,
+        "hermes_ready_retry_ms": 6,
+        "acp_drain_after_exit_ms": 8,
+        "peer_startup_grace_ms": 9
+      }
+    },
+    "other_host": {
+      "poll_ms": 103,
+      "tick_ms": 105,
+      "connect_timeout_ms": 107,
+      "cleanup_retry_ms": 111,
+      "grace_ms": 113,
+      "request_timeout_ms": 117,
+      "bounded_wait_ms": 3000,
+      "command_timeout_ms": 119,
+      "operation_timeout_ms": 123,
+      "startup_timeout_ms": 129,
+      "long_operation_timeout_ms": 131,
+      "background_refresh_ms": 137,
+      "refresh_interval_ms": 141,
+      "offline_gap_ms": 143,
+      "rank_refresh_ms": 147,
+      "restart_backoff_ms": [
+        153,
+        159
+      ],
+      "pending": {
+        "pi_stop_poll_ms": 102,
+        "model_start_poll_ms": 104,
+        "hermes_ready_retry_ms": 106,
+        "acp_drain_after_exit_ms": 108,
+        "peer_startup_grace_ms": 109
+      }
+    },
+    "accepted": {
       "enough_memory_bytes": 13,
       "low_memory_bytes": 5,
       "subscribe_capacity": 1,
-      "sync_page": 1,
-      "docker_command_timeout_ms": 17
+      "sync_page": 1
     },
     "decreasing_backoff_ms": [
       5,
       1
     ],
-    "overshoot_ms": 1
+    "overshoot_ms": 1,
+    "fractional_bounded_wait_ms": 1500
   }
 }

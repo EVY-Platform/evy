@@ -88,7 +88,6 @@ pub(crate) struct ModelResource {
     pub container_api_path: String,
     pub model: ModelIdentityResource,
     pub context: ContextResource,
-    pub timing: ModelTimingResource,
     pub binary: OllamaBinaryResource,
     pub use_proxy: bool,
     pub log_source: String,
@@ -109,17 +108,6 @@ pub(crate) struct ContextResource {
     pub ollama_tokens: u64,
     pub pi_tokens: u64,
     pub hermes_minimum_tokens: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ModelTimingResource {
-    pub request_timeout_ms: u64,
-    pub connect_timeout_ms: u64,
-    pub pull_idle_timeout_ms: u64,
-    pub start_poll_ms: u64,
-    pub poll_interval_ms: u64,
-    pub start_timeout_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,7 +134,6 @@ pub(crate) struct DockerResource {
     pub cli_environment: std::collections::BTreeMap<String, String>,
     /// Added for `docker build`.
     pub build_environment: std::collections::BTreeMap<String, String>,
-    pub timing: super::operational::DockerTiming,
     /// Lines of build output kept for the error message of a failed build.
     pub build_tail_lines: usize,
     /// A `docker …` command line is shortened to this many bytes in error messages.
@@ -195,8 +182,6 @@ pub(crate) struct GatewayPolicyResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolsResource {
     pub max_request_bytes: usize,
-    pub body_wait_ms: u64,
-    pub tool_wait_ms: u64,
     /// Tool calls waiting for the engine before new ones are refused.
     pub pending_requests: usize,
 }
@@ -351,6 +336,7 @@ mod tests {
         LazyLock::force(&DOCKER);
         LazyLock::force(&ENV);
         LazyLock::force(&crate::config::operational::PACKAGED);
+        LazyLock::force(&crate::config::timing::PACKAGED);
         LazyLock::force(&TOOLS);
         LazyLock::force(&DEV);
     }
@@ -361,10 +347,10 @@ mod tests {
         host["surprise"] = serde_json::json!(true);
         assert!(serde_json::from_value::<HostResource>(host).is_err());
         let mut model: serde_json::Value = serde_json::from_str(MODEL_JSON).unwrap();
-        model["timing"]
+        model["context"]
             .as_object_mut()
             .unwrap()
-            .remove("start_poll_ms");
+            .remove("pi_tokens");
         assert!(serde_json::from_value::<ModelResource>(model).is_err());
     }
 

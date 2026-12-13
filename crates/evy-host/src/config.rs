@@ -24,6 +24,7 @@ pub(crate) mod defaults;
 pub mod endpoints;
 pub mod environment;
 pub mod operational;
+pub mod timing;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -45,6 +46,7 @@ pub use operational::{
     AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, Operational, PiLifecycle,
     SchedulerSettings, StoreSettings, SyncSettings,
 };
+pub use timing::Timing;
 
 /// Everything a host needs to start. Built by the desktop CLI (or tests).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +117,7 @@ pub struct Settings {
     docker: DockerSettings,
     tools: ToolSettings,
     operational: Operational,
+    views: operational::Views,
     development: DevelopmentSettings,
     warnings: Vec<String>,
 }
@@ -352,6 +355,8 @@ impl Settings {
         use environment::{flag, model, name, tokens};
         environment::check_mapping()?;
         let mut warnings = Vec::new();
+        let operational = operational::PACKAGED.clone();
+        let views = operational.views();
 
         let home = env.system_path(EnvTarget::Home);
         let search_path = env.search_path(EnvTarget::SearchPath);
@@ -412,7 +417,7 @@ impl Settings {
             cli: DockerCli {
                 environment: pairs(&defaults::DOCKER.cli_environment),
                 build_environment: pairs(&defaults::DOCKER.build_environment),
-                timing: operational::PACKAGED.docker.clone(),
+                timing: views.docker.clone(),
                 build_tail_lines: defaults::DOCKER.build_tail_lines,
                 describe_chars: defaults::DOCKER.describe_chars,
             },
@@ -444,16 +449,7 @@ impl Settings {
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
         let pi_context =
             tokens(env, EnvTarget::PiContextLength)?.unwrap_or(MODEL.context.pi_tokens);
-        let ms = Duration::from_millis;
-        let t = &MODEL.timing;
-        let timing = ModelTiming {
-            request_timeout: ms(t.request_timeout_ms),
-            connect_timeout: ms(t.connect_timeout_ms),
-            pull_idle_timeout: ms(t.pull_idle_timeout_ms),
-            start_poll: ms(t.start_poll_ms),
-            poll_interval: ms(t.poll_interval_ms),
-            start_timeout: ms(t.start_timeout_ms),
-        };
+        let timing = model_timing(&operational.timing);
         let mut binary_candidates: Vec<PathBuf> =
             env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
         binary_candidates.extend(
@@ -480,12 +476,7 @@ impl Settings {
             not_installed: MODEL.not_installed.clone(),
         };
 
-        let tools = ToolSettings {
-            max_request_bytes: defaults::TOOLS.max_request_bytes,
-            body_wait: ms(defaults::TOOLS.body_wait_ms),
-            tool_wait: ms(defaults::TOOLS.tool_wait_ms),
-            pending_requests: defaults::TOOLS.pending_requests,
-        };
+        let tools = tool_settings(&operational.timing);
         let dev = &defaults::DEV;
         dev.validate()?;
         let port_overrides = [
@@ -513,7 +504,8 @@ impl Settings {
             model,
             docker,
             tools,
-            operational: operational::PACKAGED.clone(),
+            operational,
+            views,
             development,
             warnings,
         };
@@ -531,32 +523,12 @@ impl Settings {
     /// Cross-field checks: positive timings and compatible context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
-        let t = m.timing;
-        for (what, d) in [
-            ("request timeout", t.request_timeout),
-            ("connect timeout", t.connect_timeout),
-            ("pull idle timeout", t.pull_idle_timeout),
-            ("start poll", t.start_poll),
-            ("poll interval", t.poll_interval),
-            ("start timeout", t.start_timeout),
-        ] {
-            if d.is_zero() {
-                bail!("the model {what} must be positive");
-            }
-        }
         let tools = self.tools;
-        if tools.max_request_bytes == 0
-            || tools.pending_requests == 0
-            || tools.body_wait.is_zero()
-            || tools.tool_wait.is_zero()
-        {
+        if tools.max_request_bytes == 0 || tools.pending_requests == 0 {
             bail!("the tool server limits must be positive");
         }
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
-        }
-        if t.start_poll > t.start_timeout {
-            bail!("the model start poll must not exceed the start timeout");
         }
         if m.ollama_context < m.hermes_minimum {
             bail!(
@@ -609,19 +581,24 @@ impl Settings {
     }
 
     pub fn engine(&self) -> &EngineSettings {
-        &self.operational.engine
+        &self.views.engine
     }
 
     pub fn sync(&self) -> &SyncSettings {
-        &self.operational.sync
+        &self.views.sync
     }
 
     pub fn pi(&self) -> &PiLifecycle {
-        &self.operational.pi
+        &self.views.pi
     }
 
     pub fn hermes(&self) -> &HermesLifecycle {
-        &self.operational.hermes
+        &self.views.hermes
+    }
+
+    /// The shared timing every view is derived from.
+    pub fn timing(&self) -> &Timing {
+        &self.operational.timing
     }
 
     pub fn operational(&self) -> &Operational {
@@ -631,7 +608,10 @@ impl Settings {
     /// This snapshot with adjusted operational settings (tests and embedders), validated.
     pub fn with_operational(mut self, adjust: impl FnOnce(&mut Operational)) -> Result<Settings> {
         adjust(&mut self.operational);
-        self.docker.cli.timing = self.operational.docker.clone();
+        self.views = self.operational.views();
+        self.docker.cli.timing = self.views.docker.clone();
+        self.model.timing = model_timing(&self.operational.timing);
+        self.tools = tool_settings(&self.operational.timing);
         self.validate()?;
         Ok(self)
     }
@@ -651,7 +631,7 @@ impl Settings {
 
     /// The sync socket for a fixed `--sync-port`.
     pub fn fixed_sync_bind(&self, port: u16) -> SocketAddr {
-        SocketAddr::new(self.operational.sync.fixed_port_bind, port)
+        SocketAddr::new(self.views.sync.fixed_port_bind, port)
     }
 
     /// The data directory when `--data-dir` is not given.
@@ -678,6 +658,28 @@ impl Settings {
             | EnvTarget::Home
             | EnvTarget::SearchPath => None,
         }
+    }
+}
+
+/// The model manager's timings.
+fn model_timing(t: &Timing) -> ModelTiming {
+    ModelTiming {
+        request_timeout: t.request_timeout,
+        connect_timeout: t.connect_timeout,
+        pull_idle_timeout: t.long_operation_timeout,
+        start_poll: t.pending.model_start_poll,
+        poll_interval: t.background_refresh,
+        start_timeout: t.command_timeout,
+    }
+}
+
+/// The tool server's limits and waits.
+fn tool_settings(t: &Timing) -> ToolSettings {
+    ToolSettings {
+        max_request_bytes: defaults::TOOLS.max_request_bytes,
+        body_wait: t.bounded_wait,
+        tool_wait: t.operation_timeout,
+        pending_requests: defaults::TOOLS.pending_requests,
     }
 }
 

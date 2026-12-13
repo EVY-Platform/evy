@@ -699,7 +699,7 @@ async fn spawn_fails_cleanly() {
 async fn configured_initialize_timeout_bounds_a_silent_agent() {
     let (log, _logs) = LogSink::channel();
     let settings = evy_host::config::Settings::defaults()
-        .with_operational(|o| o.engine.acp.initialize_timeout = FX.timeouts.initialize_timeout)
+        .with_operational(|o| o.timing.operation_timeout = FX.timeouts.initialize_timeout)
         .unwrap();
     let (program, args) = FX.commands.silent.split_first().unwrap();
     let mut silent = tokio::process::Command::new(program);
