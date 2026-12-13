@@ -23,7 +23,7 @@
               "input": [
                 "text"
               ],
-              "contextWindow": 32768,
+              "contextWindow": 65536,
               "maxTokens": 2048,
               "cost": {
                 "input": 0,
@@ -232,7 +232,7 @@
   "reasoning_effort": "none",
   "presentation_only": [
     { "EVY_PI_CONTEXT_LENGTH": "24576" },
-    { "EVY_OLLAMA_CONTEXT_LENGTH": "131072", "EVY_PI_CONTEXT_LENGTH": "65536" }
+    { "EVY_OLLAMA_CONTEXT_LENGTH": "131072" }
   ],
   "identity_digests": {
     "pi": "24fc45c351ffecadb30bb5f545a123ba64a97713b6d2f5d970bb110e26e683c8",

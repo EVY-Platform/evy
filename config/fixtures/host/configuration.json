@@ -11,7 +11,7 @@
     "model": "qwen3.5:2b-mlx",
     "label": "qwen3.5:2b-mlx",
     "ollama_context": 65536,
-    "pi_context": 32768,
+    "pi_context": 65536,
     "data_dir_under_home": "Library/Application Support/EVY/default",
     "warnings": 0
   },
@@ -134,6 +134,26 @@
       "expect": {
         "model": "llama3.2:3b",
         "label": "llama3.2:3b"
+      }
+    },
+    {
+      "why": "Pi inherits a non-default Ollama context",
+      "env": {
+        "EVY_OLLAMA_CONTEXT_LENGTH": "131072"
+      },
+      "expect": {
+        "ollama_context": 131072,
+        "pi_context": 131072
+      }
+    },
+    {
+      "why": "an explicit smaller Pi window keeps the former behaviour",
+      "env": {
+        "EVY_PI_CONTEXT_LENGTH": "32768"
+      },
+      "expect": {
+        "ollama_context": 65536,
+        "pi_context": 32768
       }
     },
     {
@@ -408,6 +428,13 @@
     {
       "env": {
         "EVY_PI_CONTEXT_LENGTH": "131072"
+      },
+      "names": "EVY_PI_CONTEXT_LENGTH"
+    },
+    {
+      "env": {
+        "EVY_OLLAMA_CONTEXT_LENGTH": "64000",
+        "EVY_PI_CONTEXT_LENGTH": "65536"
       },
       "names": "EVY_PI_CONTEXT_LENGTH"
     },

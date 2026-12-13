@@ -486,8 +486,8 @@ impl Settings {
         let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.id.clone());
         let ollama_context =
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
-        let pi_context =
-            tokens(env, EnvTarget::PiContextLength)?.unwrap_or(MODEL.context.pi_tokens);
+        // Pi plans for the whole window Ollama serves unless told to use less.
+        let pi_context = tokens(env, EnvTarget::PiContextLength)?.unwrap_or(ollama_context);
         let timing = model_timing(&operational.timing);
         let mut binary_candidates: Vec<PathBuf> =
             env.path(EnvTarget::OllamaBinary)?.into_iter().collect();

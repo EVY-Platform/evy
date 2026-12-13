@@ -50,7 +50,22 @@ struct Fixture {
     long_prompt: String,
     /// Characters streamed before the test cancels.
     cancel_after_chars: usize,
+    beyond_window: BeyondWindow,
     native: Native,
+}
+
+/// One prompt longer than Pi's former 32,768-token window: a code, filler, then the question.
+/// It stays below the packaged window minus Pi's compaction reserve and retained tokens, where
+/// Pi would compact instead of sending it whole.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BeyondWindow {
+    plant: String,
+    filler: String,
+    repeats: usize,
+    ask: String,
+    code: String,
+    former_window_tokens: u64,
 }
 
 /// A unique fake host id: random hex characters, then a fixed suffix.
@@ -447,6 +462,45 @@ async fn e_native_session_keeps_context() {
     // A native session is discarded by its header id too.
     h.adapter.discard_session(&conn, &sid).await;
     assert!(!conn.list_sessions().await.unwrap().contains(&sid));
+    h.finish(conn).await;
+}
+
+/// A prompt beyond Pi's former window is sent whole and answered: Pi plans for the window Ollama
+/// serves, and the model reads all of it. Fails under an explicit smaller `EVY_PI_CONTEXT_LENGTH`.
+#[tokio::test]
+#[ignore = "needs Docker, the Pi image and Ollama"]
+async fn g_prompt_beyond_the_former_window() {
+    let b = &FX.beyond_window;
+    let h = Harness::new().await;
+    let (conn, _) = h.prepare_and_start().await;
+    let sid = conn.new_session(&h.cwd()).await.unwrap();
+    let prompt = format!("{}\n\n{}\n\n{}", b.plant, b.filler.repeat(b.repeats), b.ask);
+    let t = Instant::now();
+    let mut rx = conn.prompt(&sid, &prompt);
+    let (mut reply, mut usage) = (String::new(), None);
+    let outcome = tokio::time::timeout(ADAPTERS.turn_timeout, async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                TurnEvent::MessageChunk(s) => reply.push_str(&s),
+                TurnEvent::Usage { used, size } => usage = Some((used, size)),
+                TurnEvent::Done(outcome) => return outcome,
+                TurnEvent::ThoughtChunk(_) | TurnEvent::ToolActivity(_) => {}
+            }
+        }
+        panic!("stream ended without Done");
+    })
+    .await
+    .expect("turn timed out");
+    eprintln!(
+        "  A ({:.2?}, {outcome:?}, usage {usage:?}): {reply:?}",
+        t.elapsed()
+    );
+    assert_eq!(outcome, TurnOutcome::EndTurn);
+    let (used, size) = usage.expect("Pi reports context usage");
+    assert!(used > b.former_window_tokens, "only {used} tokens used");
+    let settings = Settings::resolve(&Environment::from_process()).unwrap();
+    assert_eq!(size, settings.model().pi_context());
+    assert!(reply.contains(&b.code), "{reply:?}");
     h.finish(conn).await;
 }
 

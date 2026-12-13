@@ -7,7 +7,6 @@
   },
   "context": {
     "ollama_tokens": 65536,
-    "pi_tokens": 32768,
     "hermes_minimum_tokens": 64000
   },
   "binary": {

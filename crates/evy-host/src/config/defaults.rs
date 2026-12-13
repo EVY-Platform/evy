@@ -151,7 +151,6 @@ pub(crate) struct ModelIdentityResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ContextResource {
     pub ollama_tokens: u64,
-    pub pi_tokens: u64,
     pub hermes_minimum_tokens: u64,
 }
 
@@ -409,7 +408,7 @@ mod tests {
         model["context"]
             .as_object_mut()
             .unwrap()
-            .remove("pi_tokens");
+            .remove("hermes_minimum_tokens");
         assert!(serde_json::from_value::<ModelResource>(model).is_err());
     }
 
