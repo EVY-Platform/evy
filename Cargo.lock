@@ -2344,6 +2344,7 @@ name = "evy-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "evy-host",
  "gpui-kit",
@@ -2351,6 +2352,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

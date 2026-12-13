@@ -8,22 +8,15 @@ use evy_host::store::{ConversationRow, Store};
 use gpui::{
     Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 
 use crate::chrome::WindowChrome as _;
 use crate::format::relative_time;
-use crate::theme::{TEXT_SM, TEXT_XS, c, palette};
-
-pub const SIDEBAR_WIDTH: f32 = 220.;
-/// Narrowest sidebar that still shows "New chat" and a truncated title.
-pub const MIN_SIDEBAR_WIDTH: f32 = 168.;
-/// Chat column kept between the sidebar and the debug panel.
-pub const MIN_CHAT_WIDTH: f32 = 320.;
-/// The drag handle beside the sidebar, and the one beside the debug panel.
-pub const DIVIDER_WIDTH: f32 = 6.;
+use crate::settings::desktop;
+use crate::theme::{palette, space, text_sizes, theme};
 
 /// What the sidebar asks the root view to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,18 +94,19 @@ impl Sidebar {
     ) -> impl IntoElement {
         let selected = self.selected.as_deref() == Some(row.id.as_str());
         let id = row.id.clone();
+        let style = desktop().sidebar.row;
         h_flex()
             .id(SharedString::from(format!("conversation-{}", row.id)))
             .test_support()
-            .mx_2()
-            .px_2()
-            .h(px(30.))
-            .gap_2()
-            .rounded(px(6.))
+            .mx(space().md)
+            .px(space().md)
+            .h(style.height)
+            .gap(space().md)
+            .rounded(style.radius)
             .cursor_pointer()
             .block_mouse_except_scroll()
-            .when(selected, |el| el.bg(c(palette::SELECTED)))
-            .when(!selected, |el| el.hover(|s| s.bg(c(palette::ELEVATED))))
+            .when(selected, |el| el.bg(palette().selected))
+            .when(!selected, |el| el.hover(|s| s.bg(palette().elevated)))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(SidebarEvent::Open(id.clone()));
             }))
@@ -121,19 +115,19 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(TEXT_SM))
-                    .text_color(c(if selected {
-                        palette::FG
+                    .text_size(text_sizes().sm)
+                    .text_color(if selected {
+                        palette().foreground
                     } else {
-                        palette::SECONDARY_FG
-                    }))
+                        palette().secondary_foreground
+                    })
                     .child(row.title.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(TEXT_XS))
-                    .text_color(c(palette::SUBTLE_FG))
+                    .text_size(text_sizes().xs)
+                    .text_color(palette().subtle_foreground)
                     .child(relative_time(row.updated_at_ms, now)),
             )
     }
@@ -142,39 +136,41 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
+        let settings = desktop();
+        let style = settings.sidebar.new_chat;
         let new_chat = h_flex()
             .id("new-chat")
             .test_support()
-            .mx_2()
-            .px_2()
-            .h(px(32.))
-            .gap_2()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(c(palette::BORDER_STRONG))
-            .bg(c(palette::ELEVATED))
-            .hover(|s| s.bg(c(palette::SELECTED)))
+            .mx(space().md)
+            .px(space().md)
+            .h(style.height)
+            .gap(space().md)
+            .rounded(style.radius)
+            .border(theme().border_width)
+            .border_color(palette().border_strong)
+            .bg(palette().elevated)
+            .hover(|s| s.bg(palette().selected))
             .cursor_pointer()
             .block_mouse_except_scroll()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)))
             .child(
                 div()
-                    .text_color(c(palette::MUTED_FG))
-                    .text_size(px(15.))
+                    .text_color(palette().muted_foreground)
+                    .text_size(style.icon_size)
                     .child("+"),
             )
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(TEXT_SM))
+                    .text_size(text_sizes().sm)
                     .font_weight(FontWeight::MEDIUM)
                     .child("New chat"),
             )
             .child(
                 div()
-                    .text_size(px(TEXT_XS))
-                    .text_color(c(palette::SUBTLE_FG))
-                    .child("⌘N"),
+                    .text_size(text_sizes().xs)
+                    .text_color(palette().subtle_foreground)
+                    .child(settings.shortcut_hints.new_chat.as_str()),
             );
 
         let list = v_flex()
@@ -182,25 +178,25 @@ impl Render for Sidebar {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap_0p5()
-            .pb_3()
+            .gap(space().xxs)
+            .pb(space().lg)
             .child(
                 div()
-                    .px_4()
-                    .pt_4()
-                    .pb_1()
-                    .text_size(px(TEXT_XS))
+                    .px(space().xl)
+                    .pt(space().xl)
+                    .pb(space().xs)
+                    .text_size(text_sizes().xs)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(palette::SUBTLE_FG))
+                    .text_color(palette().subtle_foreground)
                     .block_mouse_except_scroll()
                     .child("Chats"),
             )
             .when_some(self.load_error.clone(), |el, e| {
                 el.child(
                     div()
-                        .px_4()
-                        .text_size(px(TEXT_XS))
-                        .text_color(c(palette::RED))
+                        .px(space().xl)
+                        .text_size(text_sizes().xs)
+                        .text_color(palette().red)
                         .block_mouse_except_scroll()
                         .child(format!("I couldn't load my chats: {e}")),
                 )
@@ -208,10 +204,10 @@ impl Render for Sidebar {
             .when(self.conversations.is_empty(), |el| {
                 el.child(
                     div()
-                        .px_4()
-                        .py_1()
-                        .text_size(px(TEXT_SM))
-                        .text_color(c(palette::SUBTLE_FG))
+                        .px(space().xl)
+                        .py(space().xs)
+                        .text_size(text_sizes().sm)
+                        .text_color(palette().subtle_foreground)
                         .block_mouse_except_scroll()
                         .child("No chats yet"),
                 )
@@ -229,24 +225,24 @@ impl Render for Sidebar {
             .fit_on_double_click()
             .w_full()
             .h_full()
-            .bg(c(palette::PANEL))
+            .bg(palette().panel)
             .child(
                 // Title-bar strip: traffic lights on the left, my host name on the right.
                 h_flex()
                     .id("sidebar-titlebar")
                     .test_support()
                     .titlebar_strip(window, cx)
-                    .pl(px(84.))
-                    .pr_4()
+                    .pl(settings.sidebar.titlebar_leading_inset)
+                    .pr(space().xl)
                     .justify_end()
                     .child(
                         div()
                             .id("sidebar-host")
                             .test_support()
                             .block_mouse_except_scroll()
-                            .text_size(px(TEXT_XS))
+                            .text_size(text_sizes().xs)
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(c(palette::MUTED_FG))
+                            .text_color(palette().muted_foreground)
                             .truncate()
                             .child(format!("EVY · {}", self.host_name)),
                     ),

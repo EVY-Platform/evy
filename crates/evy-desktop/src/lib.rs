@@ -16,6 +16,7 @@ pub mod chat_view;
 mod chrome;
 pub mod debug_panel;
 pub mod format;
+pub mod settings;
 pub mod sidebar;
 pub mod theme;
 
@@ -27,6 +28,7 @@ use gpui::{
 };
 
 use crate::app_view::AppView;
+use crate::settings::AppAction;
 
 gpui::actions!(
     evy,
@@ -44,54 +46,77 @@ gpui::actions!(
     ]
 );
 
-/// Default window size.
-pub const WINDOW_SIZE: (f32, f32) = (1280., 800.);
-/// Height of the header row (title bar area); the sidebar top and debug header match it.
-pub const HEADER_HEIGHT: f32 = 52.;
-
-/// Initialize gpui-kit, the theme, key bindings and the app menu. Call once, before opening
-/// windows.
+/// Initialize gpui-kit, the theme, key bindings and the app menu from the desktop settings. Call
+/// once, before opening windows.
 pub fn init(cx: &mut App) {
+    let settings = settings::desktop();
     gpui_kit::init(cx);
     theme::apply(cx);
-    cx.bind_keys([
-        KeyBinding::new("cmd-d", ToggleDebugPanel, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", Quit, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
-        KeyBinding::new("cmd-n", NewChat, None),
-    ]);
-    cx.set_menus([
-        Menu::new("EVY").items([MenuItem::action("Quit EVY", Quit)]),
-        Menu::new("View").items([
-            MenuItem::action("New Chat", NewChat),
-            MenuItem::action("Toggle Debug Panel", ToggleDebugPanel),
-            MenuItem::action("Toggle Full Screen", ToggleFullscreen),
-        ]),
-    ]);
+    cx.bind_keys(
+        settings
+            .keybindings
+            .iter()
+            .map(|b| key_binding(&b.keys, b.action)),
+    );
+    cx.set_menus(settings.menus.iter().map(|menu| {
+        Menu::new(menu.title.clone()).items(
+            menu.items
+                .iter()
+                .map(|item| menu_item(item.label.clone(), item.action)),
+        )
+    }));
 }
 
-/// Window title for a host: `EVY — <name>`.
+fn key_binding(keys: &'static str, action: AppAction) -> KeyBinding {
+    match action {
+        AppAction::ToggleDebugPanel => KeyBinding::new(keys, ToggleDebugPanel, None),
+        AppAction::Quit => KeyBinding::new(keys, Quit, None),
+        AppAction::ToggleFullscreen => KeyBinding::new(keys, ToggleFullscreen, None),
+        AppAction::FitScreen => KeyBinding::new(keys, FitScreen, None),
+        AppAction::NewChat => KeyBinding::new(keys, NewChat, None),
+    }
+}
+
+fn menu_item(label: String, action: AppAction) -> MenuItem {
+    match action {
+        AppAction::ToggleDebugPanel => MenuItem::action(label, ToggleDebugPanel),
+        AppAction::Quit => MenuItem::action(label, Quit),
+        AppAction::ToggleFullscreen => MenuItem::action(label, ToggleFullscreen),
+        AppAction::FitScreen => MenuItem::action(label, FitScreen),
+        AppAction::NewChat => MenuItem::action(label, NewChat),
+    }
+}
+
+/// Window title for a host, from the settings' title format (`EVY — <name>`).
 pub fn window_title(name: &str) -> String {
-    format!("EVY — {name}")
+    settings::desktop()
+        .window
+        .title_format
+        .replace("{name}", name)
 }
 
 /// Offset from the centred position so two instances on one Mac do not open on top of each
-/// other. Deterministic per name; consecutive names ("A", "B") land 60 px apart.
+/// other. Deterministic per name: one of the placement positions, spread evenly around the centre,
+/// so consecutive names ("A", "B") land one step apart.
 pub fn instance_offset(name: &str) -> Point<Pixels> {
-    let k = name.bytes().map(u32::from).sum::<u32>() % 8;
-    let step = k as f32 - 3.5;
-    point(px(step * 60.), px(step * 30.))
+    let placement = &settings::desktop().window.placement;
+    let k = name.bytes().map(u32::from).sum::<u32>() % placement.positions;
+    let centre = (placement.positions - 1) as f32 / 2.;
+    let step = k as f32 - centre;
+    point(px(step * placement.step.x), px(step * placement.step.y))
 }
 
-/// 1280×800, centred and offset per instance name, dark transparent title bar, optional native
-/// full screen.
+/// The settings' window size, centred and offset per instance name, with the settings' title bar
+/// and minimum size; optionally native full screen.
 pub fn window_options(name: &str, fullscreen: bool, cx: &App) -> WindowOptions {
-    let (w, h) = WINDOW_SIZE;
-    let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    let window = &settings::desktop().window;
+    let size_of = |s: settings::SizeSetting| size(px(s.width), px(s.height));
+    let mut bounds = Bounds::centered(None, size_of(window.size), cx);
     let offset = instance_offset(name);
-    bounds.origin.x = (bounds.origin.x + offset.x).max(px(0.));
-    bounds.origin.y = (bounds.origin.y + offset.y).max(px(0.));
+    let floor = px(window.placement.origin_floor);
+    bounds.origin.x = (bounds.origin.x + offset.x).max(floor);
+    bounds.origin.y = (bounds.origin.y + offset.y).max(floor);
+    let lights = window.titlebar.traffic_light_position;
     WindowOptions {
         window_bounds: Some(if fullscreen {
             WindowBounds::Fullscreen(bounds)
@@ -100,11 +125,11 @@ pub fn window_options(name: &str, fullscreen: bool, cx: &App) -> WindowOptions {
         }),
         titlebar: Some(TitlebarOptions {
             title: Some(window_title(name).into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(18.), px(19.))),
+            appears_transparent: window.titlebar.appears_transparent,
+            traffic_light_position: Some(point(px(lights.x), px(lights.y))),
         }),
-        app_owns_titlebar_drag: true,
-        window_min_size: Some(size(px(720.), px(480.))),
+        app_owns_titlebar_drag: window.titlebar.app_owns_drag,
+        window_min_size: Some(size_of(window.minimum_size)),
         ..Default::default()
     }
 }

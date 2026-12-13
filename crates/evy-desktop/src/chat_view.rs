@@ -22,8 +22,8 @@ use evy_host::api::{
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::{Store, TurnRow};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
@@ -43,10 +43,17 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
 use crate::format::short_id;
-use crate::theme::{TEXT_MESSAGE, TEXT_SM, TEXT_XS, c, palette};
+use crate::settings::{ChatSettings, desktop};
+use crate::theme::{palette, space, text_sizes, theme};
+
+fn settings() -> &'static ChatSettings {
+    &desktop().chat
+}
 
 /// Readable width of the message column and composer.
-pub const CONTENT_MAX_WIDTH: f32 = 760.;
+fn content_max_width() -> Pixels {
+    px(desktop().layout.content_max_width)
+}
 
 /// One rendered row of the message list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,9 +147,10 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let lines = settings().composer;
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, 10)
+                .auto_grow(lines.min_lines, lines.max_lines)
                 .submit_on_enter(true)
                 .placeholder("Message EVY")
         });
@@ -245,7 +253,8 @@ impl ChatView {
                 Some("EVY is finishing a reply before switching.".to_string())
             }
             RuntimeState::Failed { .. } => Some(format!(
-                "{runtime} stopped working. Restart it from the debug panel (⌘D)."
+                "{runtime} stopped working. Restart it from the debug panel ({}).",
+                desktop().shortcut_hints.toggle_debug_panel
             )),
         };
         reason.map(Into::into)
@@ -315,31 +324,31 @@ impl ChatView {
     }
 
     /// Colour of the status dot.
-    fn status_color(&self) -> u32 {
+    fn status_color(&self) -> Hsla {
         let s = &self.snapshot;
         if self.closing {
-            return palette::YELLOW;
+            return palette().yellow;
         }
         if self.engine_gone {
-            return palette::SUBTLE_FG;
+            return palette().subtle_foreground;
         }
         match &s.switch {
-            Some(sw) if sw.error.is_some() => return palette::RED,
+            Some(sw) if sw.error.is_some() => return palette().red,
             // The status line says "Preparing/Switching to …": not ready, whatever the old
             // runtime's state.
-            Some(_) => return palette::YELLOW,
+            Some(_) => return palette().yellow,
             None => {}
         }
         match &s.runtime.state {
             RuntimeState::Ready => match s.model.state {
-                ModelState::Failed(_) => palette::RED,
-                ModelState::Ready | ModelState::Checking => palette::GREEN,
-                _ => palette::YELLOW,
+                ModelState::Failed(_) => palette().red,
+                ModelState::Ready | ModelState::Checking => palette().green,
+                _ => palette().yellow,
             },
-            RuntimeState::Busy => palette::ACCENT,
-            RuntimeState::Failed { .. } => palette::RED,
-            RuntimeState::Stopped => palette::SUBTLE_FG,
-            _ => palette::YELLOW,
+            RuntimeState::Busy => palette().accent,
+            RuntimeState::Failed { .. } => palette().red,
+            RuntimeState::Stopped => palette().subtle_foreground,
+            _ => palette().yellow,
         }
     }
 
@@ -773,6 +782,7 @@ impl ChatView {
         }) else {
             return div().into_any_element();
         };
+        let style = settings();
         let body = match row {
             Row::Mine {
                 key,
@@ -781,27 +791,31 @@ impl ChatView {
             } => h_flex()
                 .w_full()
                 .justify_end()
-                .pt(px(if ix == 0 { 20. } else { 28. }))
+                .pt(if ix == 0 {
+                    style.messages.first_padding_top
+                } else {
+                    style.messages.exchange_padding_top
+                })
                 .child(
                     v_flex()
                         .id(SharedString::from(format!("transcript-{ix}")))
                         .test_support()
                         .block_mouse_except_scroll()
-                        .max_w(relative(0.8))
-                        .px(px(14.))
-                        .py(px(9.))
-                        .rounded(px(14.))
-                        .bg(c(palette::BUBBLE))
-                        .border_1()
-                        .border_color(c(palette::BORDER_STRONG))
-                        .text_size(px(TEXT_MESSAGE))
-                        .line_height(px(22.))
-                        .text_color(c(palette::FG))
+                        .max_w(relative(style.bubble.max_width_fraction))
+                        .px(style.bubble.padding_x)
+                        .py(style.bubble.padding_y)
+                        .rounded(style.bubble.radius)
+                        .bg(palette().bubble)
+                        .border(theme().border_width)
+                        .border_color(palette().border_strong)
+                        .text_size(text_sizes().message)
+                        .line_height(style.bubble.line_height)
+                        .text_color(palette().foreground)
                         .when(scheduled, |el| {
                             el.child(
                                 div()
-                                    .text_size(px(TEXT_XS))
-                                    .text_color(c(palette::MUTED_FG))
+                                    .text_size(text_sizes().xs)
+                                    .text_color(palette().muted_foreground)
                                     .child("Scheduled prompt"),
                             )
                         })
@@ -828,8 +842,8 @@ impl ChatView {
                 .when(text.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_size(px(TEXT_MESSAGE))
-                            .text_color(c(palette::MUTED_FG))
+                            .text_size(text_sizes().message)
+                            .text_color(palette().muted_foreground)
                             .child(if thinking { "Thinking…" } else { "…" }),
                     )
                 })
@@ -843,13 +857,13 @@ impl ChatView {
                 .test_support()
                 .block_mouse_except_scroll()
                 .w_full()
-                .pt_3()
-                .text_size(px(TEXT_XS))
-                .text_color(c(if error {
-                    palette::RED
+                .pt(space().lg)
+                .text_size(text_sizes().xs)
+                .text_color(if error {
+                    palette().red
                 } else {
-                    palette::MUTED_FG
-                }))
+                    palette().muted_foreground
+                })
                 .child(text)
                 .into_any_element(),
         };
@@ -857,9 +871,9 @@ impl ChatView {
         h_flex()
             .w_full()
             .justify_center()
-            .px_6()
-            .when(last, |el| el.pb_6())
-            .child(div().w_full().max_w(px(CONTENT_MAX_WIDTH)).child(body))
+            .px(space().xxxl)
+            .when(last, |el| el.pb(space().xxxl))
+            .child(div().w_full().max_w(content_max_width()).child(body))
             .into_any_element()
     }
 
@@ -892,25 +906,25 @@ impl ChatView {
         };
         Some(
             v_flex()
-                .mx_6()
-                .my_2()
-                .p_3()
-                .rounded(px(8.))
-                .bg(c(palette::PANEL))
-                .border_1()
-                .border_color(c(palette::BORDER))
-                .gap_2()
-                .text_size(px(TEXT_SM))
+                .mx(space().xxxl)
+                .my(space().md)
+                .p(space().lg)
+                .rounded(settings().missed_schedule.radius)
+                .bg(palette().panel)
+                .border(theme().border_width)
+                .border_color(palette().border)
+                .gap(space().md)
+                .text_size(text_sizes().sm)
                 .child(message)
                 .child(
                     div()
                         .truncate()
-                        .text_color(c(palette::MUTED_FG))
+                        .text_color(palette().muted_foreground)
                         .child(group.prompt.clone()),
                 )
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap(space().md)
                         .child(
                             decision(
                                 "missed-run",
@@ -943,34 +957,36 @@ impl ChatView {
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.switcher_shown();
         let locked = self.switcher_locked();
+        let style = settings().switcher;
         h_flex()
             .id("runtime-switcher")
             .block_mouse_except_scroll()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(7.))
-            .bg(c(palette::PANEL))
-            .border_1()
-            .border_color(c(palette::BORDER_STRONG))
+            .p(style.padding)
+            .gap(style.gap)
+            .rounded(style.radius)
+            .bg(palette().panel)
+            .border(theme().border_width)
+            .border_color(palette().border_strong)
             .children(RuntimeKind::ALL.into_iter().map(|kind| {
                 let selected = kind == shown;
                 div()
                     .id(SharedString::from(format!("runtime-{}", kind.as_str())))
-                    .px(px(10.))
-                    .h(px(22.))
+                    .px(style.segment.padding_x)
+                    .h(style.segment.height)
                     .flex()
                     .items_center()
-                    .rounded(px(5.))
-                    .text_size(px(TEXT_XS))
+                    .rounded(style.segment.radius)
+                    .text_size(text_sizes().xs)
                     .font_weight(FontWeight::MEDIUM)
                     .when(selected, |el| {
-                        el.bg(c(palette::SELECTED)).text_color(c(palette::FG))
+                        el.bg(palette().selected).text_color(palette().foreground)
                     })
                     .when(!selected, |el| {
-                        el.text_color(c(palette::MUTED_FG)).when(!locked, |el| {
-                            el.cursor_pointer()
-                                .hover(|s| s.text_color(c(palette::SECONDARY_FG)))
-                        })
+                        el.text_color(palette().muted_foreground)
+                            .when(!locked, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.text_color(palette().secondary_foreground))
+                            })
                     })
                     .aria_selected(selected)
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_runtime(kind, cx)))
@@ -980,44 +996,45 @@ impl ChatView {
     }
 
     fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = settings();
         h_flex()
             .id("chat-header")
             .test_support()
             .titlebar_strip(window, cx)
-            .px_4()
-            .gap_3()
-            .border_b_1()
-            .border_color(c(palette::BORDER))
+            .px(space().xl)
+            .gap(space().lg)
+            .border_b(theme().border_width)
+            .border_color(palette().border)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(style.header.title_gap)
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(TEXT_SM))
+                            .text_size(text_sizes().sm)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(palette::FG))
+                            .text_color(palette().foreground)
                             .child(self.title.clone()),
                     )
                     .child(
                         h_flex()
                             .id("status-line")
-                            .gap(px(6.))
+                            .gap(style.header.status_gap)
                             .min_w_0()
                             .child(
                                 div()
                                     .flex_none()
-                                    .size(px(6.))
+                                    .size(theme().status_dot)
                                     .rounded_full()
-                                    .bg(c(self.status_color())),
+                                    .bg(self.status_color()),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(TEXT_XS))
-                                    .text_color(c(palette::MUTED_FG))
+                                    .text_size(text_sizes().xs)
+                                    .text_color(palette().muted_foreground)
                                     .child(self.status_line()),
                             ),
                     ),
@@ -1027,28 +1044,31 @@ impl ChatView {
                 div()
                     .id("toggle-debug")
                     .block_mouse_except_scroll()
-                    .px(px(10.))
-                    .h(px(28.))
+                    .px(style.debug_toggle.padding_x)
+                    .h(style.debug_toggle.height)
                     .flex()
                     .items_center()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(c(palette::BORDER_STRONG))
-                    .text_size(px(TEXT_XS))
+                    .rounded(style.debug_toggle.radius)
+                    .border(theme().border_width)
+                    .border_color(palette().border_strong)
+                    .text_size(text_sizes().xs)
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .when(self.debug_open, |el| {
-                        el.bg(c(palette::SELECTED)).text_color(c(palette::FG))
+                        el.bg(palette().selected).text_color(palette().foreground)
                     })
                     .when(!self.debug_open, |el| {
-                        el.bg(c(palette::PANEL))
-                            .text_color(c(palette::MUTED_FG))
-                            .hover(|s| s.text_color(c(palette::SECONDARY_FG)))
+                        el.bg(palette().panel)
+                            .text_color(palette().muted_foreground)
+                            .hover(|s| s.text_color(palette().secondary_foreground))
                     })
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(ToggleDebugPanel), cx)
                     })
-                    .child("Debug ⌘D")
+                    .child(format!(
+                        "Debug {}",
+                        desktop().shortcut_hints.toggle_debug_panel
+                    ))
                     .test_support(),
             )
     }
@@ -1063,11 +1083,11 @@ impl ChatView {
             (None, None) => "Enter to send · Shift+Enter for a new line".into(),
         };
         let hint_color = if self.notice.is_some() {
-            palette::RED
+            palette().red
         } else if reason.is_some() {
-            palette::YELLOW
+            palette().yellow
         } else {
-            palette::SUBTLE_FG
+            palette().subtle_foreground
         };
         let action = if replying {
             Button::new("stop")
@@ -1095,46 +1115,46 @@ impl ChatView {
             .w_full()
             .flex_none()
             .justify_center()
-            .px_6()
-            .pb_5()
-            .pt_2()
+            .px(space().xxxl)
+            .pb(space().xxl)
+            .pt(space().md)
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
-                    .gap_2()
+                    .max_w(content_max_width())
+                    .gap(space().md)
                     .child(
                         v_flex()
                             .id("composer")
                             .test_support()
                             .block_mouse_except_scroll()
                             .w_full()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(c(palette::BORDER_STRONG))
-                            .bg(c(palette::PANEL))
-                            .px_1()
-                            .pt_1()
-                            .pb_2()
+                            .rounded(settings().composer.radius)
+                            .border(theme().border_width)
+                            .border_color(palette().border_strong)
+                            .bg(palette().panel)
+                            .px(space().xs)
+                            .pt(space().xs)
+                            .pb(space().md)
                             .child(
                                 Textarea::new(&self.composer)
                                     .appearance(false)
-                                    .text_size(px(TEXT_MESSAGE))
+                                    .text_size(text_sizes().message)
                                     .aria_label("Message EVY"),
                             )
                             .child(
                                 h_flex()
-                                    .pl(px(11.))
-                                    .pr(px(4.))
-                                    .gap_3()
+                                    .pl(settings().composer.hint_padding_left)
+                                    .pr(settings().composer.hint_padding_right)
+                                    .gap(space().lg)
                                     .child(
                                         div()
                                             .id("composer-hint")
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(TEXT_XS))
-                                            .text_color(c(hint_color))
+                                            .text_size(text_sizes().xs)
+                                            .text_color(hint_color)
                                             .child(hint),
                                     )
                                     .child(action),
@@ -1148,22 +1168,22 @@ impl ChatView {
             .size_full()
             .items_center()
             .justify_center()
-            .gap_2()
+            .gap(space().md)
             .child(
                 div()
                     .id("empty-title")
                     .test_support()
                     .block_mouse_except_scroll()
-                    .text_size(px(24.))
+                    .text_size(settings().empty_state.title_size)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(palette::FG))
+                    .text_color(palette().foreground)
                     .child("Ask EVY anything."),
             )
             .child(
                 div()
                     .block_mouse_except_scroll()
-                    .text_size(px(TEXT_SM))
-                    .text_color(c(palette::MUTED_FG))
+                    .text_size(text_sizes().sm)
+                    .text_color(palette().muted_foreground)
                     .child("Replies come from a model running on this Mac."),
             )
     }
@@ -1177,9 +1197,9 @@ fn peer_name(p: &PeerStatus) -> (&str, Option<&str>) {
 fn reply_text(key: SharedString, text: SharedString) -> impl IntoElement {
     div()
         .w_full()
-        .text_size(px(TEXT_MESSAGE))
-        .line_height(px(23.))
-        .text_color(c(palette::FG))
+        .text_size(text_sizes().message)
+        .line_height(settings().reply.line_height)
+        .text_color(palette().foreground)
         .child(TextView::markdown(key, text).selectable(true))
 }
 
@@ -1188,26 +1208,31 @@ fn reply_tag(
     from: Option<SharedString>,
     streaming: bool,
 ) -> impl IntoElement {
+    let tag = settings().reply.tag;
     let pill = |text: SharedString| {
         div()
-            .px(px(6.))
-            .py(px(1.))
-            .rounded(px(4.))
-            .bg(c(palette::ELEVATED))
-            .border_1()
-            .border_color(c(palette::BORDER))
-            .text_color(c(palette::MUTED_FG))
+            .px(tag.padding_x)
+            .py(tag.padding_y)
+            .rounded(tag.radius)
+            .bg(palette().elevated)
+            .border(theme().border_width)
+            .border_color(palette().border)
+            .text_color(palette().muted_foreground)
             .child(text)
     };
     h_flex()
-        .gap_1p5()
-        .text_size(px(11.))
+        .gap(space().sm)
+        .text_size(tag.text_size)
         .child(pill(runtime.display_name().into()))
         .when_some(from, |el, from| {
             el.child(pill(format!("from {from}").into()))
         })
         .when(streaming, |el| {
-            el.child(div().text_color(c(palette::SUBTLE_FG)).child("replying…"))
+            el.child(
+                div()
+                    .text_color(palette().subtle_foreground)
+                    .child("replying…"),
+            )
         })
 }
 
@@ -1227,10 +1252,10 @@ impl Render for ChatView {
             .when_some(self.load_error.clone(), |el, e| {
                 el.child(
                     div()
-                        .p_4()
+                        .p(space().xl)
                         .block_mouse_except_scroll()
-                        .text_size(px(TEXT_XS))
-                        .text_color(c(palette::RED))
+                        .text_size(text_sizes().xs)
+                        .text_color(palette().red)
                         .child(format!("I couldn't load this chat: {e}")),
                 )
             })
@@ -1240,8 +1265,11 @@ impl Render for ChatView {
                         Self::render_row(&weak, ix, cx)
                     })
                     // Rows space themselves (a new exchange gets more room than a reply).
-                    .with_row_style(StyleRefinement::default().pt(px(0.)).pb(px(0.)))
-                    .with_bottom_fade(c(palette::BG))
+                    .with_row_style({
+                        let padding = settings().messages.row_padding;
+                        StyleRefinement::default().pt(padding).pb(padding)
+                    })
+                    .with_bottom_fade(palette().background)
                     .size_full(),
                 )
             });
@@ -1250,7 +1278,7 @@ impl Render for ChatView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(palette::BG))
+            .bg(palette().background)
             .child(self.render_header(window, cx))
             .children(self.render_missed_schedule())
             .child(messages)
@@ -1264,8 +1292,8 @@ fn reply_column(ix: usize, tools: &[ToolActivity]) -> impl IntoElement + ParentE
         .test_support()
         .block_mouse_except_scroll()
         .w_full()
-        .pt(px(14.))
-        .gap(px(10.))
+        .pt(settings().reply.padding_top)
+        .gap(settings().reply.gap)
         .children(tools.iter().map(tool_status))
 }
 
@@ -1278,7 +1306,7 @@ fn tool_status(activity: &ToolActivity) -> impl IntoElement {
         _ => "running",
     };
     div()
-        .text_size(px(TEXT_XS))
-        .text_color(c(palette::MUTED_FG))
+        .text_size(text_sizes().xs)
+        .text_color(palette().muted_foreground)
         .child(format!("{name} · {status}"))
 }

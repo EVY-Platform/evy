@@ -9,8 +9,7 @@ use std::time::Duration;
 use evy_desktop::FitScreen;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
-use evy_desktop::debug_panel::{DEBUG_PANEL_WIDTH, MIN_DEBUG_PANEL_WIDTH};
-use evy_desktop::sidebar::{DIVIDER_WIDTH, MIN_CHAT_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH};
+use evy_desktop::settings::{LayoutSettings, desktop};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerState, PeerStatus,
     RuntimeState, SwitchStatus, SwitchStep,
@@ -1428,11 +1427,15 @@ fn double_click_including_new_chat_title_requests_fit_but_controls_do_not(cx: &m
     );
 }
 
+fn layout() -> &'static LayoutSettings {
+    &desktop().layout
+}
+
 #[gpui::test]
 fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
     let (_app, cx, _fx) = open_app(cx, ready_snapshot());
     let start = element_width(cx, "sidebar");
-    assert!((start - SIDEBAR_WIDTH).abs() < 1.);
+    assert!((start - layout().sidebar.width).abs() < 1.);
 
     drag_divider(cx, "sidebar-divider", start + 140.);
     let wider = element_width(cx, "sidebar");
@@ -1444,7 +1447,7 @@ fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
     drag_divider(cx, "sidebar-divider", 4_000.);
     let capped = element_width(cx, "sidebar");
     let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
-    let max = viewport - DIVIDER_WIDTH - MIN_CHAT_WIDTH;
+    let max = viewport - layout().divider.width - layout().min_chat_width;
     assert!(
         (capped - max).abs() < 1.5,
         "sidebar stops where the chat stays usable ({capped} vs {max})"
@@ -1453,7 +1456,7 @@ fn dragging_the_sidebar_divider_uses_the_spare_width(cx: &mut TestAppContext) {
     drag_divider(cx, "sidebar-divider", -2_000.);
     let narrow = element_width(cx, "sidebar");
     assert!(
-        (narrow - MIN_SIDEBAR_WIDTH).abs() < 1.5,
+        (narrow - layout().sidebar.min_width).abs() < 1.5,
         "sidebar keeps a readable width, got {narrow}"
     );
 }
@@ -1485,7 +1488,7 @@ fn dragging_the_debug_divider_resizes_the_panel_beside_an_unchanged_sidebar(
     cx.simulate_keystrokes("cmd-d");
     let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
     let start = element_width(cx, "debug-panel");
-    assert!((start - DEBUG_PANEL_WIDTH).abs() < 1.);
+    assert!((start - layout().debug_panel.width).abs() < 1.);
 
     drag_divider(cx, "debug-divider", viewport - start - 100.);
     let wider = element_width(cx, "debug-panel");
@@ -1496,17 +1499,18 @@ fn dragging_the_debug_divider_resizes_the_panel_beside_an_unchanged_sidebar(
 
     drag_divider(cx, "debug-divider", -2_000.);
     let capped = element_width(cx, "debug-panel");
-    let max = viewport - SIDEBAR_WIDTH - 2. * DIVIDER_WIDTH - MIN_CHAT_WIDTH;
+    let max =
+        viewport - layout().sidebar.width - 2. * layout().divider.width - layout().min_chat_width;
     assert!(
         (capped - max).abs() < 1.5,
         "the panel stops where the chat stays usable ({capped} vs {max})"
     );
-    assert!((element_width(cx, "sidebar") - SIDEBAR_WIDTH).abs() < 1.);
+    assert!((element_width(cx, "sidebar") - layout().sidebar.width).abs() < 1.);
 
     drag_divider(cx, "debug-divider", 4_000.);
     let narrow = element_width(cx, "debug-panel");
     assert!(
-        (narrow - MIN_DEBUG_PANEL_WIDTH).abs() < 1.5,
+        (narrow - layout().debug_panel.min_width).abs() < 1.5,
         "the panel keeps a readable width, got {narrow}"
     );
 }

@@ -8,7 +8,8 @@ use objc2_app_kit::NSView;
 use objc2_foundation::NSRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::{FitScreen, HEADER_HEIGHT};
+use crate::FitScreen;
+use crate::settings::desktop;
 
 pub(crate) trait WindowChrome:
     InteractiveElement + StatefulInteractiveElement + Styled + Sized
@@ -16,8 +17,9 @@ pub(crate) trait WindowChrome:
     /// Fit the window on double-click. Interactive children can keep their own mouse handling
     /// with [`block_mouse_except_scroll`](InteractiveElement::block_mouse_except_scroll).
     fn fit_on_double_click(self) -> Self {
-        self.on_click(|event, window, cx| {
-            if event.click_count() == 2 && event.standard_click() {
+        let clicks = desktop().window.chrome.fit_click_count;
+        self.on_click(move |event, window, cx| {
+            if event.click_count() == clicks && event.standard_click() {
                 window.dispatch_action(Box::new(FitScreen), cx);
                 cx.stop_propagation();
             }
@@ -27,8 +29,10 @@ pub(crate) trait WindowChrome:
     /// Draggable titlebar band, including its non-interactive labels.
     #[track_caller]
     fn titlebar_strip(self, window: &mut Window, cx: &mut App) -> Self {
+        let settings = desktop();
+        let chrome = settings.window.chrome;
         let press = window.use_state(cx, |_, _| None::<Point<Pixels>>);
-        self.h(px(HEADER_HEIGHT))
+        self.h(px(settings.layout.header_height))
             .flex_none()
             .occlude()
             .window_control_area(WindowControlArea::Drag)
@@ -36,9 +40,10 @@ pub(crate) trait WindowChrome:
             .on_mouse_down_out(window.listener_for(&press, |press, _, _, _| *press = None))
             .on_mouse_down(
                 MouseButton::Left,
-                window.listener_for(&press, |press, event: &MouseDownEvent, window, _| {
-                    *press = (event.click_count == 1 && !window.default_prevented())
-                        .then_some(event.position);
+                window.listener_for(&press, move |press, event: &MouseDownEvent, window, _| {
+                    *press = (event.click_count == chrome.drag_click_count
+                        && !window.default_prevented())
+                    .then_some(event.position);
                 }),
             )
             .on_mouse_up(
@@ -47,12 +52,13 @@ pub(crate) trait WindowChrome:
             )
             .on_mouse_move(window.listener_for(
                 &press,
-                |press, event: &MouseMoveEvent, window, _| {
+                move |press, event: &MouseMoveEvent, window, _| {
                     if event.pressed_button != Some(MouseButton::Left) {
                         *press = None;
                     } else if let Some(origin) = *press {
                         let delta = event.position - origin;
-                        if delta.x.abs() >= px(4.) || delta.y.abs() >= px(4.) {
+                        let threshold = chrome.drag_threshold;
+                        if delta.x.abs() >= threshold || delta.y.abs() >= threshold {
                             *press = None;
                             window.start_window_move();
                         }

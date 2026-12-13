@@ -1,10 +1,10 @@
-//! Debug panel, cmd-D or the header button, on the right (380 px until I drag its divider): Host,
-//! Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store (counts, per-origin cursors),
-//! Switch, a "Restart runtime" button, and the Log (last 500 lines) as the last section of the
-//! same scroll. Renders every `HostSnapshot` field. Jargon is fine here.
+//! Debug panel, cmd-D or the header button, on the right (the layout's debug panel width until I
+//! drag its divider): Host, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store (counts,
+//! per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up to the
+//! log cap) as the last section of the same scroll. Renders every `HostSnapshot` field. Jargon is
+//! fine here.
 
 use std::collections::VecDeque;
-use std::time::Duration;
 
 use evy_host::api::{
     Command, HostSnapshot, LogLevel, LogLine, ModelState, PeerPathKind, PeerState, RuntimeState,
@@ -12,7 +12,7 @@ use evy_host::api::{
 };
 use evy_host::record::now_ms;
 use gpui::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
@@ -29,13 +29,12 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, short_id, thousands, timestamp};
-use crate::theme::{MONO_FONT, TEXT_MONO, TEXT_SM, TEXT_XS, c, palette};
+use crate::settings::{DebugPanelSettings, desktop};
+use crate::theme::{mono_font, palette, space, text_sizes, theme};
 
-pub const DEBUG_PANEL_WIDTH: f32 = 380.;
-/// Narrowest panel that still shows a key beside a readable value.
-pub const MIN_DEBUG_PANEL_WIDTH: f32 = 280.;
-/// Log lines kept in memory and shown.
-pub const LOG_CAP: usize = 500;
+fn settings() -> &'static DebugPanelSettings {
+    &desktop().debug_panel
+}
 
 pub struct DebugPanel {
     commands: UnboundedSender<Command>,
@@ -69,7 +68,7 @@ impl DebugPanel {
         DebugPanel {
             commands,
             snapshot,
-            log: VecDeque::with_capacity(LOG_CAP),
+            log: VecDeque::with_capacity(settings().log_cap),
             scroll: ScrollHandle::new(),
             peer_input,
             peer_error: None,
@@ -92,12 +91,13 @@ impl DebugPanel {
         cx.notify();
     }
 
-    /// Append a log line (capped at [`LOG_CAP`]). The panel follows the tail if it was scrolled
+    /// Append a log line (capped at the settings' log cap). The panel follows the tail if it was scrolled
     /// to the end; one that is closed or shorter than its window stays where it is.
     pub fn push_log(&mut self, line: LogLine, cx: &mut Context<Self>) {
         let max = self.scroll.max_offset().y;
-        let following = max > px(0.) && -self.scroll.offset().y >= max - px(24.);
-        if self.log.len() == LOG_CAP {
+        let following =
+            max > px(0.) && -self.scroll.offset().y >= max - settings().follow_threshold;
+        if self.log.len() == settings().log_cap {
             self.log.pop_front();
         }
         self.log.push_back(line);
@@ -130,7 +130,7 @@ impl DebugPanel {
         self.copied = true;
         self._copied_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(1500))
+                .timer(settings().copy_feedback)
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.copied = false;
@@ -166,7 +166,7 @@ impl DebugPanel {
             ],
         )
         .child(
-            h_flex().pt_1().child(
+            h_flex().pt(space().xs).child(
                 Button::new("copy-host-id")
                     .small()
                     .label(if self.copied {
@@ -183,13 +183,13 @@ impl DebugPanel {
     fn runtime_section(&self, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let r = &self.snapshot.runtime;
         let (state, color) = match &r.state {
-            RuntimeState::Stopped => ("stopped".to_string(), palette::SUBTLE_FG),
-            RuntimeState::Preparing { step } => (format!("preparing: {step}"), palette::YELLOW),
-            RuntimeState::Starting => ("starting".into(), palette::YELLOW),
-            RuntimeState::Ready => ("ready".into(), palette::GREEN),
-            RuntimeState::Busy => ("busy".into(), palette::ACCENT),
-            RuntimeState::Draining => ("draining".into(), palette::YELLOW),
-            RuntimeState::Failed { error } => (format!("failed: {error}"), palette::RED),
+            RuntimeState::Stopped => ("stopped".to_string(), palette().subtle_foreground),
+            RuntimeState::Preparing { step } => (format!("preparing: {step}"), palette().yellow),
+            RuntimeState::Starting => ("starting".into(), palette().yellow),
+            RuntimeState::Ready => ("ready".into(), palette().green),
+            RuntimeState::Busy => ("busy".into(), palette().accent),
+            RuntimeState::Draining => ("draining".into(), palette().yellow),
+            RuntimeState::Failed { error } => (format!("failed: {error}"), palette().red),
         };
         let mut rows = vec![
             kv("kind", r.kind.display_name()),
@@ -245,7 +245,7 @@ impl DebugPanel {
         ));
         section("Runtime", rows)
             .child(
-                h_flex().pt_1().child(
+                h_flex().pt(space().xs).child(
                     Button::new("restart-runtime")
                         .small()
                         .label("Restart runtime")
@@ -261,8 +261,8 @@ impl DebugPanel {
     fn model_section(&self) -> AnyElement {
         let m = &self.snapshot.model;
         let (state, color) = match &m.state {
-            ModelState::Checking => ("checking".to_string(), palette::YELLOW),
-            ModelState::Starting => ("starting".into(), palette::YELLOW),
+            ModelState::Checking => ("checking".to_string(), palette().yellow),
+            ModelState::Starting => ("starting".into(), palette().yellow),
             ModelState::Pulling {
                 status,
                 completed,
@@ -274,10 +274,10 @@ impl DebugPanel {
                     }
                     _ => String::new(),
                 };
-                (format!("pulling: {status}{progress}"), palette::YELLOW)
+                (format!("pulling: {status}{progress}"), palette().yellow)
             }
-            ModelState::Ready => ("ready".into(), palette::GREEN),
-            ModelState::Failed(e) => (format!("failed: {e}"), palette::RED),
+            ModelState::Ready => ("ready".into(), palette().green),
+            ModelState::Failed(e) => (format!("failed: {e}"), palette().red),
         };
         section(
             "Model",
@@ -310,9 +310,9 @@ impl DebugPanel {
     fn peers_section(&self, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let peers = self.snapshot.peers.iter().map(|p| {
             let (state, color) = match p.state {
-                PeerState::Connected => ("connected", palette::GREEN),
-                PeerState::Connecting => ("connecting", palette::YELLOW),
-                PeerState::Disconnected => ("disconnected", palette::SUBTLE_FG),
+                PeerState::Connected => ("connected", palette().green),
+                PeerState::Connecting => ("connecting", palette().yellow),
+                PeerState::Disconnected => ("disconnected", palette().subtle_foreground),
             };
             let path = p
                 .path
@@ -327,21 +327,27 @@ impl DebugPanel {
                 .unwrap_or_else(|| "—".into());
             let id = p.id.clone();
             v_flex()
-                .gap_0p5()
-                .p_2()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(c(palette::BORDER))
+                .gap(space().xxs)
+                .p(space().md)
+                .rounded(settings().peer_card_radius)
+                .border(theme().border_width)
+                .border_color(palette().border)
                 .child(
                     h_flex()
-                        .gap_2()
-                        .child(div().flex_none().size(px(6.)).rounded_full().bg(c(color)))
+                        .gap(space().md)
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(theme().status_dot)
+                                .rounded_full()
+                                .bg(color),
+                        )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(c(palette::FG))
+                                .text_color(palette().foreground)
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(
                                     p.name
@@ -378,23 +384,23 @@ impl DebugPanel {
                     ),
                 ))
                 .when_some(p.last_error.clone(), |el, e| {
-                    el.child(kv_colored("last error", e, palette::RED))
+                    el.child(kv_colored("last error", e, palette().red))
                 })
                 .into_any_element()
         });
         let add =
             v_flex()
-                .gap_1()
-                .pt_1()
+                .gap(space().xs)
+                .pt(space().xs)
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap(space().md)
                         .child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&self.peer_input)
                                     .id("add-peer-input")
                                     .small()
-                                    .font_family(MONO_FONT),
+                                    .font_family(mono_font()),
                             ),
                         )
                         .child(Button::new("add-peer").small().label("Add peer").on_click(
@@ -402,13 +408,13 @@ impl DebugPanel {
                         )),
                 )
                 .when_some(self.peer_error.clone(), |el, e| {
-                    el.child(div().text_color(c(palette::RED)).child(e))
+                    el.child(div().text_color(palette().red).child(e))
                 });
-        let mut body = v_flex().gap_2();
+        let mut body = v_flex().gap(space().md);
         if self.snapshot.peers.is_empty() {
             body = body.child(
                 div()
-                    .text_color(c(palette::SUBTLE_FG))
+                    .text_color(palette().subtle_foreground)
                     .child("No peers. Add another host's ID to sync with it."),
             );
         }
@@ -461,7 +467,7 @@ impl DebugPanel {
                     kv("started", timestamp(sw.started_at_ms, now)),
                 ];
                 rows.push(match &sw.error {
-                    Some(e) => kv_colored("error", e.clone(), palette::RED),
+                    Some(e) => kv_colored("error", e.clone(), palette().red),
                     None => kv("error", "—"),
                 });
                 rows
@@ -476,42 +482,42 @@ impl DebugPanel {
             .child(section_title("Log"))
             .child(
                 div()
-                    .text_color(c(palette::SUBTLE_FG))
+                    .text_color(palette().subtle_foreground)
                     .child(format!("{} lines", self.log.len())),
             );
         let lines = v_flex()
-            .font_family(MONO_FONT)
-            .text_size(px(TEXT_MONO))
-            .line_height(px(17.))
-            .text_color(c(palette::SECONDARY_FG))
+            .font_family(mono_font())
+            .text_size(text_sizes().mono)
+            .line_height(settings().log.line_height)
+            .text_color(palette().secondary_foreground)
             .when(self.log.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_color(c(palette::SUBTLE_FG))
+                        .text_color(palette().subtle_foreground)
                         .child("No log lines yet."),
                 )
             })
             .children(self.log.iter().map(|l| {
                 let level = match l.level {
-                    LogLevel::Debug => palette::SUBTLE_FG,
-                    LogLevel::Info => palette::MUTED_FG,
-                    LogLevel::Warn => palette::YELLOW,
-                    LogLevel::Error => palette::RED,
+                    LogLevel::Debug => palette().subtle_foreground,
+                    LogLevel::Info => palette().muted_foreground,
+                    LogLevel::Warn => palette().yellow,
+                    LogLevel::Error => palette().red,
                 };
                 h_flex()
                     .items_start()
-                    .gap_2()
+                    .gap(space().md)
                     .child(
                         div()
                             .flex_none()
-                            .text_color(c(palette::SUBTLE_FG))
+                            .text_color(palette().subtle_foreground)
                             .child(clock(l.ts_ms)),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .w(px(36.))
-                            .text_color(c(level))
+                            .w(settings().log.level_width)
+                            .text_color(level)
                             .child(l.level.as_str()),
                     )
                     .child(
@@ -521,7 +527,12 @@ impl DebugPanel {
                             .child(format!("{}: {}", l.source, l.message)),
                     )
             }));
-        v_flex().px_4().py_3().gap_2().child(title).child(lines)
+        v_flex()
+            .px(space().xl)
+            .py(space().lg)
+            .gap(space().md)
+            .child(title)
+            .child(lines)
     }
 }
 
@@ -532,30 +543,30 @@ impl Render for DebugPanel {
             .id("debug-panel")
             .test_support()
             .size_full()
-            .bg(c(palette::PANEL))
-            .text_size(px(TEXT_XS))
+            .bg(palette().panel)
+            .text_size(text_sizes().xs)
             .child(
                 h_flex()
                     .id("debug-titlebar")
                     .test_support()
                     .titlebar_strip(window, cx)
-                    .px_4()
+                    .px(space().xl)
                     .justify_between()
-                    .border_b_1()
-                    .border_color(c(palette::BORDER))
+                    .border_b(theme().border_width)
+                    .border_color(palette().border)
                     .child(
                         div()
                             .block_mouse_except_scroll()
-                            .text_size(px(TEXT_SM))
+                            .text_size(text_sizes().sm)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(palette::FG))
+                            .text_color(palette().foreground)
                             .child("Debug"),
                     )
                     .child(
                         div()
                             .block_mouse_except_scroll()
-                            .text_color(c(palette::SUBTLE_FG))
-                            .child("⌘D"),
+                            .text_color(palette().subtle_foreground)
+                            .child(desktop().shortcut_hints.toggle_debug_panel.as_str()),
                     ),
             )
             .child(
@@ -589,37 +600,37 @@ fn or_dash(s: &str) -> String {
 
 fn section_title(title: &'static str) -> impl IntoElement {
     div()
-        .text_size(px(TEXT_XS))
+        .text_size(text_sizes().xs)
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(palette::MUTED_FG))
+        .text_color(palette().muted_foreground)
         .child(title.to_uppercase())
 }
 
 fn section_with(title: &'static str, body: impl IntoElement) -> gpui::Div {
     v_flex()
-        .px_4()
-        .py_3()
-        .gap_2()
-        .border_b_1()
-        .border_color(c(palette::BORDER))
+        .px(space().xl)
+        .py(space().lg)
+        .gap(space().md)
+        .border_b(theme().border_width)
+        .border_color(palette().border)
         .child(section_title(title))
         .child(body)
 }
 
 fn section(title: &'static str, rows: Vec<gpui::Div>) -> gpui::Div {
-    section_with(title, v_flex().gap_1().children(rows))
+    section_with(title, v_flex().gap(space().xs).children(rows))
 }
 
 fn kv_base(key: impl Into<SharedString>, value: gpui::Div) -> gpui::Div {
     h_flex()
         .items_start()
-        .line_height(px(18.))
-        .gap_3()
+        .line_height(settings().field.line_height)
+        .gap(space().lg)
         .child(
             div()
                 .flex_none()
-                .w(px(104.))
-                .text_color(c(palette::SUBTLE_FG))
+                .w(settings().field.key_width)
+                .text_color(palette().subtle_foreground)
                 .child(key.into()),
         )
         .child(value.flex_1().min_w_0())
@@ -629,7 +640,7 @@ fn kv(key: impl Into<SharedString>, value: impl Into<SharedString>) -> gpui::Div
     kv_base(
         key,
         div()
-            .text_color(c(palette::SECONDARY_FG))
+            .text_color(palette().secondary_foreground)
             .child(value.into()),
     )
 }
@@ -637,18 +648,18 @@ fn kv(key: impl Into<SharedString>, value: impl Into<SharedString>) -> gpui::Div
 fn kv_colored(
     key: impl Into<SharedString>,
     value: impl Into<SharedString>,
-    color: u32,
+    color: Hsla,
 ) -> gpui::Div {
-    kv_base(key, div().text_color(c(color)).child(value.into()))
+    kv_base(key, div().text_color(color).child(value.into()))
 }
 
 fn kv_mono(key: impl Into<SharedString>, value: impl Into<SharedString>) -> gpui::Div {
     kv_base(
         key,
         div()
-            .font_family(MONO_FONT)
-            .text_size(px(TEXT_MONO))
-            .text_color(c(palette::SECONDARY_FG))
+            .font_family(mono_font())
+            .text_size(text_sizes().mono)
+            .text_color(palette().secondary_foreground)
             .child(value.into()),
     )
 }

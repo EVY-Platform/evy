@@ -7,13 +7,14 @@
 //!   (capped), then quit. The `commands` sender stays alive until then (dropping every sender
 //!   counts as host death).
 //! - Configuration: CLI flags win over the allowlisted environment (`config/env.json`), which
-//!   wins over the packaged defaults. The environment is read once, here.
+//!   wins over the packaged defaults. The environment is read once, here. Desktop settings
+//!   (`config/desktop.json`: window, theme, formats, this runtime's threads) come from
+//!   `evy_desktop::settings`.
 //! - If the configuration is invalid, or the engine cannot start (for example the data dir is
 //!   locked by another instance), print why and exit non-zero instead of opening a window.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
@@ -96,6 +97,7 @@ fn main() -> ExitCode {
         }
     };
     let config = cli.host_config(settings);
+    let desktop = evy_desktop::settings::desktop();
     if cli.print_id {
         return match config.layout().load_or_create_secret_key() {
             Ok(key) => {
@@ -111,8 +113,8 @@ fn main() -> ExitCode {
 
     // tokio runs on its own worker threads for the whole process; GPUI owns the main thread.
     let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .thread_name("evy-tokio")
+        .worker_threads(desktop.engine_runtime.worker_threads)
+        .thread_name(desktop.engine_runtime.thread_name.as_str())
         .enable_all()
         .build()
     {
@@ -198,7 +200,7 @@ fn main() -> ExitCode {
 
     // Only reached if GPUI returns from its loop instead of exiting the process.
     drop(keep_alive);
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    runtime.shutdown_timeout(desktop.engine_runtime.shutdown_timeout);
     ExitCode::SUCCESS
 }
 
