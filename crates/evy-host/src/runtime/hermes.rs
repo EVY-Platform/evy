@@ -816,10 +816,14 @@ mod tests {
             r.docker_variable.as_str(),
             docker.binary().as_os_str(),
         )]);
-        let settings = crate::config::Settings::resolve_with(&env, |o| {
-            o.timing.poll = r.poll;
-            o.timing.startup_timeout = r.startup_timeout;
-        })
+        let settings = crate::config::Settings::resolve_with(
+            crate::config::Os::current().unwrap(),
+            &env,
+            |o| {
+                o.timing.poll = r.poll;
+                o.timing.startup_timeout = r.startup_timeout;
+            },
+        )
         .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let a = HermesAdapter::new(

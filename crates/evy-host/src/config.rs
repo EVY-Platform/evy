@@ -25,6 +25,7 @@ pub mod endpoints;
 pub mod environment;
 pub mod limits;
 pub mod operational;
+pub mod os;
 pub mod timing;
 
 use std::collections::BTreeMap;
@@ -50,6 +51,7 @@ pub use operational::{
     AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings, Operational,
     PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
+pub use os::{Os, PerOs};
 pub use timing::Timing;
 
 /// Everything a host needs to start. Built by the desktop CLI (or tests).
@@ -112,10 +114,12 @@ impl HostConfig {
     }
 }
 
-/// The resolved configuration: packaged defaults with environment overrides applied, validated.
-/// Immutable; built once by [`Settings::resolve`]. Changes take effect on restart.
+/// The resolved configuration: packaged defaults for one [`Os`], with environment overrides
+/// applied, validated. Immutable; built once by [`Settings::resolve`]. Changes take effect on
+/// restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    os: Os,
     host: HostSettings,
     model: ModelSettings,
     docker: DockerSettings,
@@ -309,24 +313,37 @@ impl DockerSettings {
 }
 
 impl Settings {
-    /// Packaged defaults with no environment at all. Unit tests and programmatic hosts.
+    /// Packaged defaults for this build's OS, with no environment at all.
     pub fn defaults() -> Settings {
-        Settings::resolve(&Environment::empty()).expect("packaged defaults are valid")
+        Self::defaults_for(Os::current().expect("this operating system is supported"))
     }
 
-    /// Packaged defaults with per-host timings and limits.
+    /// Packaged defaults for `os`, with no environment at all.
+    ///
+    /// Tests use this to assert every OS's expectations on either platform.
+    pub fn defaults_for(os: Os) -> Settings {
+        Self::resolve_for(os, &Environment::empty()).expect("packaged defaults are valid")
+    }
+
+    /// Packaged defaults for this build's OS, with per-host timings and limits.
     pub fn defaults_with(adjust: impl FnOnce(&mut Operational)) -> Result<Self> {
-        Self::resolve_with(&Environment::empty(), adjust)
+        Self::resolve_with(Os::current()?, &Environment::empty(), adjust)
     }
 
-    /// Packaged defaults overridden by `env`. Fails, naming the variable, on any invalid
-    /// override, before anything is created.
+    /// Packaged defaults for this build's OS, overridden by `env`. Fails, naming the variable,
+    /// on any invalid override, before anything is created.
     pub fn resolve(env: &Environment) -> Result<Settings> {
-        Self::resolve_with(env, |_| {})
+        Self::resolve_for(Os::current()?, env)
     }
 
-    /// Apply per-host adjustments before deriving any of the component settings.
+    /// [`Settings::resolve`] for a chosen OS, so a test can assert both platforms here.
+    pub fn resolve_for(os: Os, env: &Environment) -> Result<Settings> {
+        Self::resolve_with(os, env, |_| {})
+    }
+
+    /// Apply per-host adjustments before deriving any of the component settings for `os`.
     pub(crate) fn resolve_with(
+        os: Os,
         env: &Environment,
         adjust: impl FnOnce(&mut Operational),
     ) -> Result<Self> {
@@ -422,7 +439,7 @@ impl Settings {
                 &MODEL.container_api_path,
             ),
         };
-        let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.id.clone());
+        let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.ids.get(os).clone());
         let ollama_context =
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
         // Pi plans for the whole window Ollama serves unless told to use less.
@@ -462,6 +479,7 @@ impl Settings {
             environment::port(env, target)?;
         }
         let settings = Settings {
+            os,
             host,
             model,
             docker,
@@ -521,6 +539,11 @@ impl Settings {
             );
         }
         Ok(())
+    }
+
+    /// The operating system these settings were resolved for.
+    pub fn os(&self) -> Os {
+        self.os
     }
 
     pub fn host(&self) -> &HostSettings {

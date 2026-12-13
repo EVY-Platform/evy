@@ -216,8 +216,11 @@ pub(crate) fn model(env: &Environment, target: EnvTarget) -> Result<Option<Strin
 
 /// `.env.example`: one commented line per variable with its packaged default, generated from
 /// `config/env.json` and the resolved defaults (a test keeps the checked-in copy in step).
+///
+/// A default that is the same on every OS stays one line. A default that differs is one line per
+/// OS, labelled from `os_labels`, so the file can show both without naming an OS in code.
 pub fn env_example() -> String {
-    let defaults = super::Settings::defaults();
+    let resolved = super::Os::ALL.map(|os| (os, super::Settings::defaults_for(os)));
     let mut out = String::new();
     out.push_str(
         "# EVY environment overrides. Generated from config/env.json: do not edit by hand.\n\
@@ -227,12 +230,31 @@ pub fn env_example() -> String {
     for v in &ENV.variables {
         out.push('\n');
         let _ = writeln!(out, "# {}", v.summary);
-        match defaults.example_default(v.target) {
-            Some(value) => {
-                let _ = writeln!(out, "# {}={value}", v.name);
+        let values: Vec<_> = resolved
+            .iter()
+            .map(|(os, settings)| (*os, settings.example_default(v.target)))
+            .collect();
+        let first = &values[0].1;
+        if values.iter().all(|(_, value)| value == first) {
+            match first {
+                Some(value) => {
+                    let _ = writeln!(out, "# {}={value}", v.name);
+                }
+                None => {
+                    let _ = writeln!(out, "# {}=", v.name);
+                }
             }
-            None => {
-                let _ = writeln!(out, "# {}=", v.name);
+        } else {
+            for (os, value) in &values {
+                let label = ENV.os_labels.get(*os);
+                match value {
+                    Some(value) => {
+                        let _ = writeln!(out, "# {}={value}  ({label})", v.name);
+                    }
+                    None => {
+                        let _ = writeln!(out, "# {}=  ({label})", v.name);
+                    }
+                }
             }
         }
     }

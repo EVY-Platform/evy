@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 
 use evy_host::config::endpoints::{OllamaManagement, mcp_url};
-use evy_host::config::{Environment, HostConfig, Settings};
+use evy_host::config::{Environment, HostConfig, Os, PerOs, Settings};
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::model::NoopModelManager;
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
@@ -23,7 +23,7 @@ const ENV_EXAMPLE: &str = include_str!("../../../.env.example");
 #[derive(Deserialize)]
 struct Fixture {
     mcp_port: u16,
-    defaults: Expect,
+    defaults: PerOs<Expect>,
     accepted: Vec<Accepted>,
     rejected: Vec<Rejected>,
     non_unicode: NonUnicode,
@@ -159,9 +159,19 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
 #[test]
 fn packaged_defaults_match_the_independent_expectations() {
     let f = fixture();
-    let settings = Settings::defaults();
-    check(&settings, &f.defaults, f.mcp_port, "defaults");
-    assert_eq!(settings, Settings::resolve(&Environment::empty()).unwrap());
+    for os in Os::ALL {
+        let settings = Settings::defaults_for(os);
+        check(
+            &settings,
+            f.defaults.get(os),
+            f.mcp_port,
+            &format!("defaults for {os:?}"),
+        );
+        assert_eq!(
+            settings,
+            Settings::resolve_for(os, &Environment::empty()).unwrap()
+        );
+    }
 }
 
 #[test]
@@ -212,15 +222,24 @@ fn non_unicode_values() {
 #[test]
 fn hosts_resolve_independently() {
     let f = fixture();
-    let a = Settings::resolve(&env(&f.accepted[0].env)).unwrap();
-    let b = Settings::defaults();
-    assert_ne!(a, b);
-    check(&b, &f.defaults, f.mcp_port, "defaults after an override");
     let [host_a, host_b] = &f.hosts;
-    let config_a = HostConfig::new(&host_a.name, &host_a.data_dir).with_settings(a.clone());
+    for os in Os::ALL {
+        let a = Settings::resolve_for(os, &env(&f.accepted[0].env)).unwrap();
+        let b = Settings::defaults_for(os);
+        assert_ne!(a, b);
+        check(
+            &b,
+            f.defaults.get(os),
+            f.mcp_port,
+            "defaults after an override",
+        );
+        let config_a = HostConfig::new(&host_a.name, &host_a.data_dir).with_settings(a.clone());
+        assert_eq!(*config_a.settings, a);
+    }
+    // `HostConfig::new` uses the OS this build runs on.
+    let current = Settings::defaults();
     let config_b = HostConfig::new(&host_b.name, &host_b.data_dir);
-    assert_eq!(*config_a.settings, a);
-    assert_eq!(*config_b.settings, b);
+    assert_eq!(*config_b.settings, current);
 }
 
 /// The checked-in `.env.example` is generated from `config/env.json` and the defaults.

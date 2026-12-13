@@ -141,7 +141,8 @@ pub(crate) struct ModelResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelIdentityResource {
-    pub id: String,
+    /// One model per OS: an MLX build does not run on Linux.
+    pub ids: super::os::PerOs<String>,
     /// Written into both runtime profiles (Pi's sampling parameters, Hermes' agent settings).
     /// Qwen3.5 thinks by default (1–6k thought tokens per reply); `none` disables it via Ollama.
     pub reasoning_effort: String,
@@ -304,6 +305,8 @@ impl DevResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnvResource {
+    /// How `.env.example` names each OS when a default differs (`macOS`, `Linux`).
+    pub os_labels: super::os::PerOs<String>,
     pub variables: Vec<EnvVariable>,
 }
 

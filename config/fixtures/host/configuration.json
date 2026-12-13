@@ -1,19 +1,36 @@
 {
   "mcp_port": 4321,
   "defaults": {
-    "name": "EVY",
-    "runtime_fallback": "pi",
-    "gateway": "host.docker.internal",
-    "ollama": "http://127.0.0.1:11434",
-    "management": "local",
-    "container_base": "http://host.docker.internal:11434/v1",
-    "mcp": "http://host.docker.internal:4321/mcp",
-    "model": "qwen3.5:9b-mlx",
-    "label": "qwen3.5:9b-mlx",
-    "ollama_context": 65536,
-    "pi_context": 65536,
-    "data_dir_under_home": "Library/Application Support/EVY/default",
-    "warnings": 0
+    "macos": {
+      "name": "EVY",
+      "runtime_fallback": "pi",
+      "gateway": "host.docker.internal",
+      "ollama": "http://127.0.0.1:11434",
+      "management": "local",
+      "container_base": "http://host.docker.internal:11434/v1",
+      "mcp": "http://host.docker.internal:4321/mcp",
+      "model": "qwen3.5:9b-mlx",
+      "label": "qwen3.5:9b-mlx",
+      "ollama_context": 65536,
+      "pi_context": 65536,
+      "data_dir_under_home": "Library/Application Support/EVY/default",
+      "warnings": 0
+    },
+    "linux": {
+      "name": "EVY",
+      "runtime_fallback": "pi",
+      "gateway": "host.docker.internal",
+      "ollama": "http://127.0.0.1:11434",
+      "management": "local",
+      "container_base": "http://host.docker.internal:11434/v1",
+      "mcp": "http://host.docker.internal:4321/mcp",
+      "model": "qwen3.5:9b",
+      "label": "qwen3.5:9b",
+      "ollama_context": 65536,
+      "pi_context": 65536,
+      "data_dir_under_home": "Library/Application Support/EVY/default",
+      "warnings": 0
+    }
   },
   "accepted": [
     {
