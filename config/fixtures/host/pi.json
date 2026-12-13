@@ -64,7 +64,13 @@
     "listed_script": "echo {container}",
     "listed_limit_ms": 250,
     "empty_script": "true",
-    "empty_limit_ms": 5000
+    "empty_limit_ms": 5000,
+    "until_gone_script": "if [ -e \"$D/{marker}\" ]; then echo {container}; fi",
+    "marker": "listed",
+    "gone_after_ms": 1000,
+    "polls_ms": [50, 250],
+    "until_gone_limit_ms": 10000,
+    "extra_checks": 2
   },
   "session_ids": {
     "valid": [

@@ -437,6 +437,7 @@ mod tests {
         exec: Exec,
         staging: Staging,
         gateway: Gateway,
+        readiness: Readiness,
         session_ids: SessionIds,
     }
 
@@ -516,6 +517,35 @@ mod tests {
         stop_error: String,
         run_call: String,
         cleanup_calls: Vec<String>,
+    }
+
+    /// A fake `docker` whose `exec` (one readiness probe) never answers ACP. Each probe touches
+    /// `<pid>.{start}` and `<pid>.{end}` in the fake's scratch dir, and `{overlapped}` if another
+    /// probe was still running.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Readiness {
+        docker_variable: String,
+        script: String,
+        overlapped: String,
+        start: String,
+        end: String,
+        #[serde(
+            rename = "poll_ms",
+            deserialize_with = "crate::config::operational::millis"
+        )]
+        poll: Duration,
+        #[serde(
+            rename = "startup_timeout_ms",
+            deserialize_with = "crate::config::operational::millis"
+        )]
+        startup_timeout: Duration,
+        /// File timestamps may be this much coarser than the clock.
+        #[serde(
+            rename = "timestamp_slack_ms",
+            deserialize_with = "crate::config::operational::millis"
+        )]
+        timestamp_slack: Duration,
     }
 
     #[derive(Deserialize)]
@@ -783,6 +813,93 @@ mod tests {
         assert!(warning.message.contains(&g.stop_error), "{warning:?}");
         // Never a hard kill: no `rm -f` while the graceful stop has not succeeded.
         assert_eq!(calls(&dir)[1..], cleanup[..1]);
+    }
+
+    /// Readiness probes run one at a time, at least the configured poll apart, all within one
+    /// startup deadline; the error counts every probe.
+    #[tokio::test]
+    async fn readiness_probes_are_sequential_and_a_poll_apart() {
+        use crate::runtime::docker::tests::fake_docker;
+        let r = &FX.readiness;
+        let script = fill(
+            &r.script,
+            &[
+                ("overlapped", &r.overlapped),
+                ("start", &r.start),
+                ("end", &r.end),
+            ],
+        );
+        let (dir, docker) = fake_docker(&script);
+        let env = crate::config::Environment::from_pairs([(
+            r.docker_variable.as_str(),
+            docker.binary().as_os_str(),
+        )]);
+        let settings = crate::config::Settings::resolve(&env)
+            .unwrap()
+            .with_operational(|o| {
+                o.timing.poll = r.poll;
+                o.timing.startup_timeout = r.startup_timeout;
+            })
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let a = HermesAdapter::new(
+            &HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings),
+            &FX.host.id,
+        );
+        assert_eq!(a.lifecycle.ready_retry, r.poll);
+        assert_eq!(a.lifecycle.ready_timeout, r.startup_timeout);
+
+        let err = match a.start(LogSink::discard()).await {
+            Ok(_) => panic!("a probe that never answers became ready"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(err.contains("did not become ready"), "{err}");
+        assert!(
+            !dir.path().join(&r.overlapped).exists(),
+            "probes overlapped"
+        );
+
+        // (start, end) of every probe, in start order. Only the last can lack an end: the
+        // startup deadline cuts its attempt short.
+        let modified = |path: &Path| std::fs::metadata(path).ok()?.modified().ok();
+        let mut probes: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.unwrap().path();
+                let pid = path.file_stem()?.to_str()?.to_owned();
+                (path.extension()?.to_str()? == r.start).then(|| {
+                    let end = dir.path().join(format!("{pid}.{}", r.end));
+                    (modified(&path).unwrap(), modified(&end))
+                })
+            })
+            .collect();
+        probes.sort();
+        assert!(probes.len() > 1, "{err}");
+        let attempts: usize = err
+            .split(" attempts)")
+            .next()
+            .and_then(|head| head.rsplit('(').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no attempt count: {err}"));
+        // A probe cut short before it marked its start is still an attempt.
+        assert!(
+            attempts == probes.len() || attempts == probes.len() + 1,
+            "{} probes: {err}",
+            probes.len()
+        );
+        for pair in probes.windows(2) {
+            let ((_, ended), (next, _)) = (pair[0], pair[1]);
+            let ended = ended.expect("only the last probe is cut short");
+            let gap = next.duration_since(ended).expect("probes overlapped");
+            assert!(gap + r.timestamp_slack >= r.poll, "probes {gap:?} apart");
+        }
+        let span = probes[probes.len() - 1]
+            .0
+            .duration_since(probes[0].0)
+            .unwrap();
+        assert!(span < r.startup_timeout, "probes spanned {span:?}");
+        let most = usize::try_from(r.startup_timeout.as_millis() / r.poll.as_millis()).unwrap() + 1;
+        assert!(probes.len() <= most, "{} probes", probes.len());
     }
 
     #[test]

@@ -187,7 +187,57 @@
           "status": "success"
         }
       ]
+    },
+    "steady": {
+      "lines": [
+        {
+          "status": "pulling manifest"
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 0
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 250
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 500
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 750
+        },
+        {
+          "status": "pulling 9dd89c688f18",
+          "digest": "sha256:9dd8",
+          "total": 1000,
+          "completed": 1000
+        },
+        {
+          "status": "verifying sha256 digest"
+        },
+        {
+          "status": "success"
+        }
+      ],
+      "line_interval_ms": 150,
+      "idle_timeout_ms": 500
     }
+  },
+  "slow_start": {
+    "start_poll_ms": 100,
+    "start_timeout_ms": 5000,
+    "answer_after_ms": 700
   },
   "serve": {
     "binary": "ollama",

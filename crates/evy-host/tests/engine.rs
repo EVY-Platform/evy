@@ -247,7 +247,20 @@ struct Scheduling {
     scheduled_tool_due_in_ms: i64,
     /// Records read per origin when counting run attempts.
     run_page: usize,
+    peer_grace: PeerGrace,
     missed: Missed,
+}
+
+/// A host whose only peer never connects, with a scaled peer startup grace.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerGrace {
+    #[serde(rename = "grace_ms", deserialize_with = "millis")]
+    grace: Duration,
+    due_in_ms: i64,
+    /// Generous bound on how long after the grace the run may start.
+    #[serde(rename = "late_by_ms", deserialize_with = "millis")]
+    late_by: Duration,
 }
 
 /// An hourly schedule whose first occurrence was `hours` hours and `extra_ms` ago.
@@ -2533,6 +2546,70 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     assert_eq!(attempts.len(), 1);
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// A host with a peer waits up to the peer startup grace for the peer's first offer. When the
+/// peer never connects, the host runs a due schedule itself once the grace is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
+    let g = &FX.scheduling.peer_grace;
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let mut sync = SyncConfig::local_test(&FX.hosts.a);
+    sync.peers = vec![key_id(&tmp.path().join(&FX.layout.peers[0]))];
+    let settings = evy_host::config::Settings::defaults()
+        .with_operational(|o| o.timing.grace = g.grace)
+        .unwrap();
+    assert_eq!(settings.engine().scheduler.peer_startup_grace, g.grace);
+    // Taken before the engine (and its scheduler) starts.
+    let opened = now_ms();
+    let mut host = Host::ready(
+        &tmp.path().join(&FX.layout.host),
+        &fakes,
+        Opts {
+            sync,
+            settings: Some(settings),
+            ..Opts::default()
+        },
+    )
+    .await;
+    host.wait_snap("the peer is listed", |s| s.peers.len() == 1)
+        .await;
+    let now = now_ms();
+    let schedule = schedule_for(&host, Frequency::Once, now, now + g.due_in_ms);
+    wait_until("the schedule ran", || {
+        host.turn_ids(&schedule.conversation_id).len() == 1
+    })
+    .await;
+    assert!(
+        host.snap()
+            .peers
+            .iter()
+            .all(|p| p.state != PeerState::Connected)
+    );
+    let origin = host.snap().host_id;
+    let started: Vec<i64> = host
+        .store
+        .records_after(&origin, 0, FX.scheduling.run_page)
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record.decode().unwrap() {
+            RecordBody::Run(event)
+                if event.run.state == RunState::Started
+                    && event.run.occurrence.schedule_id == schedule.id =>
+            {
+                Some(event.run.at_ms)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let waited = started[0] - opened;
+    let grace = i64::try_from(g.grace.as_millis()).unwrap();
+    let late_by = i64::try_from(g.late_by.as_millis()).unwrap();
+    assert!(waited >= grace, "ran {waited} ms after opening");
+    assert!(waited < grace + late_by, "ran {waited} ms after opening");
+    host.shutdown().await;
 }
 
 #[tokio::test]

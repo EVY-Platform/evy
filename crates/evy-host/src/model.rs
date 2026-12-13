@@ -794,6 +794,7 @@ mod tests {
         fake_ollama: FakeOllama,
         timing: Timing,
         pulls: Pulls,
+        slow_start: SlowStart,
         serve: Serve,
         live: Live,
     }
@@ -890,6 +891,31 @@ mod tests {
         error: RetriedPull,
         other_model: OtherModelPull,
         external: Lines,
+        steady: SteadyPull,
+    }
+
+    /// Progress lines arriving more often than the idle timeout, for longer than it in total.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SteadyPull {
+        lines: Vec<Value>,
+        #[serde(rename = "line_interval_ms", deserialize_with = "millis")]
+        line_interval: Duration,
+        #[serde(rename = "idle_timeout_ms", deserialize_with = "millis")]
+        idle_timeout: Duration,
+    }
+
+    /// A spawned `ollama serve` that answers some polls after it started.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SlowStart {
+        #[serde(rename = "start_poll_ms", deserialize_with = "millis")]
+        start_poll: Duration,
+        #[serde(rename = "start_timeout_ms", deserialize_with = "millis")]
+        start_timeout: Duration,
+        /// How long after the serve started Ollama begins answering.
+        #[serde(rename = "answer_after_ms", deserialize_with = "millis")]
+        answer_after: Duration,
     }
 
     #[derive(Deserialize)]
@@ -1146,10 +1172,14 @@ mod tests {
         ps: Mutex<Value>,
         /// NDJSON lines `/api/pull` streams, one per `pull_line_interval`.
         pull_lines: Vec<Value>,
+        /// Overrides the fixture's `pull_line_interval`.
+        pull_line_interval: Option<Duration>,
         /// `/api/pull` goes silent after this many lines (0: before sending the headers).
         pull_stall_after: Option<usize>,
         pull_bodies: Mutex<Vec<Value>>,
         ps_calls: AtomicUsize,
+        /// When each `/api/version` request arrived, answered or not.
+        version_calls: Mutex<Vec<Instant>>,
     }
 
     impl Fake {
@@ -1174,6 +1204,7 @@ mod tests {
     }
 
     async fn version(State(f): State<Arc<Fake>>) -> Response {
+        f.version_calls.lock().unwrap().push(Instant::now());
         if !f.is_up() {
             return unavailable();
         }
@@ -1224,8 +1255,11 @@ mod tests {
             std::future::pending::<()>().await;
         }
         let lines = f.pull_lines.clone();
-        let stream = futures::stream::iter(lines).then(|line| async move {
-            tokio::time::sleep(FX.fake_ollama.pull_line_interval).await;
+        let interval = f
+            .pull_line_interval
+            .unwrap_or(FX.fake_ollama.pull_line_interval);
+        let stream = futures::stream::iter(lines).then(move |line| async move {
+            tokio::time::sleep(interval).await;
             Ok::<_, Infallible>(format!("{line}\n"))
         });
         let stream = match f.pull_stall_after {
@@ -1289,6 +1323,20 @@ mod tests {
                 ..base.timing
             },
             ..base
+        }
+    }
+
+    /// A config built from settings whose operational inputs `adjust` changed.
+    fn scaled_config(
+        endpoint: String,
+        dir: &Path,
+        adjust: impl FnOnce(&mut crate::config::operational::Operational),
+    ) -> OllamaConfig {
+        let settings = defaults().with_operational(adjust).unwrap();
+        OllamaConfig {
+            origin: origin(&endpoint),
+            binary_candidates: Vec::new(),
+            ..OllamaConfig::for_host(&settings, &DataLayout::new(dir))
         }
     }
 
@@ -1510,6 +1558,47 @@ mod tests {
             pull_attempts(&fake, scenario.attempts).await;
             m.shutdown().await;
         }
+    }
+
+    /// The idle timeout counts read inactivity, not the pull's total time: a pull that keeps
+    /// sending progress succeeds although it takes longer than the timeout.
+    #[tokio::test]
+    async fn a_pull_that_keeps_sending_progress_outlasts_the_idle_timeout() {
+        let scenario = &FX.pulls.steady;
+        let lines = u32::try_from(scenario.lines.len()).unwrap();
+        assert!(scenario.line_interval < scenario.idle_timeout);
+        assert!(scenario.line_interval * lines > scenario.idle_timeout);
+        let fake = Fake {
+            pull_lines: scenario.lines.clone(),
+            pull_line_interval: Some(scenario.line_interval),
+            ..fake_with_model()
+        };
+        fake.tags.lock().unwrap().clear();
+        let fake = Arc::new(fake);
+        let endpoint = serve(fake.clone()).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = scaled_config(endpoint, tmp.path(), |o| {
+            o.timing.long_operation_timeout = scenario.idle_timeout;
+        });
+        assert_eq!(config.timing.pull_idle_timeout, scenario.idle_timeout);
+        let m = OllamaManager::new(config);
+        let states = record_states(&m);
+        let started = Instant::now();
+        m.start(LogSink::discard());
+
+        wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+        assert!(started.elapsed() > scenario.idle_timeout);
+        assert_eq!(
+            fake.pull_bodies.lock().unwrap().len(),
+            1,
+            "one pull, no retry"
+        );
+        let states = states.lock().unwrap().clone();
+        assert!(
+            !states.iter().any(|s| matches!(s, ModelState::Failed(_))),
+            "{states:?}"
+        );
+        m.shutdown().await;
     }
 
     #[tokio::test]
@@ -1789,6 +1878,51 @@ mod tests {
         let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
         assert!(!s.managed, "the other host's serve is the one running");
         m.shutdown().await;
+    }
+
+    /// A spawned serve that answers only after several polls is still found before the start
+    /// timeout, and the version checks are at least the start poll apart.
+    #[tokio::test]
+    async fn a_serve_that_answers_late_is_found_by_polls_a_start_poll_apart() {
+        let slow = &FX.slow_start;
+        assert!(slow.start_poll < slow.answer_after && slow.answer_after < slow.start_timeout);
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = fake_binary(tmp.path(), &FX.serve.tails.long);
+        let fake = Arc::new(fake_with_model());
+        fake.up.store(false, Ordering::SeqCst);
+        let endpoint = serve(fake.clone()).await;
+        let mut config = scaled_config(endpoint, tmp.path(), |o| {
+            o.timing.poll = slow.start_poll;
+            o.timing.command_timeout = slow.start_timeout;
+        });
+        assert_eq!(config.timing.start_poll, slow.start_poll);
+        assert_eq!(config.timing.start_timeout, slow.start_timeout);
+        config.binary_candidates = vec![bin];
+        let m = OllamaManager::new(config);
+        m.start(LogSink::discard());
+
+        let marker = tmp.path().join(&FX.serve.spawned);
+        tokio::time::timeout(FX.timing.marker_wait, async {
+            while !marker.exists() {
+                tokio::time::sleep(FX.timing.retry_poll).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(slow.answer_after).await;
+        fake.up.store(true, Ordering::SeqCst);
+
+        let s = wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
+        assert!(s.managed, "found the serve this host started");
+        m.shutdown().await;
+        // The first check found nothing and started the serve; the rest are its start polls.
+        let calls = fake.version_calls.lock().unwrap().clone();
+        let polls = &calls[1..];
+        assert!(polls.len() > 1, "unanswered polls were retried: {polls:?}");
+        for pair in polls.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(gap >= slow.start_poll, "polls {gap:?} apart");
+        }
     }
 
     #[tokio::test]

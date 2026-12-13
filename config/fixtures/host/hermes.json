@@ -82,6 +82,16 @@
     "run_call": "run -d --name {container}",
     "cleanup_calls": ["stop -t 10 {container}", "rm -f {container}"]
   },
+  "readiness": {
+    "docker_variable": "EVY_DOCKER",
+    "script": "case \"$1\" in\n  run) echo gateway ;;\n  exec)\n    touch \"$D/$$.{start}\"\n    mkdir \"$D/probing\" || touch \"$D/{overlapped}\"\n    sleep 0.05\n    touch \"$D/$$.{end}\"\n    rmdir \"$D/probing\"\n    exit 1 ;;\nesac",
+    "overlapped": "overlapped",
+    "start": "start",
+    "end": "end",
+    "poll_ms": 150,
+    "startup_timeout_ms": 1500,
+    "timestamp_slack_ms": 20
+  },
   "session_ids": {
     "valid": ["evy-0193b7a2-4c1d-7e00-8000-000000000000", "a_b.c"],
     "invalid": ["", "../x", ".hidden", "a/b", "a b", "a\nb"],

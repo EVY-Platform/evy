@@ -113,6 +113,11 @@
     "retry_due_in_ms": 400,
     "scheduled_tool_due_in_ms": 500,
     "run_page": 30,
+    "peer_grace": {
+      "grace_ms": 2000,
+      "due_in_ms": 200,
+      "late_by_ms": 10000
+    },
     "missed": {
       "hour_ms": 3600000,
       "hours": 120,

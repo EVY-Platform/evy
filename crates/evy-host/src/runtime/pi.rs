@@ -500,6 +500,19 @@ mod tests {
         empty_script: String,
         #[serde(deserialize_with = "crate::config::operational::millis")]
         empty_limit_ms: Duration,
+        /// Lists the container while `{marker}` exists in the fake's scratch dir.
+        until_gone_script: String,
+        marker: String,
+        /// When the test removes the marker, after `wait_gone` started.
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        gone_after_ms: Duration,
+        /// Poll cadences compared, smallest first.
+        #[serde(deserialize_with = "crate::config::operational::millis_list")]
+        polls_ms: Vec<Duration>,
+        #[serde(deserialize_with = "crate::config::operational::millis")]
+        until_gone_limit_ms: Duration,
+        /// Checks allowed beyond one per poll while the container was listed.
+        extra_checks: usize,
     }
 
     #[derive(Deserialize)]
@@ -721,6 +734,55 @@ mod tests {
         for len in [new + 1, legacy, legacy + 1] {
             assert!(a.import_path(&id(len)).exists(), "{len} bytes");
         }
+    }
+
+    /// `stop` checks Docker once per configured poll while the container is still listed: a
+    /// larger poll means fewer `docker ps` calls for the same wait.
+    #[tokio::test]
+    async fn waiting_for_the_container_checks_docker_once_per_poll() {
+        use crate::runtime::docker::tests::{calls, fake_docker};
+        let w = &FX.wait_gone;
+        let h = &FX.host;
+        let script = fill(
+            &w.until_gone_script,
+            &[("marker", &w.marker), ("container", &FX.container)],
+        );
+        let mut counts = Vec::new();
+        for &poll in &w.polls_ms {
+            let settings = crate::config::Settings::defaults()
+                .with_operational(|o| o.timing.poll = poll)
+                .unwrap();
+            let a = PiAdapter::new(
+                &HostConfig::new(&h.name, &h.data_dir).with_settings(settings),
+                &h.id,
+            );
+            assert_eq!(a.lifecycle.stop_poll, poll);
+            let (dir, docker) = fake_docker(&script);
+            let marker = dir.path().join(&w.marker);
+            std::fs::write(&marker, "").unwrap();
+            let started = Instant::now();
+            let (gone, ()) = tokio::join!(a.wait_gone(&docker, w.until_gone_limit_ms), async {
+                tokio::time::sleep(w.gone_after_ms).await;
+                std::fs::remove_file(&marker).unwrap();
+            });
+            assert!(gone.unwrap(), "poll {poll:?}");
+            assert!(started.elapsed() >= w.gone_after_ms);
+            let checks = calls(&dir).len();
+            // Polls are at least `poll` apart, so the listed period allows at most one check per
+            // poll (plus the first and the one that finds it gone). At least one check saw it
+            // listed and one saw it gone.
+            let most = usize::try_from(w.gone_after_ms.as_millis() / poll.as_millis()).unwrap()
+                + w.extra_checks;
+            assert!(
+                checks > 1 && checks <= most,
+                "poll {poll:?}: {checks} checks, at most {most}"
+            );
+            counts.push(checks);
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] > pair[1]),
+            "a larger poll checks less often: {counts:?}"
+        );
     }
 
     #[test]

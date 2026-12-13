@@ -13,6 +13,7 @@ use std::time::Duration;
 use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
 use evy_host::api::{LogLevel, LogLine, LogSink};
 use evy_host::config::operational::millis;
+use evy_host::contracts::fill;
 use evy_host::runtime::fake::FAKE;
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -35,6 +36,7 @@ struct Fixture {
     history: History,
     recall: Recall,
     commands: Commands,
+    late_reply: LateReply,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +118,24 @@ struct Commands {
     exits: String,
     /// A program that never speaks ACP, with its arguments.
     silent: Vec<String>,
+}
+
+/// A shell agent that answers `initialize`, then exits and answers `session/new` from a
+/// background job `{delay}` (seconds) later with the session id `{session}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LateReply {
+    /// The shell and its flag taking the script.
+    shell: Vec<String>,
+    script: String,
+    session: String,
+    /// The drain window the test configures.
+    #[serde(rename = "drain_ms", deserialize_with = "millis")]
+    drain: Duration,
+    #[serde(rename = "within_ms", deserialize_with = "millis")]
+    within: Duration,
+    #[serde(rename = "after_ms", deserialize_with = "millis")]
+    after: Duration,
 }
 
 /// The file also holds the `src/acp.rs` unit-test data under `unit`.
@@ -717,4 +737,49 @@ async fn configured_initialize_timeout_bounds_a_silent_agent() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// `session/new` against the late-reply agent, whose answer comes `delay` after it exited.
+async fn late_session(
+    delay: Duration,
+    settings: &evy_host::config::AcpSettings,
+) -> anyhow::Result<String> {
+    let late = &FX.late_reply;
+    let script = fill(
+        &late.script,
+        &[
+            ("delay", &format!("{:.3}", delay.as_secs_f64())),
+            ("session", &late.session),
+        ],
+    );
+    let (program, args) = late.shell.split_first().unwrap();
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args).arg(script);
+    let (log, _logs) = LogSink::channel();
+    let (conn, _) = timeout(t(), AcpConnection::spawn(cmd, log, settings))
+        .await
+        .expect("spawn timed out")
+        .expect("spawn failed");
+    let result = timeout(t(), conn.new_session(&FX.cwd))
+        .await
+        .expect("session/new stalled");
+    conn.shutdown(t()).await;
+    result
+}
+
+/// After the agent exits, output it already started is still read for the drain window: a
+/// reply arriving within it reaches the caller, one arriving after it does not.
+#[tokio::test]
+async fn output_after_exit_is_read_only_within_the_drain_window() {
+    let late = &FX.late_reply;
+    assert!(late.within < late.drain && late.drain < late.after);
+    let settings = evy_host::config::Settings::defaults()
+        .with_operational(|o| o.timing.cleanup_retry = late.drain)
+        .unwrap();
+    let acp = &settings.engine().acp;
+    assert_eq!(acp.drain_after_exit, late.drain);
+
+    assert_eq!(late_session(late.within, acp).await.unwrap(), late.session);
+    let err = late_session(late.after, acp).await.unwrap_err();
+    assert!(format!("{err:#}").contains("exited"), "{err:#}");
 }

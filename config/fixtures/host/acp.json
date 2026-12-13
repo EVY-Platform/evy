@@ -138,6 +138,17 @@
         "/bin/sleep",
         "10"
       ]
+    },
+    "late_reply": {
+      "shell": [
+        "/bin/sh",
+        "-c"
+      ],
+      "script": "read line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\nprintf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\"\nread line\nid=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n(sleep {delay}; printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"{session}\"}}\\n' \"$id\") &\nexit 0",
+      "session": "late-session",
+      "drain_ms": 600,
+      "within_ms": 100,
+      "after_ms": 1500
     }
   }
 }
