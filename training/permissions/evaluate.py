@@ -117,8 +117,11 @@ def compare_step(reference, assisted, variant, category):
     assisted_decision = prompt(assisted, grants, requested)
     reference_kinds = asked_kinds(reference_decision)
     assisted_kinds = asked_kinds(assisted_decision)
-    if reference_kinds is None or assisted_kinds is None:
+    if assisted_kinds is None:
         missed = []
+        unnecessary = []
+    elif reference_kinds is None:
+        missed = ["pause"]
         unnecessary = []
     else:
         missed = _kind_list(reference_kinds - assisted_kinds)
@@ -158,8 +161,6 @@ def apply_head(target, probabilities, policy, evidence):
         positive = calibrate.POSITIVE[target]
         if probabilities[classes.index(positive)] >= policy["threshold"]:
             predicted = positive
-        elif predicted == positive:
-            predicted = next(label for label, _score in pairs if label != positive)
     return predicted, False
 
 

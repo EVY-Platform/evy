@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::api::AuditOutcome;
+use crate::engine::intent::Term;
 use crate::engine::operations::{Code, Source, State};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, Audience, EffectKind, Kind, Reason, Risk, Sensitivity,
@@ -87,6 +88,8 @@ pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = La
         PermissionFeaturesContract::validate,
     )
 });
+pub(crate) static INTENT: LazyLock<IntentContract> =
+    LazyLock::new(|| load(resource!("intent.json"), IntentContract::validate));
 
 /// `config/contracts/store.sql`: the local store schema, applied on every open.
 pub const STORE_SQL: &str = resource!("store.sql").1;
@@ -705,6 +708,10 @@ pub struct OllamaPaths {
     pub tags: String,
     pub pull: String,
     pub ps: String,
+    /// Native chat, for local intent extraction.
+    pub chat: String,
+    /// A model's details, including the least Ollama version it runs on.
+    pub show: String,
 }
 
 /// `config/contracts/sessions.json`: what every runtime's session cache shares: the transcript
@@ -1234,6 +1241,121 @@ impl PermissionFeaturesContract {
     }
 }
 
+/// `config/contracts/intent.json`: the versioned prompt and response schema of local intent
+/// extraction. The schema is sent to Ollama as is, so it must name exactly the kinds, verbs and
+/// terms the host understands.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentContract {
+    pub prompt_version: String,
+    pub schema_version: String,
+    pub stream: bool,
+    pub think: bool,
+    pub options: IntentOptions,
+    pub roles: IntentRoles,
+    /// The system prompt, one line per entry.
+    pub system: Vec<String>,
+    pub user: IntentUser,
+    /// The unresolved choice reported when the owner's message does not fit the budget.
+    pub over_budget: String,
+    /// The JSON schema of a reply, sent as Ollama's `format`.
+    pub schema: serde_json::Value,
+}
+
+/// Ollama sampling options for extraction.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentOptions {
+    pub temperature: f64,
+    /// Context the model is loaded with: a request that could exceed it is never sent.
+    pub num_ctx: u64,
+    /// Most tokens of one reply.
+    pub num_predict: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentRoles {
+    pub system: String,
+    pub user: String,
+}
+
+/// How the user turn is laid out: the owner's message, what the owner quoted, and the trusted
+/// selections, as sections joined by `separator`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentUser {
+    pub separator: String,
+    pub message: String,
+    pub quoted: String,
+    pub quoted_item: String,
+    pub selections: String,
+    pub selection: String,
+    pub selection_terms: String,
+    /// An empty list.
+    pub none: String,
+}
+
+impl IntentContract {
+    /// The JSON-schema `enum` at `pointer`, as strings.
+    fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
+        let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
+        let Some(values) = values else {
+            bail!("the intent schema has no enum at {pointer}");
+        };
+        values
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or_else(|| anyhow::anyhow!("the intent schema enum at {pointer} is not strings"))
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.prompt_version.trim().is_empty() && !self.schema_version.trim().is_empty(),
+            "the prompt and schema need versions"
+        );
+        ensure!(!self.stream, "extraction must not stream");
+        ensure!(
+            self.options.temperature == 0.0,
+            "extraction must run at temperature zero"
+        );
+        ensure!(
+            self.options.num_predict > 0 && self.options.num_predict < self.options.num_ctx,
+            "a reply must fit the context"
+        );
+        ensure!(!self.system.is_empty(), "no system prompt");
+        ensure!(!self.over_budget.trim().is_empty(), "over_budget is empty");
+        let u = &self.user;
+        placeholders(&u.message, &["text"])?;
+        placeholders(&u.quoted_item, &["text"])?;
+        placeholders(&u.quoted, &["items"])?;
+        placeholders(&u.selections, &["items"])?;
+        placeholders(&u.selection, &["label"])?;
+        placeholders(
+            &u.selection_terms,
+            &["label", "amount", "currency", "recurrence"],
+        )?;
+        let request = "/properties/requests/items/properties";
+        let kinds = self.schema_enum(&format!("{request}/kind/enum"))?;
+        ensure!(
+            kinds == Kind::ALL.iter().map(wire_name).collect(),
+            "the intent schema must offer exactly the permission kinds"
+        );
+        let verbs = self.schema_enum(&format!("{request}/operation/enum"))?;
+        ensure!(
+            verbs.iter().eq(PERMISSIONS.intent.operations.keys()),
+            "the intent schema must offer exactly the verbs of permissions.json"
+        );
+        let terms = self.schema_enum("/properties/constraints/items/properties/term/enum")?;
+        ensure!(
+            terms == Term::ALL.iter().map(wire_name).collect(),
+            "the intent schema must offer exactly the constraint terms"
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1257,6 +1379,7 @@ mod tests {
         LazyLock::force(&FILES);
         LazyLock::force(&PERMISSIONS);
         LazyLock::force(&PERMISSION_FEATURES);
+        LazyLock::force(&INTENT);
         LazyLock::force(&PERMISSION_STORE);
     }
 
