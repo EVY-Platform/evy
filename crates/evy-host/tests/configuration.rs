@@ -80,11 +80,24 @@ struct Accepted {
 
 #[derive(Deserialize)]
 struct Rejected {
+    /// Set when the refusal depends on the OS. Absent means the case is refused on every OS.
+    #[serde(default)]
+    os: Option<Os>,
     env: BTreeMap<String, String>,
     /// The variable the error must name.
     names: String,
     /// A part of the value that must not be echoed.
     secret: Option<String>,
+    /// Further text the error must contain, such as the host-network refusal.
+    #[serde(default)]
+    says: Option<String>,
+}
+
+fn operating_systems(os: Option<Os>) -> Vec<Os> {
+    match os {
+        Some(os) => vec![os],
+        None => Os::ALL.to_vec(),
+    }
 }
 
 fn fixture() -> Fixture {
@@ -181,11 +194,7 @@ fn packaged_defaults_match_the_independent_expectations() {
 fn accepted_overrides_resolve_as_documented() {
     let f = fixture();
     for case in &f.accepted {
-        let oses = match case.os {
-            Some(os) => vec![os],
-            None => Os::ALL.to_vec(),
-        };
-        for os in oses {
+        for os in operating_systems(case.os) {
             let why = format!("{} ({os:?})", case.why);
             let settings = Settings::resolve_for(os, &env(&case.env))
                 .unwrap_or_else(|e| panic!("{why}: {e:#}"));
@@ -197,13 +206,22 @@ fn accepted_overrides_resolve_as_documented() {
 #[test]
 fn invalid_overrides_name_the_variable_without_echoing_secrets() {
     for case in fixture().rejected {
-        let err = match Settings::resolve(&env(&case.env)) {
-            Ok(_) => panic!("{:?} was accepted", case.env),
-            Err(e) => format!("{e:#}"),
-        };
-        assert!(err.contains(&case.names), "{:?}: {err}", case.env);
-        if let Some(secret) = case.secret {
-            assert!(!err.contains(&secret), "{:?} echoed: {err}", case.env);
+        for os in operating_systems(case.os) {
+            let err = match Settings::resolve_for(os, &env(&case.env)) {
+                Ok(_) => panic!("{:?} ({os:?}) was accepted", case.env),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(err.contains(&case.names), "{:?} ({os:?}): {err}", case.env);
+            if let Some(secret) = &case.secret {
+                assert!(
+                    !err.contains(secret),
+                    "{:?} ({os:?}) echoed: {err}",
+                    case.env
+                );
+            }
+            if let Some(says) = &case.says {
+                assert!(err.contains(says), "{:?} ({os:?}): {err}", case.env);
+            }
         }
     }
 }
@@ -234,7 +252,12 @@ fn hosts_resolve_independently() {
     let f = fixture();
     let [host_a, host_b] = &f.hosts;
     for os in Os::ALL {
-        let a = Settings::resolve_for(os, &env(&f.accepted[0].env)).unwrap();
+        let shared = f
+            .accepted
+            .iter()
+            .find(|case| case.os.is_none())
+            .expect("an override that holds on every OS");
+        let a = Settings::resolve_for(os, &env(&shared.env)).unwrap();
         let b = Settings::defaults_for(os);
         assert_ne!(a, b);
         check(

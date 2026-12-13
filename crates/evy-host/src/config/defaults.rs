@@ -174,7 +174,12 @@ pub(crate) struct OllamaBinaryResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DockerResource {
-    pub gateway: String,
+    /// Address a container uses to reach this machine. On Linux the container shares loopback.
+    pub gateway: super::os::PerOs<String>,
+    /// `bridge` keeps Docker's network (macOS). `host` shares this machine's network (Linux).
+    pub network: super::os::PerOs<super::DockerNetwork>,
+    /// Linux containers run as this process: the image user cannot write a directory it does not own.
+    pub run_as_host_user: super::os::PerOs<bool>,
     /// Container paths every runtime image shares.
     pub container: SharedContainerResource,
     pub image_template: ImageTemplateResource,

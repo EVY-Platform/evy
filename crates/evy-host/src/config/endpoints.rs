@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use anyhow::{Result, bail};
 use url::{Host, Url};
 
+use super::DockerNetwork;
 use super::defaults::{DOCKER, MODEL};
 use crate::contracts::MCP;
 
@@ -134,14 +135,19 @@ pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
 }
 
 /// Parse a gateway (packaged default or `EVY_DOCKER_HOSTNAME`): a host name or IP, no port.
-/// `allow_custom` (`EVY_ALLOW_CUSTOM_GATEWAY`) admits names outside the packaged policy; the
-/// returned warning says what that trusts.
+///
+/// On a bridge network, loopback is the container itself and is refused. `allow_custom`
+/// (`EVY_ALLOW_CUSTOM_GATEWAY`) admits names outside the packaged policy; the returned warning
+/// says what that trusts. On the host network the container already shares this machine's
+/// loopback, so only a loopback host is accepted and `allow_custom` changes nothing.
 pub fn parse_gateway(
     name: &str,
     value: &str,
     allow_custom: bool,
+    default_gateway: &str,
+    network: DockerNetwork,
 ) -> Result<(Gateway, Option<String>)> {
-    let shape = format!("a host name or IP address such as {}", DOCKER.gateway);
+    let shape = format!("a host name or IP address such as {default_gateway}");
     let bracketed;
     let candidate = if value.contains(':') && !value.starts_with('[') {
         bracketed = format!("[{value}]");
@@ -159,12 +165,20 @@ pub fn parse_gateway(
     if is_unspecified(&borrowed) {
         bail!("{name} must not be a wildcard address ({shape})");
     }
+    if network == DockerNetwork::Host {
+        if is_loopback(&borrowed) {
+            return Ok((host, None));
+        }
+        bail!(
+            "{name} must be a loopback address or localhost, because on this system containers share the machine's network ({shape})"
+        );
+    }
     if is_loopback(&borrowed) {
         bail!(
             "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
         );
     }
-    if allowed_by_policy(&borrowed) {
+    if allowed_by_policy(&borrowed, default_gateway) {
         return Ok((host, None));
     }
     if !allow_custom {
@@ -187,13 +201,13 @@ fn borrow(host: &Gateway) -> Host<&str> {
     }
 }
 
-/// The packaged gateway and its additional aliases, and private addresses when the policy
-/// allows them. An override never trusts itself: it must be one of these or opt in.
-fn allowed_by_policy(host: &Host<&str>) -> bool {
+/// The resolved default gateway and its additional aliases, and private addresses when the
+/// policy allows them. An override never trusts itself: it must be one of these or opt in.
+fn allowed_by_policy(host: &Host<&str>, default_gateway: &str) -> bool {
     let policy = &DOCKER.gateway_policy;
     match host {
-        Host::Domain(d) => std::iter::once(&DOCKER.gateway)
-            .chain(&policy.additional_aliases)
+        Host::Domain(d) => std::iter::once(default_gateway)
+            .chain(policy.additional_aliases.iter().map(String::as_str))
             .any(|a| a.eq_ignore_ascii_case(d)),
         Host::Ipv4(ip) => policy.allow_private_addresses && ip.is_private(),
         Host::Ipv6(ip) => policy.allow_private_addresses && ip.is_unique_local(),
@@ -211,34 +225,49 @@ pub fn derive_container_base(origin: &OllamaOrigin, gateway: &Gateway, api_path:
     url
 }
 
-/// The packaged container base, for messages: the default origin seen through the default gateway.
-fn example_container_base(api_path: &str) -> String {
+/// The packaged container base, for messages: the default origin seen through `default_gateway`.
+fn example_container_base(api_path: &str, default_gateway: &str) -> String {
     let mut url = Url::parse(&MODEL.ollama_url).expect("the packaged origin parses");
-    let _ = url.set_host(Some(&DOCKER.gateway));
+    let _ = url.set_host(Some(default_gateway));
     format!("{}{api_path}", url.as_str().trim_end_matches('/'))
 }
 
-/// Parse `EVY_DOCKER_OLLAMA_URL`: a complete base ending in the API path. Plain http is accepted
-/// only towards a gateway the policy trusts.
+/// Parse `EVY_DOCKER_OLLAMA_URL`: a complete base ending in the API path. On a bridge network,
+/// plain http is accepted only towards a gateway the policy trusts. On the host network the
+/// container shares this machine's loopback, so the URL must name a loopback host and
+/// `allow_custom` changes nothing.
 pub fn parse_container_base(
     name: &str,
     value: &str,
     api_path: &str,
     allow_custom: bool,
+    default_gateway: &str,
+    network: DockerNetwork,
 ) -> Result<Url> {
-    let shape = format!("a base URL such as {}", example_container_base(api_path));
+    let shape = format!(
+        "a base URL such as {}",
+        example_container_base(api_path, default_gateway)
+    );
     let mut url = parse_http(name, value, &shape)?;
     if url.path().trim_end_matches('/') != api_path {
         bail!("{name} must end in {api_path} ({shape})");
     }
     url.set_path(api_path);
     let host = url.host().expect("checked");
+    if network == DockerNetwork::Host {
+        if is_loopback(&host) {
+            return Ok(url);
+        }
+        bail!(
+            "{name} must name a loopback host: on this system containers share the machine's network ({shape})"
+        );
+    }
     if is_loopback(&host) {
         bail!(
             "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
         );
     }
-    if url.scheme() == "http" && !allowed_by_policy(&host) && !allow_custom {
+    if url.scheme() == "http" && !allowed_by_policy(&host, default_gateway) && !allow_custom {
         bail!("{name} must use https, or http towards a trusted Docker gateway ({shape})");
     }
     Ok(url)

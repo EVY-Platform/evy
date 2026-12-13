@@ -28,7 +28,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use crate::config::{DockerCli, DockerSettings};
+use crate::config::{DockerCli, DockerNetwork, DockerSettings};
 use crate::runtime::ProgressSink;
 
 /// A bind mount: `--mount type=bind,source=<host>,target=<container>`.
@@ -131,6 +131,7 @@ impl ExecOutput {
 pub struct Docker {
     bin: PathBuf,
     cli: DockerCli,
+    network: DockerNetwork,
 }
 
 impl Docker {
@@ -155,6 +156,7 @@ impl Docker {
         Docker {
             bin: bin.into(),
             cli: settings.cli().clone(),
+            network: settings.network(),
         }
     }
 
@@ -250,9 +252,9 @@ impl Docker {
         Ok(())
     }
 
-    /// `docker run -d --name <name> [-u ..] [-w ..] [-e ..] [--mount ..] [--entrypoint ..]
-    /// <image> [args]` (no `--rm`); returns the container id. Gives up after the configured run
-    /// timeout.
+    /// `docker run -d [--network=host] --name <name> [-u ..] [-w ..] [-e ..] [--mount ..]
+    /// [--entrypoint ..] <image> [args]` (no `--rm`); returns the container id. Gives up after
+    /// the configured run timeout.
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
         self.run_detached_within(spec, self.cli.timing.run_timeout)
             .await
@@ -263,7 +265,7 @@ impl Docker {
         if spec.name.is_empty() {
             bail!("docker run needs a container name");
         }
-        let args = run_args(spec, RunMode::Detached);
+        let args = run_args(spec, RunMode::Detached, self.network);
         let out = self.capture(&args, None, Some(limit)).await?;
         let out = out.check(&format!("docker run -d --name {}", spec.name))?;
         // The id is the last line (a pull may print progress before it).
@@ -274,11 +276,11 @@ impl Docker {
         Ok(id.to_string())
     }
 
-    /// `docker run -i --rm --name <name> [-u ..] [-w ..] [-e ..] [--mount ..] [--entrypoint ..]
-    /// <image> [args]` as a command ready for `AcpConnection::spawn` (stdio and `kill_on_drop`
-    /// not yet configured).
+    /// `docker run -i --rm [--network=host] --name <name> [-u ..] [-w ..] [-e ..] [--mount ..]
+    /// [--entrypoint ..] <image> [args]` as a command ready for `AcpConnection::spawn` (stdio and
+    /// `kill_on_drop` not yet configured).
     pub fn run_interactive_command(&self, spec: &RunSpec) -> Command {
-        self.command(&run_args(spec, RunMode::Interactive))
+        self.command(&run_args(spec, RunMode::Interactive, self.network))
     }
 
     /// `docker exec [-i] [-u ..] [-w ..] [-e ..] <container> <args>` as a command (stdio and
@@ -461,11 +463,15 @@ fn build_args(tag: &str, inputs: &BTreeMap<String, String>) -> Vec<OsString> {
     args
 }
 
-fn run_args(spec: &RunSpec, mode: RunMode) -> Vec<OsString> {
+fn run_args(spec: &RunSpec, mode: RunMode, network: DockerNetwork) -> Vec<OsString> {
     let mut args = os_args(["run"]);
     match mode {
         RunMode::Detached => args.push("-d".into()),
         RunMode::Interactive => args.extend(os_args(["-i", "--rm"])),
+    }
+    // Bridge is Docker's default, so naming it would change the argv macOS runs today.
+    if network == DockerNetwork::Host {
+        args.push("--network=host".into());
     }
     args.extend(os_args(["--name", &spec.name]));
     push_common(
@@ -530,6 +536,19 @@ fn exec_args(container: &str, spec: &ExecSpec) -> Vec<OsString> {
     args.push(container.into());
     args.extend(spec.args.iter().map(OsString::from));
     args
+}
+
+/// `uid:gid` for `--user` when [`DockerSettings::run_as_host_user`] is set, otherwise `None`.
+///
+/// A Linux container has no Docker Desktop file-sharing layer, so the image user cannot write a
+/// data directory owned by this process. macOS keeps the image's `USER`.
+pub(crate) fn host_user_arg(settings: &DockerSettings) -> Option<String> {
+    settings.run_as_host_user().then(|| {
+        // SAFETY: these only read this process's credentials.
+        let uid = unsafe { libc::getuid() };
+        let gid = unsafe { libc::getgid() };
+        format!("{uid}:{gid}")
+    })
 }
 
 fn push_common(
@@ -670,9 +689,13 @@ pub(crate) mod tests {
     static TEST_DATA: std::sync::LazyLock<TestData> =
         std::sync::LazyLock::new(|| serde_json::from_value(fixture()["tests"].clone()).unwrap());
 
-    /// `Docker` with the packaged CLI settings.
+    /// `Docker` with the packaged CLI settings for this build's OS.
     pub(crate) fn docker_at(bin: impl Into<PathBuf>) -> Docker {
-        Docker::with_binary(bin, Settings::defaults().docker())
+        docker_for(bin, crate::config::Os::current().unwrap())
+    }
+
+    fn docker_for(bin: impl Into<PathBuf>, os: crate::config::Os) -> Docker {
+        Docker::with_binary(bin, Settings::defaults_for(os).docker())
     }
 
     fn strings(args: &[OsString]) -> Vec<String> {
@@ -719,7 +742,11 @@ pub(crate) mod tests {
     #[test]
     fn run_detached_argv() {
         assert_eq!(
-            strings(&run_args(&full_run_spec(), RunMode::Detached)),
+            strings(&run_args(
+                &full_run_spec(),
+                RunMode::Detached,
+                DockerNetwork::Bridge,
+            )),
             v(&[
                 "run",
                 "-d",
@@ -777,14 +804,14 @@ pub(crate) mod tests {
             ..RunSpec::default()
         };
         assert_eq!(
-            strings(&run_args(&spec, RunMode::Detached)),
+            strings(&run_args(&spec, RunMode::Detached, DockerNetwork::Bridge)),
             v(&["run", "-d", "--name", "evy-x-hermes", "img:1"])
         );
     }
 
     #[test]
     fn run_interactive_command_argv() {
-        let docker = docker_at("/opt/bin/docker");
+        let docker = docker_for("/opt/bin/docker", crate::config::Os::Macos);
         let spec = RunSpec {
             name: "evy-1a2b3c4d-pi".into(),
             image: "evy-runtime-pi:1.8.0-69377cb5".into(),
@@ -815,6 +842,63 @@ pub(crate) mod tests {
         let (_, args) = command_argv(&docker.run_interactive_command(&full_run_spec()));
         assert_eq!(&args[..3], &v(&["run", "-i", "--rm"])[..]);
         assert_eq!(args.last().unwrap(), "value");
+    }
+
+    /// `--network=host` is a `docker run` option in both modes. `docker exec` inherits the
+    /// container's network, so it does not repeat the flag. Bridge argv is the tests above.
+    #[test]
+    fn host_network_is_a_run_flag_only() {
+        let spec = full_run_spec();
+        let mut detached = strings(&run_args(&spec, RunMode::Detached, DockerNetwork::Bridge));
+        let host = strings(&run_args(&spec, RunMode::Detached, DockerNetwork::Host));
+        detached.insert(2, "--network=host".to_string());
+        assert_eq!(host, detached);
+
+        let interactive = RunSpec {
+            name: "evy-1a2b3c4d-pi".into(),
+            image: "evy-runtime-pi:1.8.0-69377cb5".into(),
+            ..RunSpec::default()
+        };
+        assert_eq!(
+            strings(&run_args(
+                &interactive,
+                RunMode::Interactive,
+                DockerNetwork::Host,
+            )),
+            v(&[
+                "run",
+                "-i",
+                "--rm",
+                "--network=host",
+                "--name",
+                "evy-1a2b3c4d-pi",
+                "evy-runtime-pi:1.8.0-69377cb5",
+            ])
+        );
+        let exec = ExecSpec {
+            args: v(&["true"]),
+            ..ExecSpec::default()
+        };
+        assert_eq!(
+            strings(&exec_args("evy-1a2b3c4d-pi", &exec)),
+            v(&["exec", "evy-1a2b3c4d-pi", "true"])
+        );
+        let (_, args) = command_argv(
+            &docker_for("/opt/bin/docker", crate::config::Os::Linux)
+                .run_interactive_command(&interactive),
+        );
+        assert_eq!(
+            args,
+            v(&[
+                "run",
+                "-i",
+                "--rm",
+                "--network=host",
+                "--name",
+                "evy-1a2b3c4d-pi",
+                "evy-runtime-pi:1.8.0-69377cb5",
+            ])
+        );
     }
 
     #[test]
@@ -1250,8 +1334,12 @@ esac"#,
             .await
             .unwrap_err()
             .to_string();
+        let command = match docker.network {
+            DockerNetwork::Bridge => "docker run -d --name evy-a img:1",
+            DockerNetwork::Host => "docker run -d --network=host --name evy-a img:1",
+        };
         assert!(
-            err.contains("docker run -d --name evy-a img:1") && err.contains("timed out after"),
+            err.contains(command) && err.contains("timed out after"),
             "{err}"
         );
         assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);

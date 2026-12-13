@@ -32,7 +32,7 @@ use crate::config::{
 };
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
-use crate::runtime::docker::{Docker, Mount, RunSpec};
+use crate::runtime::docker::{self, Docker, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
     container_name, image, pi_session, profiles, valid_session_id, write_atomic,
@@ -118,6 +118,7 @@ impl PiAdapter {
                 Mount::new(self.layout.pi_home(), &image.container.home),
                 Mount::new(self.layout.pi_workspace(), &image.container.workspace),
             ],
+            user: docker::host_user_arg(&self.docker),
             ..RunSpec::default()
         }
     }
@@ -522,6 +523,13 @@ mod tests {
         PiAdapter::new(&HostConfig::new(&h.name, &h.data_dir), &h.id)
     }
 
+    fn adapter_for(os: crate::config::Os) -> PiAdapter {
+        let h = &FX.host;
+        let config = HostConfig::new(&h.name, &h.data_dir)
+            .with_settings(crate::config::Settings::defaults_for(os));
+        PiAdapter::new(&config, &h.id)
+    }
+
     /// An adapter writing below `root`.
     fn adapter_in(root: &Path) -> PiAdapter {
         PiAdapter::new(&HostConfig::new(&FX.host.name, root), &FX.host.short_id)
@@ -553,7 +561,26 @@ mod tests {
                 Mount::new(&FX.mounts.workspace, want["workspace"].as_str().unwrap()),
             ]
         );
-        assert!(spec.entrypoint.is_none() && spec.args.is_empty() && spec.user.is_none());
+        assert!(spec.entrypoint.is_none() && spec.args.is_empty());
+        assert!(
+            adapter_for(crate::config::Os::Macos)
+                .run_spec()
+                .user
+                .is_none()
+        );
+        assert_eq!(
+            adapter_for(crate::config::Os::Linux)
+                .run_spec()
+                .user
+                .as_deref(),
+            Some(
+                docker::host_user_arg(
+                    crate::config::Settings::defaults_for(crate::config::Os::Linux).docker()
+                )
+                .unwrap()
+                .as_str()
+            )
+        );
         assert_eq!(
             adapter().import_path(&FX.import_path.session_id),
             Path::new(&FX.import_path.path)

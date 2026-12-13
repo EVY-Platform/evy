@@ -32,7 +32,7 @@ use crate::config::{
     AcpSettings, DataLayout, DockerSettings, HermesLifecycle, HostConfig, ModelSettings,
 };
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
-use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
+use crate::runtime::docker::{self, Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
     container_name, image, profiles, valid_session_id, write_atomic, write_atomic_private,
@@ -97,7 +97,7 @@ impl HermesAdapter {
 
     /// One readiness attempt: spawn `hermes -p evy acp` and require `session/list` to answer.
     async fn connect(&self, docker: &Docker, log: &LogSink) -> Result<StartedRuntime> {
-        let cmd = docker.exec_command(&self.container, &acp_exec_spec());
+        let cmd = docker.exec_command(&self.container, &acp_exec_spec(&self.docker));
         let (conn, info) = AcpConnection::spawn(cmd, log.clone(), &self.acp).await?;
         match conn.list_sessions().await {
             Ok(_) => Ok(StartedRuntime { conn, info }),
@@ -262,7 +262,7 @@ impl HermesAdapter {
         docker
             .exec_capture(
                 &self.container,
-                &import_exec_spec(session_id, self.lifecycle.import_timeout),
+                &import_exec_spec(session_id, self.lifecycle.import_timeout, &self.docker),
                 Some(IMPORT_SCRIPT.as_bytes()),
             )
             .await?
@@ -287,7 +287,9 @@ impl HermesAdapter {
                 Mount::new(self.layout.hermes_data(), &image.container.data),
                 Mount::new(self.layout.hermes_workspace(), &image.container.workspace),
             ],
-            // The image's entrypoint runs the gateway; the slim image already runs as `hermes`.
+            // The image's entrypoint runs the gateway. On macOS the image user stays; on Linux
+            // the container runs as this process so it can write the data directory.
+            user: docker::host_user_arg(&self.docker),
             ..RunSpec::default()
         }
     }
@@ -308,11 +310,12 @@ fn profile_dir(hermes_data: &Path) -> PathBuf {
         .join(&image::hermes().container.profile)
 }
 
-/// `docker exec -i -w /workspace <name> hermes -p evy acp`.
-fn acp_exec_spec() -> ExecSpec {
+/// `docker exec -i [-u uid:gid] -w /workspace <name> hermes -p evy acp`.
+fn acp_exec_spec(docker: &DockerSettings) -> ExecSpec {
     ExecSpec {
         interactive: true,
         workdir: Some(image::hermes().container.workspace.clone()),
+        user: docker::host_user_arg(docker),
         args: HERMES_SESSION
             .acp_command
             .iter()
@@ -328,7 +331,7 @@ fn import_file_name(session_id: &str) -> String {
 }
 
 /// The import script run with `python - <import file>` (script on stdin) against the profile.
-fn import_exec_spec(session_id: &str, timeout: Duration) -> ExecSpec {
+fn import_exec_spec(session_id: &str, timeout: Duration, docker: &DockerSettings) -> ExecSpec {
     let container = &image::hermes().container;
     let data = &container.data;
     let profiles = &HERMES_SESSION.layout.profiles_dir;
@@ -347,6 +350,7 @@ fn import_exec_spec(session_id: &str, timeout: Duration) -> ExecSpec {
             ),
         ],
         timeout: Some(timeout),
+        user: docker::host_user_arg(docker),
         args: vec![
             container.python.clone(),
             HERMES_SESSION.stdin_script.clone(),
@@ -547,6 +551,12 @@ mod tests {
         HermesAdapter::new(&HostConfig::new(&FX.host.name, root), &FX.host.id)
     }
 
+    fn adapter_for(root: &Path, os: crate::config::Os) -> HermesAdapter {
+        let config = HostConfig::new(&FX.host.name, root)
+            .with_settings(crate::config::Settings::defaults_for(os));
+        HermesAdapter::new(&config, &FX.host.id)
+    }
+
     fn fixture_root() -> &'static Path {
         Path::new(&FX.host.data_dir)
     }
@@ -682,16 +692,26 @@ mod tests {
     #[test]
     fn exec_specs() {
         let f = &FX.exec;
-        let acp = acp_exec_spec();
+        let macos = crate::config::Settings::defaults_for(crate::config::Os::Macos);
+        let acp = acp_exec_spec(macos.docker());
         assert!(acp.interactive);
         assert_eq!(acp.workdir.as_deref(), Some(f.acp_workdir.as_str()));
         assert_eq!(acp.args, f.acp_args);
         assert_eq!(acp.user, None);
 
-        let import = import_exec_spec(&f.import_session_id, f.import_timeout_ms);
+        let import = import_exec_spec(&f.import_session_id, f.import_timeout_ms, macos.docker());
         assert_eq!(import.env, f.import_env);
         assert_eq!(import.args, f.import_args);
         assert_eq!(import.timeout, Some(f.import_timeout_ms));
+        assert_eq!(import.user, None);
+
+        let linux = crate::config::Settings::defaults_for(crate::config::Os::Linux);
+        let user = docker::host_user_arg(linux.docker());
+        assert_eq!(acp_exec_spec(linux.docker()).user, user);
+        assert_eq!(
+            import_exec_spec(&f.import_session_id, f.import_timeout_ms, linux.docker()).user,
+            user
+        );
     }
 
     #[test]
@@ -707,8 +727,20 @@ mod tests {
             .collect();
         assert_eq!(spec.mounts, mounts);
         assert_eq!(spec.entrypoint, None);
-        assert_eq!(spec.user, None);
         assert!(spec.args.is_empty());
+        assert_eq!(
+            adapter_for(fixture_root(), crate::config::Os::Macos)
+                .run_spec()
+                .user,
+            None
+        );
+        let linux = crate::config::Settings::defaults_for(crate::config::Os::Linux);
+        assert_eq!(
+            adapter_for(fixture_root(), crate::config::Os::Linux)
+                .run_spec()
+                .user,
+            docker::host_user_arg(linux.docker())
+        );
     }
 
     /// The staging file is removed after the import, and also when the import is dropped
@@ -936,7 +968,8 @@ mod tests {
     #[test]
     fn exec_specs_match_the_recorded_commands() {
         let golden = golden();
-        let acp = acp_exec_spec();
+        let settings = crate::config::Settings::defaults_for(crate::config::Os::Macos);
+        let acp = acp_exec_spec(settings.docker());
         assert_eq!(json!(acp.args), golden["acp_exec_spec"]["argv"]);
         assert_eq!(
             acp.workdir.as_deref(),
@@ -944,7 +977,7 @@ mod tests {
         );
         let recorded = &golden["import_exec_spec"];
         let session_id = golden["inputs"]["session_id"].as_str().unwrap();
-        let import = import_exec_spec(session_id, FX.exec.import_timeout_ms);
+        let import = import_exec_spec(session_id, FX.exec.import_timeout_ms, settings.docker());
         let env: Vec<Value> = import.env.iter().map(|(k, v)| json!([k, v])).collect();
         let recorded_env = recorded["env"].as_array().unwrap();
         assert_eq!(env, recorded_env[..2]);
