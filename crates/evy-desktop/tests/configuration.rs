@@ -133,8 +133,22 @@ fn an_invalid_override_fails_before_creating_anything() {
 mod desktop_settings {
     use std::time::Duration;
 
-    use evy_desktop::settings::{AppAction, DESKTOP_JSON, DesktopSettings, desktop};
+    use evy_desktop::settings::{
+        AppAction, DESKTOP_JSON, DesktopSettings, KeyBindingSetting, desktop,
+    };
+    use evy_host::config::{Os, PerOs};
     use serde_json::{Value, json};
+
+    /// Position edits target the macOS bindings. `cmd` is the platform modifier on every host,
+    /// so those cases do not depend on the machine running them.
+    const EDITED: Os = Os::Macos;
+
+    fn os_name(os: Os) -> &'static str {
+        match os {
+            Os::Macos => "macos",
+            Os::Linux => "linux",
+        }
+    }
 
     /// Independent expectations: a change to a packaged default must change this fixture too.
     fn expected() -> Value {
@@ -148,11 +162,17 @@ mod desktop_settings {
         serde_json::from_str(DESKTOP_JSON).unwrap()
     }
 
-    /// Parse and validate a document; the error text if either fails.
-    fn load(doc: &Value) -> Result<DesktopSettings, String> {
-        let settings = DesktopSettings::parse(&doc.to_string()).map_err(|e| format!("{e:#}"))?;
+    /// Parse and validate a document for `os`; the error text if either fails.
+    fn load_for(doc: &Value, os: Os) -> Result<DesktopSettings, String> {
+        let settings =
+            DesktopSettings::parse_for(&doc.to_string(), os).map_err(|e| format!("{e:#}"))?;
         settings.validate().map_err(|e| format!("{e:#}"))?;
         Ok(settings)
+    }
+
+    /// [`load_for`] the macOS side. Key-binding edits in these tests change that side.
+    fn load(doc: &Value) -> Result<DesktopSettings, String> {
+        load_for(doc, EDITED)
     }
 
     fn f32_at(v: &Value, path: &str) -> f32 {
@@ -200,13 +220,27 @@ mod desktop_settings {
                 .unwrap()
                 .replace("{name}", "B")
         );
+
+        let bindings: PerOs<Vec<KeyBindingSetting>> =
+            serde_json::from_value(want["keybindings"].clone()).unwrap();
+        let fonts: PerOs<String> =
+            serde_json::from_value(want["theme"]["mono_font"].clone()).unwrap();
+        for os in Os::ALL {
+            let settings = DesktopSettings::parse_for(DESKTOP_JSON, os).unwrap();
+            settings.validate().unwrap();
+            assert_eq!(&settings.keybindings, bindings.get(os), "{os:?}");
+            assert_eq!(&settings.theme.mono_font, fonts.get(os), "{os:?}");
+        }
+        let current = Os::current().unwrap();
+        assert_eq!(&desktop().keybindings, bindings.get(current));
+        assert_eq!(&desktop().theme.mono_font, fonts.get(current));
     }
 
-    /// A binding of `action` placed before the packaged ones, so it is the first in declaration
-    /// order.
-    fn with_first_binding(keys: &str, action: &Value) -> Value {
+    /// A binding of `action` placed before the packaged ones for `os`, so it is the first in
+    /// declaration order.
+    fn with_first_binding(os: Os, keys: &str, action: &Value) -> Value {
         let mut doc = packaged();
-        doc["keybindings"]
+        doc["keybindings"][os_name(os)]
             .as_array_mut()
             .unwrap()
             .insert(0, json!({ "keys": keys, "action": action }));
@@ -216,34 +250,49 @@ mod desktop_settings {
     #[test]
     fn shortcut_hints_format_the_first_binding_of_each_action() {
         let f = super::fixture();
-        let hints = &f["shortcut_hints"];
         let action = |v: &Value| serde_json::from_value::<AppAction>(v.clone()).unwrap();
-        for (name, hint) in hints["packaged"].as_object().unwrap() {
-            let action = action(&json!(name));
-            assert_eq!(desktop().shortcut_hint(action).as_deref(), hint.as_str());
-        }
-        // Remapped actions, including multi-key chords: the binding declared first wins over the
-        // packaged one, and every chord goes through the macOS keystroke formatter.
-        for case in hints["remapped"].as_array().unwrap() {
-            let keys = case["keys"].as_str().unwrap();
-            let settings = load(&with_first_binding(keys, &case["action"])).expect(keys);
+        for os in Os::ALL {
+            let name = os_name(os);
+            let hints = &f["shortcut_hints"][name];
+            let settings = DesktopSettings::parse_for(DESKTOP_JSON, os).unwrap();
+            for (action_name, hint) in hints["packaged"].as_object().unwrap() {
+                let action = action(&json!(action_name));
+                assert_eq!(
+                    settings.shortcut_hint(action).as_deref(),
+                    hint.as_str(),
+                    "{name} {action_name}"
+                );
+            }
+            // Remapped actions, including multi-key chords: the binding declared first wins
+            // over the packaged one, and every chord goes through that OS's keystroke formatter.
+            for case in hints["remapped"].as_array().unwrap() {
+                let keys = case["keys"].as_str().unwrap();
+                let remapped =
+                    load_for(&with_first_binding(os, keys, &case["action"]), os).expect(keys);
+                assert_eq!(
+                    remapped.shortcut_hint(action(&case["action"])).as_deref(),
+                    case["hint"].as_str(),
+                    "{name} {keys}"
+                );
+            }
+            // Quit has two bindings and no hint to show; both must stay bound.
+            let quit: Vec<&str> = settings
+                .keybindings
+                .iter()
+                .filter(|b| b.action == AppAction::Quit)
+                .map(|b| b.keys.as_str())
+                .collect();
             assert_eq!(
-                settings.shortcut_hint(action(&case["action"])).as_deref(),
-                case["hint"].as_str(),
-                "{keys}"
+                quit,
+                serde_json::from_value::<Vec<String>>(hints["quit"].clone()).unwrap(),
+                "{name}"
             );
         }
-        // Quit has two bindings and no hint to show; both must stay bound.
-        let quit: Vec<&str> = desktop()
-            .keybindings
-            .iter()
-            .filter(|b| b.action == AppAction::Quit)
-            .map(|b| b.keys.as_str())
-            .collect();
-        assert_eq!(
-            quit,
-            serde_json::from_value::<Vec<String>>(hints["quit"].clone()).unwrap()
-        );
+        let current = &f["shortcut_hints"][os_name(Os::current().unwrap())];
+        for (action_name, hint) in current["packaged"].as_object().unwrap() {
+            let action = action(&json!(action_name));
+            assert_eq!(desktop().shortcut_hint(action).as_deref(), hint.as_str());
+        }
         assert!(!AppAction::HINTED.contains(&AppAction::Quit));
     }
 
@@ -251,22 +300,22 @@ mod desktop_settings {
     fn unknown_and_missing_fields_are_rejected() {
         let mut unknown = packaged();
         unknown["theme"]["palette"]["surprise"] = json!("#000000");
-        assert!(DesktopSettings::parse(&unknown.to_string()).is_err());
+        assert!(DesktopSettings::parse_for(&unknown.to_string(), EDITED).is_err());
 
         let mut top_level = packaged();
         top_level["surprise"] = json!(1);
-        assert!(DesktopSettings::parse(&top_level.to_string()).is_err());
+        assert!(DesktopSettings::parse_for(&top_level.to_string(), EDITED).is_err());
 
         let mut missing = packaged();
         missing["layout"]
             .as_object_mut()
             .unwrap()
             .remove("header_height");
-        assert!(DesktopSettings::parse(&missing.to_string()).is_err());
+        assert!(DesktopSettings::parse_for(&missing.to_string(), EDITED).is_err());
 
         let mut action = packaged();
-        action["keybindings"][0]["action"] = json!("launch_rockets");
-        assert!(DesktopSettings::parse(&action.to_string()).is_err());
+        action["keybindings"]["macos"][0]["action"] = json!("launch_rockets");
+        assert!(DesktopSettings::parse_for(&action.to_string(), EDITED).is_err());
     }
 
     #[test]
@@ -284,9 +333,11 @@ mod desktop_settings {
             ("window placement positions", |d| {
                 d["window"]["placement"]["positions"] = json!(0)
             }),
-            ("key binding", |d| d["keybindings"][0]["keys"] = json!("")),
             ("key binding", |d| {
-                d["keybindings"][0]["keys"] = json!("hyper-d")
+                d["keybindings"]["macos"][0]["keys"] = json!("")
+            }),
+            ("key binding", |d| {
+                d["keybindings"]["macos"][0]["keys"] = json!("hyper-d")
             }),
             ("menus", |d| d["menus"] = json!([])),
             ("layout sidebar minimum width", |d| {
@@ -344,30 +395,30 @@ mod desktop_settings {
             ("#rrggbb", |d| d["theme"]["palette"]["red"] = json!("red")),
             // The same chord, however its modifiers are spelled, cannot trigger two actions.
             ("bound to both", |d| {
-                d["keybindings"]
+                d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
                     .push(json!({ "keys": "cmd-d", "action": "new_chat" }))
             }),
             ("bound to both", |d| {
-                d["keybindings"]
+                d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
                     .push(json!({ "keys": "cmd-shift-k cmd-n", "action": "quit" }));
-                d["keybindings"]
+                d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
                     .push(json!({ "keys": "shift-cmd-k cmd-n", "action": "new_chat" }))
             }),
             // A control that prints its shortcut needs a binding to print.
             ("NewChat has no key binding", |d| {
-                d["keybindings"]
+                d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
                     .retain(|b| b["action"] != "new_chat")
             }),
             ("ToggleDebugPanel has no key binding", |d| {
-                d["keybindings"]
+                d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
                     .retain(|b| b["action"] != "toggle_debug_panel")

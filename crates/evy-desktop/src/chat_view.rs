@@ -1291,7 +1291,7 @@ impl ChatView {
                     .block_mouse_except_scroll()
                     .text_size(t.text.normal)
                     .text_color(t.palette.muted_foreground)
-                    .child("Replies come from a model running on this Mac."),
+                    .child("Replies come from a model running on this computer."),
             )
     }
 }

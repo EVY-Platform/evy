@@ -11,11 +11,12 @@ use std::time::Duration;
 use evy_desktop::FitScreen;
 use evy_desktop::app_view::{AppView, ShutdownState};
 use evy_desktop::chat_view::Row;
-use evy_desktop::settings::{DesktopSettings, LayoutSettings, desktop};
+use evy_desktop::settings::{AppAction, DesktopSettings, LayoutSettings, desktop};
 use evy_host::api::{
     ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, ModelState, PeerState, PeerStatus,
     RuntimeState, SwitchStatus, SwitchStep,
 };
+use evy_host::config::{Os, PerOs};
 use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, RecordBody, RecordKind, TurnBody};
 use evy_host::runtime::RuntimeKind;
@@ -45,8 +46,8 @@ struct Fixture {
     double_click: DoubleClicks,
     /// Merged into the packaged `theme` section.
     theme_override: serde_json::Value,
-    /// Bindings placed before the packaged ones.
-    remapped_keys: RemappedKeys,
+    /// Bindings placed before the packaged ones, one set per OS.
+    remapped_keys: PerOs<RemappedKeys>,
 }
 
 #[derive(serde::Deserialize)]
@@ -202,12 +203,41 @@ fn open_app(
     open_app_with_fit_probe(cx, snapshot, None)
 }
 
-/// The packaged settings with `adjust` applied, validated and kept for the test's lifetime.
-fn settings_with(adjust: impl FnOnce(&mut serde_json::Value)) -> &'static DesktopSettings {
+fn os_name(os: Os) -> &'static str {
+    match os {
+        Os::Macos => "macos",
+        Os::Linux => "linux",
+    }
+}
+
+/// The first binding of `action` in settings parsed for one OS.
+fn binding(settings: &'static DesktopSettings, action: AppAction) -> &'static str {
+    settings
+        .keybindings
+        .iter()
+        .find(|b| b.action == action)
+        .unwrap_or_else(|| panic!("{action:?} has no key binding"))
+        .keys
+        .as_str()
+}
+
+/// Every packaged binding of `action`, in declaration order.
+fn packaged_bindings(action: AppAction) -> Vec<&'static str> {
+    desktop()
+        .keybindings
+        .iter()
+        .filter(|b| b.action == action)
+        .map(|b| b.keys.as_str())
+        .collect()
+}
+
+/// The packaged settings for `os` with `adjust` applied, validated and kept for the test's
+/// lifetime. `adjust` sees the file, including the per-OS dictionaries, before they resolve.
+fn settings_with(os: Os, adjust: impl FnOnce(&mut serde_json::Value)) -> &'static DesktopSettings {
     let mut doc: serde_json::Value =
         serde_json::from_str(evy_desktop::settings::DESKTOP_JSON).unwrap();
     adjust(&mut doc);
-    let settings = DesktopSettings::parse(&doc.to_string()).unwrap();
+    let settings = DesktopSettings::parse_for(&doc.to_string(), os).unwrap();
     settings.validate().unwrap();
     Box::leak(Box::new(settings))
 }
@@ -590,7 +620,8 @@ fn a_peer_rename_relabels_the_open_chat_without_rereading_it(cx: &mut TestAppCon
 #[gpui::test]
 fn quitting_sends_shutdown_and_the_window_stays_until_done_resolves(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    cx.simulate_keystrokes("cmd-q");
+    let quit = packaged_bindings(AppAction::Quit);
+    cx.simulate_keystrokes(quit[0]);
     assert_eq!(fx.commands(), vec![Command::Shutdown]);
     assert_eq!(
         app.read_with(cx, |a, _| a.shutdown_state()),
@@ -601,7 +632,7 @@ fn quitting_sends_shutdown_and_the_window_stays_until_done_resolves(cx: &mut Tes
 
     // Closing the window is refused while the engine shuts down, and Shutdown is not resent.
     assert!(!cx.simulate_close());
-    cx.simulate_keystrokes("cmd-q");
+    cx.simulate_keystrokes(quit[0]);
     assert!(fx.commands().is_empty());
     cx.run_until_parked();
     assert_eq!(
@@ -621,7 +652,7 @@ fn quitting_sends_shutdown_and_the_window_stays_until_done_resolves(cx: &mut Tes
 #[gpui::test]
 fn cmd_w_quits_like_cmd_q(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    cx.simulate_keystrokes("cmd-w");
+    cx.simulate_keystrokes(packaged_bindings(AppAction::Quit)[1]);
     assert_eq!(fx.commands(), vec![Command::Shutdown]);
     assert_eq!(
         app.read_with(cx, |a, _| a.shutdown_state()),
@@ -953,9 +984,10 @@ fn stop_cancels_the_active_turn(cx: &mut TestAppContext) {
 fn cmd_d_toggles_the_debug_panel(cx: &mut TestAppContext) {
     let (app, cx, _fx) = open_app(cx, ready_snapshot());
     assert!(!app.read_with(cx, |a, _| a.debug_open()));
-    cx.simulate_keystrokes("cmd-d");
+    let toggle = binding(desktop(), AppAction::ToggleDebugPanel);
+    cx.simulate_keystrokes(toggle);
     assert!(app.read_with(cx, |a, _| a.debug_open()));
-    cx.simulate_keystrokes("cmd-d");
+    cx.simulate_keystrokes(toggle);
     assert!(!app.read_with(cx, |a, _| a.debug_open()));
     // The header button does the same.
     click(cx, "toggle-debug");
@@ -1120,7 +1152,7 @@ fn store_changed_refreshes_the_sidebar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    cx.simulate_keystrokes("cmd-d");
+    cx.simulate_keystrokes(binding(desktop(), AppAction::ToggleDebugPanel));
 
     click(cx, "restart-runtime");
     assert_eq!(fx.commands(), vec![Command::RestartRuntime]);
@@ -1147,7 +1179,7 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
         app.read_with(cx, |a, cx| a.debug_panel().read(cx).peer_error())
             .is_some()
     );
-    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_keystrokes("secondary-a backspace");
     let id = "c3".repeat(32);
     cx.simulate_input(&id);
     click(cx, "add-peer");
@@ -1749,13 +1781,14 @@ fn sidebar_width_comes_back_after_the_debug_panel_closes(cx: &mut TestAppContext
     let (_app, cx, _fx) = open_app(cx, ready_snapshot());
     drag_divider(cx, "sidebar-divider", 4_000.);
     let wide = element_width(cx, "sidebar");
-    cx.simulate_keystrokes("cmd-d");
+    let toggle = binding(desktop(), AppAction::ToggleDebugPanel);
+    cx.simulate_keystrokes(toggle);
     let narrowed = element_width(cx, "sidebar");
     assert!(
         narrowed < wide - 100.,
         "the debug panel borrows width, {wide} -> {narrowed}"
     );
-    cx.simulate_keystrokes("cmd-d");
+    cx.simulate_keystrokes(toggle);
     let restored = element_width(cx, "sidebar");
     assert!(
         (restored - wide).abs() < 1.5,
@@ -1768,7 +1801,7 @@ fn dragging_the_debug_divider_resizes_the_panel_beside_an_unchanged_sidebar(
     cx: &mut TestAppContext,
 ) {
     let (_app, cx, _fx) = open_app(cx, ready_snapshot());
-    cx.simulate_keystrokes("cmd-d");
+    cx.simulate_keystrokes(binding(desktop(), AppAction::ToggleDebugPanel));
     let viewport = cx.update(|window, _| window.viewport_size().width.as_f32());
     let start = element_width(cx, "debug-panel");
     assert!((start - layout().debug_panel.width).abs() < 1.);
@@ -1978,12 +2011,14 @@ fn a_theme_override_restyles_every_view(
     packaged: &mut TestAppContext,
     custom: &mut TestAppContext,
 ) {
-    let settings = settings_with(|doc| merge(&mut doc["theme"], &FX.theme_override));
+    let settings = settings_with(Os::current().unwrap(), |doc| {
+        merge(&mut doc["theme"], &FX.theme_override)
+    });
     let (_, packaged_cx, _fx) = open_app(packaged, ready_snapshot());
-    packaged_cx.simulate_keystrokes("cmd-d");
+    packaged_cx.simulate_keystrokes(binding(desktop(), AppAction::ToggleDebugPanel));
     let before = painted(packaged_cx);
     let (_, custom_cx, _fx) = open_app_with(custom, ready_snapshot(), settings);
-    custom_cx.simulate_keystrokes("cmd-d");
+    custom_cx.simulate_keystrokes(binding(settings, AppAction::ToggleDebugPanel));
     let after = painted(custom_cx);
 
     for (painted, theme) in [(&before, &desktop().theme), (&after, &settings.theme)] {
@@ -2019,19 +2054,30 @@ fn a_theme_override_restyles_every_view(
 }
 
 /// Remapped bindings drive both the shortcut and the hint the views print for it, including a
-/// multi-key chord.
+/// multi-key chord. Each OS is parsed on its own: the chords are that OS's bindings.
 #[gpui::test]
-fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(cx: &mut TestAppContext) {
-    let keys = &FX.remapped_keys;
-    let settings = settings_with(|doc| {
-        let bindings = doc["keybindings"].as_array_mut().unwrap();
+fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(
+    macos: &mut TestAppContext,
+    linux: &mut TestAppContext,
+) {
+    remapped_bindings(macos, Os::Macos);
+    remapped_bindings(linux, Os::Linux);
+}
+
+fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
+    let keys = FX.remapped_keys.get(os);
+    let settings = settings_with(os, |doc| {
+        let bindings = doc["keybindings"][os_name(os)].as_array_mut().unwrap();
         bindings.insert(
             0,
-            serde_json::json!({ "keys": keys.new_chat, "action": "new_chat" }),
+            serde_json::json!({ "keys": &keys.new_chat, "action": "new_chat" }),
         );
         bindings.insert(
             0,
-            serde_json::json!({ "keys": keys.toggle_debug_panel, "action": "toggle_debug_panel" }),
+            serde_json::json!({
+                "keys": &keys.toggle_debug_panel,
+                "action": "toggle_debug_panel"
+            }),
         );
     });
     let mut failed = ready_snapshot();
@@ -2042,7 +2088,7 @@ fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(cx: &mut TestAp
 
     let reason = app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason());
     let reason = reason.unwrap().to_string();
-    assert!(reason.contains(&keys.debug_hint), "{reason}");
+    assert!(reason.contains(&keys.debug_hint), "{os:?} {reason}");
 
     cx.simulate_keystrokes(&keys.toggle_debug_panel);
     assert!(app.read_with(cx, |a, _| a.debug_open()));

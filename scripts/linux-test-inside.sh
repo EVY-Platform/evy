@@ -100,9 +100,10 @@ give_back() {
 }
 
 # The checkout is owned by the developer. Git 2.35+ refuses to touch it until
-# this directory is marked safe, and Cargo will call git.
+# this directory is marked safe, and Cargo will call git. `-C /` keeps git from reading the
+# checkout itself: a worktree's `.git` file points at a host path that does not exist here.
 trust_checkout() {
-    run_as_user git config --global --replace-all safe.directory "$ROOT"
+    run_as_user git -C / config --global --replace-all safe.directory "$ROOT"
 }
 
 run_step() {

@@ -44,7 +44,7 @@ gpui::actions!(
         ToggleDebugPanel,
         /// Graceful quit: `Command::Shutdown`, wait for `done` (its key bindings, window close).
         Quit,
-        /// Native macOS full screen.
+        /// Native full screen.
         ToggleFullscreen,
         /// Fill the usable area of the current display or restore the previous frame.
         FitScreen,

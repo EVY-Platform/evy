@@ -23,8 +23,15 @@
     "border_width": 3
   },
   "remapped_keys": {
-    "new_chat": "cmd-shift-n",
-    "toggle_debug_panel": "cmd-k cmd-d",
-    "debug_hint": "⌘K ⌘D"
+    "macos": {
+      "new_chat": "cmd-shift-n",
+      "toggle_debug_panel": "cmd-k cmd-d",
+      "debug_hint": "⌘K ⌘D"
+    },
+    "linux": {
+      "new_chat": "cmd-shift-n",
+      "toggle_debug_panel": "cmd-k cmd-d",
+      "debug_hint": "❖K ❖D"
+    }
   }
 }
