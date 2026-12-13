@@ -507,6 +507,12 @@ impl Host {
         config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         if let Some(script) = opts.intent {
+            // A scripted extractor stands for a benchmarked one: let its matches count.
+            config.settings = Arc::new(
+                (*config.settings)
+                    .clone()
+                    .with_intent_mode(evy_host::config::IntentMode::Enforce),
+            );
             parts = parts.with_intent_script(script);
         }
         parts.hooks = opts.hooks;

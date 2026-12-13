@@ -139,11 +139,25 @@ pub struct PermissionSettings {
     pub limits: PermissionLimits,
 }
 
+/// Whether the owner's extracted request may stand in for a question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IntentMode {
+    /// No extraction: every protected step is decided without it.
+    Off,
+    /// Extract and log aggregate counts only. Nothing is covered by inference. The default until
+    /// the intent benchmark passes on this platform.
+    Shadow,
+    /// A verified match covers the requested operation once.
+    Enforce,
+}
+
 /// How the owner's request is extracted locally.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntentSettings {
     /// The Ollama model that extracts it: its own setting, whatever model the agent uses.
     pub model: String,
+    pub mode: IntentMode,
     /// Bound on one extraction. A later result is dropped.
     pub timeout: Duration,
     pub limits: IntentLimits,
@@ -311,6 +325,7 @@ impl Operational {
                 },
                 intent: IntentSettings {
                     model: super::defaults::MODEL.intent.model.clone(),
+                    mode: super::defaults::MODEL.intent.mode,
                     timeout: t.intent_timeout,
                     limits: l.intent,
                 },

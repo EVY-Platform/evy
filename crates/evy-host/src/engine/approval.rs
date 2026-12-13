@@ -56,7 +56,7 @@ use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView, Event,
     OwnerDecision, PromptSelection,
 };
-use crate::config::Component;
+use crate::config::{Component, IntentMode};
 use crate::contracts::{fill, wire_name};
 use crate::record::{new_id, now_ms};
 use crate::runtime::RuntimeKind;
@@ -1774,6 +1774,39 @@ impl Core {
             // The request cannot be extracted whole: nothing is covered by inference.
             turn.approvals.intent = Intent::None;
             return;
+        }
+        match settings.mode {
+            IntentMode::Off => {
+                turn.approvals.intent = Intent::None;
+                return;
+            }
+            IntentMode::Shadow => {
+                // Measure without relying on it: decisions never wait for or use the result,
+                // and only aggregate counts are logged.
+                turn.approvals.intent = Intent::None;
+                let extractor = self.intent.clone();
+                let log = self.log.clone();
+                let work =
+                    async move {
+                        let line =
+                            match tokio::time::timeout(settings.timeout, extractor.extract(input))
+                                .await
+                            {
+                                Ok(Ok(c)) => format!(
+                                    "shadow intent: {} requests, {} exclusions, {} unresolved",
+                                    c.requests.len(),
+                                    c.exclusions.len(),
+                                    c.unresolved.len()
+                                ),
+                                Ok(Err(_)) => "shadow intent: extraction failed".to_owned(),
+                                Err(_) => "shadow intent: extraction timed out".to_owned(),
+                            };
+                        log.debug(Component::Engine, line);
+                    };
+                tokio::spawn(work);
+                return;
+            }
+            IntentMode::Enforce => {}
         }
         turn.approvals.intent = Intent::Pending;
         let extractor = self.intent.clone();
