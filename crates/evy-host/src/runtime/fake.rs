@@ -145,6 +145,22 @@ pub struct FakeKeywords {
     pub noise: String,
     pub permission: String,
     pub permission_string_id: String,
+    /// Two permission requests at once, both awaited.
+    pub permission_two: String,
+    /// A permission request the agent does not wait for: it finishes the prompt.
+    pub permission_withdraw: String,
+    /// A permission request with an option whose id is empty.
+    pub permission_empty_option: String,
+    /// A permission request whose two options share an id.
+    pub permission_duplicate_option: String,
+    /// The same permission request sent twice under one wire id.
+    pub permission_replay: String,
+    /// A permission request, then the agent exits.
+    pub permission_disconnect: String,
+    /// A question with choices that is not an approval.
+    pub permission_clarify: String,
+    /// A permission request, a `tool_call` update that only mirrors it, then a real tool call.
+    pub permission_card: String,
     pub recall: String,
     pub unknown_update: String,
     pub unknown_stop: String,
@@ -161,8 +177,16 @@ pub struct FakeReplies {
     pub failure: String,
     pub noise: String,
     pub thought: String,
+    /// The reply after a permission request: `{outcome}` and how many `{responses}` it got.
     pub permission: String,
+    /// The `{outcome}` of a request answered with an `{option}`.
+    pub permission_selected: String,
     pub permission_unanswered: String,
+    /// Between the reports of two requests.
+    pub permission_separator: String,
+    pub permission_withdrawn: String,
+    /// The stderr line for every answered request, which also reaches a cancelled prompt's test.
+    pub permission_report: String,
     pub late: String,
     pub recall_found: String,
     pub recall_missing: String,
@@ -179,8 +203,28 @@ impl FakeReplies {
         fill(&self.echo, &[("prompt", prompt)])
     }
 
-    pub fn permission(&self, outcome: &str) -> String {
-        fill(&self.permission, &[("outcome", outcome)])
+    /// `outcome` is the wire outcome (`cancelled`) or [`FakeReplies::permission_selected`].
+    pub fn permission(&self, outcome: &str, responses: u64) -> String {
+        fill(
+            &self.permission,
+            &[("outcome", outcome), ("responses", &responses.to_string())],
+        )
+    }
+
+    pub fn permission_selected(&self, option: &str) -> String {
+        fill(&self.permission_selected, &[("option", option)])
+    }
+
+    /// The stderr line for the request with the JSON-RPC `id` (as JSON text).
+    pub fn permission_report(&self, id: &str, outcome: &str, responses: u64) -> String {
+        fill(
+            &self.permission_report,
+            &[
+                ("id", id),
+                ("outcome", outcome),
+                ("responses", &responses.to_string()),
+            ],
+        )
     }
 
     pub fn recall_found(&self, key: &str, value: &str) -> String {
@@ -209,9 +253,37 @@ pub struct FakePermission {
     /// Added to the request counter for a numeric request id.
     pub numeric_offset: u64,
     pub tool_call: String,
+    /// The tool call of the second of two simultaneous requests.
+    pub second_tool_call: String,
     pub title: String,
+    /// The raw input's `command`, which the client shows as the preview.
+    pub command: String,
+    /// How long the agent keeps counting responses after the first one.
+    pub count_window_ms: u64,
     pub allow: FakePermissionOption,
     pub reject: FakePermissionOption,
+    pub clarify: FakeClarification,
+    pub card: FakeCard,
+}
+
+/// A question that is not an approval: every choice is an answer, none refuses.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeClarification {
+    pub tool_call: String,
+    pub title: String,
+    pub choices: Vec<FakePermissionOption>,
+}
+
+/// The real tool call that runs next to a permission request's card.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FakeCard {
+    pub tool_call: String,
+    pub title: String,
+    /// Its status while the permission request waits, then once it is answered.
+    pub started: String,
+    pub finished: String,
 }
 
 #[derive(Debug, Deserialize)]

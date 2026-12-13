@@ -16,7 +16,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use evy_host::api::{Command, Event, LogLevel, RuntimeState};
 use evy_host::config::{Environment, HostConfig, Settings};
-use evy_host::contracts::ACP;
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
@@ -28,7 +27,7 @@ use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ContainerGuard, Dir};
+use support::live::{ContainerGuard, Dir, refuse_approval_log};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_tools.json`.
@@ -315,12 +314,9 @@ fn log_warnings(event: Event) {
     if let Event::Log(line) = event
         && line.level >= LogLevel::Warn
     {
-        // EVY answers every permission request with "cancelled", so a runtime that starts
-        // asking before it calls an EVY tool would lose scheduling without any other sign.
-        assert!(
-            !line.message.contains(&ACP.methods.request_permission),
-            "a runtime asked for permission: {line}"
-        );
+        // The engine does not grant anything yet, so a runtime that starts asking before it
+        // calls an EVY tool would lose scheduling without any other sign.
+        refuse_approval_log(&line);
         eprintln!("{line}");
     }
 }

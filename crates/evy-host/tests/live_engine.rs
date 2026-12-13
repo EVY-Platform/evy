@@ -34,6 +34,7 @@ mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
     ADAPTERS, ContainerGuard, Dir, LIVE, RECALL, fixture, live_config, live_settings,
+    refuse_approval_log,
 };
 use support::timing::TIMING;
 
@@ -193,6 +194,8 @@ impl Host {
             && line.level >= LogLevel::Warn
         {
             eprintln!("[{}] {line}", self.name);
+            // No scenario here expects a runtime to ask before it acts.
+            refuse_approval_log(line);
             self.warnings.push(line.to_string());
         }
         self.seen.push(event);

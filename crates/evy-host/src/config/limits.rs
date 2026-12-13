@@ -62,6 +62,15 @@ pub struct AcpLimits {
     pub tool_payload_bytes: usize,
     /// Wire text longer than this is shortened in messages and logs.
     pub clip_bytes: usize,
+    /// Permission requests one connection may have waiting for a reply at once. One more cancels
+    /// the prompt and answers all of them without granting.
+    pub pending_permissions: usize,
+    /// A larger `session/request_permission` message is refused without granting.
+    pub permission_request_bytes: usize,
+    /// The preview of one permission request is shortened to this (and marked as shortened).
+    pub permission_preview_bytes: usize,
+    /// Title, preview and option text of all waiting permission requests together.
+    pub pending_permission_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -115,6 +124,22 @@ impl Limits {
             ("ACP list page limit", self.acp.list_pages),
             ("ACP tool payload limit", self.acp.tool_payload_bytes),
             ("ACP clip length", self.acp.clip_bytes),
+            (
+                "pending permission request limit",
+                self.acp.pending_permissions,
+            ),
+            (
+                "permission request size limit",
+                self.acp.permission_request_bytes,
+            ),
+            (
+                "permission preview length",
+                self.acp.permission_preview_bytes,
+            ),
+            (
+                "pending permission size budget",
+                self.acp.pending_permission_bytes,
+            ),
             ("store subscriber capacity", self.store.subscribe_capacity),
             ("sync page size", self.sync.page),
             ("tool server request limit", self.tools.max_request_bytes),

@@ -28,10 +28,10 @@ use tokio::sync::mpsc;
 
 use super::scheduler::ScheduledTurn;
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
-use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
+use crate::acp::{AcpConnection, PermissionReply, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
 use crate::config::Component;
-use crate::contracts::RUNTIMES;
+use crate::contracts::{ACP, RUNTIMES};
 use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
@@ -527,6 +527,31 @@ impl Core {
                     activity,
                 });
             }
+            Some(TurnEvent::PermissionRequested(request)) => {
+                // Approvals are not connected to the engine yet, so nothing is granted: the
+                // request is answered with the outcome that selects no option.
+                let answered = self.running().map(|r| {
+                    r.conn
+                        .resolve_permission(&request.key, PermissionReply::Cancelled)
+                });
+                self.log.warn(
+                    Component::Engine,
+                    format!(
+                        "{} {} in {} ({}) answered cancelled: {}",
+                        ACP.methods.request_permission,
+                        request.key,
+                        request.session_id,
+                        request.kind_label(),
+                        match answered {
+                            Some(Ok(())) => "approvals are not available yet".to_owned(),
+                            Some(Err(e)) => e.to_string(),
+                            None => "the runtime is gone".to_owned(),
+                        }
+                    ),
+                );
+            }
+            // Nothing is kept per request until approvals are connected.
+            Some(TurnEvent::PermissionWithdrawn(_)) => {}
             Some(TurnEvent::Done(TurnOutcome::EndTurn)) => {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));

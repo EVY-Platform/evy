@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Instant;
 
+use evy_host::acp::TurnEvent;
+use evy_host::api::{LogLevel, LogLine};
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
+use evy_host::contracts::ACP;
 use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{RuntimeKind, container_name};
 use serde::Deserialize;
@@ -16,6 +19,29 @@ use super::timing::TIMING;
 /// Parses an embedded test fixture; only a broken fixture can fail.
 pub fn fixture<T: DeserializeOwned>(name: &str, text: &str) -> T {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("fixture {name} is invalid: {e}"))
+}
+
+/// Fails a live test at once when a runtime asks for an approval the test does not expect,
+/// instead of letting it run on against a refused tool. Says which request, in which session
+/// and for what kind of tool; never what the request holds.
+pub fn refuse_approval(event: &TurnEvent) {
+    if let TurnEvent::PermissionRequested(request) = event {
+        panic!(
+            "a runtime asked for permission: request {} in {} ({})",
+            request.key,
+            request.session_id,
+            request.kind_label()
+        );
+    }
+}
+
+/// The same for a test that drives the engine and sees only its log: the engine and the ACP
+/// client warn, naming the method, about every permission request they refuse.
+pub fn refuse_approval_log(line: &LogLine) {
+    assert!(
+        line.level < LogLevel::Warn || !line.message.contains(&ACP.methods.request_permission),
+        "a runtime asked for permission: {line}"
+    );
 }
 
 /// `config/fixtures/host/live.json`: what every live test binary shares.

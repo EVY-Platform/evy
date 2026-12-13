@@ -20,7 +20,8 @@
 //! lines; the **dispatcher** (the only place that sees wire order) owns the protocol state
 //! transitions; a **waiter** owns the [`tokio::process::Child`] and kills it on request or when
 //! the connection is dropped; a stderr task forwards the child's stderr to the [`LogSink`] line by
-//! line (never parsed).
+//! line (never parsed). A prompt that asks for permission also gets a short-lived task that
+//! notices its stream losing its reader, since nobody could answer the agent after that.
 //!
 //! # Ordering contract
 //!
@@ -31,8 +32,17 @@
 //!   dropped; one debug line per load reports how many were dropped.
 //! - Updates that arrive while a prompt is in flight go to that prompt's stream; its `Done` is
 //!   pushed after the last update that preceded the response on the wire.
-//! - Updates outside any operation, unknown update variants, and `session/request_permission`
-//!   (answered `Cancelled`) go to the log sink only.
+//! - Updates outside any operation and unknown update variants go to the log sink only.
+//! - A `session/request_permission` for a live prompt goes to that prompt's stream as
+//!   [`TurnEvent::PermissionRequested`] and waits for [`AcpConnection::resolve_permission`]
+//!   (see [`permission`]). Every stream event is pushed with the state lock held, and a request
+//!   is retired in the same critical section that ends its prompt, so a decision racing the
+//!   prompt's response either answers the request or learns that the prompt ended, never both,
+//!   and nothing follows `Done`. While a request waits, `tool_call` updates for its tool call
+//!   only mirror the question and are dropped.
+//! - A permission request outside a live prompt (no prompt in that session, one being
+//!   cancelled, a `session/load` in flight, the connection closing) is answered `cancelled` at
+//!   once and goes to the log sink only.
 //!
 //! # Tolerance
 //!
@@ -40,6 +50,8 @@
 //! from the agent, non-JSON stdout lines (logged, skipped), unknown stop reasons
 //! (`Done(Failed)`), unknown notifications and update variants (logged). Our own request ids are
 //! numbers; a response whose id is the same number as a string is accepted too.
+
+pub mod permission;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -52,7 +64,7 @@ use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, Implementation,
     InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionResponse, SessionNotification, TextContent,
+    SessionNotification, TextContent,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -64,6 +76,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::api::{LogSink, ToolActivity};
 use crate::config::{AcpSettings, Component};
 use crate::contracts::{ACP, RPC};
+
+pub use permission::{
+    PermissionChoice, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
+    ResolveError, ToolKind, WireId,
+};
 
 /// What the agent reported in `initialize`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,6 +108,12 @@ pub enum TurnEvent {
         used: u64,
         size: u64,
     },
+    /// The agent asks before a tool call and waits; answer with
+    /// [`AcpConnection::resolve_permission`]. Seeing a tool's progress never means it may run.
+    PermissionRequested(PermissionRequest),
+    /// The request no longer waits and was not answered by a reply: its prompt ended or was
+    /// cancelled, or the connection is going away. It was answered `cancelled`.
+    PermissionWithdrawn(RequestKey),
     Done(TurnOutcome),
 }
 
@@ -137,6 +160,11 @@ struct State {
     replay_dropped: u64,
     /// Set once by the dispatcher when the connection is finished.
     closed: Option<String>,
+    /// `shutdown` began: stdin is closing, so nothing more can be answered.
+    closing: bool,
+    /// The agent's permission requests that wait for a reply (apart from `pending`, which holds
+    /// the client's own requests).
+    inbound: permission::Inbound,
 }
 
 enum Pending {
@@ -153,7 +181,73 @@ enum Pending {
     Prompt {
         session_id: String,
         tx: mpsc::UnboundedSender<TurnEvent>,
+        /// `session/cancel` was sent: permission requests are answered `cancelled` on arrival.
+        cancelled: bool,
+        /// Dropped with the prompt, which ends the task watching for a dropped stream reader.
+        watch: Option<oneshot::Sender<()>>,
     },
+}
+
+impl State {
+    /// A load is in flight: every update is replay and no prompt is eligible for permissions.
+    fn loading(&self) -> bool {
+        self.pending
+            .values()
+            .any(|p| matches!(p, Pending::Load { .. }))
+    }
+
+    /// Answers every waiting permission request of `prompt` with `cancelled` and tells the
+    /// prompt's stream (while the prompt is still registered). Returns how many there were.
+    fn retire(&mut self, prompt: u64, out: &mpsc::UnboundedSender<Outgoing>) -> usize {
+        let retired = self.inbound.retire(prompt);
+        let stream = match self.pending.get(&prompt) {
+            Some(Pending::Prompt { tx, .. }) => Some(tx),
+            _ => None,
+        };
+        for request in &retired {
+            let answer = permission::cancelled(&request.key.wire_id().to_value());
+            // Fails only once stdin is closed, when nothing can be answered any more.
+            let _ = out.send(Outgoing::Line(answer.to_string()));
+            if let Some(tx) = stream {
+                let _ = tx.send(TurnEvent::PermissionWithdrawn(request.key.clone()));
+            }
+        }
+        retired.len()
+    }
+
+    fn retire_all(&mut self, out: &mpsc::UnboundedSender<Outgoing>) -> usize {
+        let prompts = self.inbound.prompts();
+        prompts.into_iter().map(|p| self.retire(p, out)).sum()
+    }
+
+    /// Sends `session/cancel` for `prompt` and retires its permission requests; requests that
+    /// arrive for it afterwards are answered `cancelled` at once.
+    fn cancel_prompt(&mut self, prompt: u64, out: &mpsc::UnboundedSender<Outgoing>) -> usize {
+        let Some(Pending::Prompt {
+            session_id,
+            cancelled,
+            ..
+        }) = self.pending.get_mut(&prompt)
+        else {
+            return 0;
+        };
+        *cancelled = true;
+        if let Ok(line) = cancel_line(session_id) {
+            let _ = out.send(Outgoing::Line(line));
+        }
+        self.retire(prompt, out)
+    }
+}
+
+/// The `session/cancel` notification for `session_id`.
+fn cancel_line(session_id: &str) -> Result<String> {
+    let params = to_params(&CancelNotification::new(session_id.to_owned()))?;
+    Ok(json!({
+        "jsonrpc": RPC.jsonrpc,
+        "method": ACP.methods.session_cancel,
+        "params": params,
+    })
+    .to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -201,13 +295,7 @@ impl AcpConnection {
         let stderr = child.stderr.take().context("child stderr missing")?;
 
         let id = ACP.first_connection_id + CONNECTIONS_OPENED.fetch_add(1, Ordering::Relaxed);
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State {
-                next_request_id: 1,
-                ..State::default()
-            }),
-            settings: settings.clone(),
-        });
+        let shared = Shared::new(settings);
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let (closed_tx, closed_rx) = watch::channel(None);
         let (kill_tx, kill_rx) = oneshot::channel();
@@ -292,7 +380,8 @@ impl AcpConnection {
     }
 
     /// `session/load`. Every `session/update` received before the response is replay and is
-    /// dropped. Returns once the agent answered.
+    /// dropped. Permission requests still waiting are answered `cancelled` before the load is
+    /// sent. Returns once the agent answered.
     pub async fn load_session(&self, session_id: &str, cwd: &str) -> Result<()> {
         let params = to_params(
             &LoadSessionRequest::new(session_id.to_owned(), cwd).mcp_servers(Vec::new()),
@@ -374,6 +463,8 @@ impl AcpConnection {
         let pending = Pending::Prompt {
             session_id: session_id.to_owned(),
             tx: tx.clone(),
+            cancelled: false,
+            watch: None,
         };
         if let Err(e) = self.send_request(&ACP.methods.session_prompt, params, pending) {
             let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
@@ -382,18 +473,93 @@ impl AcpConnection {
     }
 
     /// Send the `session/cancel` notification. The prompt's stream then ends with
-    /// `Done(Cancelled)` (or whatever the agent answers).
+    /// `Done(Cancelled)` (or whatever the agent answers). Permission requests waiting in that
+    /// session are answered `cancelled` and withdrawn from the stream first, and any that still
+    /// arrive for the prompt are answered `cancelled` at once.
     pub fn cancel(&self, session_id: &str) {
-        match to_params(&CancelNotification::new(session_id.to_owned())) {
-            Ok(params) => self.send_line(json!({
-                "jsonrpc": RPC.jsonrpc,
-                "method": ACP.methods.session_cancel,
-                "params": params,
-            })),
-            Err(e) => self
-                .log
-                .error(Component::Acp, format!("session/cancel: {e:#}")),
+        let mut state = self.shared.lock();
+        let prompts: Vec<u64> = state
+            .pending
+            .iter()
+            .filter_map(|(id, p)| match p {
+                Pending::Prompt { session_id: s, .. } if s == session_id => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if prompts.is_empty() {
+            drop(state);
+            match cancel_line(session_id) {
+                // Fails only after stdin was closed.
+                Ok(line) => {
+                    let _ = self.out.send(Outgoing::Line(line));
+                }
+                Err(e) => self
+                    .log
+                    .error(Component::Acp, format!("session/cancel: {e:#}")),
+            }
+            return;
         }
+        let retired: usize = prompts
+            .into_iter()
+            .map(|prompt| state.cancel_prompt(prompt, &self.out))
+            .sum();
+        drop(state);
+        if retired > 0 {
+            self.log.info(
+                Component::Acp,
+                format!(
+                    "session/cancel in {session_id}: {retired} permission request(s) answered cancelled"
+                ),
+            );
+        }
+    }
+
+    /// Answer the permission request `key` names: once, with one of the options it offers or
+    /// with the ACP `cancelled` outcome. Never blocks. Fails, sending nothing, if the request is
+    /// not waiting any more (see [`ResolveError`]); a second call for one key always fails.
+    pub fn resolve_permission(
+        &self,
+        key: &RequestKey,
+        reply: PermissionReply,
+    ) -> std::result::Result<(), ResolveError> {
+        let request = {
+            let mut state = self.shared.lock();
+            let State {
+                inbound,
+                pending,
+                closed,
+                closing,
+                ..
+            } = &mut *state;
+            let open = closed.is_none() && !*closing;
+            let (request, outcome) = inbound.resolve(self.id, key, &reply, |prompt| {
+                open && matches!(
+                    pending.get(&prompt),
+                    Some(Pending::Prompt {
+                        cancelled: false,
+                        ..
+                    })
+                )
+            })?;
+            // Queued with the lock held: nothing else can answer this request in between.
+            let answer = permission::response(&key.wire_id().to_value(), outcome);
+            if self.out.send(Outgoing::Line(answer.to_string())).is_err() {
+                return Err(ResolveError::PromptEnded);
+            }
+            request
+        };
+        self.log.info(
+            Component::Acp,
+            format!(
+                "{} {} in {} ({}) answered {}",
+                ACP.methods.request_permission,
+                request.key,
+                request.session_id,
+                request.kind_label(),
+                reply.label()
+            ),
+        );
+        Ok(())
     }
 
     /// Resolves with a human-readable reason when the child exits or the transport closes.
@@ -409,8 +575,15 @@ impl AcpConnection {
     }
 
     /// Close stdin, wait up to `grace` for the child to exit, then kill it. Any in-flight prompt
-    /// stream ends with `Done(Failed(..))`.
+    /// stream ends with `Done(Failed(..))`; permission requests still waiting are answered
+    /// `cancelled` first.
     pub async fn shutdown(self, grace: Duration) {
+        {
+            // Answer what still waits while the agent can read it.
+            let mut state = self.shared.lock();
+            state.closing = true;
+            state.retire_all(&self.out);
+        }
         let _ = self.out.send(Outgoing::CloseStdin);
         if tokio::time::timeout(grace, self.closed()).await.is_err() {
             self.log.warn(
@@ -447,6 +620,11 @@ impl AcpConnection {
             let mut state = self.shared.lock();
             if let Some(reason) = &state.closed {
                 bail!("{method}: connection closed: {reason}");
+            }
+            if matches!(pending, Pending::Load { .. }) {
+                // Whatever asked before the load belongs to a session state that is being
+                // replaced; the answers are queued ahead of the load request.
+                state.retire_all(&self.out);
             }
             let id = state.next_request_id;
             state.next_request_id += 1;
@@ -487,6 +665,16 @@ impl fmt::Debug for AcpConnection {
 }
 
 impl Shared {
+    fn new(settings: &AcpSettings) -> Arc<Shared> {
+        Arc::new(Shared {
+            state: Mutex::new(State {
+                next_request_id: 1,
+                ..State::default()
+            }),
+            settings: settings.clone(),
+        })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -683,6 +871,9 @@ impl Dispatcher {
         let pending = {
             let mut state = self.shared.lock();
             state.closed = Some(reason.clone());
+            // Withdrawn while the prompts are still registered, so each stream hears it before
+            // its `Done`; the answers reach the agent only if it still reads.
+            state.retire_all(&self.out);
             std::mem::take(&mut state.pending)
         };
         for (_, p) in pending {
@@ -726,7 +917,9 @@ impl Dispatcher {
         let method = message.get("method").and_then(Value::as_str);
         let id = message.get("id").filter(|id| !id.is_null());
         match (method, id) {
-            (Some(method), Some(id)) => self.handle_request(method, id.clone(), &message),
+            (Some(method), Some(id)) => {
+                self.handle_request(method, id.clone(), &message, line.len())
+            }
             (Some(method), None) => self.handle_notification(method, &message),
             (None, Some(id)) => self.handle_response(id, &message),
             (None, None) => self.log.warn(
@@ -745,7 +938,23 @@ impl Dispatcher {
             Value::String(s) => s.parse().ok(),
             _ => None,
         };
-        let pending = key.and_then(|k| self.shared.lock().pending.remove(&k));
+        let pending = key.and_then(|k| {
+            let mut state = self.shared.lock();
+            if matches!(state.pending.get(&k), Some(Pending::Prompt { .. })) {
+                // The agent finished the prompt without waiting for these answers. Retired in
+                // the critical section that ends the prompt, so a reply sees one or the other.
+                let withdrawn = state.retire(k, &self.out);
+                if withdrawn > 0 {
+                    self.log.info(
+                        Component::Acp,
+                        format!(
+                            "prompt ended with {withdrawn} permission request(s) waiting; answered cancelled"
+                        ),
+                    );
+                }
+            }
+            state.pending.remove(&k)
+        });
         let Some(pending) = pending else {
             self.log.warn(
                 Component::Acp,
@@ -777,11 +986,7 @@ impl Dispatcher {
                 // Summarise the replay once the last pending load is done, before its caller runs.
                 let dropped = {
                     let mut state = self.shared.lock();
-                    let loading = state
-                        .pending
-                        .values()
-                        .any(|p| matches!(p, Pending::Load { .. }));
-                    if loading {
+                    if state.loading() {
                         0
                     } else {
                         std::mem::take(&mut state.replay_dropped)
@@ -795,7 +1000,7 @@ impl Dispatcher {
                 }
                 let _ = tx.send(result);
             }
-            Pending::Prompt { session_id, tx } => {
+            Pending::Prompt { session_id, tx, .. } => {
                 let outcome = match result {
                     Ok(result) => prompt_outcome(&result),
                     Err(e) => TurnOutcome::Failed(format!("session/prompt failed: {e}")),
@@ -811,39 +1016,147 @@ impl Dispatcher {
         }
     }
 
-    fn handle_request(&self, method: &str, id: Value, message: &Value) {
-        let response = if method == ACP.methods.request_permission {
-            let params = message.get("params").cloned().unwrap_or(Value::Null);
-            let session = params
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .unwrap_or("?");
-            let tool = params
-                .get("toolCall")
-                .and_then(|t| t.get("title").or_else(|| t.get("toolCallId")))
-                .map(|t| t.to_string())
-                .unwrap_or_else(|| "?".to_owned());
-            self.log.warn(
-                Component::Acp,
-                format!("session/request_permission in {session} for {tool} answered cancelled"),
-            );
-            let result = serde_json::to_value(RequestPermissionResponse::new(
-                RequestPermissionOutcome::Cancelled,
-            ))
-            .unwrap_or_else(|_| json!({"outcome": {"outcome": "cancelled"}}));
-            json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})
-        } else {
-            self.log.warn(
-                Component::Acp,
-                format!("agent called unsupported method {method}; answered method not found"),
-            );
-            json!({
-                "jsonrpc": RPC.jsonrpc,
-                "id": id,
-                "error": {"code": RPC.codes.method_not_found, "message": format!("Method not found: {method}")},
-            })
-        };
+    fn handle_request(&self, method: &str, id: Value, message: &Value, wire_bytes: usize) {
+        if method == ACP.methods.request_permission {
+            return self.handle_permission(id, message, wire_bytes);
+        }
+        self.log.warn(
+            Component::Acp,
+            format!("agent called unsupported method {method}; answered method not found"),
+        );
+        let response = json!({
+            "jsonrpc": RPC.jsonrpc,
+            "id": id,
+            "error": {"code": RPC.codes.method_not_found, "message": format!("Method not found: {method}")},
+        });
         let _ = self.out.send(Outgoing::Line(response.to_string()));
+    }
+
+    /// Registers a `session/request_permission` and puts it on its prompt's stream, or answers
+    /// it `cancelled` at once. Never waits: the answer comes later through
+    /// [`AcpConnection::resolve_permission`]. Only the session id, the request key and the tool
+    /// kind are logged.
+    fn handle_permission(&self, id: Value, message: &Value, wire_bytes: usize) {
+        let limits = &self.shared.settings.limits;
+        let method = &ACP.methods.request_permission;
+        let params = message.get("params").unwrap_or(&Value::Null);
+        let session = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let refuse = || {
+            let _ = self
+                .out
+                .send(Outgoing::Line(permission::cancelled(&id).to_string()));
+        };
+
+        // Decided, registered and pushed with the lock held, in wire order.
+        let mut state = self.shared.lock();
+        let prompt = state.pending.iter().find_map(|(key, p)| match p {
+            Pending::Prompt {
+                session_id,
+                tx,
+                cancelled: false,
+                ..
+            } if session_id == session => Some((*key, tx.clone())),
+            _ => None,
+        });
+        let eligible = prompt.filter(|_| !state.loading() && !state.closing);
+        let Some((prompt, tx)) = eligible else {
+            drop(state);
+            refuse();
+            self.log.warn(
+                Component::Acp,
+                format!(
+                    "{method} in {} outside a live prompt answered cancelled",
+                    clip(session, limits.clip_bytes)
+                ),
+            );
+            return;
+        };
+        let Some(wire_id) = WireId::from_value(&id, limits.clip_bytes) else {
+            drop(state);
+            refuse();
+            self.log.warn(
+                Component::Acp,
+                format!("{method} in {session} answered cancelled: its request id is not usable"),
+            );
+            return;
+        };
+        if let Some(owner) = state.inbound.prompt_of(&wire_id) {
+            // One answer cannot serve two requests, and the agent may wait for either: the id
+            // is answered once, without granting, and the prompt that used it is stopped.
+            let retired = state.cancel_prompt(owner, &self.out);
+            drop(state);
+            self.log.warn(
+                Component::Acp,
+                format!(
+                    "{method} in {session} reused the id {wire_id} of a waiting request; {retired} request(s) answered cancelled and the prompt cancelled"
+                ),
+            );
+            return;
+        }
+        if tx.is_closed() {
+            // Nobody reads the prompt's stream, so nobody could ever answer.
+            refuse();
+            state.cancel_prompt(prompt, &self.out);
+            drop(state);
+            self.log.warn(
+                Component::Acp,
+                format!("{method} in {session} answered cancelled and the prompt cancelled: its stream has no reader"),
+            );
+            return;
+        }
+        let key = state.inbound.next_key(self.conn_id, wire_id);
+        let request = match permission::validate(key.clone(), params, wire_bytes, limits) {
+            Ok(request) => request,
+            Err(rejection) => {
+                drop(state);
+                refuse();
+                let line = format!("{method} {key} in {session} answered cancelled: {rejection}");
+                match rejection {
+                    permission::Rejection::Clarification => self.log.info(Component::Acp, line),
+                    permission::Rejection::Invalid(_) => self.log.warn(Component::Acp, line),
+                }
+                return;
+            }
+        };
+        if !state.inbound.admits(&request, limits) {
+            refuse();
+            let retired = state.cancel_prompt(prompt, &self.out);
+            drop(state);
+            self.log.warn(
+                Component::Acp,
+                format!(
+                    "{method} {key} in {session} ({}) is more than may wait at once; it and {retired} waiting request(s) answered cancelled and the prompt cancelled",
+                    request.kind_label()
+                ),
+            );
+            return;
+        }
+        if let Some(Pending::Prompt { watch, .. }) = state.pending.get_mut(&prompt)
+            && watch.is_none()
+        {
+            let (ended_tx, ended) = oneshot::channel();
+            *watch = Some(ended_tx);
+            tokio::spawn(watch_reader(
+                self.shared.clone(),
+                self.out.clone(),
+                self.log.clone(),
+                prompt,
+                tx.clone(),
+                ended,
+            ));
+        }
+        self.log.info(
+            Component::Acp,
+            format!(
+                "{method} {key} in {session} ({}) waits for a reply",
+                request.kind_label()
+            ),
+        );
+        state.inbound.insert(prompt, request.clone());
+        let _ = tx.send(TurnEvent::PermissionRequested(request));
     }
 
     fn handle_notification(&self, method: &str, message: &Value) {
@@ -866,19 +1179,17 @@ impl Dispatcher {
         // Decide where it goes while holding the lock, so the decision and the push happen in
         // wire order relative to responses (which also go through this task).
         let mut state = self.shared.lock();
-        if state
-            .pending
-            .values()
-            .any(|p| matches!(p, Pending::Load { .. }))
-        {
+        if state.loading() {
             state.replay_dropped += 1;
             return;
         }
         let stream = state.pending.values().find_map(|p| match p {
-            Pending::Prompt { session_id: s, tx } if s == session_id => Some(tx),
+            Pending::Prompt {
+                session_id: s, tx, ..
+            } if s == session_id => Some(tx),
             _ => None,
         });
-        let event = self.classify(kind, &params);
+        let event = self.classify(kind, &params, &state.inbound);
         match (stream, event) {
             (Some(tx), Some(event)) => {
                 let _ = tx.send(event);
@@ -892,11 +1203,27 @@ impl Dispatcher {
     }
 
     /// Turns an update into a stream event, or logs it and returns `None`.
-    fn classify(&self, kind: &str, params: &Value) -> Option<TurnEvent> {
+    fn classify(
+        &self,
+        kind: &str,
+        params: &Value,
+        inbound: &permission::Inbound,
+    ) -> Option<TurnEvent> {
         let update = &params["update"];
         let clip_bytes = self.shared.settings.limits.clip_bytes;
         match kind {
             "tool_call" | "tool_call_update" => {
+                let id = update.get("toolCallId")?.as_str()?;
+                let session_id = params.get("sessionId").and_then(Value::as_str);
+                if inbound.mirrors(session_id.unwrap_or_default(), id) {
+                    // A card for the question itself, not progress of a tool: the question is
+                    // already on the stream, and the tool has not been allowed to run.
+                    self.log.debug(
+                        Component::Acp,
+                        format!("{kind} mirroring a waiting permission request dropped"),
+                    );
+                    return None;
+                }
                 let input = tool_payload(
                     update.get("rawInput"),
                     self.shared.settings.limits.tool_payload_bytes,
@@ -909,7 +1236,7 @@ impl Dispatcher {
                     self.shared.settings.limits.tool_payload_bytes,
                 );
                 Some(TurnEvent::ToolActivity(ToolActivity {
-                    id: update.get("toolCallId")?.as_str()?.to_owned(),
+                    id: id.to_owned(),
                     title: update
                         .get("title")
                         .and_then(Value::as_str)
@@ -980,6 +1307,41 @@ impl Dispatcher {
     }
 }
 
+/// Runs while `prompt` has asked for permission: if the reader of its stream goes away, nobody
+/// can answer any more, so what waits is answered `cancelled` and the prompt is cancelled. Ends
+/// with the prompt (`ended` closes when its registration is dropped).
+async fn watch_reader(
+    shared: Arc<Shared>,
+    out: mpsc::UnboundedSender<Outgoing>,
+    log: LogSink,
+    prompt: u64,
+    stream: mpsc::UnboundedSender<TurnEvent>,
+    ended: oneshot::Receiver<()>,
+) {
+    tokio::select! {
+        _ = stream.closed() => {}
+        _ = ended => return,
+    }
+    // Not kept past this point: the stream ends when its last sender is dropped.
+    drop(stream);
+    let retired = {
+        let mut state = shared.lock();
+        if state.inbound.prompts().contains(&prompt) {
+            state.cancel_prompt(prompt, &out)
+        } else {
+            0
+        }
+    };
+    if retired > 0 {
+        log.warn(
+            Component::Acp,
+            format!(
+                "the reader of a prompt's stream went away; {retired} permission request(s) answered cancelled and the prompt cancelled"
+            ),
+        );
+    }
+}
+
 fn prompt_outcome(result: &Value) -> TurnOutcome {
     match result.get("stopReason").and_then(Value::as_str) {
         Some("end_turn") => TurnOutcome::EndTurn,
@@ -1031,6 +1393,55 @@ mod tests {
         initialize: InitializeCases,
         wire: WireCases,
         clip: ClipCase,
+        permission: PermissionCases,
+    }
+
+    /// Permission requests as an agent sends them, and what the client makes of them.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PermissionCases {
+        session: String,
+        other_session: String,
+        cwd: String,
+        /// The same digits as a number and as text: two different request ids.
+        ids: WireIds,
+        /// The `params` of an ordinary request in `session`.
+        request: Value,
+        tool_call: String,
+        title: String,
+        kind: String,
+        preview: String,
+        /// The id of the allowing option of `request`, and the result that selects it.
+        allow: String,
+        option_names: Vec<String>,
+        selected: Value,
+        /// The result that ends a prompt.
+        prompt_done: Value,
+        close_reason: String,
+        /// A pending limit that lets two requests wait together.
+        raised_cap: usize,
+        tiny_preview_bytes: usize,
+        tiny_budget_bytes: usize,
+        small_request_bytes: usize,
+        cases: Vec<ValidationCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WireIds {
+        number: Value,
+        text: Value,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ValidationCase {
+        name: String,
+        params: Value,
+        /// `ok`, `invalid` or `clarification`.
+        expect: String,
+        /// The whole preview of an `ok` case.
+        preview: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -1058,6 +1469,7 @@ mod tests {
     struct WireCases {
         new_session: NewSessionCase,
         prompt: PromptCase,
+        permission_id: u64,
         permission_cancelled: Value,
     }
 
@@ -1146,11 +1558,11 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(p, prompt.expect);
-        let p = to_params(&RequestPermissionResponse::new(
-            RequestPermissionOutcome::Cancelled,
-        ))
-        .unwrap();
-        assert_eq!(p, wire.permission_cancelled);
+        let id = json!(wire.permission_id);
+        assert_eq!(
+            permission::cancelled(&id)["result"],
+            wire.permission_cancelled
+        );
     }
 
     #[test]
@@ -1162,6 +1574,466 @@ mod tests {
         assert!(c.ends_with('…'));
         assert_eq!(c.chars().count(), case.kept_chars);
         assert_eq!(clip(&case.short, case.limit), case.short);
+    }
+
+    /// A connection without an agent: the test feeds the dispatcher the agent's lines in the
+    /// order it wants and reads back what the client would have written.
+    struct Wire {
+        conn: AcpConnection,
+        dispatcher: Dispatcher,
+        written: mpsc::UnboundedReceiver<Outgoing>,
+        logs: mpsc::UnboundedReceiver<crate::api::LogLine>,
+        closed: watch::Sender<Option<String>>,
+    }
+
+    fn wire() -> Wire {
+        wire_with(|_| {})
+    }
+
+    fn wire_with(adjust: impl FnOnce(&mut crate::config::limits::AcpLimits)) -> Wire {
+        let settings = crate::config::Settings::defaults_with(|o| adjust(&mut o.limits.acp))
+            .unwrap()
+            .engine()
+            .acp
+            .clone();
+        let shared = Shared::new(&settings);
+        let (out, written) = mpsc::unbounded_channel();
+        let (closed, closed_rx) = watch::channel(None);
+        let (log, logs) = LogSink::channel();
+        let id = ACP.first_connection_id;
+        Wire {
+            conn: AcpConnection {
+                id,
+                shared: shared.clone(),
+                out: out.clone(),
+                closed_rx,
+                kill: Mutex::new(None),
+                capabilities: Value::Null,
+                log: log.clone(),
+            },
+            dispatcher: Dispatcher {
+                shared,
+                out,
+                log,
+                conn_id: id,
+            },
+            written,
+            logs,
+            closed,
+        }
+    }
+
+    impl Wire {
+        /// The agent says `message`.
+        fn feed(&self, message: Value) {
+            self.dispatcher.handle_line(&message.to_string());
+        }
+
+        /// Everything the client wrote since the last call.
+        fn written(&mut self) -> Vec<Value> {
+            let mut lines = Vec::new();
+            while let Ok(Outgoing::Line(line)) = self.written.try_recv() {
+                lines.push(serde_json::from_str(&line).unwrap());
+            }
+            lines
+        }
+
+        /// What the client answered to the agent's request `id` since the last call.
+        fn answers(&mut self, id: &Value) -> Vec<Value> {
+            self.written()
+                .into_iter()
+                .filter(|line| line.get("method").is_none() && line["id"] == *id)
+                .map(|line| line["result"].clone())
+                .collect()
+        }
+
+        /// Starts a prompt in `session`; returns its stream and the id the client gave it.
+        fn prompt(&mut self, session: &str) -> (mpsc::UnboundedReceiver<TurnEvent>, Value) {
+            let rx = self.conn.prompt(session, &FX.wire.prompt.text);
+            let id = self.written().pop().unwrap()["id"].clone();
+            (rx, id)
+        }
+
+        /// The agent asks for permission under `id`.
+        fn ask(&self, id: &Value, params: &Value) {
+            self.feed(json!({
+                "jsonrpc": RPC.jsonrpc,
+                "id": id,
+                "method": ACP.methods.request_permission,
+                "params": params,
+            }));
+        }
+
+        /// The agent answers the client's request `id`.
+        fn respond(&self, id: &Value, result: &Value) {
+            self.feed(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result}));
+        }
+
+        fn log_text(&mut self) -> String {
+            let mut text = String::new();
+            while let Ok(line) = self.logs.try_recv() {
+                text.push_str(&line.to_string());
+                text.push('\n');
+            }
+            text
+        }
+    }
+
+    /// Everything on the stream so far.
+    fn seen(rx: &mut mpsc::UnboundedReceiver<TurnEvent>) -> Vec<TurnEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        events
+    }
+
+    /// The only event on the stream so far: a permission request.
+    fn asked(rx: &mut mpsc::UnboundedReceiver<TurnEvent>) -> PermissionRequest {
+        match seen(rx).as_slice() {
+            [TurnEvent::PermissionRequested(request)] => request.clone(),
+            other => panic!("expected one permission request, got {other:?}"),
+        }
+    }
+
+    fn cancelled() -> Value {
+        FX.wire.permission_cancelled.clone()
+    }
+
+    fn is_cancel_of(line: &Value, session: &str) -> bool {
+        line["method"] == *ACP.methods.session_cancel && line["params"]["sessionId"] == session
+    }
+
+    #[test]
+    fn permission_requests_are_validated() {
+        let limits = crate::config::Settings::defaults().engine().acp.limits;
+        let p = &FX.permission;
+        for case in &p.cases {
+            let mut inbound = permission::Inbound::default();
+            let id = WireId::from_value(&p.ids.number, limits.clip_bytes).unwrap();
+            let key = inbound.next_key(ACP.first_connection_id, id);
+            let bytes = case.params.to_string().len();
+            let result = permission::validate(key.clone(), &case.params, bytes, &limits);
+            match (case.expect.as_str(), result) {
+                ("ok", Ok(request)) => {
+                    assert_eq!(request.key, key, "{}", case.name);
+                    assert_eq!(request.session_id, p.session, "{}", case.name);
+                    assert_eq!(
+                        Some(&request.preview),
+                        case.preview.as_ref(),
+                        "{}",
+                        case.name
+                    );
+                    assert!(!request.preview_clipped, "{}", case.name);
+                }
+                ("invalid", Err(permission::Rejection::Invalid(_)))
+                | ("clarification", Err(permission::Rejection::Clarification)) => {}
+                (want, got) => panic!("{}: want {want}, got {:?}", case.name, got.map(|_| ())),
+            }
+        }
+    }
+
+    #[test]
+    fn permission_request_bounds() {
+        let limits = crate::config::Settings::defaults().engine().acp.limits;
+        let p = &FX.permission;
+        let key = || {
+            let id = WireId::from_value(&p.ids.text, limits.clip_bytes).unwrap();
+            permission::Inbound::default().next_key(ACP.first_connection_id, id)
+        };
+        // A message over the size limit is refused whatever it holds.
+        let over = limits.permission_request_bytes + 1;
+        assert!(matches!(
+            permission::validate(key(), &p.request, over, &limits),
+            Err(permission::Rejection::Invalid(_))
+        ));
+        // A long preview is cut and says so.
+        let tight = crate::config::limits::AcpLimits {
+            permission_preview_bytes: p.tiny_preview_bytes,
+            ..limits
+        };
+        let request = permission::validate(key(), &p.request, 0, &tight).unwrap();
+        assert!(request.preview_clipped);
+        assert!(p.preview.starts_with(request.preview.trim_end_matches('…')));
+        assert!(request.preview.len() < p.preview.len() + '…'.len_utf8());
+
+        // What is shown is counted whole; ids that are not numbers or short text are not ids.
+        let whole = permission::validate(key(), &p.request, 0, &limits).unwrap();
+        let shown = p.title.len()
+            + p.preview.len()
+            + whole
+                .options
+                .iter()
+                .map(|o| o.id.len() + o.name.len())
+                .sum::<usize>();
+        assert_eq!(whole.display_bytes(), shown);
+        assert_eq!(whole.kind_label(), p.kind);
+        assert!(WireId::from_value(&json!([p.ids.number]), limits.clip_bytes).is_none());
+        assert!(WireId::from_value(&p.ids.text, 0).is_none());
+    }
+
+    /// Debug output and log lines carry the key, the session and the tool kind, never what the
+    /// owner is shown or may choose.
+    #[tokio::test]
+    async fn permission_text_stays_out_of_debug_and_logs() {
+        let p = &FX.permission;
+        let mut w = wire();
+        let (mut rx, prompt) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        let request = asked(&mut rx);
+        assert_eq!(request.tool_call_id, p.tool_call);
+        assert_eq!(request.title.as_deref(), Some(p.title.as_str()));
+        assert_eq!(request.preview, p.preview);
+        let allow = PermissionReply::Selected(p.allow.clone());
+        let debug = format!(
+            "{:?} {allow:?}",
+            TurnEvent::PermissionRequested(request.clone())
+        );
+        w.conn.resolve_permission(&request.key, allow).unwrap();
+        w.respond(&prompt, &p.prompt_done);
+        let logs = w.log_text();
+        assert!(logs.contains(&request.key.to_string()), "{logs}");
+        assert!(logs.contains(&p.kind), "{logs}");
+        for text in [&debug, &logs] {
+            for hidden in [&p.title, &p.preview, &p.allow]
+                .into_iter()
+                .chain(&p.option_names)
+            {
+                assert!(!text.contains(hidden.as_str()), "{hidden:?} in {text}");
+            }
+        }
+    }
+
+    /// `7` and `"7"` are two requests, and each answer goes back under the id as it was sent.
+    #[tokio::test]
+    async fn permission_ids_keep_their_type() {
+        let p = &FX.permission;
+        let mut w = wire_with(|limits| limits.pending_permissions = p.raised_cap);
+        let (mut rx, _prompt) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        w.ask(&p.ids.text, &p.request);
+        let events = seen(&mut rx);
+        let [
+            TurnEvent::PermissionRequested(number),
+            TurnEvent::PermissionRequested(text),
+        ] = events.as_slice()
+        else {
+            panic!("expected two requests, got {events:?}");
+        };
+        assert_ne!(number.key, text.key);
+        assert!(matches!(number.key.wire_id(), WireId::Number(_)));
+        assert!(matches!(text.key.wire_id(), WireId::Text(_)));
+
+        w.conn
+            .resolve_permission(&text.key, PermissionReply::Cancelled)
+            .unwrap();
+        assert_eq!(w.answers(&p.ids.text), [cancelled()]);
+        w.conn
+            .resolve_permission(&number.key, PermissionReply::Selected(p.allow.clone()))
+            .unwrap();
+        let written = w.written();
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0]["id"], p.ids.number);
+        assert_eq!(written[0]["result"], p.selected);
+    }
+
+    /// The decision is made right before the agent's final response is handled: the request is
+    /// answered as decided, and the prompt's end has nothing left to withdraw.
+    #[tokio::test]
+    async fn decision_just_before_the_final_response() {
+        let p = &FX.permission;
+        let mut w = wire();
+        let (mut rx, prompt) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        let request = asked(&mut rx);
+        let allow = PermissionReply::Selected(p.allow.clone());
+        assert_eq!(
+            w.conn.resolve_permission(&request.key, allow.clone()),
+            Ok(())
+        );
+        w.respond(&prompt, &p.prompt_done);
+        assert_eq!(seen(&mut rx), [TurnEvent::Done(TurnOutcome::EndTurn)]);
+        assert_eq!(w.answers(&p.ids.number), std::slice::from_ref(&p.selected));
+        assert_eq!(
+            w.conn.resolve_permission(&request.key, allow),
+            Err(ResolveError::PromptEnded)
+        );
+        assert!(w.written().is_empty());
+    }
+
+    /// The agent's final response is handled right before the decision: the request was
+    /// withdrawn ahead of `Done` and answered `cancelled` once; the decision is refused.
+    #[tokio::test]
+    async fn decision_just_after_the_final_response() {
+        let p = &FX.permission;
+        let mut w = wire();
+        let (mut rx, prompt) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        let request = asked(&mut rx);
+        w.respond(&prompt, &p.prompt_done);
+        assert_eq!(
+            w.conn
+                .resolve_permission(&request.key, PermissionReply::Selected(p.allow.clone())),
+            Err(ResolveError::PromptEnded)
+        );
+        assert_eq!(
+            seen(&mut rx),
+            [
+                TurnEvent::PermissionWithdrawn(request.key.clone()),
+                TurnEvent::Done(TurnOutcome::EndTurn)
+            ]
+        );
+        assert_eq!(w.answers(&p.ids.number), [cancelled()]);
+    }
+
+    /// No prompt, another session's prompt, a load in flight, a cancelled prompt: the request is
+    /// answered `cancelled` at once and reaches no stream.
+    #[tokio::test]
+    async fn permission_outside_a_live_prompt_is_cancelled_at_once() {
+        let p = &FX.permission;
+        let mut w = wire();
+        w.ask(&p.ids.number, &p.request);
+        assert_eq!(w.answers(&p.ids.number), [cancelled()]);
+
+        let (mut other, _) = w.prompt(&p.other_session);
+        w.ask(&p.ids.number, &p.request);
+        assert_eq!(w.answers(&p.ids.number), [cancelled()]);
+        assert!(seen(&mut other).is_empty());
+
+        let (mut rx, _) = w.prompt(&p.session);
+        w.conn.cancel(&p.session);
+        assert!(w.written().iter().any(|l| is_cancel_of(l, &p.session)));
+        w.ask(&p.ids.number, &p.request);
+        assert_eq!(w.answers(&p.ids.number), [cancelled()]);
+        assert!(seen(&mut rx).is_empty());
+
+        let mut w = wire();
+        let (mut rx, _) = w.prompt(&p.session);
+        let load = w.conn.load_session(&p.other_session, &p.cwd);
+        assert!(tokio::time::timeout(Duration::ZERO, load).await.is_err());
+        w.ask(&p.ids.text, &p.request);
+        assert_eq!(w.answers(&p.ids.text), [cancelled()]);
+        assert!(seen(&mut rx).is_empty());
+    }
+
+    /// A second request under the id of one that still waits: the id gets one answer, which
+    /// grants nothing, and the prompt is cancelled. Once answered, an id may be used again and
+    /// names a new request; the old key does not answer it.
+    #[tokio::test]
+    async fn reused_wire_id_is_answered_once() {
+        let p = &FX.permission;
+        let mut w = wire();
+        let (mut rx, _) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        let first = asked(&mut rx);
+        w.ask(&p.ids.number, &p.request);
+        assert_eq!(
+            seen(&mut rx),
+            [TurnEvent::PermissionWithdrawn(first.key.clone())]
+        );
+        let written = w.written();
+        assert_eq!(written.len(), 2, "{written:?}");
+        assert!(is_cancel_of(&written[0], &p.session), "{written:?}");
+        assert_eq!(written[1]["id"], p.ids.number);
+        assert_eq!(written[1]["result"], cancelled());
+
+        let mut w = wire();
+        let (mut rx, _) = w.prompt(&p.session);
+        let allow = PermissionReply::Selected(p.allow.clone());
+        w.ask(&p.ids.number, &p.request);
+        let first = asked(&mut rx);
+        w.conn
+            .resolve_permission(&first.key, allow.clone())
+            .unwrap();
+        w.ask(&p.ids.number, &p.request);
+        let second = asked(&mut rx);
+        assert_ne!(first.key, second.key);
+        assert_eq!(first.key.wire_id(), second.key.wire_id());
+        assert_eq!(
+            w.conn.resolve_permission(&first.key, allow.clone()),
+            Err(ResolveError::AlreadyAnswered)
+        );
+        assert_eq!(w.answers(&p.ids.number), std::slice::from_ref(&p.selected));
+        assert_eq!(w.conn.resolve_permission(&second.key, allow), Ok(()));
+        assert_eq!(w.answers(&p.ids.number), std::slice::from_ref(&p.selected));
+    }
+
+    /// More to show than the budget allows, or a message over the size limit: refused before
+    /// anything is queued for a decision.
+    #[tokio::test]
+    async fn permission_over_the_byte_bounds_is_refused() {
+        let p = &FX.permission;
+        let mut w = wire_with(|limits| limits.pending_permission_bytes = p.tiny_budget_bytes);
+        let (mut rx, _) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        assert!(seen(&mut rx).is_empty());
+        let written = w.written();
+        assert_eq!(written.len(), 2, "{written:?}");
+        assert_eq!(written[0]["result"], cancelled());
+        assert!(is_cancel_of(&written[1], &p.session), "{written:?}");
+
+        let mut w = wire_with(|limits| limits.permission_request_bytes = p.small_request_bytes);
+        let (mut rx, _) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        assert!(seen(&mut rx).is_empty());
+        // The agent has its answer, so the prompt goes on.
+        let written = w.written();
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0]["result"], cancelled());
+    }
+
+    /// A `session/load` answers what still waits before the load request is written.
+    #[tokio::test]
+    async fn load_retires_waiting_permission_requests() {
+        let p = &FX.permission;
+        let mut w = wire();
+        let (mut rx, _) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        let request = asked(&mut rx);
+        let load = w.conn.load_session(&p.other_session, &p.cwd);
+        assert!(tokio::time::timeout(Duration::ZERO, load).await.is_err());
+        assert_eq!(
+            seen(&mut rx),
+            [TurnEvent::PermissionWithdrawn(request.key.clone())]
+        );
+        let written = w.written();
+        assert_eq!(written.len(), 2, "{written:?}");
+        assert_eq!(written[0]["id"], p.ids.number);
+        assert_eq!(written[0]["result"], cancelled());
+        assert_eq!(written[1]["method"], *ACP.methods.session_load);
+        assert_eq!(
+            w.conn
+                .resolve_permission(&request.key, PermissionReply::Cancelled),
+            Err(ResolveError::PromptEnded)
+        );
+    }
+
+    /// The connection closes with a request waiting: withdrawn, then the one `Done`.
+    #[tokio::test]
+    async fn close_withdraws_waiting_permission_requests() {
+        let p = &FX.permission;
+        let mut w = wire();
+        let (mut rx, _) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        let request = asked(&mut rx);
+        w.dispatcher.finish(p.close_reason.clone(), &w.closed);
+        let events = seen(&mut rx);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(
+            events[0],
+            TurnEvent::PermissionWithdrawn(request.key.clone())
+        );
+        assert!(
+            matches!(&events[1], TurnEvent::Done(TurnOutcome::Failed(reason)) if reason.contains(&p.close_reason)),
+            "{events:?}"
+        );
+        assert_eq!(w.answers(&p.ids.number), [cancelled()]);
+        assert_eq!(
+            w.conn
+                .resolve_permission(&request.key, PermissionReply::Selected(p.allow.clone())),
+            Err(ResolveError::PromptEnded)
+        );
+        assert!(w.written().is_empty());
     }
 
     /// The ACP and JSON-RPC values the host used at the starting revision

@@ -45,6 +45,14 @@
     "noise": "noise",
     "permission": "permission",
     "permission_string_id": "permission-str",
+    "permission_two": "permission-two",
+    "permission_withdraw": "permission-withdraw",
+    "permission_empty_option": "permission-empty-option",
+    "permission_duplicate_option": "permission-duplicate-option",
+    "permission_replay": "permission-replay",
+    "permission_disconnect": "permission-disconnect",
+    "permission_clarify": "permission-clarify",
+    "permission_card": "permission-card",
     "recall": "recall",
     "unknown_update": "unknown-update",
     "unknown_stop": "unknown-stop",
@@ -57,8 +65,12 @@
     "failure": "scripted failure",
     "noise": "this line is not JSON-RPC",
     "thought": "thinking",
-    "permission": "permission outcome: {outcome}",
+    "permission": "permission outcome: {outcome}; responses: {responses}",
+    "permission_selected": "selected {option}",
     "permission_unanswered": "no answer",
+    "permission_separator": " | ",
+    "permission_withdrawn": "finished without waiting for an answer",
+    "permission_report": "evy-fake-agent: permission {id} answered {outcome}; responses: {responses}",
     "late": "late",
     "recall_found": "Your {key} is {value}.",
     "recall_missing": "I don't know your {key}.",
@@ -75,7 +87,10 @@
     "string_id": "perm-{n}",
     "numeric_offset": 1000,
     "tool_call": "call-1",
+    "second_tool_call": "call-2",
     "title": "Write a file",
+    "command": "touch /workspace/notes.txt",
+    "count_window_ms": 60,
     "allow": {
       "id": "allow",
       "name": "Allow"
@@ -83,6 +98,26 @@
     "reject": {
       "id": "reject",
       "name": "Reject"
+    },
+    "clarify": {
+      "tool_call": "clarify-1",
+      "title": "Which file do you mean?",
+      "choices": [
+        {
+          "id": "first",
+          "name": "notes.txt"
+        },
+        {
+          "id": "second",
+          "name": "todo.txt"
+        }
+      ]
+    },
+    "card": {
+      "tool_call": "call-real",
+      "title": "Create the file",
+      "started": "in_progress",
+      "finished": "completed"
     }
   }
 }

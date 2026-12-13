@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ADAPTERS, LIVE, RECALL, fixture};
+use support::live::{ADAPTERS, LIVE, RECALL, fixture, refuse_approval};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_pi.json`.
@@ -256,6 +256,8 @@ async fn ask(conn: &AcpConnection, session_id: &str, text: &str) -> (String, Tur
                 TurnEvent::ThoughtChunk(_)
                 | TurnEvent::ToolActivity(_)
                 | TurnEvent::Usage { .. } => {}
+                approval @ (TurnEvent::PermissionRequested(_)
+                | TurnEvent::PermissionWithdrawn(_)) => refuse_approval(&approval),
             }
         }
         panic!("stream ended without Done");
@@ -406,7 +408,7 @@ async fn d_cancel_then_fresh_import() {
             match rx.recv().await.expect("stream ended") {
                 TurnEvent::MessageChunk(s) => partial.push_str(&s),
                 TurnEvent::Done(outcome) => panic!("finished before the cancel: {outcome:?}"),
-                _ => {}
+                other => refuse_approval(&other),
             }
         }
     })
@@ -416,6 +418,7 @@ async fn d_cancel_then_fresh_import() {
     conn.cancel(&sid);
     let outcome = tokio::time::timeout(TIMING.shutdown(), async {
         while let Some(event) = rx.recv().await {
+            refuse_approval(&event);
             if let TurnEvent::Done(outcome) = event {
                 return outcome;
             }
@@ -475,6 +478,8 @@ async fn g_prompt_beyond_the_former_window() {
                 TurnEvent::Usage { used, size } => usage = Some((used, size)),
                 TurnEvent::Done(outcome) => return outcome,
                 TurnEvent::ThoughtChunk(_) | TurnEvent::ToolActivity(_) => {}
+                approval @ (TurnEvent::PermissionRequested(_)
+                | TurnEvent::PermissionWithdrawn(_)) => refuse_approval(&approval),
             }
         }
         panic!("stream ended without Done");
