@@ -21,36 +21,14 @@ require_jq() {
     command -v jq >/dev/null || fail "jq is required on PATH"
 }
 
-# A JSON string, including "". `jq -r` prints `null` and exits 0 when the key is
-# missing, so the type is checked. (`jq -e` rejects `false` and `null`, not "".)
-config_string() {
-    require_jq
-    jq -e "$2 | type == \"string\"" "$1" >/dev/null && jq -r "$2" "$1"
-}
-
-# A JSON number, printed without quotes.
-config_number() {
-    require_jq
-    jq -e "$2 | type == \"number\"" "$1" >/dev/null && jq -r "$2" "$1"
-}
-
-# A JSON boolean, printed as `true` or `false`. `jq -e` on the value rejects `false`.
-config_bool() {
-    require_jq
-    jq -e "$2 | type == \"boolean\"" "$1" >/dev/null && jq -r "$2" "$1"
-}
-
-# Length of a JSON array. `null | length` is 0, so a missing key must fail the type check.
-config_length() {
-    require_jq
-    jq -e "$2 | type == \"array\"" "$1" >/dev/null && jq -r "$2 | length" "$1"
-}
-
-# One field of an object. `$3` is the key. Fail only when it is absent: a host runtime may be "".
-config_key() {
-    require_jq
-    jq -e --arg key "$3" "$2 | has(\$key)" "$1" >/dev/null &&
-        jq -r --arg key "$3" "$2 | .[\$key]" "$1"
+# One JSON value. TYPE is string, number, boolean or array (an array yields its length).
+# A missing key is null and fails the type check. "" is a string, so an empty runtime is kept.
+# `error` fails the command without `-e`, which would also reject a legitimate `false`.
+config() {
+    local file=$1 path=$2 type=$3
+    jq -r --arg t "$type" \
+        "$path | if type != \$t then error(\"expected \" + \$t) elif \$t == \"array\" then length else . end" \
+        "$file"
 }
 
 fail() {
@@ -72,17 +50,19 @@ port() {
 # the empty field): label, data directory, runtime (empty: the saved one) and sync port. Fails
 # when two hosts would sync on the same port.
 resolve_hosts() {
+    # `main` also checks, but tests source this file and call `load_hosts` directly.
+    require_jq
     local count base root i label runtime variable sync_port seen=" "
-    count=$(config_length "$DEV_CONFIG" '.hosts') || fail "config/dev.json has no hosts array"
-    base=$(config_number "$DEV_CONFIG" '.base_port') || fail "config/dev.json has no base_port"
+    count=$(config "$DEV_CONFIG" '.hosts' array) || fail "config/dev.json has no hosts array"
+    base=$(config "$DEV_CONFIG" '.base_port' number) || fail "config/dev.json has no base_port"
     port base_port "$base"
-    root=$(config_string "$DEV_CONFIG" '.data_root') || fail "config/dev.json has no data_root"
+    root=$(config "$DEV_CONFIG" '.data_root' string) || fail "config/dev.json has no data_root"
     plain data_root "$root"
     for ((i = 0; i < count; i++)); do
-        label=$(config_string "$DEV_CONFIG" ".hosts[$i].label") ||
+        label=$(config "$DEV_CONFIG" ".hosts[$i].label" string) ||
             fail "host $i has no label in config/dev.json"
         [[ "$label" =~ ^[A-Za-z0-9_-]+$ ]] || fail "host label must be a single plain name, not '$label'"
-        runtime=$(config_key "$DEV_CONFIG" ".hosts[$i]" runtime) ||
+        runtime=$(config "$DEV_CONFIG" ".hosts[$i].runtime" string) ||
             fail "host $i has no runtime in config/dev.json"
         [ -z "$runtime" ] || plain "host $label runtime" "$runtime"
         variable="EVY_${label}_SYNC_PORT"
@@ -114,21 +94,21 @@ load_hosts() {
 main() {
     set -euo pipefail
     cd "$EVY_ROOT"
+    require_jq
 
-    local package bin loopback relay host_count
-    package=$(config_string "$DEV_CONFIG" '.package') || fail "config/dev.json has no package"
+    local package bin loopback relay
+    package=$(config "$DEV_CONFIG" '.package' string) || fail "config/dev.json has no package"
     plain package "$package"
-    bin=$(config_string "$DEV_CONFIG" '.binary') || fail "config/dev.json has no binary"
+    bin=$(config "$DEV_CONFIG" '.binary' string) || fail "config/dev.json has no binary"
     plain binary "$bin"
-    loopback=$(config_string "$HOST_CONFIG" '.loopback') || fail "config/host.json has no loopback"
+    loopback=$(config "$HOST_CONFIG" '.loopback' string) || fail "config/host.json has no loopback"
     [[ "$loopback" =~ ^[0-9.]+$|^[0-9a-fA-F:]+$ ]] || fail "loopback must be an IP address, not '$loopback'"
     local relay_flags=()
-    relay=$(config_bool "$DEV_CONFIG" '.relay') || fail "config/dev.json relay must be a boolean"
+    relay=$(config "$DEV_CONFIG" '.relay' boolean) || fail "config/dev.json relay must be a boolean"
     [ "$relay" = true ] || relay_flags=(--no-relay)
-    host_count=$(config_length "$DEV_CONFIG" '.hosts') || fail "$DEV_CONFIG must list hosts"
-    [ "$host_count" = 2 ] || fail "$DEV_CONFIG must describe exactly two hosts"
     local names dirs runtimes ports
     load_hosts || exit 1
+    [ "${#names[@]}" -eq 2 ] || fail "$DEV_CONFIG must describe exactly two hosts"
 
     cargo build -p "$package"
 
