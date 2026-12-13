@@ -16,9 +16,7 @@
     "medium": 100,
     "offline": 200
   },
-  "one_record_page": {
-    "page": 1
-  },
+  "one_record_page": 1,
   "large_backlog": {
     "records": 2000,
     "body": 4096

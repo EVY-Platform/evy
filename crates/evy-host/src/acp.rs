@@ -62,7 +62,7 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::api::{LogSink, ToolActivity};
-use crate::config::AcpSettings;
+use crate::config::{AcpSettings, Component};
 use crate::contracts::{ACP, RPC};
 
 /// What the agent reported in `initialize`.
@@ -214,14 +214,9 @@ impl AcpConnection {
         let (exit_tx, exit_rx) = oneshot::channel();
         let (line_tx, line_rx) = mpsc::unbounded_channel();
 
-        let source = settings.log_source.clone();
-        tokio::spawn(write_loop(stdin, out_rx, log.clone(), source.clone()));
-        tokio::spawn(read_lines(stdout, line_tx, log.clone(), source));
-        tokio::spawn(forward_stderr(
-            stderr,
-            log.clone(),
-            settings.agent_log_source.clone(),
-        ));
+        tokio::spawn(write_loop(stdin, out_rx, log.clone()));
+        tokio::spawn(read_lines(stdout, line_tx, log.clone()));
+        tokio::spawn(forward_stderr(stderr, log.clone()));
         tokio::spawn(wait_child(child, kill_rx, exit_tx));
         tokio::spawn(
             Dispatcher {
@@ -266,7 +261,7 @@ impl AcpConnection {
         }
         conn.capabilities = info.capabilities.clone();
         conn.log.info(
-            &settings.log_source,
+            Component::Acp,
             format!(
                 "connection {id}: initialized {} {} (protocol {})",
                 info.name, info.version, info.protocol_version
@@ -312,7 +307,7 @@ impl AcpConnection {
     pub async fn list_sessions(&self) -> Result<Vec<String>> {
         let mut ids = Vec::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..self.shared.settings.list_pages {
+        for _ in 0..self.shared.settings.limits.list_pages {
             let request = ListSessionsRequest::new().cursor(cursor.clone());
             let result = self
                 .call(&ACP.methods.session_list, to_params(&request)?)
@@ -348,7 +343,7 @@ impl AcpConnection {
             .is_some_and(|c| !c.is_null());
         if !supported {
             self.log.debug(
-                &self.shared.settings.log_source,
+                Component::Acp,
                 format!("session/close skipped for {session_id}: agent lacks the capability"),
             );
             return Ok(());
@@ -395,10 +390,9 @@ impl AcpConnection {
                 "method": ACP.methods.session_cancel,
                 "params": params,
             })),
-            Err(e) => self.log.error(
-                &self.shared.settings.log_source,
-                format!("session/cancel: {e:#}"),
-            ),
+            Err(e) => self
+                .log
+                .error(Component::Acp, format!("session/cancel: {e:#}")),
         }
     }
 
@@ -418,30 +412,24 @@ impl AcpConnection {
     /// stream ends with `Done(Failed(..))`.
     pub async fn shutdown(self, grace: Duration) {
         let _ = self.out.send(Outgoing::CloseStdin);
-        match tokio::time::timeout(grace, self.closed()).await {
-            Ok(reason) => self.log.info(
-                &self.shared.settings.log_source,
-                format!("connection {}: stopped ({reason})", self.id),
-            ),
-            Err(_) => {
-                self.log.warn(
-                    &self.shared.settings.log_source,
-                    format!(
-                        "connection {}: agent still running {}ms after stdin closed; killing it",
-                        self.id,
-                        grace.as_millis()
-                    ),
+        if tokio::time::timeout(grace, self.closed()).await.is_err() {
+            self.log.warn(
+                Component::Acp,
+                format!(
+                    "connection {}: agent still running {}ms after stdin closed; killing it",
+                    self.id,
+                    grace.as_millis()
+                ),
+            );
+            self.kill_child();
+            if tokio::time::timeout(self.shared.settings.kill_wait, self.closed())
+                .await
+                .is_err()
+            {
+                self.log.error(
+                    Component::Acp,
+                    format!("connection {}: agent did not exit after kill", self.id),
                 );
-                self.kill_child();
-                if tokio::time::timeout(self.shared.settings.kill_wait, self.closed())
-                    .await
-                    .is_err()
-                {
-                    self.log.error(
-                        &self.shared.settings.log_source,
-                        format!("connection {}: agent did not exit after kill", self.id),
-                    );
-                }
             }
         }
     }
@@ -555,7 +543,6 @@ async fn write_loop(
     mut stdin: ChildStdin,
     mut rx: mpsc::UnboundedReceiver<Outgoing>,
     log: LogSink,
-    source: String,
 ) {
     while let Some(message) = rx.recv().await {
         match message {
@@ -567,7 +554,7 @@ async fn write_loop(
                 }
                 .await;
                 if let Err(e) = written {
-                    log.warn(&source, format!("writing to the agent failed: {e}"));
+                    log.warn(Component::Acp, format!("writing to the agent failed: {e}"));
                     return;
                 }
             }
@@ -581,7 +568,6 @@ async fn read_lines(
     stdout: tokio::process::ChildStdout,
     tx: mpsc::UnboundedSender<String>,
     log: LogSink,
-    source: String,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();
@@ -595,18 +581,21 @@ async fn read_lines(
                 }
             }
             Err(e) => {
-                log.warn(&source, format!("reading from the agent failed: {e}"));
+                log.warn(
+                    Component::Acp,
+                    format!("reading from the agent failed: {e}"),
+                );
                 return;
             }
         }
     }
 }
 
-async fn forward_stderr(stderr: tokio::process::ChildStderr, log: LogSink, source: String) {
+async fn forward_stderr(stderr: tokio::process::ChildStderr, log: LogSink) {
     let mut lines = BufReader::new(stderr).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if !line.trim().is_empty() {
-            log.info(&source, line);
+            log.info(Component::Agent, line);
         }
     }
 }
@@ -710,7 +699,7 @@ impl Dispatcher {
             }
         }
         self.log.info(
-            &self.shared.settings.log_source,
+            Component::Acp,
             format!("connection {} closed: {reason}", self.conn_id),
         );
         closed.send_replace(Some(reason));
@@ -725,10 +714,10 @@ impl Dispatcher {
             Ok(Value::Object(map)) => Value::Object(map),
             _ => {
                 self.log.warn(
-                    &self.shared.settings.log_source,
+                    Component::Acp,
                     format!(
                         "agent stdout line is not JSON-RPC, skipped: {}",
-                        clip(line, self.shared.settings.clip_bytes)
+                        clip(line, self.shared.settings.limits.clip_bytes)
                     ),
                 );
                 return;
@@ -741,10 +730,10 @@ impl Dispatcher {
             (Some(method), None) => self.handle_notification(method, &message),
             (None, Some(id)) => self.handle_response(id, &message),
             (None, None) => self.log.warn(
-                &self.shared.settings.log_source,
+                Component::Acp,
                 format!(
                     "unrecognised message from the agent: {}",
-                    clip(line, self.shared.settings.clip_bytes)
+                    clip(line, self.shared.settings.limits.clip_bytes)
                 ),
             ),
         }
@@ -759,7 +748,7 @@ impl Dispatcher {
         let pending = key.and_then(|k| self.shared.lock().pending.remove(&k));
         let Some(pending) = pending else {
             self.log.warn(
-                &self.shared.settings.log_source,
+                Component::Acp,
                 format!("response for unknown request id {id}"),
             );
             return;
@@ -779,10 +768,8 @@ impl Dispatcher {
         match pending {
             Pending::Call { method, tx } => {
                 if let Err(e) = &result {
-                    self.log.warn(
-                        &self.shared.settings.log_source,
-                        format!("{method} failed: {e}"),
-                    );
+                    self.log
+                        .warn(Component::Acp, format!("{method} failed: {e}"));
                 }
                 let _ = tx.send(result);
             }
@@ -802,7 +789,7 @@ impl Dispatcher {
                 };
                 if dropped > 0 {
                     self.log.debug(
-                        &self.shared.settings.log_source,
+                        Component::Acp,
                         format!("dropped {dropped} replayed updates during session/load"),
                     );
                 }
@@ -815,7 +802,7 @@ impl Dispatcher {
                 };
                 if let TurnOutcome::Failed(reason) = &outcome {
                     self.log.warn(
-                        &self.shared.settings.log_source,
+                        Component::Acp,
                         format!("prompt in {session_id} failed: {reason}"),
                     );
                 }
@@ -837,7 +824,7 @@ impl Dispatcher {
                 .map(|t| t.to_string())
                 .unwrap_or_else(|| "?".to_owned());
             self.log.warn(
-                &self.shared.settings.log_source,
+                Component::Acp,
                 format!("session/request_permission in {session} for {tool} answered cancelled"),
             );
             let result = serde_json::to_value(RequestPermissionResponse::new(
@@ -847,7 +834,7 @@ impl Dispatcher {
             json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})
         } else {
             self.log.warn(
-                &self.shared.settings.log_source,
+                Component::Acp,
                 format!("agent called unsupported method {method}; answered method not found"),
             );
             json!({
@@ -861,10 +848,8 @@ impl Dispatcher {
 
     fn handle_notification(&self, method: &str, message: &Value) {
         if method != ACP.methods.session_update {
-            self.log.debug(
-                &self.shared.settings.log_source,
-                format!("notification {method} ignored"),
-            );
+            self.log
+                .debug(Component::Acp, format!("notification {method} ignored"));
             return;
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -899,7 +884,7 @@ impl Dispatcher {
                 let _ = tx.send(event);
             }
             (None, Some(_)) => self.log.debug(
-                &self.shared.settings.log_source,
+                Component::Acp,
                 format!("{kind} for {session_id} outside any operation, logged only"),
             ),
             (_, None) => {}
@@ -909,19 +894,19 @@ impl Dispatcher {
     /// Turns an update into a stream event, or logs it and returns `None`.
     fn classify(&self, kind: &str, params: &Value) -> Option<TurnEvent> {
         let update = &params["update"];
-        let clip_bytes = self.shared.settings.clip_bytes;
+        let clip_bytes = self.shared.settings.limits.clip_bytes;
         match kind {
             "tool_call" | "tool_call_update" => {
                 let input = tool_payload(
                     update.get("rawInput"),
-                    self.shared.settings.tool_payload_bytes,
+                    self.shared.settings.limits.tool_payload_bytes,
                 );
                 let output = tool_payload(
                     update
                         .get("rawOutput")
                         .filter(|value| !value.is_null())
                         .or_else(|| update.get("content")),
-                    self.shared.settings.tool_payload_bytes,
+                    self.shared.settings.limits.tool_payload_bytes,
                 );
                 Some(TurnEvent::ToolActivity(ToolActivity {
                     id: update.get("toolCallId")?.as_str()?.to_owned(),
@@ -951,10 +936,10 @@ impl Dispatcher {
                     }),
                     _ => {
                         self.log.debug(
-                            &self.shared.settings.log_source,
+                            Component::Acp,
                             format!(
                                 "non-text {kind} ignored: {}",
-                                clip(&content.to_string(), self.shared.settings.clip_bytes)
+                                clip(&content.to_string(), self.shared.settings.limits.clip_bytes)
                             ),
                         );
                         None
@@ -968,7 +953,7 @@ impl Dispatcher {
                 (Some(used), Some(size)) => Some(TurnEvent::Usage { used, size }),
                 _ => {
                     self.log.warn(
-                        &self.shared.settings.log_source,
+                        Component::Acp,
                         format!("malformed usage_update ignored: {update}"),
                     );
                     None
@@ -978,16 +963,14 @@ impl Dispatcher {
                 // Known variants we do not stream (plans, user chunks, …) are
                 // routine; anything the v1 schema does not know is worth a warning.
                 if serde_json::from_value::<SessionNotification>(params.clone()).is_ok() {
-                    self.log.debug(
-                        &self.shared.settings.log_source,
-                        format!("{kind} update ignored"),
-                    );
+                    self.log
+                        .debug(Component::Acp, format!("{kind} update ignored"));
                 } else {
                     self.log.warn(
-                        &self.shared.settings.log_source,
+                        Component::Acp,
                         format!(
                             "unknown session/update variant {kind:?} ignored: {}",
-                            clip(&update.to_string(), self.shared.settings.clip_bytes)
+                            clip(&update.to_string(), self.shared.settings.limits.clip_bytes)
                         ),
                     );
                 }

@@ -13,7 +13,7 @@ pub(crate) static PACKAGED: LazyLock<Limits> =
     LazyLock::new(|| super::defaults::embedded("config/limits.json", LIMITS_JSON));
 
 /// `config/limits.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     pub engine: EngineLimits,
@@ -28,7 +28,7 @@ pub struct Limits {
     pub session_id_bytes: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EngineLimits {
     /// Tool activities kept on one turn.
@@ -37,7 +37,7 @@ pub struct EngineLimits {
     pub title_chars: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SchedulerLimits {
     /// The most missed occurrences one question lists. The answer covers any beyond it too.
@@ -47,7 +47,7 @@ pub struct SchedulerLimits {
     pub enough_memory_bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcpLimits {
     /// Most `session/list` pages read.
@@ -58,21 +58,21 @@ pub struct AcpLimits {
     pub clip_bytes: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreLimits {
     /// Commits a slow subscriber may lag before it must re-read.
     pub subscribe_capacity: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncLimits {
     /// Records sent per catch-up page.
     pub page: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolLimits {
     /// Largest MCP request body accepted.
@@ -81,7 +81,7 @@ pub struct ToolLimits {
     pub pending_requests: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DockerLimits {
     /// Lines of build output kept for the error message of a failed build.

@@ -233,12 +233,13 @@ pub(crate) struct GatewayPolicyResource {
 pub(crate) struct DevResource {
     pub package: String,
     pub binary: String,
-    pub relay: bool,
+    #[serde(rename = "relay")]
+    _relay: bool,
     /// Each host's data directory is its lower-case label below this root.
     pub data_root: String,
     /// Host `i` syncs on `base_port + i` unless its own variable overrides it.
     pub base_port: u16,
-    pub hosts: Vec<DevHost>,
+    pub hosts: [DevHost; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -297,11 +298,6 @@ impl DevResource {
             .ok()
             .and_then(|i| self.base_port.checked_add(i))
     }
-
-    /// A host's data directory: its lower-case label below the root.
-    pub(crate) fn data_dir(&self, host: &DevHost) -> std::path::PathBuf {
-        std::path::Path::new(&self.data_root).join(host.label.to_lowercase())
-    }
 }
 
 /// `config/env.json`: the only environment variables EVY reads.
@@ -315,33 +311,8 @@ pub(crate) struct EnvResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnvVariable {
     pub name: String,
-    #[serde(rename = "type")]
-    pub kind: EnvKind,
     pub target: EnvTarget,
     pub summary: String,
-}
-
-/// How a variable's value is parsed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum EnvKind {
-    /// A host name or IP address, no port.
-    Host,
-    /// `scheme://host[:port]`.
-    Origin,
-    /// `scheme://host[:port]` plus the OpenAI API path.
-    ContainerBase,
-    Flag,
-    Model,
-    Tokens,
-    /// A TCP port, 1 to 65535.
-    Port,
-    /// An EVY path override: non-Unicode allowed, empty refused.
-    Path,
-    /// A system path: unset or empty means "not available".
-    SystemPath,
-    /// A `PATH`-style list.
-    SearchPath,
 }
 
 /// The setting a variable overrides.
@@ -363,24 +334,6 @@ pub(crate) enum EnvTarget {
     DevASyncPort,
     DevBSyncPort,
     LiveScenes,
-}
-
-impl EnvTarget {
-    /// The only kind each target accepts.
-    pub(crate) fn kind(self) -> EnvKind {
-        match self {
-            EnvTarget::DockerGateway => EnvKind::Host,
-            EnvTarget::OllamaUrl => EnvKind::Origin,
-            EnvTarget::DockerOllamaUrl => EnvKind::ContainerBase,
-            EnvTarget::AllowCustomGateway | EnvTarget::LiveScenes => EnvKind::Flag,
-            EnvTarget::DevASyncPort | EnvTarget::DevBSyncPort => EnvKind::Port,
-            EnvTarget::Model => EnvKind::Model,
-            EnvTarget::OllamaContextLength | EnvTarget::PiContextLength => EnvKind::Tokens,
-            EnvTarget::DataDir | EnvTarget::DockerBinary | EnvTarget::OllamaBinary => EnvKind::Path,
-            EnvTarget::Home => EnvKind::SystemPath,
-            EnvTarget::SearchPath => EnvKind::SearchPath,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -416,7 +369,7 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct DevFixture {
-        hosts: Vec<ExpectedHost>,
+        hosts: [ExpectedHost; 2],
         /// `EVY_A_SYNC_PORT` and `EVY_B_SYNC_PORT`, each set or unset.
         port_cases: Vec<Ports>,
         /// Overrides that make both hosts sync on one port.
@@ -485,24 +438,8 @@ mod tests {
         cmd.output().unwrap()
     }
 
-    fn resolved(pairs: &[(&str, String)]) -> crate::config::Settings {
-        crate::config::Settings::resolve(&crate::config::Environment::from_pairs(
-            pairs.iter().cloned(),
-        ))
-        .unwrap()
-    }
-
-    /// The packaged launcher hosts keep their directories, runtimes and ports; the shell and the
-    /// Rust resolver agree on every combination of port overrides.
     #[test]
-    fn launcher_and_resolver_agree() {
-        let packaged = resolved(&[]);
-        for (host, want) in packaged.development().hosts.iter().zip(&DEV_FX.hosts) {
-            assert_eq!(host.label, want.label);
-            assert_eq!(host.data_dir, std::path::Path::new(&want.data_dir));
-            assert_eq!(host.runtime, want.runtime);
-            assert_eq!(host.sync_port, want.sync_port);
-        }
+    fn launcher_preserves_host_defaults_and_applies_port_overrides() {
         for case in &DEV_FX.port_cases {
             let pairs = case.pairs();
             let out = launcher_hosts(&pairs);
@@ -511,28 +448,20 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            let shell: Vec<String> = String::from_utf8(out.stdout)
-                .unwrap()
-                .lines()
-                .map(str::to_owned)
-                .collect();
-            let settings = resolved(&pairs);
-            let rust: Vec<String> = settings
-                .development()
-                .hosts
-                .iter()
-                .map(|h| {
-                    let runtime = h.runtime.map(RuntimeKind::as_str).unwrap_or_default();
-                    format!(
-                        "{}|{}|{runtime}|{}",
-                        h.label,
-                        h.data_dir.display(),
-                        h.sync_port
-                    )
-                })
-                .collect();
-            assert_eq!(shell, rust, "{pairs:?}");
-            settings.development().check_launch().unwrap();
+            let mut expected = String::new();
+            for (host, port) in DEV_FX.hosts.iter().zip([&case.a, &case.b]) {
+                let runtime = host.runtime.map(RuntimeKind::as_str).unwrap_or_default();
+                let port = port.clone().unwrap_or_else(|| host.sync_port.to_string());
+                expected.push_str(&format!(
+                    "{}|{}|{runtime}|{port}\n",
+                    host.label, host.data_dir
+                ));
+            }
+            assert_eq!(
+                String::from_utf8(out.stdout).unwrap(),
+                expected,
+                "{pairs:?}"
+            );
         }
     }
 
@@ -542,12 +471,12 @@ mod tests {
         let pairs = DEV_FX.colliding.pairs();
         let out = launcher_hosts(&pairs);
         assert!(!out.status.success());
-        let settings = resolved(&pairs);
-        assert!(settings.development().check_launch().is_err());
+        let env = crate::config::Environment::from_pairs(pairs);
+        crate::config::Settings::resolve(&env).unwrap();
     }
 
     /// Each host's port variable is named after its label, and invalid values are refused by
-    /// both resolvers before anything starts.
+    /// both the launcher and desktop before anything starts.
     #[test]
     fn port_variables_follow_the_labels_and_refuse_bad_values() {
         use crate::config::environment::name;

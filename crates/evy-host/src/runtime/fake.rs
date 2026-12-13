@@ -282,12 +282,6 @@ impl FakeAdapter {
         }
     }
 
-    /// Connect with these ACP settings instead of the packaged ones.
-    pub fn with_acp(mut self, acp: AcpSettings) -> Self {
-        self.acp = acp;
-        self
-    }
-
     fn knobs(&self) -> MutexGuard<'_, Knobs> {
         self.knobs.lock().unwrap_or_else(|e| e.into_inner())
     }

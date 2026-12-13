@@ -30,7 +30,7 @@ pub mod timing;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,7 +56,7 @@ pub use timing::Timing;
 pub struct HostConfig {
     /// Display name (`--name`), shown in the window title and sent to peers.
     pub name: String,
-    /// `--data-dir`, else `EVY_DATA_DIR`, else [`Settings::default_data_dir`].
+    /// `--data-dir`, else `EVY_DATA_DIR`, else [`HostSettings::data_dir`].
     pub data_dir: PathBuf,
     /// Peer host IDs from `--peer` (merged with `settings.peers` by the engine).
     pub peers: Vec<String>,
@@ -119,67 +119,20 @@ pub struct Settings {
     model: ModelSettings,
     docker: DockerSettings,
     tools: ToolSettings,
-    operational: Operational,
+    timing: Timing,
     views: operational::Views,
-    development: DevelopmentSettings,
+    live_scenes: bool,
     warnings: Vec<String>,
-}
-
-/// Inputs of the development launcher and the screenshot harness (`config/dev.json` and their
-/// variables in `config/env.json`). The host itself never uses them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DevelopmentSettings {
-    /// Each launched host, in `config/dev.json` order.
-    pub hosts: Vec<DevelopmentHost>,
-    pub loopback: IpAddr,
-    /// Whether launched hosts may use relays (`false`: loopback only).
-    pub relay: bool,
-    /// Render the screenshot scenes that need real engines.
-    pub live_scenes: bool,
-}
-
-/// One host the development launcher starts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DevelopmentHost {
-    pub label: String,
-    pub data_dir: PathBuf,
-    /// `None`: the host's saved runtime.
-    pub runtime: Option<RuntimeKind>,
-    /// Its sync port on loopback: `base_port + index` unless its variable overrides it.
-    pub sync_port: u16,
-}
-
-impl DevelopmentSettings {
-    /// The launcher refuses hosts that would bind the same sync port. A normal desktop launch
-    /// never checks this.
-    pub fn check_launch(&self) -> Result<()> {
-        for (i, a) in self.hosts.iter().enumerate() {
-            if let Some(b) = self.hosts[i + 1..]
-                .iter()
-                .find(|b| b.sync_port == a.sync_port)
-            {
-                bail!(
-                    "hosts {} and {} would both sync on port {}",
-                    a.label,
-                    b.label,
-                    a.sync_port
-                );
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Limits of the MCP tool server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolSettings {
-    pub max_request_bytes: usize,
+    pub limits: limits::ToolLimits,
     /// How long a request body may take to arrive.
     pub body_wait: Duration,
     /// How long a call waits for the engine.
     pub tool_wait: Duration,
-    /// Calls waiting for the engine before new ones are refused.
-    pub pending_requests: usize,
 }
 
 /// Host defaults that do not depend on the model or Docker.
@@ -189,8 +142,6 @@ pub struct HostSettings {
     data_dir: PathBuf,
     runtime_fallback: RuntimeKind,
     tool_bind: SocketAddr,
-    home: Option<PathBuf>,
-    search_path: Vec<PathBuf>,
 }
 
 impl HostSettings {
@@ -213,15 +164,6 @@ impl HostSettings {
     pub fn tool_bind(&self) -> SocketAddr {
         self.tool_bind
     }
-
-    pub fn home(&self) -> Option<&Path> {
-        self.home.as_deref()
-    }
-
-    /// `PATH`, in order.
-    pub fn search_path(&self) -> &[PathBuf] {
-        &self.search_path
-    }
 }
 
 /// Everything about the model and the Ollama service.
@@ -240,7 +182,6 @@ pub struct ModelSettings {
     context_variable: String,
     host_variable: String,
     use_proxy: bool,
-    log_source: String,
     not_installed: String,
 }
 
@@ -297,11 +238,6 @@ impl ModelSettings {
         self.pi_context
     }
 
-    /// Hermes refuses a smaller window.
-    pub fn hermes_minimum(&self) -> u64 {
-        self.hermes_minimum
-    }
-
     pub fn timing(&self) -> ModelTiming {
         self.timing
     }
@@ -329,10 +265,6 @@ impl ModelSettings {
         self.use_proxy
     }
 
-    pub fn log_source(&self) -> &str {
-        &self.log_source
-    }
-
     /// `ModelState::Failed` text when there is neither a running Ollama nor a binary to start.
     pub fn not_installed(&self) -> &str {
         &self.not_installed
@@ -343,7 +275,6 @@ impl ModelSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DockerSettings {
     gateway: Gateway,
-    binary_override: Option<PathBuf>,
     binary_candidates: Vec<PathBuf>,
     cli: DockerCli,
 }
@@ -356,21 +287,13 @@ pub struct DockerCli {
     /// Added for `docker build`.
     pub build_environment: Vec<(String, String)>,
     pub timing: DockerTiming,
-    /// Lines of build output kept for the error message of a failed build.
-    pub build_tail_lines: usize,
-    /// A `docker …` command line is shortened to this many bytes in error messages.
-    pub describe_chars: usize,
+    pub limits: limits::DockerLimits,
 }
 
 impl DockerSettings {
     /// How a container reaches this machine (MCP and the derived Ollama URL).
     pub fn gateway(&self) -> &Gateway {
         &self.gateway
-    }
-
-    /// `EVY_DOCKER`.
-    pub fn binary_override(&self) -> Option<&Path> {
-        self.binary_override.as_deref()
     }
 
     /// `EVY_DOCKER`, every `PATH` entry, the packaged locations below `HOME`, then the packaged
@@ -390,13 +313,28 @@ impl Settings {
         Settings::resolve(&Environment::empty()).expect("packaged defaults are valid")
     }
 
+    /// Packaged defaults with per-host timings and limits.
+    pub fn defaults_with(adjust: impl FnOnce(&mut Operational)) -> Result<Self> {
+        Self::resolve_with(&Environment::empty(), adjust)
+    }
+
     /// Packaged defaults overridden by `env`. Fails, naming the variable, on any invalid
     /// override, before anything is created.
     pub fn resolve(env: &Environment) -> Result<Settings> {
+        Self::resolve_with(env, |_| {})
+    }
+
+    /// Apply per-host adjustments before deriving any of the component settings.
+    pub(crate) fn resolve_with(
+        env: &Environment,
+        adjust: impl FnOnce(&mut Operational),
+    ) -> Result<Self> {
         use environment::{flag, model, name, tokens};
         environment::check_mapping()?;
         let mut warnings = Vec::new();
-        let operational = operational::PACKAGED.clone();
+        let mut operational = operational::PACKAGED.clone();
+        adjust(&mut operational);
+        operational.validate()?;
         let views = operational.views();
 
         let home = env.system_path(EnvTarget::Home);
@@ -414,8 +352,6 @@ impl Settings {
             data_dir,
             runtime_fallback: HOST.runtime_fallback,
             tool_bind,
-            home,
-            search_path: search_path.clone(),
         };
 
         let allow_custom = flag(env, EnvTarget::AllowCustomGateway)?.unwrap_or(false);
@@ -429,15 +365,15 @@ impl Settings {
         let (gateway, warning) =
             endpoints::parse_gateway(gateway_name, &gateway_value, allow_custom)?;
         warnings.extend(warning);
-        let binary_override = env.path(EnvTarget::DockerBinary)?;
         let docker_binary = &defaults::DOCKER.binary;
-        let mut docker_candidates: Vec<PathBuf> = binary_override.iter().cloned().collect();
+        let mut docker_candidates: Vec<PathBuf> =
+            env.path(EnvTarget::DockerBinary)?.into_iter().collect();
         docker_candidates.extend(
             search_path
                 .iter()
                 .map(|dir| dir.join(&docker_binary.executable)),
         );
-        if let Some(home) = &host.home {
+        if let Some(home) = home {
             docker_candidates.extend(
                 docker_binary
                     .home_relative_dirs
@@ -456,14 +392,16 @@ impl Settings {
         };
         let docker = DockerSettings {
             gateway,
-            binary_override,
             binary_candidates: docker_candidates,
             cli: DockerCli {
                 environment: pairs(&defaults::DOCKER.cli_environment),
                 build_environment: pairs(&defaults::DOCKER.build_environment),
-                timing: views.docker.clone(),
-                build_tail_lines: operational.limits.docker.build_tail_lines,
-                describe_chars: operational.limits.docker.describe_chars,
+                timing: DockerTiming {
+                    command_timeout: operational.timing.command_timeout,
+                    run_timeout: operational.timing.startup_timeout,
+                    stop_margin: operational.timing.command_timeout,
+                },
+                limits: operational.limits.docker,
             },
         };
 
@@ -514,47 +452,22 @@ impl Settings {
             context_variable: MODEL.binary.context_variable.clone(),
             host_variable: MODEL.binary.host_variable.clone(),
             use_proxy: MODEL.use_proxy,
-            log_source: operational::Component::Model.as_str().into(),
             not_installed: MODEL.not_installed.clone(),
         };
 
         let tools = tool_settings(&operational);
-        let dev = &defaults::DEV;
-        dev.validate()?;
-        let port_overrides = [
-            environment::port(env, EnvTarget::DevASyncPort)?,
-            environment::port(env, EnvTarget::DevBSyncPort)?,
-        ];
-        anyhow::ensure!(
-            dev.hosts.len() == port_overrides.len(),
-            "config/dev.json must describe {} hosts",
-            port_overrides.len()
-        );
-        let development = DevelopmentSettings {
-            hosts: dev
-                .hosts
-                .iter()
-                .enumerate()
-                .zip(port_overrides)
-                .map(|((index, host), port)| DevelopmentHost {
-                    label: host.label.clone(),
-                    data_dir: dev.data_dir(host),
-                    runtime: host.runtime.parse().ok(),
-                    sync_port: port.or(dev.port(index)).unwrap_or_default(),
-                })
-                .collect(),
-            loopback: HOST.loopback,
-            relay: dev.relay,
-            live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
-        };
+        defaults::DEV.validate()?;
+        for target in [EnvTarget::DevASyncPort, EnvTarget::DevBSyncPort] {
+            environment::port(env, target)?;
+        }
         let settings = Settings {
             host,
             model,
             docker,
             tools,
-            operational,
+            timing: operational.timing,
             views,
-            development,
+            live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
             warnings,
         };
         settings.validate().map_err(|e| {
@@ -568,7 +481,7 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Cross-field checks: positive timings and compatible context budgets.
+    /// Check the tool bind address and model context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
         if !self.host.tool_bind.ip().is_loopback() {
@@ -606,7 +519,7 @@ impl Settings {
                 m.pi_context
             );
         }
-        self.operational.validate()
+        Ok(())
     }
 
     pub fn host(&self) -> &HostSettings {
@@ -639,28 +552,12 @@ impl Settings {
 
     /// The shared timing every view is derived from.
     pub fn timing(&self) -> &Timing {
-        &self.operational.timing
+        &self.timing
     }
 
-    pub fn operational(&self) -> &Operational {
-        &self.operational
-    }
-
-    /// This snapshot with adjusted operational settings (tests and embedders), validated.
-    pub fn with_operational(mut self, adjust: impl FnOnce(&mut Operational)) -> Result<Settings> {
-        adjust(&mut self.operational);
-        self.views = self.operational.views();
-        self.docker.cli.timing = self.views.docker.clone();
-        self.model.timing = model_timing(&self.operational.timing);
-        self.tools = tool_settings(&self.operational);
-        self.docker.cli.build_tail_lines = self.operational.limits.docker.build_tail_lines;
-        self.docker.cli.describe_chars = self.operational.limits.docker.describe_chars;
-        self.validate()?;
-        Ok(self)
-    }
-
-    pub fn development(&self) -> &DevelopmentSettings {
-        &self.development
+    /// Whether the screenshot harness should start real engines.
+    pub fn live_scenes(&self) -> bool {
+        self.live_scenes
     }
 
     pub fn tools(&self) -> ToolSettings {
@@ -677,18 +574,6 @@ impl Settings {
         SocketAddr::new(self.views.sync.fixed_port_bind, port)
     }
 
-    /// The data directory when `--data-dir` is not given.
-    pub fn default_data_dir(&self) -> &Path {
-        &self.host.data_dir
-    }
-
-    fn dev_port(&self, index: usize) -> Option<String> {
-        self.development
-            .hosts
-            .get(index)
-            .map(|h| h.sync_port.to_string())
-    }
-
     /// The value `.env.example` shows for a variable (`None`: no packaged value).
     pub(crate) fn example_default(&self, target: EnvTarget) -> Option<String> {
         match target {
@@ -699,8 +584,8 @@ impl Settings {
             EnvTarget::Model => Some(self.model.id.clone()),
             EnvTarget::OllamaContextLength => Some(self.model.ollama_context.to_string()),
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
-            EnvTarget::DevASyncPort => self.dev_port(0),
-            EnvTarget::DevBSyncPort => self.dev_port(1),
+            EnvTarget::DevASyncPort => defaults::DEV.port(0).map(|port| port.to_string()),
+            EnvTarget::DevBSyncPort => defaults::DEV.port(1).map(|port| port.to_string()),
             EnvTarget::LiveScenes => Some(false.to_string()),
             EnvTarget::DataDir
             | EnvTarget::DockerBinary
@@ -735,10 +620,9 @@ fn model_timing(t: &Timing) -> ModelTiming {
 /// The tool server's limits and waits.
 fn tool_settings(o: &Operational) -> ToolSettings {
     ToolSettings {
-        max_request_bytes: o.limits.tools.max_request_bytes,
+        limits: o.limits.tools,
         body_wait: o.timing.bounded_wait,
         tool_wait: o.timing.operation_timeout,
-        pending_requests: o.limits.tools.pending_requests,
     }
 }
 

@@ -718,9 +718,10 @@ async fn spawn_fails_cleanly() {
 #[tokio::test]
 async fn configured_initialize_timeout_bounds_a_silent_agent() {
     let (log, _logs) = LogSink::channel();
-    let settings = evy_host::config::Settings::defaults()
-        .with_operational(|o| o.timing.operation_timeout = FX.timeouts.initialize_timeout)
-        .unwrap();
+    let settings = evy_host::config::Settings::defaults_with(|o| {
+        o.timing.operation_timeout = FX.timeouts.initialize_timeout
+    })
+    .unwrap();
     let (program, args) = FX.commands.silent.split_first().unwrap();
     let mut silent = tokio::process::Command::new(program);
     silent.args(args);
@@ -773,9 +774,8 @@ async fn late_session(
 async fn output_after_exit_is_read_only_within_the_drain_window() {
     let late = &FX.late_reply;
     assert!(late.within < late.drain && late.drain < late.after);
-    let settings = evy_host::config::Settings::defaults()
-        .with_operational(|o| o.timing.cleanup_retry = late.drain)
-        .unwrap();
+    let settings =
+        evy_host::config::Settings::defaults_with(|o| o.timing.cleanup_retry = late.drain).unwrap();
     let acp = &settings.engine().acp;
     assert_eq!(acp.drain_after_exit, late.drain);
 

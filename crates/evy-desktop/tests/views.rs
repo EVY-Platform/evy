@@ -137,7 +137,10 @@ impl Harness {
             scheduled: false,
             title: evy_host::record::title_from_prompt(
                 text,
-                evy_host::config::Settings::defaults().engine().title_chars,
+                evy_host::config::Settings::defaults()
+                    .engine()
+                    .limits
+                    .title_chars,
             ),
         });
     }

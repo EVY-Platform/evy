@@ -176,13 +176,11 @@
         }
       ]
     },
-    "external": {
-      "lines": [
-        {
-          "status": "success"
-        }
-      ]
-    },
+    "external": [
+      {
+        "status": "success"
+      }
+    ],
     "steady": {
       "lines": [
         {

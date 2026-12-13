@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use serde_json::Value;
 
@@ -35,7 +35,8 @@ use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, image, pi_session, profiles, write_atomic, write_atomic_private,
+    container_name, image, pi_session, profiles, valid_session_id, write_atomic,
+    write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
@@ -82,7 +83,9 @@ impl PiAdapter {
     /// header names it. A file an earlier version wrote may have an id up to the legacy length,
     /// longer than a new import may use; any other id finds nothing (`None`).
     fn session_lookup(&self, session_id: &str) -> Option<impl FnOnce() -> Vec<PathBuf> + use<>> {
-        check_session_id(session_id, self.lifecycle.legacy_session_id_bytes).ok()?;
+        if !valid_session_id(session_id, self.lifecycle.legacy_session_id_bytes) {
+            return None;
+        }
         let sessions = self.agent_dir().join(&PI_SESSION.layout.sessions_dir);
         let import = self.import_path(session_id);
         let id = session_id.to_owned();
@@ -178,20 +181,6 @@ impl PiAdapter {
     }
 }
 
-/// Session ids become file names: refuse anything that could escape the sessions directory.
-fn check_session_id(session_id: &str, max_bytes: usize) -> Result<()> {
-    let ok = !session_id.is_empty()
-        && session_id.len() <= max_bytes
-        && session_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        && !session_id.starts_with('.');
-    if !ok {
-        bail!("unsupported session id {session_id:?}");
-    }
-    Ok(())
-}
-
 /// Every `*.jsonl` under `dir` whose header `id` is `session_id`.
 fn find_session_files(dir: &Path, session_id: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -247,12 +236,9 @@ impl RuntimeAdapter for PiAdapter {
         let docker = Docker::locate(&self.docker)?;
         let image = image::pi();
         progress.report("checking the Pi image…");
-        if !docker.image_exists(&image.tag).await? {
-            progress.report("building the Pi image…");
-            docker
-                .build_from_stdin(&image.tag, &image.dockerfile, &image.build_args, progress)
-                .await?;
-        }
+        image
+            .build_if_missing(&docker, progress, "building the Pi image…")
+            .await?;
         progress.report("writing Pi settings…");
         self.write_config()
     }
@@ -265,7 +251,7 @@ impl RuntimeAdapter for PiAdapter {
         self.write_config()?;
         let cmd = docker.run_interactive_command(&self.run_spec());
         log.info(
-            &self.lifecycle.log_source,
+            RuntimeKind::Pi.as_str(),
             format!("starting container {}", self.container),
         );
         match crate::acp::AcpConnection::spawn(cmd, log.clone(), &self.acp).await {
@@ -273,7 +259,7 @@ impl RuntimeAdapter for PiAdapter {
             Err(e) => {
                 if let Err(rm) = docker.rm_force(&self.container).await {
                     log.warn(
-                        &self.lifecycle.log_source,
+                        RuntimeKind::Pi.as_str(),
                         format!("removing {} failed: {rm:#}", self.container),
                     );
                 }
@@ -283,7 +269,10 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
-        check_session_id(session_id, self.lifecycle.session_id_bytes)?;
+        ensure!(
+            valid_session_id(session_id, self.lifecycle.session_id_bytes),
+            "unsupported session id {session_id:?}"
+        );
         let path = self.import_path(session_id);
         let provider = profiles::pi_provider();
         let model = pi_session::SessionModel {
@@ -315,7 +304,7 @@ impl RuntimeAdapter for PiAdapter {
         let log = self.log();
         if let Err(e) = conn.close_session(session_id).await {
             log.warn(
-                &self.lifecycle.log_source,
+                RuntimeKind::Pi.as_str(),
                 format!("closing session {session_id} failed: {e:#}"),
             );
         }
@@ -334,18 +323,18 @@ impl RuntimeAdapter for PiAdapter {
                 for r in results {
                     match r {
                         Ok(f) => log.debug(
-                            &self.lifecycle.log_source,
+                            RuntimeKind::Pi.as_str(),
                             format!("discarded {}", f.display()),
                         ),
                         Err(e) => log.warn(
-                            &self.lifecycle.log_source,
+                            RuntimeKind::Pi.as_str(),
                             format!("discarding {session_id}: {e}"),
                         ),
                     }
                 }
             }
             Err(e) => log.warn(
-                &self.lifecycle.log_source,
+                RuntimeKind::Pi.as_str(),
                 format!("discarding {session_id}: {e}"),
             ),
         }
@@ -358,7 +347,7 @@ impl RuntimeAdapter for PiAdapter {
             return Ok(());
         }
         self.log().warn(
-            &self.lifecycle.log_source,
+            RuntimeKind::Pi.as_str(),
             format!(
                 "{} still exists after the client exited; removing it",
                 self.container
@@ -544,7 +533,7 @@ mod tests {
         let a = adapter();
         let d = a.describe();
         assert_eq!(d.kind, RuntimeKind::Pi);
-        assert_eq!(d.image, want["tag"]);
+        assert_eq!(d.image, image::pi().tag);
         assert_eq!(d.container, FX.container);
         assert_eq!(d.session_cwd, want["workspace"]);
         assert_eq!(serde_json::to_value(&d.versions).unwrap(), want["versions"]);
@@ -556,7 +545,7 @@ mod tests {
         let want = &image::expected_images()["pi"];
         let spec = adapter().run_spec();
         assert_eq!(spec.name, FX.container);
-        assert_eq!(spec.image, want["tag"]);
+        assert_eq!(spec.image, image::pi().tag);
         assert_eq!(
             spec.mounts,
             vec![
@@ -749,9 +738,8 @@ mod tests {
         );
         let mut counts = Vec::new();
         for &poll in &w.polls_ms {
-            let settings = crate::config::Settings::defaults()
-                .with_operational(|o| o.timing.poll = poll)
-                .unwrap();
+            let settings =
+                crate::config::Settings::defaults_with(|o| o.timing.poll = poll).unwrap();
             let a = PiAdapter::new(
                 &HostConfig::new(&h.name, &h.data_dir).with_settings(settings),
                 &h.id,
@@ -790,12 +778,12 @@ mod tests {
         let ids = &FX.session_ids;
         let max = adapter().lifecycle.session_id_bytes;
         for ok in &ids.valid {
-            check_session_id(ok, max).unwrap();
+            assert!(valid_session_id(ok, max), "{ok:?}");
         }
-        check_session_id(&ids.filler.repeat(max), max).unwrap();
+        assert!(valid_session_id(&ids.filler.repeat(max), max));
         let too_long = ids.filler.repeat(max + 1);
         for bad in ids.invalid.iter().chain([&too_long]) {
-            assert!(check_session_id(bad, max).is_err(), "{bad:?}");
+            assert!(!valid_session_id(bad, max), "{bad:?}");
         }
     }
 }

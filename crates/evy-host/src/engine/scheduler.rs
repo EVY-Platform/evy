@@ -1,6 +1,6 @@
 //! Schedule selection and admission belong to the same actor that owns ACP turns.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -14,8 +14,8 @@ use tokio::time::Instant;
 use super::Core;
 use super::turn::TurnPhase;
 use crate::api::{MissedSchedule, ModelState};
-use crate::config::SchedulerSettings;
 use crate::config::operational::{MemoryProbe, PowerProbe};
+use crate::config::{Component, SchedulerSettings};
 use crate::record::{ConversationBody, format_utc_ms, new_id, now_ms};
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus};
@@ -117,7 +117,7 @@ impl Core {
             .open_attempts(&self.host_id)
             .unwrap_or_else(|error| {
                 self.log.error(
-                    &self.scheduler.settings.log_source,
+                    Component::Scheduler,
                     format!("reading runs for recovery: {error:#}"),
                 );
                 Vec::new()
@@ -149,7 +149,7 @@ impl Core {
     fn log_run_error(&self, occurrence: &Occurrence, recorded: Result<bool>) {
         if let Err(error) = recorded {
             self.log.error(
-                &self.scheduler.settings.log_source,
+                Component::Scheduler,
                 format!("recording a run for {}: {error:#}", occurrence.schedule_id),
             );
         }
@@ -244,8 +244,7 @@ impl Core {
         if let Some(message) = &error
             && self.scheduler.scan_error.as_ref() != Some(message)
         {
-            self.log
-                .error(&self.scheduler.settings.log_source, message.clone());
+            self.log.error(Component::Scheduler, message.clone());
         }
         self.scheduler.scan_error = error;
     }
@@ -259,19 +258,28 @@ impl Core {
         } else {
             Vec::new()
         };
-        let missed_listed = self.scheduler.settings.missed_listed;
+        let missed_listed = self.scheduler.settings.limits.missed_listed;
         let scheduler = &mut self.scheduler;
         if scheduler.live_since != open_since {
             scheduler.live_since = open_since;
             scheduler.live_from.clear();
         }
-        let current = |version: &String| schedules.iter().any(|s| &s.version == version);
-        scheduler.missed_from.retain(|version, _| current(version));
-        scheduler.live_from.retain(|version, _| current(version));
+        let current: HashSet<_> = schedules.iter().map(|s| s.version.as_str()).collect();
+        scheduler
+            .missed_from
+            .retain(|version, _| current.contains(version.as_str()));
+        scheduler
+            .live_from
+            .retain(|version, _| current.contains(version.as_str()));
         scheduler
             .setup_retries
-            .retain(|_, (version, _)| current(version));
+            .retain(|_, (version, _)| current.contains(version.as_str()));
 
+        // Election requires catch-up. Until then, discard stale questions without scanning runs.
+        if !election.caught_up {
+            self.snap.missed_schedules.clear();
+            return Ok(());
+        }
         let mut missed = Vec::new();
         let mut next = None::<(ScheduledTurn, &Schedule)>;
         for schedule in schedules
@@ -289,7 +297,7 @@ impl Core {
                 now.min(open_since.saturating_sub(1)),
                 missed_listed,
             )?;
-            if election.caught_up && !occurrences.is_empty() {
+            if !occurrences.is_empty() {
                 missed.push(MissedSchedule {
                     conversation_id: schedule.conversation_id.clone(),
                     prompt: schedule.prompt.clone(),
@@ -391,13 +399,13 @@ impl Core {
         };
         if let Err(error) = self.decide_missed(&group.occurrences[0].schedule_id, version, run) {
             self.log.error(
-                &self.scheduler.settings.log_source,
+                Component::Scheduler,
                 format!("recording a missed-run decision: {error:#}"),
             );
         }
     }
 
-    /// The question lists at most [`SchedulerSettings::missed_listed`] occurrences. One answer settles every
+    /// The question lists at most `missed_listed` occurrences. One answer settles every
     /// missed occurrence, so a long absence asks once: the latest is queued or skipped, and it
     /// takes the older ones with it.
     fn decide_missed(&self, schedule_id: &str, version: &str, run: bool) -> Result<()> {
@@ -650,7 +658,7 @@ fn enough_memory(settings: &SchedulerSettings, available: Option<u64>, was_enoug
     let needed = if was_enough {
         settings.low_memory_bytes
     } else {
-        settings.enough_memory_bytes
+        settings.limits.enough_memory_bytes
     };
     available.is_some_and(|bytes| bytes >= needed)
 }
@@ -779,9 +787,10 @@ mod tests {
     #[test]
     fn a_memory_reading_near_the_limit_does_not_flip_the_rank() {
         let m = &FX.memory;
-        let settings = crate::config::Settings::defaults()
-            .with_operational(|o| o.limits.scheduler.enough_memory_bytes = m.enough_bytes)
-            .unwrap();
+        let settings = crate::config::Settings::defaults_with(|o| {
+            o.limits.scheduler.enough_memory_bytes = m.enough_bytes
+        })
+        .unwrap();
         let s = &settings.engine().scheduler;
         assert_eq!(s.low_memory_bytes, m.low_bytes);
         // Gaining the preference: exactly at the enough level, not one byte below.

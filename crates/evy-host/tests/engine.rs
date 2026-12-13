@@ -70,7 +70,7 @@ struct Fixture {
     short_context_tokens: u64,
     faults: Faults,
     invalid_peer_ids: InvalidPeerIds,
-    tool_call: ToolCall,
+    tool_request_id: u64,
     tools: Tools,
     schedule_tools: ScheduleTools,
     per_host_settings: PerHostSettings,
@@ -186,18 +186,8 @@ struct RecallCases {
 #[serde(deny_unknown_fields)]
 struct Prompts {
     greeting: String,
-    busy_retry: String,
-    busy_new_chat: String,
-    after_cancel: String,
+    probe: String,
     drain_race: String,
-    while_draining: String,
-    still_ready: String,
-    while_preparing: String,
-    hello: String,
-    hi: String,
-    restart: String,
-    synced: String,
-    first_turn: String,
     story: String,
     /// Long enough to still be streaming when the test acts.
     long: String,
@@ -279,12 +269,6 @@ struct InvalidPeerIds {
     later: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ToolCall {
-    request_id: u64,
-}
-
 /// MCP tool names, as the model calls them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -351,16 +335,15 @@ struct HostTuning {
 
 impl HostTuning {
     fn settings(&self) -> evy_host::config::Settings {
-        evy_host::config::Settings::defaults()
-            .with_operational(|o| {
-                o.limits.engine.title_chars = self.title_chars;
-                o.timing.tick = self.tick;
-                o.timing.backoff_multiplier = self.backoff_multiplier;
-                o.timing.restart_attempts = self.restart_attempts;
-                o.timing.grace = self.grace;
-                o.timing.poll = self.poll;
-            })
-            .unwrap()
+        evy_host::config::Settings::defaults_with(|o| {
+            o.limits.engine.title_chars = self.title_chars;
+            o.timing.tick = self.tick;
+            o.timing.backoff_multiplier = self.backoff_multiplier;
+            o.timing.restart_attempts = self.restart_attempts;
+            o.timing.grace = self.grace;
+            o.timing.poll = self.poll;
+        })
+        .unwrap()
     }
 }
 
@@ -399,6 +382,30 @@ impl Fakes {
                 self.hermes.clone() as Arc<dyn RuntimeAdapter>,
             ),
         ])
+    }
+}
+
+/// Owns the data directory and fake runtimes for a single host, including across restarts.
+struct HostFixture {
+    dir: PathBuf,
+    fakes: Fakes,
+    _temp: tempfile::TempDir,
+}
+
+impl HostFixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(&FX.layout.host);
+        let fakes = Fakes::new(temp.path());
+        Self {
+            dir,
+            fakes,
+            _temp: temp,
+        }
+    }
+
+    async fn ready(&self) -> Host {
+        Host::ready(&self.dir, &self.fakes, Opts::default()).await
     }
 }
 
@@ -574,6 +581,15 @@ impl Host {
         .await
     }
 
+    async fn wait_rollback(&mut self) -> HostSnapshot {
+        self.wait_snap("rolled back", |s| {
+            s.switch.as_ref().is_some_and(|w| w.error.is_some())
+                && s.runtime.kind == RuntimeKind::Pi
+                && s.runtime.state == RuntimeState::Ready
+        })
+        .await
+    }
+
     fn snap(&self) -> HostSnapshot {
         self.snapshot.borrow().clone()
     }
@@ -682,7 +698,7 @@ impl Host {
         let (url, authorization) = &self.tool_endpoints.get().expect("engine started")[&runtime];
         let call = json!({
             "jsonrpc": RPC.jsonrpc,
-            "id": FX.tool_call.request_id,
+            "id": FX.tool_request_id,
             "method": MCP.methods.tools_call,
             "params": {"name": name, "arguments": arguments},
         });
@@ -784,11 +800,10 @@ fn inject(db: &rusqlite::Connection, templates: &[&str], name: &str, key: &str) 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prompt_streams_then_commits_conversation_and_turn() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
     fakes.pi.set_chunk_delay_ms(FX.chunk_delays.streaming_ms);
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::start(&dir, &fakes, Opts::default());
+    let mut host = Host::start(&fixture.dir, fakes, Opts::default());
 
     // Record every runtime state the snapshot passes through.
     let states = Arc::new(Mutex::new(Vec::<RuntimeState>::new()));
@@ -867,16 +882,15 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
 
     // Logs reach the UI and logs/host.log.
     host.wait_logged("committed").await;
-    let log = std::fs::read_to_string(DataLayout::new(&dir).host_log()).unwrap();
+    let log = std::fs::read_to_string(DataLayout::new(&fixture.dir).host_log()).unwrap();
     assert!(log.contains("engine: turn"), "{log}");
     host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn second_prompt_reuses_the_native_session() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
 
     let first = host.prompt(None, &FX.recall.code.plant).await;
     first.ok();
@@ -889,7 +903,7 @@ async fn second_prompt_reuses_the_native_session() {
 
     let second = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(second.ok(), FX.recall.code.answer);
-    assert!(fakes.pi.imports().is_empty());
+    assert!(fixture.fakes.pi.imports().is_empty());
     let after = host.row(&conv, RuntimeKind::Pi);
     assert_eq!(after.session_id, row.session_id);
     assert!(!after.dirty);
@@ -900,9 +914,8 @@ async fn second_prompt_reuses_the_native_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prompt_while_busy_is_refused() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
 
     let conv = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv).await;
@@ -910,9 +923,9 @@ async fn a_prompt_while_busy_is_refused() {
         s.runtime.state == RuntimeState::Busy && !s.can_send()
     })
     .await;
-    let error = host.refused(Some(&conv), &FX.prompts.busy_retry).await;
+    let error = host.refused(Some(&conv), &FX.prompts.probe).await;
     assert!(error.contains("still answering"), "{error}");
-    let error = host.refused(None, &FX.prompts.busy_new_chat).await;
+    let error = host.refused(None, &FX.prompts.probe).await;
     assert!(error.contains("still answering"), "{error}");
 
     host.send(Command::CancelTurn);
@@ -924,9 +937,9 @@ async fn a_prompt_while_busy_is_refused() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
 
     let first = host.prompt(None, &FX.recall.code.plant).await;
     first.ok();
@@ -978,20 +991,20 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
     host.send(Command::CancelTurn);
     assert!(host.finish(&conv2).await.cancelled);
     assert!(host.store.conversation(&conv2).unwrap().is_none());
-    let reply = host.prompt(Some(&conv2), &FX.prompts.after_cancel).await;
+    let reply = host.prompt(Some(&conv2), &FX.prompts.greeting).await;
     reply.ok();
     assert_eq!(
         host.store.conversation(&conv2).unwrap().unwrap().title,
-        FX.prompts.after_cancel
+        FX.prompts.greeting
     );
     host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_import_is_retried_under_a_new_session_id() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let conv = host
         .prompt(None, &FX.recall.code.plant)
         .await
@@ -1025,9 +1038,9 @@ async fn a_failing_import_is_retried_under_a_new_session_id() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let conv = host
         .prompt(None, &FX.recall.code.plant)
         .await
@@ -1067,10 +1080,9 @@ async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hot_swap_keeps_the_conversation_in_both_directions() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
 
     let told = host.prompt(None, &FX.recall.code.plant).await;
     told.ok();
@@ -1115,10 +1127,10 @@ async fn hot_swap_keeps_the_conversation_in_both_directions() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
     fakes.pi.set_chunk_delay_ms(FX.chunk_delays.drain_ms);
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let mut host = fixture.ready().await;
     let store = host.store.clone();
     let turns_at_stop = Arc::new(Mutex::new(None));
     {
@@ -1138,7 +1150,7 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
     assert!(snap.active_turn.is_some());
     assert!(!snap.can_send());
 
-    let error = host.refused(None, &FX.prompts.while_draining).await;
+    let error = host.refused(None, &FX.prompts.probe).await;
     assert!(error.contains("switching to Hermes"), "{error}");
 
     let reply = host.finish(&conv).await;
@@ -1157,10 +1169,10 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_finishing_as_drain_begins_is_committed_before_the_old_runtime_stops() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
     fakes.pi.set_chunk_delay_ms(FX.chunk_delays.drain_race_ms);
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let mut host = fixture.ready().await;
     let store = host.store.clone();
     let turns_at_stop = Arc::new(Mutex::new(None));
     {
@@ -1187,9 +1199,8 @@ async fn a_turn_finishing_as_drain_begins_is_committed_before_the_old_runtime_st
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancel_during_drain_lets_the_switch_proceed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
 
     let conv = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv).await;
@@ -1207,9 +1218,9 @@ async fn a_cancel_during_drain_lets_the_switch_proceed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switching_to_the_selected_runtime_is_a_no_op() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let pid = fakes.pi.agent_pid().unwrap();
 
     host.send(Command::SwitchRuntime(RuntimeKind::Pi));
@@ -1223,15 +1234,15 @@ async fn switching_to_the_selected_runtime_is_a_no_op() {
     );
     assert_eq!(fakes.hermes.prepares(), 0);
     assert_eq!(fakes.pi.agent_pid(), Some(pid));
-    host.prompt(None, &FX.prompts.still_ready).await.ok();
+    host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_switch_request_is_refused_while_one_runs() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
 
     let gate = fakes.hermes.hold_next_prepare();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
@@ -1242,7 +1253,7 @@ async fn a_second_switch_request_is_refused_while_one_runs() {
     })
     .await;
     // The current runtime keeps answering while the target prepares.
-    host.prompt(None, &FX.prompts.while_preparing).await.ok();
+    host.prompt(None, &FX.prompts.greeting).await.ok();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     host.send(Command::SwitchRuntime(RuntimeKind::Pi));
     host.wait_logged("switch to Pi refused").await;
@@ -1257,9 +1268,9 @@ async fn a_second_switch_request_is_refused_while_one_runs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let conv = host
         .prompt(None, &FX.recall.code.plant)
         .await
@@ -1267,13 +1278,7 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
 
     fakes.hermes.fail_next_starts(1);
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host
-        .wait_snap("rolled back", |s| {
-            s.switch.as_ref().is_some_and(|w| w.error.is_some())
-                && s.runtime.kind == RuntimeKind::Pi
-                && s.runtime.state == RuntimeState::Ready
-        })
-        .await;
+    let snap = host.wait_rollback().await;
     let status = snap.switch.unwrap();
     assert_eq!(
         (status.from, status.to),
@@ -1302,9 +1307,9 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
 /// completion. (The held-rollback quit test checks what is shown while rollback runs.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let conv = host
         .prompt(None, &FX.recall.code.plant)
         .await
@@ -1314,13 +1319,7 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
 
     fakes.pi.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host
-        .wait_snap("rolled back", |s| {
-            s.switch.as_ref().is_some_and(|w| w.error.is_some())
-                && s.runtime.kind == RuntimeKind::Pi
-                && s.runtime.state == RuntimeState::Ready
-        })
-        .await;
+    let snap = host.wait_rollback().await;
     let status = snap.switch.unwrap();
     assert_eq!(
         (status.from, status.to, status.step),
@@ -1378,20 +1377,14 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
 /// Rollback still restarts Pi when stopping the never-started target fails (warn-and-continue).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
 
     fakes.pi.fail_next_stop();
     fakes.hermes.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host
-        .wait_snap("rolled back", |s| {
-            s.switch.as_ref().is_some_and(|w| w.error.is_some())
-                && s.runtime.kind == RuntimeKind::Pi
-                && s.runtime.state == RuntimeState::Ready
-        })
-        .await;
+    let snap = host.wait_rollback().await;
     let error = snap.switch.unwrap().error.unwrap();
     assert!(error.contains("stopping Pi"), "{error}");
     assert!(!error.contains("stopping Hermes"), "{error}");
@@ -1407,7 +1400,7 @@ async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails(
     assert_eq!(fakes.pi.starts(), 2);
     assert_eq!(snap.selected_runtime, RuntimeKind::Pi);
     assert_eq!(
-        host.prompt(None, &FX.prompts.hello).await.runtime,
+        host.prompt(None, &FX.prompts.greeting).await.runtime,
         RuntimeKind::Pi
     );
     host.shutdown().await;
@@ -1416,9 +1409,9 @@ async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails(
 /// Stop of the old runtime fails, then the rollback start fails: nothing is left running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let conv = host
         .prompt(None, &FX.recall.code.plant)
         .await
@@ -1478,9 +1471,9 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_target_prepare_changes_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let pid = fakes.pi.agent_pid().unwrap();
 
     fakes.hermes.fail_next_prepare();
@@ -1498,7 +1491,7 @@ async fn a_failing_target_prepare_changes_nothing() {
     assert_eq!(fakes.pi.agent_pid(), Some(pid));
     assert!(alive(pid));
     assert_eq!(
-        host.prompt(None, &FX.prompts.hi).await.runtime,
+        host.prompt(None, &FX.prompts.greeting).await.runtime,
         RuntimeKind::Pi
     );
 
@@ -1509,12 +1502,11 @@ async fn a_failing_target_prepare_changes_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_selection_write_rolls_back() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
 
-    let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).db()).unwrap();
     let faults = &FX.faults;
     let selection = settings_keys::selected_runtime();
     inject(
@@ -1525,13 +1517,7 @@ async fn a_failing_selection_write_rolls_back() {
     );
 
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    let snap = host
-        .wait_snap("rolled back", |s| {
-            s.switch.as_ref().is_some_and(|w| w.error.is_some())
-                && s.runtime.kind == RuntimeKind::Pi
-                && s.runtime.state == RuntimeState::Ready
-        })
-        .await;
+    let snap = host.wait_rollback().await;
     let status = snap.switch.unwrap();
     assert_eq!(status.step, SwitchStep::RollBack);
     assert!(status.error.unwrap().contains("saving the selection"));
@@ -1540,7 +1526,7 @@ async fn a_failing_selection_write_rolls_back() {
     assert_eq!(fakes.hermes.stops(), 1, "and was stopped again");
     assert_eq!(fakes.pi.starts(), 2);
     assert_eq!(
-        host.prompt(None, &FX.prompts.hello).await.runtime,
+        host.prompt(None, &FX.prompts.greeting).await.runtime,
         RuntimeKind::Pi
     );
 
@@ -1558,10 +1544,9 @@ async fn a_failing_selection_write_rolls_back() {
 /// too, after the current runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let stops = Arc::new(Mutex::new(Vec::new()));
     for (fake, kind) in [
         (&fakes.pi, RuntimeKind::Pi),
@@ -1570,7 +1555,7 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
         let stops = stops.clone();
         fake.on_stop(move || stops.lock().unwrap().push(kind));
     }
-    let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).db()).unwrap();
     inject(
         &db,
         &[&FX.faults.fail_insert],
@@ -1580,12 +1565,7 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
 
     fakes.hermes.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
-    host.wait_snap("rolled back", |s| {
-        s.switch.as_ref().is_some_and(|w| w.error.is_some())
-            && s.runtime.kind == RuntimeKind::Pi
-            && s.runtime.state == RuntimeState::Ready
-    })
-    .await;
+    host.wait_rollback().await;
     host.wait_logged("stopping Hermes: scripted stop failure")
         .await;
     assert_eq!(fakes.hermes.starts(), 1, "the target had started");
@@ -1611,10 +1591,9 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
 /// engine does not wait for that stop to finish.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quitting_during_a_rollback_stops_both_runtimes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let old_pid = fakes.pi.agent_pid().unwrap();
 
     let _held = fakes.hermes.hold_next_stop();
@@ -1652,16 +1631,15 @@ async fn quitting_during_a_rollback_stops_both_runtimes() {
     assert_eq!(fakes.pi.stops(), 2, "the failed switch plus quit");
     assert_eq!(fakes.hermes.stops(), 2, "the held rollback stop plus quit");
     assert!(!alive(old_pid));
-    lock_released(&dir, "lock released").await;
+    lock_released(&fixture.dir, "lock released").await;
 }
 
 /// The second runtime's stop fails during quit: the host still stops and releases its lock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let pid = fakes.pi.agent_pid().unwrap();
 
     fakes.hermes.fail_next_stop();
@@ -1674,7 +1652,7 @@ async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
     assert_eq!(fakes.pi.stops(), 1);
     assert_eq!(fakes.hermes.stops(), 1);
     assert!(!alive(pid));
-    lock_released(&dir, "lock released").await;
+    lock_released(&fixture.dir, "lock released").await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1683,9 +1661,9 @@ async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let conv = host
         .prompt(None, &FX.recall.code.plant)
         .await
@@ -1721,15 +1699,15 @@ async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
     let backoff = &FX.restart_backoff;
     let hooks = backoff.hooks(backoff.delay);
     let opts = Opts {
         hooks,
         ..Opts::default()
     };
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, opts).await;
+    let mut host = Host::ready(&fixture.dir, fakes, opts).await;
 
     fakes.pi.fail_next_starts(backoff.attempts);
     let crashed = host.prompt(None, &FAKE.keywords.crash).await;
@@ -1741,22 +1719,22 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
         .await;
     assert_eq!(snap.runtime.restart_count as usize, backoff.attempts);
     assert_eq!(fakes.pi.starts(), backoff.attempts + 1);
-    let error = host.refused(None, &FX.prompts.busy_retry).await;
+    let error = host.refused(None, &FX.prompts.probe).await;
     assert!(error.contains("can't answer"), "{error}");
 
     host.send(Command::RestartRuntime);
     let snap = host.wait_ready(RuntimeKind::Pi).await;
     assert_eq!(snap.runtime.restart_count, 0);
     assert_eq!(fakes.pi.starts(), backoff.attempts + 2);
-    host.prompt(None, &FX.prompts.hello).await.ok();
+    host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_runtime_replaces_the_connection() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let conv = host
         .prompt(None, &FX.recall.code.plant)
         .await
@@ -1786,15 +1764,15 @@ async fn restart_runtime_replaces_the_connection() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_planned_stop_during_a_switch_is_not_supervised() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
     let backoff = &FX.restart_backoff;
     let hooks = backoff.hooks(backoff.planned_stop_delay);
     let opts = Opts {
         hooks,
         ..Opts::default()
     };
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, opts).await;
+    let mut host = Host::ready(&fixture.dir, fakes, opts).await;
     let pi_pid = fakes.pi.agent_pid().unwrap();
 
     host.switch(RuntimeKind::Hermes).await;
@@ -1866,15 +1844,14 @@ async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimpor
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_death_before_the_commit_discards_the_reply() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
     let hooks = EngineHooks::default();
     let opts = Opts {
         hooks: hooks.clone(),
         ..Opts::default()
     };
-    let mut host = Host::ready(&dir, &fakes, opts).await;
+    let mut host = Host::ready(&fixture.dir, fakes, opts).await;
     let first = host.prompt(None, &FX.recall.code.plant).await;
     let conv = first.conversation_id.clone();
 
@@ -1895,7 +1872,7 @@ async fn host_death_before_the_commit_discards_the_reply() {
     assert_eq!(host.turn_ids(&conv).len(), 1);
     drop(host);
 
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let mut host = fixture.ready().await;
     assert_eq!(host.store.conversations().unwrap().len(), 1);
     assert_eq!(host.turn_ids(&conv), vec![first.turn_id.clone().unwrap()]);
     let reply = host.prompt(Some(&conv), &FX.recall.pin.ask).await;
@@ -1912,16 +1889,14 @@ async fn host_death_before_the_commit_discards_the_reply() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
     let first = host.prompt(None, &FX.recall.code.plant).await;
     let conv = first.conversation_id.clone();
     host.kill().await;
     drop(host);
 
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let mut host = fixture.ready().await;
     let convs = host.store.conversations().unwrap();
     assert_eq!(convs.len(), 1);
     assert_eq!(
@@ -1933,7 +1908,7 @@ async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() 
     // The row is clean; the new connection loads the native session instead of importing.
     let reply = host.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(reply.ok(), FX.recall.code.answer);
-    assert!(fakes.pi.imports().is_empty());
+    assert!(fixture.fakes.pi.imports().is_empty());
     assert_eq!(host.turn_ids(&conv).len(), 2);
     host.shutdown().await;
 }
@@ -1943,16 +1918,15 @@ async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
     let case = &FX.model_change;
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let first = host.prompt(None, &FX.recall.code.plant).await;
     let conv = first.conversation_id.clone();
     let before = host.store.turns(&conv).unwrap();
     host.shutdown().await;
     drop(host);
-    lock_released(&dir, "first run released the lock").await;
+    lock_released(&fixture.dir, "first run released the lock").await;
 
     let other =
         evy_host::config::Settings::resolve(&evy_host::config::Environment::from_pairs([(
@@ -1965,7 +1939,7 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
         settings: Some(other.clone()),
         ..Opts::default()
     };
-    let mut host = Host::ready(&dir, &fakes, opts()).await;
+    let mut host = Host::ready(&fixture.dir, fakes, opts()).await;
     assert_eq!(
         host.store.turns(&conv).unwrap(),
         before,
@@ -1988,10 +1962,10 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
     assert_eq!(turns.last().unwrap().model, case.model);
     host.shutdown().await;
     drop(host);
-    lock_released(&dir, "second run released the lock").await;
+    lock_released(&fixture.dir, "second run released the lock").await;
 
     // Same model again: the new session is reused, nothing more is imported.
-    let mut host = Host::ready(&dir, &fakes, opts()).await;
+    let mut host = Host::ready(&fixture.dir, fakes, opts()).await;
     host.prompt(Some(&conv), &FX.recall.code.ask).await.ok();
     assert_eq!(fakes.pi.imports().len(), 1);
     host.shutdown().await;
@@ -1999,13 +1973,12 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let dir = tmp.path().join(&FX.layout.host);
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
     let pid = fakes.pi.agent_pid().unwrap();
     // The lock is held while the engine runs.
-    assert!(DataLayout::new(&dir).lock().is_err());
+    assert!(DataLayout::new(&fixture.dir).lock().is_err());
 
     let conv = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv).await;
@@ -2018,12 +1991,12 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     assert_eq!(fakes.pi.stops(), 1);
     assert!(!alive(pid), "the agent was stopped");
     assert_eq!(host.snap().runtime.state, RuntimeState::Stopped);
-    lock_released(&dir, "lock released").await;
+    lock_released(&fixture.dir, "lock released").await;
     drop(host);
 
     // The same data dir starts again.
-    let mut host = Host::ready(&dir, &fakes, Opts::default()).await;
-    host.prompt(None, &FX.prompts.restart).await.ok();
+    let mut host = fixture.ready().await;
+    host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
 }
 
@@ -2053,7 +2026,7 @@ async fn a_relative_data_dir_is_made_absolute() {
         snap.data_dir.canonicalize().unwrap(),
         absolute.canonicalize().unwrap()
     );
-    host.prompt(None, &FX.prompts.hello).await.ok();
+    host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
 }
 
@@ -2074,14 +2047,13 @@ async fn hermes_with_a_short_served_context_logs_a_warning() {
         ..ModelStatus::default()
     }));
 
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
+    let fixture = HostFixture::new();
     let opts = Opts {
         runtime: Some(RuntimeKind::Hermes),
         model: Arc::new(model),
         ..Opts::default()
     };
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, opts).await;
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     let tokens = FX.short_context_tokens;
     host.wait_logged(&format!("{tokens}-token context")).await;
     assert_eq!(host.snap().model.context_length, Some(tokens));
@@ -2333,7 +2305,7 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     .unwrap();
     assert_eq!(saved, vec![id_s.clone()]);
 
-    let told = a.prompt(None, &FX.prompts.synced).await;
+    let told = a.prompt(None, &FX.prompts.greeting).await;
     let conv = told.conversation_id.clone();
     wait_until("saved peer has the turn", || {
         s.store.turns(&conv).unwrap().len() == 1
@@ -2540,9 +2512,7 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
     let fakes = Fakes::new(tmp.path());
     let mut sync = SyncConfig::local_test(&FX.hosts.a);
     sync.peers = vec![key_id(&tmp.path().join(&FX.layout.peers[0]))];
-    let settings = evy_host::config::Settings::defaults()
-        .with_operational(|o| o.timing.grace = g.grace)
-        .unwrap();
+    let settings = evy_host::config::Settings::defaults_with(|o| o.timing.grace = g.grace).unwrap();
     assert_eq!(settings.engine().scheduler.peer_startup_grace, g.grace);
     // Taken before the engine (and its scheduler) starts.
     let opened = now_ms();
@@ -2597,9 +2567,8 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
 
 #[tokio::test]
 async fn one_answer_settles_every_missed_run_with_one_catch_up() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
     let missed = &FX.scheduling.missed;
     let first = now_ms() - missed.hours * missed.hour_ms - missed.extra_ms;
     let schedule = schedule_for(&host, Frequency::Hourly, first, first);
@@ -2616,6 +2585,7 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
         evy_host::config::Settings::defaults()
             .engine()
             .scheduler
+            .limits
             .missed_listed
     );
     assert!(group.capped);
@@ -2652,14 +2622,12 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
 
 #[tokio::test]
 async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join(&FX.layout.host);
-    let fakes = Fakes::new(tmp.path());
+    let fixture = HostFixture::new();
     let hooks = EngineHooks::default();
     hooks.die_before_commit.store(true, Ordering::SeqCst);
     let mut before = Host::ready(
-        &dir,
-        &fakes,
+        &fixture.dir,
+        &fixture.fakes,
         Opts {
             hooks,
             ..Opts::default()
@@ -2677,7 +2645,7 @@ async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() 
     let runs = before.store.runs().unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].state, RunState::Started);
-    let mut after = Host::ready(&dir, &fakes, Opts::default()).await;
+    let mut after = fixture.ready().await;
     assert_eq!(
         after.store.run(&runs[0].occurrence).unwrap().unwrap().state,
         RunState::Interrupted
@@ -2694,13 +2662,12 @@ async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() 
 
 #[tokio::test]
 async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
-    let first = host.prompt(None, &FX.prompts.first_turn).await;
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let first = host.prompt(None, &FX.prompts.greeting).await;
     let conversation = first.conversation_id;
     host.switch(RuntimeKind::Hermes).await;
-    fakes.hermes.fail_next_import();
+    fixture.fakes.hermes.fail_next_import();
     let now = now_ms();
     schedule_in(
         &host,
@@ -2722,10 +2689,12 @@ async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
 
 #[tokio::test]
 async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let fixture = HostFixture::new();
+    fixture
+        .fakes
+        .pi
+        .set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
+    let mut host = fixture.ready().await;
     let (tools, data) = (&FX.tools, &FX.schedule_tools);
     let statuses = &data.statuses;
     let pi = RuntimeKind::Pi;
@@ -2820,12 +2789,12 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
 
 #[tokio::test]
 async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
-    let tmp = tempfile::tempdir().unwrap();
-    let fakes = Fakes::new(tmp.path());
-    fakes
+    let fixture = HostFixture::new();
+    fixture
+        .fakes
         .pi
         .set_chunk_delay_ms(FX.chunk_delays.scheduled_tool_turn_ms);
-    let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
+    let mut host = fixture.ready().await;
     let tools = &FX.tools;
     let now = now_ms();
     let schedule = schedule_for(

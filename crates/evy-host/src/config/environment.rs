@@ -62,11 +62,6 @@ impl Environment {
         self
     }
 
-    /// The captured variables, for handing a child process exactly what EVY itself saw.
-    pub fn pairs(&self) -> impl Iterator<Item = (&str, &OsStr)> {
-        self.values.iter().map(|(k, v)| (k.as_str(), v.as_os_str()))
-    }
-
     fn raw(&self, target: EnvTarget) -> (&'static EnvVariable, Option<&OsStr>) {
         let variable = variable(target);
         (
@@ -141,10 +136,10 @@ pub(crate) fn name(target: EnvTarget) -> &'static str {
     &variable(target).name
 }
 
-/// Every target is mapped once, with the kind its parser expects, and names are unique and
-/// shell-safe.
+/// Check unique targets, unique shell-safe names and nonempty summaries.
 pub(crate) fn check_mapping() -> Result<()> {
     let mut seen = BTreeMap::new();
+    let mut names = std::collections::BTreeSet::new();
     for v in &ENV.variables {
         let shell_safe = v
             .name
@@ -157,15 +152,6 @@ pub(crate) fn check_mapping() -> Result<()> {
         if !shell_safe {
             bail!("config/env.json: {:?} is not a valid variable name", v.name);
         }
-        if v.kind != v.target.kind() {
-            bail!(
-                "config/env.json: {} is declared {:?} but {:?} needs {:?}",
-                v.name,
-                v.kind,
-                v.target,
-                v.target.kind()
-            );
-        }
         if v.summary.trim().is_empty() {
             bail!("config/env.json: {} has no summary", v.name);
         }
@@ -176,16 +162,9 @@ pub(crate) fn check_mapping() -> Result<()> {
                 v.target
             );
         }
-    }
-    if ENV
-        .variables
-        .iter()
-        .map(|v| &v.name)
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        != ENV.variables.len()
-    {
-        bail!("config/env.json declares a variable twice");
+        if !names.insert(&v.name) {
+            bail!("config/env.json declares a variable twice");
+        }
     }
     Ok(())
 }

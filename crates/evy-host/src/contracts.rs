@@ -78,7 +78,7 @@ pub static SCHEDULE_QUERIES: LazyLock<ScheduleQueries> = LazyLock::new(|| {
 });
 
 /// The wire name serde gives a unit variant (`rename_all` on the enum decides it).
-pub fn wire_name<T: Serialize>(value: &T) -> String {
+fn wire_name<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         other => panic!("not a unit variant: {other:?}"),
@@ -455,7 +455,7 @@ impl StorageContract {
     }
 
     /// The predicate spelling a queued run, which the partial index and queries share.
-    pub fn queued_predicate(&self) -> String {
+    fn queued_predicate(&self) -> String {
         format!("rank={}", self.run_ranks.requested)
     }
 }

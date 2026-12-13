@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
@@ -35,7 +35,7 @@ use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, image, profiles, write_atomic, write_atomic_private,
+    container_name, image, profiles, valid_session_id, write_atomic, write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
@@ -130,7 +130,7 @@ impl HermesAdapter {
         };
         if let Err(e) = self.stop_with(docker).await {
             log.warn(
-                &self.lifecycle.log_source,
+                RuntimeKind::Hermes.as_str(),
                 format!(
                     "could not clean up {} after a failed start: {e:#}",
                     self.container
@@ -161,13 +161,9 @@ impl RuntimeAdapter for HermesAdapter {
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
         progress.report("checking Docker…");
         let docker = Docker::locate(&self.docker)?;
-        let image = image::hermes();
-        if !docker.image_exists(&image.tag).await? {
-            progress.report("building the Hermes image…");
-            docker
-                .build_from_stdin(&image.tag, &image.dockerfile, &image.build_args, progress)
-                .await?;
-        }
+        image::hermes()
+            .build_if_missing(&docker, progress, "building the Hermes image…")
+            .await?;
         progress.report("writing Hermes config…");
         self.write_files()
     }
@@ -182,7 +178,7 @@ impl RuntimeAdapter for HermesAdapter {
         let started = Instant::now();
         self.run_gateway(&docker, &log).await?;
         log.info(
-            &self.lifecycle.log_source,
+            RuntimeKind::Hermes.as_str(),
             format!("started {} (gateway); waiting for ACP", self.container),
         );
 
@@ -197,7 +193,7 @@ impl RuntimeAdapter for HermesAdapter {
             let error = match attempt {
                 Ok(Ok(started_runtime)) => {
                     log.info(
-                        &self.lifecycle.log_source,
+                        RuntimeKind::Hermes.as_str(),
                         format!(
                             "{} ready in {} ms ({attempts} attempt{})",
                             self.container,
@@ -219,7 +215,7 @@ impl RuntimeAdapter for HermesAdapter {
                 );
             }
             log.debug(
-                &self.lifecycle.log_source,
+                RuntimeKind::Hermes.as_str(),
                 format!("ACP not ready yet (attempt {attempts}): {error:#}"),
             );
             tokio::time::sleep(ready_retry).await;
@@ -253,7 +249,10 @@ impl HermesAdapter {
         session_id: &str,
         turns: &[HistoryTurn],
     ) -> Result<()> {
-        check_session_id(session_id, self.lifecycle.session_id_bytes)?;
+        ensure!(
+            valid_session_id(session_id, self.lifecycle.session_id_bytes),
+            "unsupported Hermes session id {session_id:?}"
+        );
         let file = self.import_file(session_id);
         let spec = import_spec(session_id, turns);
         let bytes = serde_json::to_vec(&spec).context("encoding the Hermes import")?;
@@ -355,20 +354,6 @@ fn import_exec_spec(session_id: &str, timeout: Duration) -> ExecSpec {
         ],
         ..ExecSpec::default()
     }
-}
-
-/// Session ids become file names and env values: keep them to a safe alphabet.
-fn check_session_id(session_id: &str, max_bytes: usize) -> Result<()> {
-    let ok = !session_id.is_empty()
-        && session_id.len() <= max_bytes
-        && !session_id.starts_with('.')
-        && session_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if !ok {
-        bail!("unsupported Hermes session id {session_id:?}");
-    }
-    Ok(())
 }
 
 /// The import script's input: one user and one assistant message per turn, in order, and the
@@ -577,7 +562,7 @@ mod tests {
         let want = &image::expected_images()["hermes"];
         let d = a.describe();
         assert_eq!(d.kind, RuntimeKind::Hermes);
-        assert_eq!(d.image, want["tag"]);
+        assert_eq!(d.image, image::hermes().tag);
         assert_eq!(d.container, FX.container);
         assert_eq!(d.session_cwd, want["workspace"]);
         assert_eq!(serde_json::to_value(&d.versions).unwrap(), want["versions"]);
@@ -714,7 +699,7 @@ mod tests {
         let a = adapter(fixture_root());
         let spec = a.run_spec();
         assert_eq!(spec.name, FX.container);
-        assert_eq!(spec.image, image::expected_images()["hermes"]["tag"]);
+        assert_eq!(spec.image, image::hermes().tag);
         let mounts: Vec<Mount> = FX
             .mounts
             .iter()
@@ -831,13 +816,11 @@ mod tests {
             r.docker_variable.as_str(),
             docker.binary().as_os_str(),
         )]);
-        let settings = crate::config::Settings::resolve(&env)
-            .unwrap()
-            .with_operational(|o| {
-                o.timing.poll = r.poll;
-                o.timing.startup_timeout = r.startup_timeout;
-            })
-            .unwrap();
+        let settings = crate::config::Settings::resolve_with(&env, |o| {
+            o.timing.poll = r.poll;
+            o.timing.startup_timeout = r.startup_timeout;
+        })
+        .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let a = HermesAdapter::new(
             &HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings),
@@ -905,11 +888,11 @@ mod tests {
         let max = adapter(fixture_root()).lifecycle.session_id_bytes;
         let at_limit = ids.filler.repeat(max);
         for ok in ids.valid.iter().chain([&at_limit]) {
-            check_session_id(ok, max).unwrap();
+            assert!(valid_session_id(ok, max), "{ok:?}");
         }
         let too_long = ids.filler.repeat(max + 1);
         for bad in ids.invalid.iter().chain([&too_long]) {
-            assert!(check_session_id(bad, max).is_err(), "{bad:?}");
+            assert!(!valid_session_id(bad, max), "{bad:?}");
         }
     }
 

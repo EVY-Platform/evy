@@ -217,7 +217,7 @@ impl Docker {
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
-        let limit = self.cli.build_tail_lines;
+        let limit = self.cli.limits.build_tail_lines;
         let tail = Mutex::new(VecDeque::with_capacity(limit));
 
         let write = async {
@@ -341,7 +341,7 @@ impl Docker {
 
     /// `docker <args>` for error messages, shortened (env values can be long).
     fn describe(&self, args: &[OsString]) -> String {
-        describe(args, self.cli.describe_chars)
+        describe(args, self.cli.limits.describe_chars)
     }
 
     /// [`Docker::ps_names`], giving up with an error after `limit`.
@@ -918,7 +918,10 @@ pub(crate) mod tests {
         assert_eq!(text.chars().count(), d.limit + 1);
         // The packaged limit.
         let max = fixture()["describe_chars"].as_u64().unwrap() as usize;
-        assert_eq!(Settings::defaults().docker().cli().describe_chars, max);
+        assert_eq!(
+            Settings::defaults().docker().cli().limits.describe_chars,
+            max
+        );
         let text = docker_at("docker").describe(&os_args(["exec", "-e", &long]));
         assert_eq!(text.chars().count(), max + 1);
     }
@@ -1209,12 +1212,11 @@ esac"#,
     #[tokio::test]
     async fn configured_command_timeout_bounds_default_calls() {
         let limit = TEST_DATA.short_limit_ms;
-        let settings = Settings::defaults()
-            .with_operational(|o| {
-                o.timing.command_timeout = limit;
-                o.timing.poll = limit;
-            })
-            .unwrap();
+        let settings = Settings::defaults_with(|o| {
+            o.timing.command_timeout = limit;
+            o.timing.poll = limit;
+        })
+        .unwrap();
         let (dir, _) = fake_docker(&TEST_DATA.stall_script);
         let docker = Docker::with_binary(dir.path().join("docker"), settings.docker());
         let started = std::time::Instant::now();

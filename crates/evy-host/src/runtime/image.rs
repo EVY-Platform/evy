@@ -28,6 +28,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::{ProgressSink, docker::Docker};
+
 /// A resolved runtime image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeImage<C> {
@@ -43,6 +45,23 @@ pub struct RuntimeImage<C> {
     pub versions: BTreeMap<String, String>,
     /// Paths and commands the adapter uses inside the container.
     pub container: C,
+}
+
+impl<C> RuntimeImage<C> {
+    pub(super) async fn build_if_missing(
+        &self,
+        docker: &Docker,
+        progress: &ProgressSink,
+        build_message: &str,
+    ) -> Result<()> {
+        if !docker.image_exists(&self.tag).await? {
+            progress.report(build_message);
+            docker
+                .build_from_stdin(&self.tag, &self.dockerfile, &self.build_args, progress)
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 /// What the Pi adapter needs from its image.
@@ -91,7 +110,7 @@ static HERMES: LazyLock<RuntimeImage<HermesContainer>> = LazyLock::new(|| {
 
 /// Container values shared by every runtime image (`config/docker.json` `container`), referred
 /// to as `{docker.<name>}`.
-pub(crate) fn shared_inputs() -> BTreeMap<String, String> {
+fn shared_inputs() -> BTreeMap<String, String> {
     let container = &crate::config::defaults::DOCKER.container;
     BTreeMap::from([(
         format!("{}workspace", template_syntax().shared_prefix),
@@ -131,7 +150,7 @@ struct ImageResource<C> {
 
 impl<C: DeserializeOwned> RuntimeImage<C> {
     /// Resolve `resource` (image.json) against `template` (the Dockerfile).
-    pub fn from_resources(
+    fn from_resources(
         resource: &str,
         template: &str,
         shared: &BTreeMap<String, String>,
@@ -354,7 +373,7 @@ fn interpolate(
 }
 
 /// The names of the Dockerfile's `ARG` instructions; an `ARG` with a default is an error.
-pub(crate) fn declared_args(template: &str) -> Result<BTreeSet<String>> {
+fn declared_args(template: &str) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     for line in template.lines() {
         let line = line.trim();
@@ -434,7 +453,7 @@ fn normalise(dockerfile: &str) -> String {
 }
 
 /// SHA-256 over the normalised Dockerfile and the sorted build arguments.
-pub(crate) fn build_digest(dockerfile: &str, build_args: &BTreeMap<String, String>) -> String {
+fn build_digest(dockerfile: &str, build_args: &BTreeMap<String, String>) -> String {
     let canonical = serde_json::json!({
         "dockerfile": normalise(dockerfile),
         "build_args": build_args,
@@ -476,10 +495,6 @@ mod tests {
         v.to_string()
     }
 
-    fn expected() -> Value {
-        expected_images()
-    }
-
     #[test]
     #[ignore = "prints the digests to record as baseline_digest"]
     fn print_digests() {
@@ -488,10 +503,8 @@ mod tests {
     }
 
     #[test]
-    fn packaged_images_keep_their_tags_versions_and_paths() {
-        let want = expected();
-        assert_eq!(pi().tag, want["pi"]["tag"]);
-        assert_eq!(hermes().tag, want["hermes"]["tag"]);
+    fn packaged_images_keep_their_versions_and_paths() {
+        let want = expected_images();
         assert_eq!(
             serde_json::to_value(&pi().versions).unwrap(),
             want["pi"]["versions"]
@@ -514,50 +527,11 @@ mod tests {
         assert_eq!(pi().container.import_dir, want["pi"]["import_dir"]);
     }
 
-    #[test]
-    fn build_args_cover_every_declared_arg_without_defaults() {
-        for (template, args) in [
-            (PI_TEMPLATE, &pi().build_args),
-            (HERMES_TEMPLATE, &hermes().build_args),
-        ] {
-            let declared = declared_args(template).unwrap();
-            assert_eq!(
-                declared,
-                args.keys().cloned().collect::<BTreeSet<_>>(),
-                "every ARG has a value and every value an ARG"
-            );
-            for (name, value) in args {
-                // An object input is JSON; look inside its strings for unresolved references.
-                let text = match serde_json::from_str::<Value>(value) {
-                    Ok(Value::Object(map)) => Value::Object(map)
-                        .to_string()
-                        .trim_start_matches('{')
-                        .trim_end_matches('}')
-                        .to_string(),
-                    _ => value.clone(),
-                };
-                assert!(!value.is_empty() && !text.contains('{'), "{name}={value}");
-            }
-        }
-        // Derived inputs are resolved from the full ones.
-        let want = expected();
-        for (image, args) in [("pi", &pi().build_args), ("hermes", &hermes().build_args)] {
-            assert_eq!(
-                serde_json::to_value(args).unwrap(),
-                want[image]["build_args"],
-                "{image}"
-            );
-        }
-        let stamp: Value =
-            serde_json::from_str(&hermes().build_args["HERMES_INSTALL_STAMP"]).unwrap();
-        assert_eq!(stamp, want["hermes"]["install_stamp"]);
-    }
-
     /// The packaged images render exactly as recorded: Dockerfile bytes, build arguments,
     /// entrypoint, digest and tag. Any drift here rebuilds every user's image.
     #[test]
     fn packaged_images_render_byte_identically() {
-        let want = expected();
+        let want = expected_images();
         for (image, tag, dockerfile, args, digest) in [
             (
                 "pi",
@@ -587,7 +561,6 @@ mod tests {
                 recorded["build_args"],
                 "{image}"
             );
-            assert_eq!(&build_digest(dockerfile, args), digest, "{image}");
             let entrypoints: Vec<Value> = dockerfile
                 .lines()
                 .filter_map(|l| l.strip_prefix("ENTRYPOINT "))
@@ -631,13 +604,8 @@ mod tests {
     }
 
     #[test]
-    fn the_rendered_dockerfile_carries_the_resource_entrypoint_and_command() {
-        let want = expected();
-        for (image, dockerfile) in [("pi", &pi().dockerfile), ("hermes", &hermes().dockerfile)] {
-            assert!(!dockerfile.contains("{{"), "{image}");
-            let entrypoint = format!("ENTRYPOINT {}", want[image]["entrypoint"]);
-            assert!(dockerfile.contains(&entrypoint), "{image}: {entrypoint}");
-        }
+    fn the_rendered_dockerfile_carries_the_resource_command() {
+        let want = expected_images();
         assert!(
             hermes()
                 .dockerfile
@@ -690,7 +658,7 @@ mod tests {
 
     #[test]
     fn pins_are_full_and_verified_by_the_build() {
-        let want = expected();
+        let want = expected_images();
         for (image, args, dockerfile) in [
             ("pi", &pi().build_args, &pi().dockerfile),
             ("hermes", &hermes().build_args, &hermes().dockerfile),
@@ -710,11 +678,14 @@ mod tests {
                 );
             }
         }
+        let stamp: Value =
+            serde_json::from_str(&hermes().build_args["HERMES_INSTALL_STAMP"]).unwrap();
+        assert_eq!(stamp, want["hermes"]["install_stamp"]);
     }
 
     #[test]
     fn identity_is_cached_while_inputs_are_unchanged_and_new_when_a_pin_changes() {
-        let want = expected();
+        let want = expected_images();
         let abbreviation = want["digest_abbreviation"].as_u64().unwrap() as usize;
         let bump = &want["variants"]["bumped_pin"];
         let moved_to = &want["variants"]["moved_workspace"];

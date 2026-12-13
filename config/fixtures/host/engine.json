@@ -72,18 +72,8 @@
   },
   "prompts": {
     "greeting": "Hello EVY, how are you?",
-    "busy_retry": "hello?",
-    "busy_new_chat": "another chat",
-    "after_cancel": "hello again",
+    "probe": "are you there?",
     "drain_race": "hello there",
-    "while_draining": "are you there?",
-    "still_ready": "still here?",
-    "while_preparing": "still on Pi?",
-    "hello": "hello",
-    "hi": "hi",
-    "restart": "back again",
-    "synced": "hello from A",
-    "first_turn": "First conversation turn",
     "story": "tell me a story about the island ferry",
     "long": "tell me one two three four five six seven eight nine ten eleven twelve"
   },
@@ -127,9 +117,7 @@
     "blank": "   ",
     "later": "also-not-an-id"
   },
-  "tool_call": {
-    "request_id": 1
-  },
+  "tool_request_id": 1,
   "tools": {
     "time": "evy_time",
     "create": "schedule_create",

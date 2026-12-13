@@ -10,17 +10,16 @@ use anyhow::Result;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub use super::limits::Limits;
+use super::limits::{AcpLimits, EngineLimits, SchedulerLimits};
 pub use super::timing::Timing;
-use crate::runtime::RuntimeKind;
 
 /// The packaged operational inputs.
 pub(crate) static PACKAGED: LazyLock<Operational> = LazyLock::new(|| Operational {
     timing: super::timing::PACKAGED.clone(),
-    limits: super::limits::PACKAGED.clone(),
+    limits: *super::limits::PACKAGED,
 });
 
-/// Every operational input. Adjust a copy with [`super::Settings::with_operational`]; the
-/// component views are derived again from the result.
+/// Inputs adjusted before deriving component settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operational {
     pub timing: Timing,
@@ -63,6 +62,12 @@ impl Component {
     }
 }
 
+impl From<Component> for String {
+    fn from(component: Component) -> Self {
+        component.as_str().to_owned()
+    }
+}
+
 /// Deserializes a whole number of milliseconds (fields named `*_ms`). Public so test fixtures
 /// can describe their timings the same way.
 pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
@@ -99,7 +104,6 @@ pub struct MemoryProbe {
 /// What the engine reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineSettings {
-    pub log_source: String,
     /// Supervised restart delays; one attempt per entry, then `Failed`.
     pub restart_backoff: Vec<Duration>,
     /// How long a graceful connection shutdown waits for the agent to exit after stdin closes.
@@ -108,10 +112,7 @@ pub struct EngineSettings {
     pub shutdown_turn_wait: Duration,
     /// Store counts, cursors, peers and `Event::StoreChanged` are refreshed at most this often.
     pub refresh_interval: Duration,
-    /// Tool activities kept on one turn.
-    pub max_tool_activities: usize,
-    /// Characters of a conversation title derived from its first prompt.
-    pub title_chars: usize,
+    pub limits: EngineLimits,
     pub scheduler: SchedulerSettings,
     pub acp: AcpSettings,
     pub store: StoreSettings,
@@ -120,7 +121,6 @@ pub struct EngineSettings {
 /// What the scheduler reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchedulerSettings {
-    pub log_source: String,
     pub tick: Duration,
     /// How long a host with peers waits to hear from them before running schedules itself.
     pub peer_startup_grace: Duration,
@@ -130,11 +130,8 @@ pub struct SchedulerSettings {
     pub offline_gap: Duration,
     /// How often the host's own rank (power and memory) is measured again.
     pub rank_refresh: Duration,
-    /// The most missed occurrences one question lists. The answer covers any beyond it too.
-    pub missed_listed: usize,
-    /// Available memory that makes a host preferred for scheduled runs…
-    pub enough_memory_bytes: u64,
-    /// …and the level it must fall below before it loses that preference (half the first).
+    pub limits: SchedulerLimits,
+    /// A preferred host loses its preference below half the required memory.
     pub low_memory_bytes: u64,
     pub probe_timeout: Duration,
     pub power_probe: PowerProbe,
@@ -144,20 +141,12 @@ pub struct SchedulerSettings {
 /// What an ACP connection reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcpSettings {
-    pub log_source: String,
-    /// Log source of the agent's stderr.
-    pub agent_log_source: String,
     pub initialize_timeout: Duration,
     /// How long messages already sent are still read after the agent exited.
     pub drain_after_exit: Duration,
     /// How long a killed agent gets to exit.
     pub kill_wait: Duration,
-    /// Most `session/list` pages read.
-    pub list_pages: usize,
-    /// Larger tool inputs and outputs are replaced by a note in the history.
-    pub tool_payload_bytes: usize,
-    /// Wire text longer than this is shortened in messages and logs.
-    pub clip_bytes: usize,
+    pub limits: AcpLimits,
 }
 
 /// What the store reads.
@@ -173,7 +162,6 @@ pub struct StoreSettings {
 pub struct SyncSettings {
     /// Address a fixed `--sync-port` binds (all interfaces, so peers can reach it).
     pub fixed_port_bind: IpAddr,
-    pub log_source: String,
     /// mDNS service name hosts announce and look up.
     pub mdns_service: String,
     /// Records sent per catch-up page.
@@ -202,7 +190,6 @@ pub struct DockerTiming {
 /// What the Pi adapter reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PiLifecycle {
-    pub log_source: String,
     /// How long `stop` waits for `docker run --rm` to remove the container by itself.
     pub stop_wait: Duration,
     pub stop_poll: Duration,
@@ -216,7 +203,6 @@ pub struct PiLifecycle {
 /// What the Hermes adapter reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HermesLifecycle {
-    pub log_source: String,
     /// How long `start` keeps retrying until ACP answers `initialize` and `session/list`.
     pub ready_timeout: Duration,
     pub ready_retry: Duration,
@@ -235,7 +221,6 @@ pub struct HermesLifecycle {
 pub(crate) struct Views {
     pub engine: EngineSettings,
     pub sync: SyncSettings,
-    pub docker: DockerTiming,
     pub pi: PiLifecycle,
     pub hermes: HermesLifecycle,
 }
@@ -249,36 +234,28 @@ impl Operational {
         let probes = &host.scheduler;
         Views {
             engine: EngineSettings {
-                log_source: Component::Engine.as_str().into(),
                 restart_backoff: t.restart_delays().unwrap_or_default(),
                 stop_grace: t.grace,
                 shutdown_turn_wait: t.grace,
                 refresh_interval: t.refresh_interval,
-                max_tool_activities: l.engine.max_tool_activities,
-                title_chars: l.engine.title_chars,
+                limits: l.engine,
                 scheduler: SchedulerSettings {
-                    log_source: Component::Scheduler.as_str().into(),
                     tick: t.tick,
                     peer_startup_grace: t.grace,
                     setup_retry: t.cleanup_retry,
                     offline_gap: t.offline_gap,
                     rank_refresh: t.rank_refresh,
-                    missed_listed: l.scheduler.missed_listed,
-                    enough_memory_bytes: l.scheduler.enough_memory_bytes,
+                    limits: l.scheduler,
                     low_memory_bytes: l.low_memory_bytes(),
                     probe_timeout: t.connect_timeout,
                     power_probe: probes.power_probe.clone(),
                     memory_probe: probes.memory_probe.clone(),
                 },
                 acp: AcpSettings {
-                    log_source: Component::Acp.as_str().into(),
-                    agent_log_source: Component::Agent.as_str().into(),
                     initialize_timeout: t.operation_timeout,
                     drain_after_exit: t.cleanup_retry,
                     kill_wait: t.grace,
-                    list_pages: l.acp.list_pages,
-                    tool_payload_bytes: l.acp.tool_payload_bytes,
-                    clip_bytes: l.acp.clip_bytes,
+                    limits: l.acp,
                 },
                 store: StoreSettings {
                     subscribe_capacity: l.store.subscribe_capacity,
@@ -287,7 +264,6 @@ impl Operational {
             },
             sync: SyncSettings {
                 fixed_port_bind: host.sync.fixed_port_bind,
-                log_source: Component::Sync.as_str().into(),
                 mdns_service: host.sync.mdns_service.clone(),
                 page: l.sync.page,
                 dial_timeout: t.connect_timeout,
@@ -298,20 +274,13 @@ impl Operational {
                 path_refresh: t.tick,
                 shutdown_grace: t.cleanup_retry,
             },
-            docker: DockerTiming {
-                command_timeout: t.command_timeout,
-                run_timeout: t.startup_timeout,
-                stop_margin: t.command_timeout,
-            },
             pi: PiLifecycle {
-                log_source: RuntimeKind::Pi.as_str().into(),
                 stop_wait: t.grace,
                 stop_poll: t.poll,
                 session_id_bytes: l.session_id_bytes,
                 legacy_session_id_bytes: crate::contracts::PI_SESSION.legacy_session_id_bytes,
             },
             hermes: HermesLifecycle {
-                log_source: RuntimeKind::Hermes.as_str().into(),
                 ready_timeout: t.startup_timeout,
                 ready_retry: t.poll,
                 probe_shutdown_grace: t.cleanup_retry,
@@ -333,6 +302,7 @@ impl Operational {
 mod tests {
     use super::*;
     use crate::config::Settings;
+    use crate::runtime::RuntimeKind;
 
     /// The `operational` section of `config/fixtures/host/config.json`.
     #[derive(Deserialize)]
@@ -380,174 +350,66 @@ mod tests {
         serde_json::from_value(fixture["operational"].clone()).unwrap()
     });
 
-    fn adjusted(adjust: impl FnOnce(&mut Operational)) -> Result<Settings> {
-        Settings::defaults().with_operational(adjust)
-    }
-
     fn with_timing(timing: &Timing) -> Settings {
-        adjusted(|o| o.timing = timing.clone()).unwrap()
+        Settings::defaults_with(|o| o.timing = timing.clone()).unwrap()
     }
 
-    type Read = fn(&Settings) -> Duration;
-    type Source = fn(&Timing) -> Duration;
+    fn check_timing(settings: &Settings, timing: &Timing) {
+        assert_eq!(settings.timing(), timing);
 
-    /// Every consumer of a shared duration and the shared value it reads.
-    fn consumers() -> Vec<(&'static str, Read, Source)> {
-        vec![
-            ("engine stop grace", |s| s.engine().stop_grace, |t| t.grace),
-            (
-                "engine shutdown turn wait",
-                |s| s.engine().shutdown_turn_wait,
-                |t| t.grace,
-            ),
-            (
-                "engine refresh",
-                |s| s.engine().refresh_interval,
-                |t| t.refresh_interval,
-            ),
-            ("scheduler tick", |s| s.engine().scheduler.tick, |t| t.tick),
-            (
-                "scheduler peer startup grace",
-                |s| s.engine().scheduler.peer_startup_grace,
-                |t| t.grace,
-            ),
-            (
-                "scheduler setup retry",
-                |s| s.engine().scheduler.setup_retry,
-                |t| t.cleanup_retry,
-            ),
-            (
-                "scheduler offline gap",
-                |s| s.engine().scheduler.offline_gap,
-                |t| t.offline_gap,
-            ),
-            (
-                "scheduler rank refresh",
-                |s| s.engine().scheduler.rank_refresh,
-                |t| t.rank_refresh,
-            ),
-            (
-                "scheduler probe",
-                |s| s.engine().scheduler.probe_timeout,
-                |t| t.connect_timeout,
-            ),
-            (
-                "ACP initialize",
-                |s| s.engine().acp.initialize_timeout,
-                |t| t.operation_timeout,
-            ),
-            (
-                "ACP drain after exit",
-                |s| s.engine().acp.drain_after_exit,
-                |t| t.cleanup_retry,
-            ),
-            ("ACP kill wait", |s| s.engine().acp.kill_wait, |t| t.grace),
-            (
-                "store busy timeout",
-                |s| s.engine().store.busy_timeout,
-                |t| t.request_timeout,
-            ),
-            (
-                "sync dial",
-                |s| s.sync().dial_timeout,
-                |t| t.connect_timeout,
-            ),
-            ("sync minimum backoff", |s| s.sync().backoff_min, |t| t.poll),
-            (
-                "sync maximum backoff",
-                |s| s.sync().backoff_max,
-                |t| t.background_refresh,
-            ),
-            ("sync hello", |s| s.sync().hello_timeout, |t| t.bounded_wait),
-            ("sync path refresh", |s| s.sync().path_refresh, |t| t.tick),
-            (
-                "sync shutdown grace",
-                |s| s.sync().shutdown_grace,
-                |t| t.cleanup_retry,
-            ),
-            (
-                "tool body wait",
-                |s| s.tools().body_wait,
-                |t| t.bounded_wait,
-            ),
-            (
-                "tool wait",
-                |s| s.tools().tool_wait,
-                |t| t.operation_timeout,
-            ),
-            (
-                "model request",
-                |s| s.model().timing().request_timeout,
-                |t| t.request_timeout,
-            ),
-            (
-                "model connect",
-                |s| s.model().timing().connect_timeout,
-                |t| t.connect_timeout,
-            ),
-            (
-                "model pull idle",
-                |s| s.model().timing().pull_idle_timeout,
-                |t| t.long_operation_timeout,
-            ),
-            (
-                "model start poll",
-                |s| s.model().timing().start_poll,
-                |t| t.poll,
-            ),
-            (
-                "model poll interval",
-                |s| s.model().timing().poll_interval,
-                |t| t.background_refresh,
-            ),
-            (
-                "model start timeout",
-                |s| s.model().timing().start_timeout,
-                |t| t.command_timeout,
-            ),
-            (
-                "Docker command",
-                |s| s.docker().cli().timing.command_timeout,
-                |t| t.command_timeout,
-            ),
-            (
-                "Docker run",
-                |s| s.docker().cli().timing.run_timeout,
-                |t| t.startup_timeout,
-            ),
-            (
-                "Docker stop margin",
-                |s| s.docker().cli().timing.stop_margin,
-                |t| t.command_timeout,
-            ),
-            ("Pi stop wait", |s| s.pi().stop_wait, |t| t.grace),
-            ("Pi stop poll", |s| s.pi().stop_poll, |t| t.poll),
-            (
-                "Hermes ready timeout",
-                |s| s.hermes().ready_timeout,
-                |t| t.startup_timeout,
-            ),
-            ("Hermes ready retry", |s| s.hermes().ready_retry, |t| t.poll),
-            (
-                "Hermes probe exit",
-                |s| s.hermes().probe_shutdown_grace,
-                |t| t.cleanup_retry,
-            ),
-            (
-                "Hermes import",
-                |s| s.hermes().import_timeout,
-                |t| t.long_operation_timeout,
-            ),
-        ]
-    }
-
-    /// Restart delays and Docker's whole-second stop wait, which are not plain durations.
-    fn check_derived(s: &Settings, t: &Timing) {
-        assert_eq!(Some(s.engine().restart_backoff.clone()), t.restart_delays());
-        assert_eq!(s.sync().backoff_multiplier, t.backoff_multiplier);
+        let engine = settings.engine();
+        assert_eq!(engine.stop_grace, timing.grace);
+        assert_eq!(engine.shutdown_turn_wait, timing.grace);
+        assert_eq!(engine.refresh_interval, timing.refresh_interval);
+        assert_eq!(engine.scheduler.tick, timing.tick);
+        assert_eq!(engine.scheduler.peer_startup_grace, timing.grace);
+        assert_eq!(engine.scheduler.setup_retry, timing.cleanup_retry);
+        assert_eq!(engine.scheduler.offline_gap, timing.offline_gap);
+        assert_eq!(engine.scheduler.rank_refresh, timing.rank_refresh);
+        assert_eq!(engine.scheduler.probe_timeout, timing.connect_timeout);
+        assert_eq!(engine.acp.initialize_timeout, timing.operation_timeout);
+        assert_eq!(engine.acp.drain_after_exit, timing.cleanup_retry);
+        assert_eq!(engine.acp.kill_wait, timing.grace);
+        assert_eq!(engine.store.busy_timeout, timing.request_timeout);
         assert_eq!(
-            u64::from(s.hermes().stop_timeout_secs),
-            t.bounded_wait.as_secs()
+            Some(engine.restart_backoff.clone()),
+            timing.restart_delays()
+        );
+
+        let sync = settings.sync();
+        assert_eq!(sync.dial_timeout, timing.connect_timeout);
+        assert_eq!(sync.backoff_min, timing.poll);
+        assert_eq!(sync.backoff_max, timing.background_refresh);
+        assert_eq!(sync.backoff_multiplier, timing.backoff_multiplier);
+        assert_eq!(sync.hello_timeout, timing.bounded_wait);
+        assert_eq!(sync.path_refresh, timing.tick);
+        assert_eq!(sync.shutdown_grace, timing.cleanup_retry);
+        assert_eq!(settings.tools().body_wait, timing.bounded_wait);
+        assert_eq!(settings.tools().tool_wait, timing.operation_timeout);
+
+        let model = settings.model().timing();
+        assert_eq!(model.request_timeout, timing.request_timeout);
+        assert_eq!(model.connect_timeout, timing.connect_timeout);
+        assert_eq!(model.pull_idle_timeout, timing.long_operation_timeout);
+        assert_eq!(model.start_poll, timing.poll);
+        assert_eq!(model.poll_interval, timing.background_refresh);
+        assert_eq!(model.start_timeout, timing.command_timeout);
+
+        let docker = &settings.docker().cli().timing;
+        assert_eq!(docker.command_timeout, timing.command_timeout);
+        assert_eq!(docker.run_timeout, timing.startup_timeout);
+        assert_eq!(docker.stop_margin, timing.command_timeout);
+        assert_eq!(settings.pi().stop_wait, timing.grace);
+        assert_eq!(settings.pi().stop_poll, timing.poll);
+
+        let hermes = settings.hermes();
+        assert_eq!(hermes.ready_timeout, timing.startup_timeout);
+        assert_eq!(hermes.ready_retry, timing.poll);
+        assert_eq!(hermes.probe_shutdown_grace, timing.cleanup_retry);
+        assert_eq!(hermes.import_timeout, timing.long_operation_timeout);
+        assert_eq!(
+            u64::from(hermes.stop_timeout_secs),
+            timing.bounded_wait.as_secs()
         );
     }
 
@@ -559,40 +421,25 @@ mod tests {
         .unwrap();
         let timing: Timing = serde_json::from_value(want["timing"].clone()).unwrap();
         let s = Settings::defaults();
-        assert_eq!(s.timing(), &timing);
-        for (what, read, source) in consumers() {
-            assert_eq!(read(&s), source(&timing), "{what}");
+        check_timing(&s, &timing);
+
+        let sources = &want["log_sources"];
+        for (component, key) in [
+            (Component::Engine, "engine"),
+            (Component::Scheduler, "scheduler"),
+            (Component::Acp, "acp"),
+            (Component::Agent, "agent"),
+            (Component::Model, "model"),
+            (Component::Sync, "sync"),
+        ] {
+            assert_eq!(String::from(component), sources[key]);
         }
-        check_derived(&s, &timing);
-        // The five defaults that joined their shared group.
-        let changed = &want["deliberate_changes"];
-        let ms = |key: &str| Duration::from_millis(changed[key].as_u64().unwrap());
-        assert_eq!(s.pi().stop_poll, ms("pi_stop_poll_ms"));
-        assert_eq!(s.model().timing().start_poll, ms("model_start_poll_ms"));
-        assert_eq!(s.hermes().ready_retry, ms("hermes_ready_retry_ms"));
-        assert_eq!(
-            s.engine().acp.drain_after_exit,
-            ms("acp_drain_after_exit_ms")
-        );
-        assert_eq!(
-            s.engine().scheduler.peer_startup_grace,
-            ms("peer_startup_grace_ms")
-        );
-        // Log sources keep the names existing log filters match.
-        let source = |key: &str| want["log_sources"][key].as_str().unwrap().to_owned();
-        let e = s.engine();
-        assert_eq!(e.log_source, source("engine"));
-        assert_eq!(e.scheduler.log_source, source("scheduler"));
-        assert_eq!(e.acp.log_source, source("acp"));
-        assert_eq!(e.acp.agent_log_source, source("agent"));
-        assert_eq!(s.model().log_source(), source("model"));
-        assert_eq!(s.sync().log_source, source("sync"));
-        assert_eq!(s.pi().log_source, source("pi"));
-        assert_eq!(s.hermes().log_source, source("hermes"));
+        assert_eq!(RuntimeKind::Pi.as_str(), sources["pi"]);
+        assert_eq!(RuntimeKind::Hermes.as_str(), sources["hermes"]);
         let count = |key: &str| want[key].as_u64().unwrap() as usize;
         let scheduler = &s.engine().scheduler;
         assert_eq!(
-            scheduler.enough_memory_bytes as usize,
+            scheduler.limits.enough_memory_bytes as usize,
             count("enough_memory_bytes")
         );
         assert_eq!(
@@ -605,8 +452,11 @@ mod tests {
             s.pi().legacy_session_id_bytes,
             count("legacy_pi_session_id_bytes")
         );
-        assert_eq!(s.engine().scheduler.missed_listed, count("missed_listed"));
-        assert_eq!(s.engine().title_chars, count("title_chars"));
+        assert_eq!(
+            s.engine().scheduler.limits.missed_listed,
+            count("missed_listed")
+        );
+        assert_eq!(s.engine().limits.title_chars, count("title_chars"));
         assert_eq!(
             s.engine().store.subscribe_capacity,
             count("store_subscribe_capacity")
@@ -618,38 +468,20 @@ mod tests {
         );
     }
 
-    /// Each consumer follows its shared value, and only that value: every shared value is
-    /// distinct, so a consumer wired to the wrong one fails.
-    #[test]
-    fn every_consumer_reads_its_shared_timing() {
-        let t = &CASES.distinct;
-        let s = with_timing(t);
-        for (what, read, source) in consumers() {
-            assert_eq!(read(&s), source(t), "{what}");
-        }
-        check_derived(&s, t);
-        // The packaged snapshot is untouched.
-        assert_ne!(Settings::defaults().timing(), t);
-    }
-
-    /// Two hosts in one process keep their own timing.
+    /// Distinct values expose miswired consumers. Check both snapshots after creating both hosts.
     #[test]
     fn hosts_keep_their_own_timing() {
-        let (a, b) = (&CASES.distinct, &CASES.other_host);
-        let (sa, sb) = (with_timing(a), with_timing(b));
-        for (what, read, source) in consumers() {
-            assert_eq!(read(&sa), source(a), "{what} on A");
-            assert_eq!(read(&sb), source(b), "{what} on B");
-            assert_ne!(read(&sa), read(&sb), "{what}");
-        }
-        check_derived(&sa, a);
-        check_derived(&sb, b);
+        let a = with_timing(&CASES.distinct);
+        let b = with_timing(&CASES.other_host);
+        check_timing(&a, &CASES.distinct);
+        check_timing(&b, &CASES.other_host);
+        assert_ne!(Settings::defaults().timing(), a.timing());
     }
 
     #[test]
     fn small_distinct_limits_are_accepted() {
         let a = &CASES.accepted;
-        let s = adjusted(|o| {
+        let s = Settings::defaults_with(|o| {
             o.limits.scheduler.enough_memory_bytes = a.enough_memory_bytes;
             o.limits.store.subscribe_capacity = a.subscribe_capacity;
             o.limits.sync.page = a.sync_page;
@@ -663,11 +495,13 @@ mod tests {
     #[test]
     fn the_low_memory_level_is_half_the_enough_level() {
         let odd = &CASES.odd_memory;
-        let s =
-            adjusted(|o| o.limits.scheduler.enough_memory_bytes = odd.enough_memory_bytes).unwrap();
+        let s = Settings::defaults_with(|o| {
+            o.limits.scheduler.enough_memory_bytes = odd.enough_memory_bytes
+        })
+        .unwrap();
         assert_eq!(s.engine().scheduler.low_memory_bytes, odd.low_memory_bytes);
         for &enough in &CASES.memory_without_lower_level {
-            let err = adjusted(|o| o.limits.scheduler.enough_memory_bytes = enough)
+            let err = Settings::defaults_with(|o| o.limits.scheduler.enough_memory_bytes = enough)
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("enough memory level"), "{enough}: {err}");
@@ -737,7 +571,7 @@ mod tests {
             ),
         ];
         for (named, adjust) in cases {
-            let err = adjusted(adjust).unwrap_err().to_string();
+            let err = Settings::defaults_with(adjust).unwrap_err().to_string();
             assert!(err.contains(named), "{named}: {err}");
         }
     }

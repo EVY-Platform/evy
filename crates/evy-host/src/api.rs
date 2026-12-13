@@ -226,25 +226,25 @@ impl LogSink {
         }
     }
 
-    pub fn log(&self, level: LogLevel, source: &str, message: impl Into<String>) {
+    pub fn log(&self, level: LogLevel, source: impl Into<String>, message: impl Into<String>) {
         if !matches!(self.target, LogTarget::Discard) {
             self.send(LogLine::new(level, source, message));
         }
     }
 
-    pub fn debug(&self, source: &str, message: impl Into<String>) {
+    pub fn debug(&self, source: impl Into<String>, message: impl Into<String>) {
         self.log(LogLevel::Debug, source, message);
     }
 
-    pub fn info(&self, source: &str, message: impl Into<String>) {
+    pub fn info(&self, source: impl Into<String>, message: impl Into<String>) {
         self.log(LogLevel::Info, source, message);
     }
 
-    pub fn warn(&self, source: &str, message: impl Into<String>) {
+    pub fn warn(&self, source: impl Into<String>, message: impl Into<String>) {
         self.log(LogLevel::Warn, source, message);
     }
 
-    pub fn error(&self, source: &str, message: impl Into<String>) {
+    pub fn error(&self, source: impl Into<String>, message: impl Into<String>) {
         self.log(LogLevel::Error, source, message);
     }
 }

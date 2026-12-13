@@ -104,6 +104,16 @@ pub fn container_name(host_id: &str, kind: RuntimeKind) -> String {
     )
 }
 
+/// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
+fn valid_session_id(session_id: &str, max_bytes: usize) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= max_bytes
+        && !session_id.starts_with('.')
+        && session_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 /// One canonical turn handed to [`RuntimeAdapter::import_history`], in canonical order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryTurn {

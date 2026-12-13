@@ -23,13 +23,6 @@
   "store_subscribe_capacity": 4096,
   "sync_page": 200,
   "hermes_stop_timeout_secs": 10,
-  "deliberate_changes": {
-    "pi_stop_poll_ms": 250,
-    "model_start_poll_ms": 250,
-    "hermes_ready_retry_ms": 250,
-    "acp_drain_after_exit_ms": 3000,
-    "peer_startup_grace_ms": 5000
-  },
   "restart_delays_ms": [
     1000,
     2000,

@@ -30,6 +30,7 @@ use super::scheduler::ScheduledTurn;
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
+use crate::config::Component;
 use crate::contracts::RUNTIMES;
 use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
@@ -146,8 +147,6 @@ pub(super) struct SessionJob {
     pub conn: Arc<AcpConnection>,
     pub store: Arc<Store>,
     pub log: LogSink,
-    /// Log source of engine lines.
-    pub src: String,
     pub conversation_id: String,
     pub runtime: RuntimeKind,
     pub cwd: String,
@@ -172,7 +171,7 @@ impl SessionJob {
                     }),
                     Err(e) => {
                         self.log.warn(
-                            &self.src,
+                            Component::Engine,
                             format!("loading {session_id} failed ({e:#}); importing instead"),
                         );
                         self.import(Some(session_id)).await
@@ -200,7 +199,7 @@ impl SessionJob {
     async fn import(&self, old: Option<String>) -> Result<SessionReady> {
         let session_id = format!("{}{}", RUNTIMES.imported_session_prefix, new_id());
         self.log.info(
-            &self.src,
+            Component::Engine,
             format!(
                 "importing {} turns of {} into {} session {session_id}",
                 self.history.len(),
@@ -276,7 +275,8 @@ impl Core {
     ) {
         let conversation_id = conversation_id.unwrap_or_else(new_id);
         if let Some(error) = self.admission_error() {
-            self.log.info(&self.src, format!("prompt refused: {error}"));
+            self.log
+                .info(Component::Engine, format!("prompt refused: {error}"));
             self.emit(Event::TurnFailed {
                 conversation_id,
                 error,
@@ -292,8 +292,10 @@ impl Core {
         let (history, row) = match loaded {
             (Ok(history), Ok(row)) => (history, row),
             (Err(e), _) | (_, Err(e)) => {
-                self.log
-                    .error(&self.src, format!("reading {conversation_id}: {e:#}"));
+                self.log.error(
+                    Component::Engine,
+                    format!("reading {conversation_id}: {e:#}"),
+                );
                 self.emit(Event::TurnFailed {
                     conversation_id,
                     error: format!("EVY couldn't read this chat: {e:#}"),
@@ -309,7 +311,7 @@ impl Core {
         let conn = running.conn.clone();
         let conn_id = conn.id();
         self.log.info(
-            &self.src,
+            Component::Engine,
             format!(
                 "turn in {conversation_id} on {kind} (connection {conn_id}): {plan:?}, {} turns",
                 base.len()
@@ -322,7 +324,6 @@ impl Core {
             conn,
             store: self.store.clone(),
             log: self.log.clone(),
-            src: self.src.clone(),
             conversation_id: conversation_id.clone(),
             runtime: kind,
             plan,
@@ -344,7 +345,7 @@ impl Core {
             result: Err(anyhow::anyhow!("panicked: {panic}")),
         });
         let is_scheduled = scheduled.is_some();
-        let title = title_from_prompt(&text, self.config.settings.engine().title_chars);
+        let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
         self.turn = Some(Turn {
             conversation_id: conversation_id.clone(),
             title: title.clone(),
@@ -392,7 +393,8 @@ impl Core {
         let ready = match result {
             Ok(ready) => ready,
             Err(e) => {
-                self.log.warn(&self.src, format!("turn not started: {e:#}"));
+                self.log
+                    .warn(Component::Engine, format!("turn not started: {e:#}"));
                 let kind = self.kind;
                 self.finish_turn(TurnEnd::Failed {
                     error: format!("EVY couldn't open this chat in {kind}: {e:#}"),
@@ -445,8 +447,10 @@ impl Core {
             .store
             .mark_runtime_session_dirty(&conversation_id, self.kind)
         {
-            self.log
-                .error(&self.src, format!("marking the session dirty: {e:#}"));
+            self.log.error(
+                Component::Engine,
+                format!("marking the session dirty: {e:#}"),
+            );
             self.finish_turn(TurnEnd::Failed {
                 error: format!("EVY couldn't save this chat: {e:#}"),
                 cancelled: false,
@@ -511,7 +515,7 @@ impl Core {
                     stored.output = activity.output.or_else(|| stored.output.take());
                     stored.clone()
                 } else if turn.tool_activity.len()
-                    < self.config.settings.engine().max_tool_activities
+                    < self.config.settings.engine().limits.max_tool_activities
                 {
                     turn.tool_activity.push(activity.clone());
                     activity
@@ -590,7 +594,7 @@ impl Core {
             }
             Err(e) => {
                 self.log
-                    .error(&self.src, format!("committing the turn: {e:#}"));
+                    .error(Component::Engine, format!("committing the turn: {e:#}"));
                 self.finish_turn(TurnEnd::Failed {
                     error: format!("EVY couldn't save this reply: {e:#}"),
                     cancelled: false,
@@ -609,7 +613,7 @@ impl Core {
         }
         turn.cancelling = true;
         self.log.info(
-            &self.src,
+            Component::Engine,
             format!("cancelling the turn in {}", turn.conversation_id),
         );
         if let (TurnPhase::Streaming { session_id, .. }, Some(conn)) = (&turn.phase, conn) {
@@ -628,7 +632,7 @@ impl Core {
         match end {
             TurnEnd::Committed { turn_id } => {
                 self.log.info(
-                    &self.src,
+                    Component::Engine,
                     format!("turn {turn_id} committed in {conversation_id}"),
                 );
                 self.emit(Event::TurnFinished {
@@ -652,7 +656,7 @@ impl Core {
                     }
                 }
                 self.log.info(
-                    &self.src,
+                    Component::Engine,
                     format!(
                         "turn in {conversation_id} {}: {error}",
                         if cancelled { "cancelled" } else { "failed" }

@@ -69,7 +69,7 @@ impl Cli {
         let data_dir = self
             .data_dir
             .clone()
-            .unwrap_or_else(|| settings.default_data_dir().to_path_buf());
+            .unwrap_or_else(|| settings.host().data_dir().to_path_buf());
         let sync_bind = self.sync_port.map(|port| settings.fixed_sync_bind(port));
         let mut config = HostConfig::new(name, data_dir).with_settings(settings);
         config.peers = self.peers.clone();

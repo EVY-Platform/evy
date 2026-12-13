@@ -49,7 +49,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{LogSink, PeerPath, PeerPathKind, PeerState, PeerStatus};
-use crate::config::{HostConfig, Settings, SyncSettings};
+use crate::config::{Component, HostConfig, Settings, SyncSettings};
 use crate::contracts::{CloseCode, SYNC};
 use crate::record::{Record, now_ms};
 use crate::store::{InsertOutcome, Store};
@@ -177,10 +177,9 @@ impl SyncService {
         for (id, addrs) in &config.static_addrs {
             match parse_id(id) {
                 Ok(peer) => shared.add_addrs(peer, addrs),
-                Err(e) => shared.log.warn(
-                    &shared.settings.log_source,
-                    format!("ignoring static address: {e:#}"),
-                ),
+                Err(e) => shared
+                    .log
+                    .warn(Component::Sync, format!("ignoring static address: {e:#}")),
             }
         }
 
@@ -193,20 +192,20 @@ impl SyncService {
         for id in &config.peers {
             match parse_id(id) {
                 Ok(peer) if peer == me => shared.log.warn(
-                    &shared.settings.log_source,
+                    Component::Sync,
                     "ignoring this host's own ID in the peer list",
                 ),
                 Ok(peer) => shared.add_peer(peer),
                 Err(e) => shared
                     .log
-                    .warn(&shared.settings.log_source, format!("ignoring peer: {e:#}")),
+                    .warn(Component::Sync, format!("ignoring peer: {e:#}")),
             }
         }
 
         let service = SyncService { shared, router };
         match &service.shared.net {
             Some(_) => service.shared.log.info(
-                &service.shared.settings.log_source,
+                Component::Sync,
                 format!(
                     "listening on {:?} as {me} (relay {}, mDNS {})",
                     service.bound_addrs(),
@@ -214,10 +213,7 @@ impl SyncService {
                     if config.mdns { "on" } else { "off" },
                 ),
             ),
-            None => service
-                .shared
-                .log
-                .info(&service.shared.settings.log_source, "sync is off"),
+            None => service.shared.log.info(Component::Sync, "sync is off"),
         }
         Ok(service)
     }
@@ -306,10 +302,9 @@ impl SyncService {
         })
         .await;
         if drained.is_err() {
-            shared.log.warn(
-                &shared.settings.log_source,
-                "peer tasks did not stop in time",
-            );
+            shared
+                .log
+                .warn(Component::Sync, "peer tasks did not stop in time");
             dialers.abort_all();
         }
         if let Some(router) = self.router.take()
@@ -317,10 +312,9 @@ impl SyncService {
                 .await
                 .is_err()
         {
-            shared.log.warn(
-                &shared.settings.log_source,
-                "the endpoint did not close in time",
-            );
+            shared
+                .log
+                .warn(Component::Sync, "the endpoint did not close in time");
         }
         {
             let mut state = shared.lock();
@@ -330,7 +324,7 @@ impl SyncService {
             }
             shared.publish(&state);
         }
-        shared.log.info(&shared.settings.log_source, "stopped");
+        shared.log.info(Component::Sync, "stopped");
     }
 }
 
@@ -482,7 +476,7 @@ impl Shared {
         self.publish(&state);
         drop(state);
         self.log.info(
-            &self.settings.log_source,
+            Component::Sync,
             format!(
                 "allowlisted {peer} ({})",
                 if dials {
@@ -501,7 +495,7 @@ impl Shared {
             self.publish(&state);
             drop(state);
             self.log.info(
-                &self.settings.log_source,
+                Component::Sync,
                 format!("removed {peer} from the allowlist"),
             );
         }
@@ -545,7 +539,7 @@ impl Shared {
             let failure = match attempt {
                 Ok(Ok(conn)) => {
                     self.log.info(
-                        &self.settings.log_source,
+                        Component::Sync,
                         format!(
                             "connected to {} in {} ms",
                             peer.fmt_short(),
@@ -574,10 +568,8 @@ impl Shared {
                     s.last_error = Some(error);
                 });
                 if let Some(error) = new_error {
-                    self.log.debug(
-                        &self.settings.log_source,
-                        format!("{}: {error}", peer.fmt_short()),
-                    );
+                    self.log
+                        .debug(Component::Sync, format!("{}: {error}", peer.fmt_short()));
                 }
             }
             tokio::select! {
@@ -643,7 +635,7 @@ impl Shared {
         }
         let error = result.err().map(|e| format!("{e:#}"));
         self.log.info(
-            &self.settings.log_source,
+            Component::Sync,
             format!(
                 "session with {} ended: {}",
                 peer.fmt_short(),
@@ -733,7 +725,7 @@ impl Shared {
         });
         let held: u64 = cursors.values().sum();
         self.log.info(
-            &self.settings.log_source,
+            Component::Sync,
             format!(
                 "syncing with {name} ({}); it holds {held} records",
                 peer.fmt_short()
@@ -803,7 +795,7 @@ impl Shared {
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     // The feed is only a wake-up; the store is the source of truth.
                     self.log.debug(
-                        &self.settings.log_source,
+                        Component::Sync,
                         format!("commit feed lagged by {n}; catching up from the store"),
                     );
                     self.send_missing(send, known, peer, epoch).await?;
@@ -930,14 +922,14 @@ impl ProtocolHandler for Acceptor {
         match shared.allowlisted(peer) {
             Some((epoch, cancel)) => {
                 shared.log.info(
-                    &shared.settings.log_source,
+                    Component::Sync,
                     format!("accepted a connection from {}", peer.fmt_short()),
                 );
                 shared.run_session(conn, false, peer, epoch, &cancel).await;
             }
             None => {
                 shared.log.warn(
-                    &shared.settings.log_source,
+                    Component::Sync,
                     format!("refused a connection from {peer}: not on the allowlist"),
                 );
                 close(&conn, &SYNC.close.refused);
@@ -1187,13 +1179,12 @@ mod tests {
     #[test]
     fn reconnect_growth_saturates_at_the_cap() {
         let o = reconnect().overflowing_sync_backoff;
-        let settings = crate::config::Settings::defaults()
-            .with_operational(|op| {
-                op.timing.backoff_multiplier = o.backoff_multiplier;
-                op.timing.background_refresh = o.background_refresh;
-                op.timing.restart_attempts = o.restart_attempts;
-            })
-            .unwrap();
+        let settings = crate::config::Settings::defaults_with(|op| {
+            op.timing.backoff_multiplier = o.backoff_multiplier;
+            op.timing.background_refresh = o.background_refresh;
+            op.timing.restart_attempts = o.restart_attempts;
+        })
+        .unwrap();
         let mut backoff = super::Backoff::new(settings.sync());
         let last = (0..o.attempts).map(|_| backoff.next()).last();
         assert_eq!(last, Some(o.background_refresh));

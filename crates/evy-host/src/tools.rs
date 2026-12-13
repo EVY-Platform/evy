@@ -113,7 +113,7 @@ impl ToolServer {
     pub(crate) fn start(settings: &Settings) -> Result<(Self, mpsc::Receiver<ToolRequest>)> {
         let bind = settings.host().tool_bind();
         let gateway = settings.docker().gateway().clone();
-        let limits = settings.tools();
+        let tools = settings.tools();
         anyhow::ensure!(
             bind.ip().is_loopback(),
             "the EVY tool server must bind a loopback address"
@@ -127,12 +127,12 @@ impl ToolServer {
             pi: Uuid::new_v4().simple().to_string(),
             hermes: Uuid::new_v4().simple().to_string(),
         };
-        let (requests, receiver) = mpsc::channel(limits.pending_requests);
+        let (requests, receiver) = mpsc::channel(tools.limits.pending_requests);
         let active_turn = ActiveGeneration::default();
         let router = Router::new()
             .route(&MCP.route, post(rpc))
             .with_state(RpcState {
-                limits,
+                tools,
                 tokens: tokens.clone(),
                 requests,
                 active_turn: active_turn.clone(),
@@ -215,7 +215,7 @@ impl Tokens {
 
 #[derive(Clone)]
 struct RpcState {
-    limits: ToolSettings,
+    tools: ToolSettings,
     tokens: Tokens,
     requests: mpsc::Sender<ToolRequest>,
     active_turn: ActiveGeneration,
@@ -231,8 +231,8 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
     };
     let active_turn = *state.active_turn.lock().expect("tool turn lock");
     let body = match tokio::time::timeout(
-        state.limits.body_wait,
-        to_bytes(request.into_body(), state.limits.max_request_bytes),
+        state.tools.body_wait,
+        to_bytes(request.into_body(), state.tools.limits.max_request_bytes),
     )
     .await
     {
@@ -323,7 +323,7 @@ async fn call_tool(
         arguments,
         reply,
     }) {
-        Ok(()) => match tokio::time::timeout(state.limits.tool_wait, response).await {
+        Ok(()) => match tokio::time::timeout(state.tools.tool_wait, response).await {
             Ok(Ok(result)) => result,
             _ => Err("EVY did not respond to the tool call".into()),
         },

@@ -51,7 +51,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::api::{LogSink, ModelState, ModelStatus};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
-use crate::config::{DataLayout, ModelTiming, Settings};
+use crate::config::{Component, DataLayout, ModelTiming, Settings};
 use crate::contracts::OLLAMA;
 
 /// The engine's view of the model service. Real: [`OllamaManager`]; tests: [`NoopModelManager`].
@@ -91,7 +91,6 @@ pub struct OllamaConfig {
     pub context_variable: String,
     pub host_variable: String,
     pub use_proxy: bool,
-    pub log_source: String,
     pub not_installed: String,
 }
 
@@ -110,7 +109,6 @@ impl OllamaConfig {
             context_variable: m.context_variable().to_owned(),
             host_variable: m.host_variable().to_owned(),
             use_proxy: m.use_proxy(),
-            log_source: m.log_source().to_owned(),
             not_installed: m.not_installed().to_owned(),
         }
     }
@@ -149,7 +147,7 @@ impl ModelManager for OllamaManager {
     fn start(&self, log: LogSink) {
         let mut task = self.task.lock().unwrap();
         if task.is_some() {
-            log.warn(&self.config.log_source, "model manager already started");
+            log.warn(Component::Model, "model manager already started");
             return;
         }
         let worker = Worker {
@@ -237,7 +235,7 @@ impl Worker {
                 }
                 Err(message) => {
                     if self.last_error.as_ref() != Some(&message) {
-                        self.log.error(&self.config.log_source, &message);
+                        self.log.error(Component::Model, &message);
                     }
                     self.last_error = Some(message.clone());
                     self.update(|s| {
@@ -277,7 +275,7 @@ impl Worker {
             return true;
         };
         self.log.info(
-            &self.config.log_source,
+            Component::Model,
             format!("the ollama serve this host started exited ({status})"),
         );
         self.child = None;
@@ -298,7 +296,7 @@ impl Worker {
             Ok(version) => {
                 if first {
                     self.log.info(
-                        &self.config.log_source,
+                        Component::Model,
                         format!("Ollama {version} is running at {}", self.config.endpoint()),
                     );
                 }
@@ -320,7 +318,7 @@ impl Worker {
                     return Err(self.config.not_installed.clone());
                 };
                 self.log.info(
-                    &self.config.log_source,
+                    Component::Model,
                     format!(
                         "Ollama is not answering ({err:#}); starting {} serve",
                         binary.display()
@@ -334,7 +332,7 @@ impl Worker {
                 let ours = matches!(child.try_wait(), Ok(None));
                 if ours {
                     self.log.info(
-                        &self.config.log_source,
+                        Component::Model,
                         format!(
                             "started Ollama {version} (pid {}, context {}, log {})",
                             child.id().unwrap_or_default(),
@@ -345,7 +343,7 @@ impl Worker {
                     self.child = Some(child);
                 } else {
                     self.log.info(
-                        &self.config.log_source,
+                        Component::Model,
                         format!("using Ollama {version} started by someone else"),
                     );
                 }
@@ -399,7 +397,7 @@ impl Worker {
             if !exit_logged && let Ok(Some(status)) = child.try_wait() {
                 exit_logged = true;
                 self.log.info(
-                    &self.config.log_source,
+                    Component::Model,
                     format!(
                         "ollama serve exited ({status}); waiting in case another host started Ollama"
                     ),
@@ -435,7 +433,7 @@ impl Worker {
         let quiet = self.pull_failed;
         if !quiet {
             self.log.info(
-                &self.config.log_source,
+                Component::Model,
                 format!("{model} is missing; downloading it"),
             );
         }
@@ -451,7 +449,7 @@ impl Worker {
             .ok_or_else(|| format!("Could not download {model}: missing after the pull"))?;
         self.tag_runner = found.details.as_ref().and_then(|d| d.runner.clone());
         self.log.info(
-            &self.config.log_source,
+            Component::Model,
             format!("{} downloaded", self.config.model),
         );
         Ok(())
@@ -516,8 +514,7 @@ impl Worker {
         }
         if status != *last_status {
             if !quiet {
-                self.log
-                    .info(&self.config.log_source, format!("pull: {status}"));
+                self.log.info(Component::Model, format!("pull: {status}"));
             }
             last_status.clone_from(&status);
         }
@@ -544,7 +541,7 @@ impl Worker {
                 Ok(ps) => ps,
                 Err(err) => {
                     let message = format!("Ollama stopped answering: {err:#}");
-                    self.log.warn(&self.config.log_source, &message);
+                    self.log.warn(Component::Model, &message);
                     self.update(|s| {
                         s.state = ModelState::Failed("Ollama stopped answering".to_string());
                         s.loaded = false;
@@ -558,7 +555,7 @@ impl Worker {
             let before = self.tx.borrow().clone();
             if seen.loaded && (!before.loaded || before.context_length != seen.context_length) {
                 self.log.info(
-                    &self.config.log_source,
+                    Component::Model,
                     format!(
                         "{model} loaded on {} with context {}",
                         seen.runner.as_deref().unwrap_or("an unknown runner"),
@@ -567,8 +564,7 @@ impl Worker {
                     ),
                 );
             } else if !seen.loaded && before.loaded {
-                self.log
-                    .info(&self.config.log_source, format!("{model} unloaded"));
+                self.log.info(Component::Model, format!("{model} unloaded"));
             }
             let tag_runner = self.tag_runner.clone();
             self.update(|s| {
@@ -883,7 +879,7 @@ mod tests {
         stalled: StalledPull,
         error: RetriedPull,
         other_model: OtherModelPull,
-        external: Lines,
+        external: Vec<Value>,
         steady: SteadyPull,
     }
 
@@ -909,12 +905,6 @@ mod tests {
         /// How long after the serve started Ollama begins answering.
         #[serde(rename = "answer_after_ms", deserialize_with = "millis")]
         answer_after: Duration,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Lines {
-        lines: Vec<Value>,
     }
 
     #[derive(Deserialize)]
@@ -1317,7 +1307,7 @@ mod tests {
         dir: &Path,
         adjust: impl FnOnce(&mut crate::config::operational::Operational),
     ) -> OllamaConfig {
-        let settings = defaults().with_operational(adjust).unwrap();
+        let settings = Settings::defaults_with(adjust).unwrap();
         OllamaConfig {
             origin: origin(&endpoint),
             binary_candidates: Vec::new(),
@@ -1663,7 +1653,7 @@ mod tests {
     #[tokio::test]
     async fn an_external_origin_without_the_model_is_never_pulled_into() {
         let fake = Fake {
-            pull_lines: FX.pulls.external.lines.clone(),
+            pull_lines: FX.pulls.external.clone(),
             ..Fake::default()
         };
         fake.up.store(true, Ordering::SeqCst);

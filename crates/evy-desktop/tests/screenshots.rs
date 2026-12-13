@@ -126,7 +126,7 @@ fn ferry() -> &'static str {
 /// `EVY_LIVE`, resolved through the host settings like every other switch.
 fn live_scenes_enabled() -> bool {
     evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())
-        .is_ok_and(|settings| settings.development().live_scenes)
+        .is_ok_and(|settings| settings.live_scenes())
 }
 
 fn main() {
@@ -259,7 +259,10 @@ impl Scene {
             scheduled: false,
             title: evy_host::record::title_from_prompt(
                 user,
-                evy_host::config::Settings::defaults().engine().title_chars,
+                evy_host::config::Settings::defaults()
+                    .engine()
+                    .limits
+                    .title_chars,
             ),
         });
         for chunk in chunks {
@@ -652,7 +655,10 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
         conversation_id: conversation.into(),
         title: evy_host::record::title_from_prompt(
             &prompt,
-            evy_host::config::Settings::defaults().engine().title_chars,
+            evy_host::config::Settings::defaults()
+                .engine()
+                .limits
+                .title_chars,
         ),
         user_text: prompt,
         runtime: RuntimeKind::Pi,
