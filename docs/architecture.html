@@ -249,7 +249,6 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <text x="750" y="143" class="tl">who calls whom</text>
       </svg>
     </div>
-    <figcaption>The engine starts one runtime at a time. ACP carries prompts and progress over stdio. The runtime makes separate HTTP calls to Ollama for inference and back to EVY for tools.</figcaption>
   </figure>
 
   <h3>What each part is responsible for</h3>
@@ -268,8 +267,6 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       </tbody>
     </table>
   </div>
-  <h3>Window controls</h3>
-  <p>On macOS, double-clicking a titlebar label (including “New chat”) or blank chat or sidebar space toggles between the display’s usable area and the previous window frame. Text, the composer and controls keep their own double-click behavior. Dragging the sidebar divider changes the preferred width. <code>AppView</code> limits it to leave room for the chat and debug panel.</p>
 </section>
 
 <section id="code">
@@ -278,7 +275,6 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>Path</th><th>What it holds</th><th>Lines</th></tr></thead>
       <tbody>
-        <tr><td colspan="3"><strong>crates/evy-host</strong> · the engine, no UI</td></tr>
         <tr><td><code>src/api.rs</code></td><td>The UI contract: <code>Command</code>, <code>Event</code>, <code>HostSnapshot</code> and its status types, <code>LogSink</code>.</td><td class="n">580</td></tr>
         <tr><td><code>src/engine/mod.rs</code></td><td>The loop (<code>Core</code>), startup, launch tasks, supervision, peers, snapshot, shutdown.</td><td class="n">1,311</td></tr>
         <tr><td><code>src/engine/turn.rs</code></td><td>One turn: admit, pick a session plan, mark dirty, prompt, commit.</td><td class="n">723</td></tr>
@@ -309,29 +305,6 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><code>runtimes/pi/</code></td><td>Dockerfile. Compiled into the binary with <code>include_str!</code>. The profile templates (<code>models.json</code>, <code>settings.json</code>, <code>mcp.json</code>, <code>SYSTEM.md</code>) live in <code>config/runtimes/pi/</code>.</td><td class="n">114</td></tr>
         <tr><td><code>runtimes/hermes/</code></td><td>Dockerfile, <code>import_session.py</code>. Also compiled in. The profile template <code>config.yaml</code> lives in <code>config/runtimes/hermes/</code>.</td><td class="n">109</td></tr>
         <tr><td><code>scripts/dev-two-hosts.sh</code></td><td>Starts hosts A and B on one Mac as mutual peers.</td><td class="n">56</td></tr>
-        <tr><td><a href="../README.md#run-evy"><code>README.md</code></a></td><td>How to run and test the desktop app.</td><td class="n">58</td></tr>
-      </tbody>
-    </table>
-  </div>
-</section>
-
-<section id="boundaries">
-  <h2>Boundaries and what crosses them</h2>
-  <div class="scroll">
-    <table>
-      <thead><tr><th>Between</th><th>Transport</th><th>What crosses</th><th>Defined in</th></tr></thead>
-      <tbody>
-        <tr><td class="k">Window → engine</td><td>tokio <code>mpsc</code></td><td><code>SendPrompt</code>, <code>CancelTurn</code>, <code>SwitchRuntime</code>, <code>RestartRuntime</code>, <code>AddPeer</code>, <code>RemovePeer</code>, <code>ResolveMissed</code>, <code>Shutdown</code></td><td><code>api.rs</code></td></tr>
-        <tr><td class="k">Engine → window</td><td>tokio <code>mpsc</code> and <code>watch</code></td><td>Events include <code>TurnStarted</code> with a scheduled flag, <code>Chunk</code>, <code>ToolActivity</code>, <code>TurnFinished</code>, <code>TurnFailed</code>, <code>ScheduledRunFailed</code>, <code>StoreChanged</code> and <code>Log</code>. The snapshot adds <code>scheduled_turn</code> and <code>missed_schedules</code> to runtime, model, peer, cursor, count, switch and active turn data.</td><td><code>api.rs</code></td></tr>
-        <tr><td class="k">Window → store</td><td>Direct calls on <code>Arc&lt;Store&gt;</code></td><td>Chat list and turns, re-read on <code>StoreChanged</code>.</td><td><code>store.rs</code></td></tr>
-        <tr><td class="k">Engine ↔ runtime</td><td>ACP v1: JSON-RPC, one JSON object per line, over the stdio of <code>docker run -i</code> (Pi) or <code>docker exec -i</code> (Hermes)</td><td><code>initialize</code>, <code>session/new</code>, <code>session/load</code>, <code>session/prompt</code>, <code>session/cancel</code>, <code>session/close</code>, and <code>session/update</code> notifications back.</td><td><code>acp.rs</code></td></tr>
-        <tr><td class="k">Adapter → Docker</td><td>The <code>docker</code> command line</td><td>build, run, exec, stop, rm, ps. Each has a client-side deadline.</td><td><code>runtime/docker.rs</code></td></tr>
-        <tr><td class="k">Adapter → runtime files</td><td>Bind-mounted folders under the data folder</td><td>Config written at prepare. History written at import: a JSONL file for Pi, a JSON file plus a script for Hermes.</td><td><code>pi.rs</code>, <code>hermes.rs</code></td></tr>
-        <tr><td class="k">Runtime → tool server</td><td>MCP over HTTP POST to <code>&lt;gateway&gt;:&lt;port&gt;/mcp</code>, by default <code>host.docker.internal</code></td><td>JSON-RPC with a separate bearer token for each runtime. Docker must reach macOS loopback.</td><td><code>tools.rs</code></td></tr>
-        <tr><td class="k">Tool server → engine</td><td>Bounded tokio <code>mpsc</code> and a <code>oneshot</code> reply</td><td><code>ToolRequest</code> carries the runtime, turn generation, tool and arguments.</td><td><code>tools.rs</code>, <code>engine/scheduler.rs</code></td></tr>
-        <tr><td class="k">Runtime → model</td><td>HTTP from inside the container to the container Ollama URL, by default <code>host.docker.internal:11434/v1</code> (see <a href="configuration.md">configuration</a>)</td><td>OpenAI-style chat completions, streamed. Thinking is turned off with <code>reasoning_effort: none</code>.</td><td><code>runtimes/*/</code> config</td></tr>
-        <tr><td class="k">Model manager → Ollama</td><td>HTTP to <code>EVY_OLLAMA_URL</code>, by default <code>127.0.0.1:11434</code></td><td><code>/api/version</code>, <code>/api/tags</code>, <code>/api/ps</code>, <code>/api/pull</code>.</td><td><code>model.rs</code></td></tr>
-        <tr><td class="k">Host ↔ host</td><td>Iroh QUIC, ALPN <code>evy-sync/0</code>, frames of 4-byte length + JSON</td><td><code>Hello { host, name, cursors, scheduler }</code>, then <code>Record</code> and <code>Scheduler</code> frames both ways.</td><td><code>sync.rs</code></td></tr>
       </tbody>
     </table>
   </div>
@@ -355,7 +328,6 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       </tbody>
     </table>
   </div>
-  <p>Turn order within a chat is <code>completed_at_ms</code>, then <code>id</code>. IDs are UUID v7. A record body is capped at 4 MiB so it always fits one 8 MiB sync frame.</p>
   <h3>Data folder</h3>
   <div class="scroll">
 <pre class="tree">~/Library/Application Support/EVY/default/     (or --data-dir)
