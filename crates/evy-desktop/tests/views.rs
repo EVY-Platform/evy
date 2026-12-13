@@ -248,7 +248,7 @@ fn add_turn(
         conversation_id: conversation.into(),
         parent_turn_id: None,
         runtime,
-        model: "qwen3.5:2b-mlx".into(),
+        model: ready_snapshot().model.model,
         user_text: user.into(),
         assistant_text: reply.into(),
         tool_activity: Vec::new(),
@@ -852,7 +852,8 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     cx.run_until_parked();
     assert_eq!(reason(&app, cx), None);
     let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
-    assert_eq!(status.as_ref(), "Ready · qwen3.5:2b-mlx");
+    let model = ready_snapshot().model.model;
+    assert_eq!(status.as_ref(), format!("Ready · {model}"));
     cx.simulate_keystrokes("enter");
     assert_eq!(
         fx.commands(),

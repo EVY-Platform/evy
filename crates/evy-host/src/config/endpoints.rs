@@ -141,7 +141,7 @@ pub fn parse_gateway(
     value: &str,
     allow_custom: bool,
 ) -> Result<(Gateway, Option<String>)> {
-    let shape = "a host name or IP address such as host.docker.internal";
+    let shape = format!("a host name or IP address such as {}", DOCKER.gateway);
     let bracketed;
     let candidate = if value.contains(':') && !value.starts_with('[') {
         bracketed = format!("[{value}]");

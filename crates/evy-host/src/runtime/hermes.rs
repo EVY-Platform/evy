@@ -1,13 +1,15 @@
-//! Hermes adapter: slim Hermes v1.0.0 image, long-lived gateway container plus a disposable
+//! Hermes adapter: slim Hermes image, long-lived gateway container plus a disposable
 //! `hermes -p evy acp` process per ACP connection.
 //!
 //! | | |
 //! | --- | --- |
 //! | `prepare` | build the [`image::hermes`] tag from its Dockerfile template and inputs if missing; render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
-//! | `start` | `docker stop -t 10 <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name> --mount type=bind,source=<hermes-data>,target=/data --mount type=bind,source=<workspace>,target=/workspace <image>` (if that fails, `stop` again); then retry (≤ 60 s) spawning `docker exec -i -w /workspace <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
-//! | `import_history` | write JSON to `<hermes-data>/evy-import/<session_id>.json`; `docker exec -i -e HERMES_HOME=/data/profiles/evy -e PYTHONPATH=/opt/hermes -e IMPORT_FILE=/data/evy-import/<session_id>.json <name> /opt/hermes/.venv/bin/python -` with [`IMPORT_SCRIPT`] on stdin; delete the JSON. No rename call: titles stay in EVY |
+//! | `start` | `docker stop -t <stop timeout> <name>`, then `docker rm -f` (a gateway left by a dead ACP process may still own a turn); `docker run -d --name <name>` with the profile data and workspace bind-mounted (if that fails, `stop` again); then retry, within the start timeout, spawning `docker exec -i -w <workspace> <name> hermes -p evy acp` until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
+//! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; `docker exec -i -e HERMES_HOME=<profile> -e PYTHONPATH=<hermes> <name> <python> - <import file>` with [`IMPORT_SCRIPT`] on stdin; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
-//! | `stop` | `docker stop -t 10 <name>`, then `docker rm -f` |
+//! | `stop` | `docker stop -t <stop timeout> <name>`, then `docker rm -f` |
+//!
+//! Paths, versions and timings come from `config/runtimes/hermes/{image,lifecycle}.json`.
 //!
 //! Facts: the gateway (not `hermes acp`) owns `state.db` and runs turns, so closing the ACP
 //! process's stdin does **not** cancel a turn. Re-importing an existing session id fails with

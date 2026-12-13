@@ -1,6 +1,7 @@
 //! The `evy` binary's configuration boundary, run as a child process with a cleared environment:
 //! flag over environment over packaged default, `--print-id` without Docker or a model service,
-//! and invalid overrides failing before anything is created.
+//! and invalid overrides failing before anything is created. Every run starts outside the
+//! checkout.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -16,10 +17,14 @@ fn fixture() -> Value {
     .unwrap()
 }
 
-/// `evy <args>` with only `HOME` and the given variables set.
+/// `evy <args>` with only `HOME` and the given variables set, run from `home` so the binary
+/// works outside the checkout: every resource it needs is embedded.
 fn evy(home: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
     let mut cmd = Command::new(EVY);
-    cmd.env_clear().env("HOME", home).args(args);
+    cmd.env_clear()
+        .env("HOME", home)
+        .current_dir(home)
+        .args(args);
     for (k, v) in env {
         cmd.env(k, v);
     }

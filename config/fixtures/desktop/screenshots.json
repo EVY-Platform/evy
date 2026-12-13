@@ -5,15 +5,22 @@
     "ferry_conversation": "0193b6f0-7c1e-7a42-9d3e-5f6a7b8c9d01"
   },
   "windows": {
-    "default": { "width": 1280, "height": 800 },
-    "fullscreen": { "width": 1728, "height": 1117 }
+    "default": {
+      "width": 1280,
+      "height": 800
+    },
+    "fullscreen": {
+      "width": 1728,
+      "height": 1117
+    }
   },
   "debug_scroll_to_end": -3000,
   "peer_direct_addr": "127.0.0.1:53214",
   "log_lines": {
     "endpoint_bound": "endpoint bound on 127.0.0.1:53201, [::1]:53202",
     "model_running": "ollama 0.40.21 already running at http://127.0.0.1:11434",
-    "peer_connected": "peer c41d0e9b connected (direct 127.0.0.1:53214)"
+    "peer_connected": "peer c41d0e9b connected (direct 127.0.0.1:53214)",
+    "model_present": "qwen3.5:2b-mlx present (runner mlx, context 65536)"
   },
   "live": {
     "loopback": "127.0.0.1",
@@ -31,5 +38,6 @@
       "plant": "My ferry booking code is ZX-4471. Please remember it.",
       "ask": "What is my ferry booking code? Reply with just the code."
     }
-  }
+  },
+  "model": "qwen3.5:2b-mlx"
 }

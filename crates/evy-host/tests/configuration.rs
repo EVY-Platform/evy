@@ -284,3 +284,51 @@ async fn invalid_config_creates_nothing() {
     assert!(format!("{err:#}").contains("name"), "{err:#}");
     assert!(!dir.exists());
 }
+
+/// Files under `dir`, recursively, skipping Finder metadata.
+fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(files(&path));
+        } else if path.file_name().is_some_and(|n| n != ".DS_Store") {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Every packaged resource, template, image build file and fixture has a reader. A file no
+/// code embeds or reads is configuration that silently stopped meaning anything.
+#[test]
+fn every_resource_and_fixture_has_a_reader() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readers: String = ["crates", "scripts"]
+        .iter()
+        .flat_map(|dir| files(&root.join(dir)))
+        .filter(|p| p.extension().is_some_and(|e| e == "rs" || e == "sh"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let contracts = root.join("config/contracts");
+    let mut unread = Vec::new();
+    for file in ["config", "runtimes"]
+        .iter()
+        .flat_map(|dir| files(&root.join(dir)))
+    {
+        let rel = file
+            .strip_prefix(&root)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let by_macro = file
+            .strip_prefix(&contracts)
+            .ok()
+            .is_some_and(|name| readers.contains(&format!("resource!({name:?})")));
+        if !by_macro && !readers.contains(&rel) {
+            unread.push(rel);
+        }
+    }
+    assert!(unread.is_empty(), "no reader for {unread:#?}");
+}

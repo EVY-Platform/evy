@@ -43,6 +43,8 @@ struct Fixture {
     peer_direct_addr: String,
     log_lines: LogLines,
     live: LiveFixture,
+    /// The model tag recorded on seeded turns.
+    model: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -72,6 +74,7 @@ struct Windows {
 struct LogLines {
     endpoint_bound: String,
     model_running: String,
+    model_present: String,
     peer_connected: String,
 }
 
@@ -465,7 +468,7 @@ fn add_turn(
         conversation_id: conversation.into(),
         parent_turn_id: None,
         runtime,
-        model: "qwen3.5:2b-mlx".into(),
+        model: FX.model.clone(),
         user_text: user.into(),
         assistant_text: reply.into(),
         tool_activity: Vec::new(),
@@ -560,11 +563,7 @@ fn log_lines(scene: &Scene) {
         ),
         (LogLevel::Info, "sync", &FX.log_lines.endpoint_bound),
         (LogLevel::Info, "model", &FX.log_lines.model_running),
-        (
-            LogLevel::Info,
-            "model",
-            "qwen3.5:2b-mlx present (runner mlx, context 65536)",
-        ),
+        (LogLevel::Info, "model", &FX.log_lines.model_present),
         (
             LogLevel::Info,
             "pi",

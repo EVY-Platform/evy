@@ -4,10 +4,10 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | build the [`image::pi`] tag from its Dockerfile template and inputs if missing; render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
-//! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> --mount type=bind,source=<pi-home>,target=/home/node/.pi --mount type=bind,source=<workspace>,target=/workspace <image>` as the ACP child |
+//! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> <image>` with the Pi home and workspace bind-mounted, as the ACP child |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
-//! | `stop` | wait (≤ 5 s) for `--rm` to remove the container after the client exited, then `docker rm -f` |
+//! | `stop` | wait, within the stop timeout, for `--rm` to remove the container after the client exited, then `docker rm -f` |
 //!
 //! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` excludes native
 //! tools and the managed `mcp.json` supplies EVY's tools. `samplingParams.reasoning_effort: "none"`

@@ -50,6 +50,14 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+The tests also check that no value is written into the code itself. Settings, protocol values and test data each live under `config/`, as [configuration](docs/configuration.md#keeping-values-out-of-code) explains.
+
+The live tests need Docker and Ollama:
+
+```sh
+cargo test -p evy-host --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
+```
+
 ## Explore the design
 
 - [Vision](docs/vision.md) explains what people should be able to do with EVY and what they control.
