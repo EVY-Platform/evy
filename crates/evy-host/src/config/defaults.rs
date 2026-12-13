@@ -15,6 +15,7 @@ pub(crate) const MODEL_JSON: &str = include_str!("../../../../config/model.json"
 pub(crate) const DOCKER_JSON: &str = include_str!("../../../../config/docker.json");
 pub(crate) const ENV_JSON: &str = include_str!("../../../../config/env.json");
 pub(crate) const TOOLS_JSON: &str = include_str!("../../../../config/tools.json");
+pub(crate) const DEV_JSON: &str = include_str!("../../../../config/dev.json");
 
 /// Parse one embedded resource. Panics with the resource name: only a broken build can fail.
 pub(crate) fn embedded<T: DeserializeOwned>(name: &str, text: &str) -> T {
@@ -31,6 +32,8 @@ pub(crate) static ENV: LazyLock<EnvResource> =
     LazyLock::new(|| embedded("config/env.json", ENV_JSON));
 pub(crate) static TOOLS: LazyLock<ToolsResource> =
     LazyLock::new(|| embedded("config/tools.json", TOOLS_JSON));
+pub(crate) static DEV: LazyLock<DevResource> =
+    LazyLock::new(|| embedded("config/dev.json", DEV_JSON));
 
 /// `config/host.json`.
 #[derive(Debug, Deserialize)]
@@ -186,6 +189,66 @@ pub(crate) struct ToolsResource {
     pub pending_requests: usize,
 }
 
+/// `config/dev.json`: the two-host development launcher (`scripts/dev-two-hosts.sh` reads the
+/// same file).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DevResource {
+    pub package: String,
+    pub binary: String,
+    pub loopback: std::net::IpAddr,
+    pub relay: bool,
+    pub hosts: Vec<DevHost>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DevHost {
+    pub label: String,
+    pub data_dir: String,
+    /// Empty: the host's saved runtime.
+    pub runtime: String,
+    pub sync_port: u16,
+}
+
+impl DevResource {
+    /// The launcher passes these to a shell: keep them to plain, quotable values.
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        let plain = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        };
+        anyhow::ensure!(
+            plain(&self.package) && plain(&self.binary),
+            "config/dev.json: package and binary must be plain relative names"
+        );
+        anyhow::ensure!(
+            self.loopback.is_loopback(),
+            "config/dev.json: loopback must be a loopback address"
+        );
+        for host in &self.hosts {
+            anyhow::ensure!(
+                plain(&host.label) && plain(&host.data_dir),
+                "config/dev.json: host {:?} needs a plain label and data directory",
+                host.label
+            );
+            anyhow::ensure!(
+                host.runtime.is_empty() || host.runtime.parse::<RuntimeKind>().is_ok(),
+                "config/dev.json: host {} has an unknown runtime {:?}",
+                host.label,
+                host.runtime
+            );
+            anyhow::ensure!(
+                host.sync_port > 0,
+                "config/dev.json: host {} needs a fixed sync port",
+                host.label
+            );
+        }
+        Ok(())
+    }
+}
+
 /// `config/env.json`: the only environment variables EVY reads.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,6 +279,8 @@ pub(crate) enum EnvKind {
     Flag,
     Model,
     Tokens,
+    /// A TCP port, 1 to 65535.
+    Port,
     /// An EVY path override: non-Unicode allowed, empty refused.
     Path,
     /// A system path: unset or empty means "not available".
@@ -240,6 +305,9 @@ pub(crate) enum EnvTarget {
     OllamaBinary,
     Home,
     SearchPath,
+    DevASyncPort,
+    DevBSyncPort,
+    LiveScenes,
 }
 
 impl EnvTarget {
@@ -249,7 +317,8 @@ impl EnvTarget {
             EnvTarget::DockerGateway => EnvKind::Host,
             EnvTarget::OllamaUrl => EnvKind::Origin,
             EnvTarget::DockerOllamaUrl => EnvKind::ContainerBase,
-            EnvTarget::AllowCustomGateway => EnvKind::Flag,
+            EnvTarget::AllowCustomGateway | EnvTarget::LiveScenes => EnvKind::Flag,
+            EnvTarget::DevASyncPort | EnvTarget::DevBSyncPort => EnvKind::Port,
             EnvTarget::Model => EnvKind::Model,
             EnvTarget::OllamaContextLength | EnvTarget::PiContextLength => EnvKind::Tokens,
             EnvTarget::DataDir | EnvTarget::DockerBinary | EnvTarget::OllamaBinary => EnvKind::Path,
@@ -271,6 +340,7 @@ mod tests {
         LazyLock::force(&ENV);
         LazyLock::force(&crate::config::operational::PACKAGED);
         LazyLock::force(&TOOLS);
+        LazyLock::force(&DEV);
     }
 
     #[test]
@@ -284,5 +354,59 @@ mod tests {
             .unwrap()
             .remove("start_poll_ms");
         assert!(serde_json::from_value::<ModelResource>(model).is_err());
+    }
+
+    /// The launcher reads `config/dev.json` and the two port variables `config/env.json`
+    /// declares; packaged and overridden ports resolve the same way for the host's own checks.
+    #[test]
+    fn dev_launcher_inputs() {
+        use crate::config::environment::name;
+        use crate::config::{Environment, Settings};
+
+        DEV.validate().unwrap();
+        let script = include_str!("../../../../scripts/dev-two-hosts.sh");
+        for target in [EnvTarget::DevASyncPort, EnvTarget::DevBSyncPort] {
+            assert!(
+                script.contains(&format!("${{{}:-", name(target))),
+                "{target:?}"
+            );
+        }
+        assert!(script.contains("config/dev.json"));
+        let packaged: Vec<u16> = DEV.hosts.iter().map(|h| h.sync_port).collect();
+        assert_eq!(Settings::defaults().development().sync_ports, packaged);
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../config/fixtures/host/dev.json"))
+                .unwrap();
+        assert_eq!(serde_json::json!(packaged), fixture["sync_ports"]);
+        let overridden = fixture["overridden_ports"].as_array().unwrap();
+        let env = Environment::from_pairs([
+            (name(EnvTarget::DevASyncPort), overridden[0].to_string()),
+            (name(EnvTarget::DevBSyncPort), overridden[1].to_string()),
+            (name(EnvTarget::LiveScenes), "1".to_string()),
+        ]);
+        let settings = Settings::resolve(&env).unwrap();
+        assert_eq!(
+            serde_json::json!(settings.development().sync_ports),
+            fixture["overridden_ports"]
+        );
+        assert!(settings.development().live_scenes);
+        for bad in fixture["invalid_ports"].as_array().unwrap() {
+            let env =
+                Environment::from_pairs([(name(EnvTarget::DevASyncPort), bad.as_str().unwrap())]);
+            let err = Settings::resolve(&env).unwrap_err().to_string();
+            assert!(err.contains(name(EnvTarget::DevASyncPort)), "{err}");
+        }
+    }
+
+    #[test]
+    fn dev_resource_refuses_shell_unsafe_values() {
+        let mut dev: serde_json::Value = serde_json::from_str(DEV_JSON).unwrap();
+        dev["hosts"][0]["data_dir"] = "target/$(touch x)".into();
+        let parsed: DevResource = serde_json::from_value(dev).unwrap();
+        assert!(parsed.validate().is_err());
+        let mut dev: serde_json::Value = serde_json::from_str(DEV_JSON).unwrap();
+        dev["hosts"][1]["runtime"] = "nope".into();
+        let parsed: DevResource = serde_json::from_value(dev).unwrap();
+        assert!(parsed.validate().is_err());
     }
 }

@@ -1,0 +1,5 @@
+{
+  "sync_ports": [47101, 47102],
+  "overridden_ports": [48101, 48102],
+  "invalid_ports": ["0", "70000", "port", "1; true"]
+}

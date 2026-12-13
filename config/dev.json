@@ -1,0 +1,10 @@
+{
+  "package": "evy-desktop",
+  "binary": "target/debug/evy",
+  "loopback": "127.0.0.1",
+  "relay": false,
+  "hosts": [
+    { "label": "A", "data_dir": "target/dev-hosts/a", "runtime": "", "sync_port": 47101 },
+    { "label": "B", "data_dir": "target/dev-hosts/b", "runtime": "hermes", "sync_port": 47102 }
+  ]
+}

@@ -33,7 +33,13 @@ Both runtime profiles, the debug panel, the tool URLs and the model requests all
 | `HOME` | system | Locates the default data directory and a user-local Docker. |
 | `PATH` | system | Searched for the Docker and Ollama executables. |
 
-The development launcher `scripts/dev-two-hosts.sh` also reads `EVY_A_SYNC_PORT` and `EVY_B_SYNC_PORT`, and the screenshot harness reads `EVY_LIVE`.
+Three more variables are for development only. The host ignores them, but EVY still validates them, so a bad value is reported early:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `EVY_A_SYNC_PORT` | `47101` | Sync port of host A in `scripts/dev-two-hosts.sh`. |
+| `EVY_B_SYNC_PORT` | `47102` | Sync port of host B in `scripts/dev-two-hosts.sh`. |
+| `EVY_LIVE` | `false` | Set to `1` to make the screenshot harness also render scenes from two real engines. Needs Docker and Ollama. |
 
 ### How the container URL is derived
 
@@ -123,6 +129,7 @@ evy: invalid configuration: Pi's context of 131072 tokens exceeds the 65536 toke
 | `config/tools.json` | Tool server request limits and queue depth. |
 | `config/engine.json` | Engine timings: runtime restart backoff, stop and shutdown waits, snapshot refresh, chat title length, tool activity cap. Scheduler tick, grace periods, host ranking thresholds and the power and memory probes. ACP timeouts and payload limits. Store feed capacity and busy timeout. |
 | `config/sync.json` | Sync settings: the address a fixed `--sync-port` binds, mDNS service name, catch-up page size, dial, hello and shutdown timeouts, reconnect backoff. |
+| `config/dev.json` | The two-host development launcher: package and binary, loopback address, relay mode, and each host's label, data directory, runtime and sync port. `scripts/dev-two-hosts.sh` reads it with `plutil` and never evaluates it. |
 | `config/env.json` | The allowlisted environment variables, their types and the setting each one overrides. |
 | `config/contracts/` | Fixed protocol and storage values that must never vary per machine: MCP identity, route and tool declarations; JSON-RPC codes and ACP methods; the sync ALPN, frame bound and close codes; record limits and fixed titles; settings keys, pragmas and run ranks; schedule prompt and recurrence steps; runtime labels and container names; Pi and Hermes session formats; file modes; Ollama API paths; session identity metadata. `store.sql`, `schedules.sql` and `schedule-queries.sql` hold the schema and the rank-sensitive queries. |
 | `config/runtimes/{pi,hermes}/` | Native Pi and Hermes profile templates and Pi's system prompt. They hold no value the settings own: EVY adds the model, URLs, context and tool server when it renders them. `image.json` holds each runtime image's pinned versions, commits, digests, download locations, paths and entrypoint. `lifecycle.json` holds each runtime's start, stop and import timings and its session id limit. |

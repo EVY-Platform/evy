@@ -213,6 +213,17 @@ pub(crate) fn tokens(env: &Environment, target: EnvTarget) -> Result<Option<u64>
     }
 }
 
+/// Parse a TCP port (zero is refused: these inputs name a fixed port).
+pub(crate) fn port(env: &Environment, target: EnvTarget) -> Result<Option<u16>> {
+    let Some((name, text)) = env.text(target)? else {
+        return Ok(None);
+    };
+    match text.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(Some(port)),
+        _ => bail!("{name} must be a port number from 1 to 65535"),
+    }
+}
+
 /// Parse a model name as Ollama spells it (`name[:tag]`, optionally with a namespace).
 pub(crate) fn model(env: &Environment, target: EnvTarget) -> Result<Option<String>> {
     let Some((name, text)) = env.text(target)? else {

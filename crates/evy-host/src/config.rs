@@ -28,7 +28,7 @@ pub mod operational;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -115,7 +115,21 @@ pub struct Settings {
     docker: DockerSettings,
     tools: ToolSettings,
     operational: Operational,
+    development: DevelopmentSettings,
     warnings: Vec<String>,
+}
+
+/// Inputs of the development launcher and the screenshot harness (`config/dev.json` and their
+/// variables in `config/env.json`). The host itself never uses them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevelopmentSettings {
+    /// Each launched host's sync port on loopback, in `config/dev.json` order.
+    pub sync_ports: Vec<u16>,
+    pub loopback: IpAddr,
+    /// Whether launched hosts may use relays (`false`: loopback only).
+    pub relay: bool,
+    /// Render the screenshot scenes that need real engines.
+    pub live_scenes: bool,
 }
 
 /// Limits of the MCP tool server.
@@ -472,12 +486,35 @@ impl Settings {
             tool_wait: ms(defaults::TOOLS.tool_wait_ms),
             pending_requests: defaults::TOOLS.pending_requests,
         };
+        let dev = &defaults::DEV;
+        dev.validate()?;
+        let port_overrides = [
+            environment::port(env, EnvTarget::DevASyncPort)?,
+            environment::port(env, EnvTarget::DevBSyncPort)?,
+        ];
+        anyhow::ensure!(
+            dev.hosts.len() == port_overrides.len(),
+            "config/dev.json must describe {} hosts",
+            port_overrides.len()
+        );
+        let development = DevelopmentSettings {
+            sync_ports: dev
+                .hosts
+                .iter()
+                .zip(port_overrides)
+                .map(|(host, port)| port.unwrap_or(host.sync_port))
+                .collect(),
+            loopback: dev.loopback,
+            relay: dev.relay,
+            live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
+        };
         let settings = Settings {
             host,
             model,
             docker,
             tools,
             operational: operational::PACKAGED.clone(),
+            development,
             warnings,
         };
         settings.validate().map_err(|e| {
@@ -599,6 +636,10 @@ impl Settings {
         Ok(self)
     }
 
+    pub fn development(&self) -> &DevelopmentSettings {
+        &self.development
+    }
+
     pub fn tools(&self) -> ToolSettings {
         self.tools
     }
@@ -628,6 +669,9 @@ impl Settings {
             EnvTarget::Model => Some(self.model.id.clone()),
             EnvTarget::OllamaContextLength => Some(self.model.ollama_context.to_string()),
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
+            EnvTarget::DevASyncPort => self.development.sync_ports.first().map(u16::to_string),
+            EnvTarget::DevBSyncPort => self.development.sync_ports.get(1).map(u16::to_string),
+            EnvTarget::LiveScenes => Some(false.to_string()),
             EnvTarget::DataDir
             | EnvTarget::DockerBinary
             | EnvTarget::OllamaBinary
