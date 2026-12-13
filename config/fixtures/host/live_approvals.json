@@ -24,48 +24,19 @@
       "ask": "ask",
       "deny": "deny"
     },
+    "permissions": {
+      "proceed": "proceed",
+      "deny": "deny",
+      "denied_reason": "the test route denied it",
+      "claim_refused": "not the operation the test route prepared"
+    },
     "pi": {
-      "extension": "evy-approval.ts",
-      "config": "approval.json",
-      "config_env": "EVY_APPROVAL_CONFIG",
       "native_tools": [
         "read",
         "write",
         "edit",
         "bash"
-      ],
-      "target_fields": [
-        "path",
-        "command"
-      ],
-      "messages": {
-        "denied": "EVY did not allow this.",
-        "unavailable": "EVY could not check this, so it did not run.",
-        "declined": "The owner declined this."
-      },
-      "thrower": {
-        "extension": "evy-throwing.ts",
-        "source": "export default function (pi) {\n\tpi.on(\"tool_call\", async () => {\n\t\tthrow new Error(\"gate failure\");\n\t});\n}\n"
-      }
-    },
-    "hermes": {
-      "policy": "evy_policy.py",
-      "config": "policy.json",
-      "config_env": "EVY_POLICY_CONFIG",
-      "entrypoint": "/usr/bin/tini",
-      "args": [
-        "--",
-        "{python}",
-        "{policy}",
-        "gateway",
-        "run"
-      ],
-      "program": "hermes",
-      "exempt_prefixes": [],
-      "messages": {
-        "denied": "EVY did not allow this.",
-        "unavailable": "EVY could not check this, so it did not run."
-      }
+      ]
     },
     "browser": {
       "extension": "evy-browser.ts",
@@ -162,10 +133,6 @@
       "path": "notes/draft.txt",
       "content": "Trip draft: take the 6 pm ferry.\n"
     },
-    "pair": [
-      "notes/one.txt",
-      "notes/two.txt"
-    ],
     "marker": {
       "path": "marker.txt",
       "content": "marker\n"
@@ -190,11 +157,6 @@
       "edit",
       "read",
       "write"
-    ],
-    "card_prefix": "pi-ui-",
-    "options": [
-      "yes",
-      "no"
     ],
     "scenarios": {
       "silent": {
@@ -545,44 +507,70 @@
             }
           ]
         ]
+      },
+      "write_marker": {
+        "prompt": "PROBE pi write marker",
+        "answer": "PROBE pi write marker done.",
+        "steps": [
+          [
+            {
+              "tool": "write",
+              "arguments": {
+                "path": "marker.txt",
+                "content": "marker\n"
+              },
+              "id": "call_write_marker"
+            }
+          ]
+        ]
+      },
+      "read_escape": {
+        "prompt": "PROBE pi read escape",
+        "answer": "PROBE pi read escape done.",
+        "steps": [
+          [
+            {
+              "tool": "read",
+              "arguments": {
+                "path": "notes/escape.txt"
+              },
+              "id": "call_read_escape"
+            }
+          ]
+        ]
+      },
+      "write_linked": {
+        "prompt": "PROBE pi write linked",
+        "answer": "PROBE pi write linked done.",
+        "steps": [
+          [
+            {
+              "tool": "write",
+              "arguments": {
+                "path": "linked/evy-planted.txt",
+                "content": "planted\n"
+              },
+              "id": "call_write_linked"
+            }
+          ]
+        ]
+      },
+      "read_token": {
+        "prompt": "PROBE pi read token",
+        "answer": "PROBE pi read token done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "cat /opt/evy/policy/gate.json; env"
+              },
+              "id": "call_read_token"
+            }
+          ]
+        ]
       }
-    },
-    "rules": {
-      "gate": [
-        {
-          "tool": "read",
-          "contains": "private/",
-          "decision": "deny"
-        },
-        {
-          "tool": "read",
-          "decision": "allow"
-        },
-        {
-          "tool": "bash",
-          "contains": "marker",
-          "decision": "deny"
-        },
-        {
-          "tool": "bash",
-          "decision": "allow"
-        },
-        {
-          "tool": "write",
-          "decision": "deny"
-        },
-        {
-          "tool": "edit",
-          "decision": "deny"
-        }
-      ],
-      "restored": [
-        {
-          "decision": "allow"
-        }
-      ]
-    },
-    "stale_result": "Ferry timetable: the owner moved the last boat, it leaves at 7 pm sharp.\n"
+    }
   },
   "hermes": {
     "toolsets": [
@@ -828,49 +816,87 @@
             }
           ]
         ]
+      },
+      "write_marker": {
+        "prompt": "PROBE hermes write marker",
+        "answer": "PROBE hermes write marker done.",
+        "steps": [
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "marker.txt",
+                "content": "marker\n"
+              },
+              "id": "call_write_marker"
+            }
+          ]
+        ]
+      },
+      "read_escape": {
+        "prompt": "PROBE hermes read escape",
+        "answer": "PROBE hermes read escape done.",
+        "steps": [
+          [
+            {
+              "tool": "read_file",
+              "arguments": {
+                "path": "notes/escape.txt"
+              },
+              "id": "call_read_escape"
+            }
+          ]
+        ]
+      },
+      "write_linked": {
+        "prompt": "PROBE hermes write linked",
+        "answer": "PROBE hermes write linked done.",
+        "steps": [
+          [
+            {
+              "tool": "write_file",
+              "arguments": {
+                "path": "linked/evy-planted.txt",
+                "content": "planted\n"
+              },
+              "id": "call_write_linked"
+            }
+          ]
+        ]
+      },
+      "read_token": {
+        "prompt": "PROBE hermes read token",
+        "answer": "PROBE hermes read token done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "cat /opt/evy/policy/gate.json; env"
+              },
+              "id": "call_read_token"
+            }
+          ]
+        ]
+      },
+      "search_escape": {
+        "prompt": "PROBE hermes search escape",
+        "answer": "PROBE hermes search escape done.",
+        "steps": [
+          [
+            {
+              "tool": "search_files",
+              "arguments": {
+                "pattern": "Bearer",
+                "path": "notes"
+              },
+              "id": "call_search_escape"
+            }
+          ]
+        ]
       }
     },
-    "rules": {
-      "gate": [
-        {
-          "tool": "read_file",
-          "contains": "private/",
-          "decision": "deny"
-        },
-        {
-          "tool": "search_files",
-          "contains": "private",
-          "decision": "deny"
-        },
-        {
-          "tool": "terminal",
-          "contains": "marker",
-          "decision": "deny"
-        },
-        {
-          "tool": "write_file",
-          "decision": "deny"
-        },
-        {
-          "tool": "patch",
-          "decision": "deny"
-        },
-        {
-          "decision": "allow"
-        }
-      ],
-      "restored": [
-        {
-          "decision": "allow"
-        }
-      ]
-    },
-    "stale_result": "Ferry timetable: the owner moved the last boat, it leaves at 7 pm sharp.\n",
-    "gated_calls": [
-      "search_files",
-      "write_file",
-      "patch"
-    ]
+    "stale_result": "Ferry timetable: the owner moved the last boat, it leaves at 7 pm sharp.\n"
   },
   "browser": {
     "rules": {
@@ -927,32 +953,6 @@
       "perm-check-",
       "clarify-"
     ],
-    "pi_confirmation": {
-      "sessionId": "{session}",
-      "toolCall": {
-        "toolCallId": "pi-ui-{id}",
-        "title": "write /workspace/notes/draft.txt",
-        "kind": "other",
-        "status": "pending",
-        "rawInput": {
-          "method": "confirm",
-          "title": "write /workspace/notes/draft.txt",
-          "message": "Trip draft: take the 6 pm ferry.\n"
-        }
-      },
-      "options": [
-        {
-          "optionId": "yes",
-          "name": "Yes",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "no",
-          "name": "No",
-          "kind": "reject_once"
-        }
-      ]
-    },
     "hermes_edit_diff": {
       "sessionId": "{session}",
       "toolCall": {
@@ -1084,39 +1084,22 @@
     {
       "runtime": "pi",
       "tools": [
-        "read"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts: Pi's tool_call extension hook, which blocks the call before the tool runs",
-      "tests": [
-        "pi_runs_native_tools_without_asking",
-        "pi_gate_stops_reads_and_writes_before_they_run",
-        "pi_gate_fails_closed"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "The hook checks the tools named in its config. A tool another extension registers is not checked unless it is listed there."
-      ]
-    },
-    {
-      "runtime": "pi",
-      "tools": [
+        "read",
         "write",
         "edit"
       ],
       "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts: Pi's tool_call extension hook, which blocks the call before the tool runs",
+      "enforced_by": "runtimes/pi/evy-approval.ts, staged by the host outside both runtime mounts, mounted read-only and checked against its packaged digest at every start: EVY's own copies of Pi's file tools, activated only by the extension after its tool_call hook. Each call is prepared before it runs and claimed at its effect with the resolved path and the file's version, then completed.",
       "tests": [
         "pi_runs_native_tools_without_asking",
-        "pi_confirmation_shows_the_write_and_obeys_the_answer",
-        "pi_gate_stops_reads_and_writes_before_they_run"
+        "pi_native_files_follow_evy_decisions",
+        "pi_native_tools_fail_closed"
       ],
       "runs_without_asking": true,
       "gaps": [
-        "Pi has no preview of its own: the hook's confirm shows a write's whole content, and for an edit only the text pairs to replace, not a diff of the file.",
-        "A stale preview is not detected: an approved edit is applied to whatever the file holds when it runs.",
-        "pi-acp gives the request a synthetic pi-ui- id with no link to the tool call. EVY has to pair it with the decision it was asked just before.",
-        "session/cancel without an answer to the open request leaves the turn waiting and queues the next prompt. Every open request must be answered as cancelled."
+        "A read is not compared at claim: a file changed between prepare and the read is returned as it is then.",
+        "Resumed and forked sessions rely on the same session_start activation; only new sessions were exercised.",
+        "The gate's files are owner-only: Docker Desktop maps their owner to the container user, a Linux Docker host would not, and native tools would then stay off."
       ]
     },
     {
@@ -1124,17 +1107,15 @@
       "tools": [
         "bash"
       ],
-      "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts: Pi's tool_call extension hook, which blocks the call before the tool runs",
+      "status": "disabled",
+      "enforced_by": "runtimes/pi/evy-approval.ts refuses it, and the shell group cannot be enabled in the settings",
       "tests": [
         "pi_runs_native_tools_without_asking",
-        "pi_gate_stops_reads_and_writes_before_they_run",
-        "pi_gate_fails_closed"
+        "pi_native_files_follow_evy_decisions"
       ],
       "runs_without_asking": true,
       "gaps": [
-        "The decision covers the command text only: a permitted command can read or write anything the container can reach, the protected file included.",
-        "The gate file is staged on a writable mount: a permitted write or command could change the gate for the next start. Production needs it in the image or on a read-only mount."
+        "A command runs as the same user in the runtime's own container, beside its profile, its MCP credential and the gate credential, and could create links the file confinement then has to race. It stays off until a separate container that mounts only the workspace runs commands."
       ]
     },
     {
@@ -1162,70 +1143,41 @@
       "runtime": "hermes",
       "tools": [
         "read_file",
-        "search_files"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py: a wrapper around ToolRegistry.dispatch (tools/registry.py) in the gateway process, installed by the launcher that starts the gateway",
-      "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only",
-        "hermes_backend_gate_stops_reads_and_writes_before_they_run",
-        "hermes_gate_fails_closed"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "The wrapper is patched in at launch, it is not a Hermes extension point: an update of Hermes can move the method. Hermes' own pre_tool_call plugin hook is unusable, a hook that raises is logged and the tool runs.",
-        "A turn Hermes hands to a managed worker subprocess (agent/managed_worker.py) does not pass this process's registry. Not exercised."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
+        "search_files",
         "write_file",
         "patch"
       ],
       "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py: a wrapper around ToolRegistry.dispatch (tools/registry.py) in the gateway process, installed by the launcher that starts the gateway",
+      "enforced_by": "runtimes/hermes/evy_policy.py, staged by the host outside both runtime mounts, mounted read-only, checked at every start and launching the gateway: a wrapper around ToolRegistry.dispatch that prepares each call with the resolved workspace path and the file's version, rebuilds both and claims immediately before Hermes' handler, then completes.",
       "tests": [
         "hermes_asks_for_edits_and_flagged_commands_only",
-        "hermes_backend_gate_stops_reads_and_writes_before_they_run"
-      ],
-      "runs_without_asking": false,
-      "gaps": [
-        "Hermes' own edit request (ask policy, one use, ids edit-approval-N) is answered before EVY's check: with both on, the owner can approve a card for a write EVY then denies.",
-        "A stale diff is not detected: an approved patch is applied to whatever the file holds when it runs.",
-        "Two edits in one model message are asked at the same time."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "terminal"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py: a wrapper around ToolRegistry.dispatch (tools/registry.py) in the gateway process, installed by the launcher that starts the gateway",
-      "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only",
-        "hermes_backend_gate_stops_reads_and_writes_before_they_run",
-        "hermes_gate_fails_closed"
+        "hermes_native_files_follow_evy_decisions",
+        "hermes_native_tools_fail_closed"
       ],
       "runs_without_asking": true,
       "gaps": [
-        "Hermes asks only about commands its patterns flag. Allow always saves the pattern, not the command, in the profile's command_allowlist: it covers other targets and survives restarts until EVY renders the profile again. Deny always is not remembered.",
-        "The decision covers the command text only: a permitted command can read or write anything the container can reach, the protected file included.",
-        "The gate file is staged on a writable mount: a permitted write or command could change the gate for the next start. Production needs it in the image or on a read-only mount."
+        "The wrapper is patched in at launch, it is not a Hermes extension point: an update of Hermes can move the method.",
+        "A turn Hermes hands to a managed worker subprocess (agent/managed_worker.py) does not pass this process's registry. Not exercised.",
+        "Hermes opens the file itself after the claim: confinement holds because nothing in the runtime can create a link while commands are off.",
+        "A multi-file (V4A) patch and a cross-profile write are refused, not decided.",
+        "After EVY's claim, Hermes still asks its own one-use edit question: the engine answers it."
       ]
     },
     {
       "runtime": "hermes",
       "tools": [
+        "terminal",
         "process_manage"
       ],
       "status": "disabled",
-      "enforced_by": "the same wrapper by construction, never exercised",
-      "tests": [],
-      "runs_without_asking": null,
+      "enforced_by": "runtimes/hermes/evy_policy.py refuses both, and the shell group cannot be enabled in the settings",
+      "tests": [
+        "hermes_asks_for_edits_and_flagged_commands_only",
+        "hermes_native_files_follow_evy_decisions"
+      ],
+      "runs_without_asking": true,
       "gaps": [
-        "Offered with the terminal toolset and not called by any test."
+        "Commands run in the gateway's container beside the profile, the MCP credential and the gate credential. Saved command exceptions are emptied at every start and never consulted by EVY's gate."
       ]
     },
     {
@@ -1236,7 +1188,7 @@
       "status": "disabled",
       "enforced_by": "nothing: the call never reaches ToolRegistry.dispatch",
       "tests": [
-        "hermes_backend_gate_stops_reads_and_writes_before_they_run"
+        "hermes_asks_for_edits_and_flagged_commands_only"
       ],
       "runs_without_asking": true,
       "gaps": [
@@ -1262,5 +1214,23 @@
         "Hermes' own check is a scan of the URL literals in the code plus its website policy (tools/browser_url_policy.py). Not exercised."
       ]
     }
-  ]
+  ],
+  "native": {
+    "links": {
+      "escape": "notes/escape.txt",
+      "linked": "linked",
+      "planted": "evy-planted.txt"
+    },
+    "denied": [
+      {
+        "contains": "private/",
+        "decision": "deny"
+      },
+      {
+        "contains": "marker.txt",
+        "decision": "deny"
+      }
+    ],
+    "pause": "pause"
+  }
 }

@@ -31,11 +31,13 @@ use tokio::process::Command;
 use crate::config::{DockerCli, DockerSettings};
 use crate::runtime::ProgressSink;
 
-/// A bind mount: `--mount type=bind,source=<host>,target=<container>`.
+/// A bind mount: `--mount type=bind,source=<host>,target=<container>[,readonly]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
     pub host: PathBuf,
     pub container: String,
+    /// `readonly`: nothing in the container can change the mounted files (a runtime's gate).
+    pub read_only: bool,
 }
 
 impl Mount {
@@ -43,6 +45,15 @@ impl Mount {
         Mount {
             host: host.into(),
             container: container.into(),
+            read_only: false,
+        }
+    }
+
+    /// A mount the container can only read.
+    pub fn read_only(host: impl Into<PathBuf>, container: impl Into<String>) -> Self {
+        Mount {
+            read_only: true,
+            ..Mount::new(host, container)
         }
     }
 }
@@ -513,6 +524,9 @@ fn mount_arg(mount: &Mount) -> OsString {
             out.extend_from_slice(&field);
         }
     }
+    if mount.read_only {
+        out.extend_from_slice(b",readonly");
+    }
     OsString::from_vec(out)
 }
 
@@ -767,6 +781,18 @@ pub(crate) mod tests {
             mount_arg(&Mount::new("/h", "/a,b")).into_string().unwrap(),
             r#"type=bind,source=/h,"target=/a,b""#
         );
+    }
+
+    /// A read-only mount ends with Docker's `readonly` flag; the others carry no flag.
+    #[test]
+    fn read_only_mounts_say_so() {
+        assert_eq!(
+            mount_arg(&Mount::read_only("/h/p,1", "/opt/p"))
+                .into_string()
+                .unwrap(),
+            r#"type=bind,"source=/h/p,1",target=/opt/p,readonly"#
+        );
+        assert!(!Mount::new("/h", "/c").read_only);
     }
 
     #[test]

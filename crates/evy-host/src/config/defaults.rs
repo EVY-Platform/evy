@@ -39,6 +39,10 @@ pub(crate) struct HostResource {
     pub name: String,
     pub data_dir: DataDirResource,
     pub runtime_fallback: RuntimeKind,
+    /// The native tool groups each managed runtime may use, behind EVY's gate. Packaged empty:
+    /// no native tool runs until its group passes the release checks.
+    pub native_tools:
+        std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime::policy::ToolGroup>>,
     /// The loopback address the MCP tool server binds and development hosts sync over.
     pub loopback: std::net::IpAddr,
     /// Install locations shared by the executables EVY looks for.
@@ -93,6 +97,9 @@ pub(crate) struct LayoutNames {
     /// Owner-only directory of the permission store, outside every runtime mount.
     pub permissions: String,
     pub permissions_db: String,
+    /// The staged runtime gates, outside every runtime mount: each launch mounts one of its
+    /// digest-named directories read-only.
+    pub policies: String,
 }
 
 #[derive(Debug, Deserialize)]

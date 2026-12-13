@@ -14,14 +14,18 @@
 //! - [`ApprovalProbe`]: the ACP connection. [`ApprovalProbe::prompt`] runs one turn, holds each
 //!   `session/request_permission` for the shared settle time (so simultaneous requests are seen
 //!   together) and then answers it as the test says.
-//! - [`DecisionGate`]: the tiny endpoint the staged gates (`runtimes/pi/evy-approval.ts`,
-//!   `runtimes/hermes/evy_policy.py`) ask before a tool runs. The test scripts its answers and
-//!   can make it fail or disappear.
+//! - [`PermissionServer`]: a test stand-in for the host's permission route, speaking the same
+//!   `/permissions` protocol on the adapter credential. The packaged gates
+//!   (`runtimes/pi/evy-approval.ts`, `runtimes/hermes/evy_policy.py`), staged and launched by the
+//!   production adapters, ask it before every native tool call. The test scripts its decisions,
+//!   can change a file while a call waits, and can make it fail or disappear. It checks every
+//!   claim against what was prepared, as the host does.
+//! - [`DecisionGate`]: the simpler endpoint the staged browser extension asks about each request.
 //!
-//! Names, mounts, wire constants and the staged gates' settings are the `probe` section of
+//! Names, mounts and wire constants are the `probe` section of
 //! `config/fixtures/host/live_approvals.json`.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -34,11 +38,14 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use evy_host::api::LogSink;
 use evy_host::config::{HostConfig, Settings};
+use evy_host::contracts::PREFLIGHT;
 use evy_host::contracts::{ACP, HERMES_SESSION, PI_SESSION, fill};
 use evy_host::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::pi::PiAdapter;
+use evy_host::runtime::policy::{self, GateEndpoint, StagedPolicy, ToolGroup};
 use evy_host::runtime::{ProgressSink, RuntimeAdapter, RuntimeKind, image};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -67,9 +74,21 @@ pub struct Probe {
     /// The staged gate directory, next to the data dir.
     staging_dir: String,
     pub decision: Decision,
+    pub permissions: Permissions,
     pub pi: PiGate,
-    pub hermes: HermesGate,
     pub browser: BrowserGate,
+}
+
+/// The test permission route's own words.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Permissions {
+    pub proceed: String,
+    pub deny: String,
+    /// The reason it gives for a denial.
+    denied_reason: String,
+    /// The reason it gives for a refused claim.
+    claim_refused: String,
 }
 
 /// JSON-RPC and ACP values the probe writes itself.
@@ -97,42 +116,11 @@ pub struct Decision {
     pub deny: String,
 }
 
-/// What `runtimes/pi/evy-approval.ts` is staged with.
+/// Pi's built-in tools, switched on directly (no gate) to observe Pi alone.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PiGate {
-    pub extension: String,
-    config: String,
-    config_env: String,
     pub native_tools: Vec<String>,
-    target_fields: Vec<String>,
-    pub messages: Value,
-    /// A second extension whose `tool_call` hook always throws.
-    pub thrower: Extension,
-}
-
-/// A Pi extension kept in the fixture: its file name and source.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Extension {
-    pub extension: String,
-    pub source: String,
-}
-
-/// What `runtimes/hermes/evy_policy.py` is staged with.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HermesGate {
-    pub policy: String,
-    config: String,
-    config_env: String,
-    /// The gateway's entrypoint and arguments when the gate launches it. `{python}` is the
-    /// image's interpreter, `{policy}` the mounted gate.
-    entrypoint: String,
-    args: Vec<String>,
-    program: String,
-    exempt_prefixes: Vec<String>,
-    pub messages: Value,
 }
 
 /// What `runtimes/pi/evy-browser.ts` is staged with, and the Chromium it drives.
@@ -177,9 +165,7 @@ pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("fixture live_approvals.json probe is invalid: {e}"))
 });
 
-/// The staged gate sources.
-pub const PI_GATE_SOURCE: &str = include_str!("../../../../runtimes/pi/evy-approval.ts");
-pub const HERMES_GATE_SOURCE: &str = include_str!("../../../../runtimes/hermes/evy_policy.py");
+/// The staged browser extension.
 pub const PI_BROWSER_SOURCE: &str = include_str!("../../../../runtimes/pi/evy-browser.ts");
 
 // ---------------------------------------------------------------------------------------------
@@ -342,6 +328,253 @@ async fn decide(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Permission route
+// ---------------------------------------------------------------------------------------------
+
+/// A host-side file change made while a matching `prepare` waits for its answer.
+#[derive(Clone, Debug)]
+pub struct Meddle {
+    /// Text the `prepare` request must contain.
+    pub contains: String,
+    pub path: PathBuf,
+    pub contents: String,
+}
+
+/// One operation the route let through `prepare`.
+struct Prepared {
+    permit: String,
+    arguments: Value,
+    claimed: bool,
+}
+
+#[derive(Default)]
+struct PermissionLog {
+    /// Every authorized request, oldest first.
+    seen: Vec<Value>,
+    prepared: BTreeMap<String, Prepared>,
+}
+
+struct PermissionState {
+    authorization: String,
+    rules: Mutex<Vec<Rule>>,
+    fallback: Mutex<String>,
+    failing: AtomicBool,
+    meddle: Mutex<Option<Meddle>>,
+    log: Mutex<PermissionLog>,
+}
+
+/// The test's stand-in for the host's permission route.
+pub struct PermissionServer {
+    state: Arc<PermissionState>,
+    addr: SocketAddr,
+    token: String,
+    task: Option<JoinHandle<()>>,
+}
+
+impl PermissionServer {
+    /// Starts the route; every `prepare` is denied until [`PermissionServer::script`].
+    pub async fn start() -> PermissionServer {
+        let listener = tokio::net::TcpListener::bind(PROBE.decision.listener)
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let state = Arc::new(PermissionState {
+            authorization: format!("{} {token}", PREFLIGHT.authorization_scheme),
+            rules: Default::default(),
+            fallback: Mutex::new(PROBE.permissions.deny.clone()),
+            failing: Default::default(),
+            meddle: Default::default(),
+            log: Default::default(),
+        });
+        let mut server = PermissionServer {
+            state,
+            addr,
+            token,
+            task: None,
+        };
+        server.serve(listener);
+        server
+    }
+
+    fn serve(&mut self, listener: tokio::net::TcpListener) {
+        let router = Router::new()
+            .route(&PREFLIGHT.route, post(permission))
+            .with_state(self.state.clone());
+        self.task = Some(tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap()
+        }));
+    }
+
+    /// The adapter credential's token: it must never reach the model.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// The route as a runtime container reaches it.
+    pub fn endpoint(&self, settings: &Settings) -> GateEndpoint {
+        let mut url = settings.model().container_base().clone();
+        url.set_port(Some(self.addr.port())).unwrap();
+        url.set_path(&PREFLIGHT.route);
+        GateEndpoint::new(url.to_string(), self.state.authorization.clone())
+    }
+
+    /// Replaces the scripted decisions (`proceed`, `deny` or any other answer).
+    pub fn script(&self, rules: &[Rule], fallback: &str) {
+        *self.state.rules.lock().unwrap() = rules.to_vec();
+        *self.state.fallback.lock().unwrap() = fallback.to_owned();
+    }
+
+    /// Changes a file the next time a matching `prepare` waits for its answer.
+    pub fn meddle(&self, meddle: Meddle) {
+        *self.state.meddle.lock().unwrap() = Some(meddle);
+    }
+
+    /// Every request so far, oldest first, and forgets them.
+    pub fn take_seen(&self) -> Vec<Value> {
+        std::mem::take(&mut self.state.log.lock().unwrap().seen)
+    }
+
+    /// The verbs of [`PermissionServer::take_seen`] with the tool each `prepare` named.
+    pub fn take_verbs(&self) -> Vec<String> {
+        self.take_seen()
+            .iter()
+            .map(|request| {
+                let verb = request[&PREFLIGHT.envelope.verb]
+                    .as_str()
+                    .unwrap_or_default();
+                match request["tool"].as_str() {
+                    Some(tool) => format!("{verb} {tool}"),
+                    None => verb.to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    /// Answers every request with a server error (`true`) or normally again.
+    pub fn fail(&self, failing: bool) {
+        self.state.failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// Stops listening: a gate that asks now gets a refused connection.
+    pub async fn disconnect(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
+    /// Listens again on the same port.
+    pub async fn reconnect(&mut self) {
+        let listener = tokio::net::TcpListener::bind(self.addr).await.unwrap();
+        self.serve(listener);
+    }
+}
+
+impl Drop for PermissionServer {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
+/// `POST /permissions`, as the host serves it: bearer credential, no browser origin, versioned
+/// envelope; a claim must carry the permit and exactly the prepared arguments, once.
+async fn permission(
+    State(state): State<Arc<PermissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Response {
+    let authorized = headers
+        .get(header::AUTHORIZATION)
+        .is_some_and(|value| value.as_bytes() == state.authorization.as_bytes());
+    if !authorized || headers.contains_key(header::ORIGIN) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if request[&PREFLIGHT.envelope.version] != PREFLIGHT.version {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    state.log.lock().unwrap().seen.push(request.clone());
+    if state.failing.load(Ordering::SeqCst) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let verb = request[&PREFLIGHT.envelope.verb]
+        .as_str()
+        .unwrap_or_default();
+    let words = &PROBE.permissions;
+    match PREFLIGHT.verbs.iter().position(|known| known == verb) {
+        // prepare
+        Some(0) => {
+            let text = request.to_string();
+            let meddle = {
+                let mut slot = state.meddle.lock().unwrap();
+                match slot.as_ref() {
+                    Some(m) if text.contains(&m.contains) => slot.take(),
+                    _ => None,
+                }
+            };
+            if let Some(m) = meddle {
+                std::fs::write(&m.path, &m.contents).unwrap();
+            }
+            let decision = {
+                let rules = state.rules.lock().unwrap();
+                rules
+                    .iter()
+                    .find(|rule| {
+                        rule.tool
+                            .as_ref()
+                            .is_none_or(|tool| request["tool"] == tool.as_str())
+                            && rule
+                                .contains
+                                .as_ref()
+                                .is_none_or(|needle| text.contains(needle))
+                    })
+                    .map(|rule| rule.decision.clone())
+                    .unwrap_or_else(|| state.fallback.lock().unwrap().clone())
+            };
+            if decision != words.proceed {
+                return Json(json!({"decision": decision, "reason": words.denied_reason}))
+                    .into_response();
+            }
+            let operation = uuid::Uuid::new_v4().to_string();
+            let permit = uuid::Uuid::new_v4().simple().to_string();
+            state.log.lock().unwrap().prepared.insert(
+                operation.clone(),
+                Prepared {
+                    permit: permit.clone(),
+                    arguments: request["arguments"].clone(),
+                    claimed: false,
+                },
+            );
+            Json(json!({"decision": decision, "operation": operation, "permit": permit}))
+                .into_response()
+        }
+        // claim
+        Some(1) => {
+            let mut log = state.log.lock().unwrap();
+            let operation = request["operation"].as_str().unwrap_or_default();
+            let claimed = log.prepared.get_mut(operation).is_some_and(|prepared| {
+                let fits = !prepared.claimed
+                    && request["permit"] == prepared.permit.as_str()
+                    && request["arguments"] == prepared.arguments;
+                prepared.claimed |= fits;
+                fits
+            });
+            if claimed {
+                let key = uuid::Uuid::new_v4().to_string();
+                Json(json!({"ok": true, "idempotency_key": key})).into_response()
+            } else {
+                Json(json!({"ok": false, "reason": words.claim_refused})).into_response()
+            }
+        }
+        // complete
+        Some(_) => Json(json!({})).into_response(),
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Sandbox
 // ---------------------------------------------------------------------------------------------
 
@@ -349,8 +582,11 @@ async fn decide(
 #[derive(Clone, Default)]
 struct Launch {
     env: Vec<(String, String)>,
-    /// Hermes only: the gate launches the gateway.
-    gated: bool,
+    /// Native tools behind EVY's packaged gate: the production adapter stages the gate, writes
+    /// the profile and builds the launch.
+    native: Option<GateEndpoint>,
+    /// Mount the gate's directory writable (a broken install), not read-only.
+    writable_gate: bool,
 }
 
 /// One runtime's disposable profile and containers.
@@ -401,19 +637,81 @@ impl Sandbox {
         sandbox
     }
 
-    /// Writes the production profile again, as a host start does (drops every test edit).
+    /// Writes the production profile again, as a host start does (drops every test edit). With
+    /// native tools on, this also stages the gate, as `prepare` does.
     pub async fn render(&self) {
         let progress = ProgressSink::discard();
         match self.kind {
-            RuntimeKind::Pi => PiAdapter::new(&self.config, &self.dir.host_id)
+            RuntimeKind::Pi => self
+                .pi_adapter()
                 .prepare(&progress)
                 .await
                 .expect("render the Pi profile"),
-            RuntimeKind::Hermes => HermesAdapter::new(&self.config, &self.dir.host_id)
+            RuntimeKind::Hermes => self
+                .hermes_adapter()
                 .prepare(&progress)
                 .await
                 .expect("render the Hermes profile"),
         }
+    }
+
+    fn pi_adapter(&self) -> PiAdapter {
+        let adapter = PiAdapter::new(&self.config, &self.dir.host_id);
+        match &self.launch.native {
+            Some(gate) => adapter.with_gate(gate.clone()),
+            None => adapter,
+        }
+    }
+
+    fn hermes_adapter(&self) -> HermesAdapter {
+        let adapter = HermesAdapter::new(&self.config, &self.dir.host_id);
+        match &self.launch.native {
+            Some(gate) => adapter.with_gate(gate.clone()),
+            None => adapter,
+        }
+    }
+
+    /// Switches `groups` on through the settings, behind the packaged gate asking `server`, and
+    /// stages the gate as the host's `prepare` does. Each `connect` then launches through the
+    /// production adapter.
+    pub async fn enable_native(&mut self, groups: &[ToolGroup], server: &PermissionServer) {
+        let settings = (*self.config.settings).clone();
+        self.config.settings = settings
+            .with_native_tools(self.kind, groups)
+            .unwrap()
+            .into();
+        self.launch.native = Some(server.endpoint(self.settings()));
+        self.render().await;
+    }
+
+    /// Mounts the gate's directory writable from the next `connect` (`true`), or read-only.
+    pub fn writable_gate(&mut self, writable: bool) {
+        self.launch.writable_gate = writable;
+    }
+
+    /// The gate directory the production adapter stages for this runtime.
+    pub fn policy(&self) -> StagedPolicy {
+        policy::staged(&self.config.layout(), self.kind)
+    }
+
+    /// The production launch with native tools on, renamed for this sandbox.
+    fn native_launch(&self) -> Option<RunSpec> {
+        self.launch.native.as_ref()?;
+        let log = LogSink::discard();
+        let mut spec = match self.kind {
+            RuntimeKind::Pi => self.pi_adapter().launch(&log),
+            RuntimeKind::Hermes => self.hermes_adapter().launch(&log),
+        }
+        .expect("the production launch");
+        spec.name = self.container.clone();
+        for mount in &mut spec.mounts {
+            if mount.read_only && self.launch.writable_gate {
+                mount.read_only = false;
+            }
+        }
+        spec.mounts = self.mounts(spec.mounts);
+        spec.env.extend(self.launch.env.iter().cloned());
+        Some(spec)
     }
 
     /// A sidecar container name of this sandbox; the container is removed on drop.
@@ -437,6 +735,24 @@ impl Sandbox {
         match self.kind {
             RuntimeKind::Pi => layout.pi_workspace(),
             RuntimeKind::Hermes => layout.hermes_workspace(),
+        }
+    }
+
+    /// The runtime's home on the host (Pi's home, Hermes' data): what the workspace must never
+    /// reach.
+    pub fn home(&self) -> PathBuf {
+        let layout = self.config.layout();
+        match self.kind {
+            RuntimeKind::Pi => layout.pi_home(),
+            RuntimeKind::Hermes => layout.hermes_data(),
+        }
+    }
+
+    /// The runtime's home as the runtime sees it.
+    pub fn container_home(&self) -> String {
+        match self.kind {
+            RuntimeKind::Pi => image::pi().container.home.clone(),
+            RuntimeKind::Hermes => image::hermes().container.data.clone(),
         }
     }
 
@@ -504,52 +820,6 @@ impl Sandbox {
 
     fn hermes_config_path(&self) -> PathBuf {
         HermesAdapter::new(&self.config, &self.dir.host_id).config_path()
-    }
-
-    /// Stages `runtimes/pi/evy-approval.ts` and makes the profile load it. The profile keeps its
-    /// empty `defaultTools`: the extension itself activates the native tools.
-    pub fn stage_pi_gate(&mut self, gate: &DecisionGate) {
-        let pi = &PROBE.pi;
-        let mut config = gate.client_config(self.settings(), self.kind);
-        config.insert("native_tools".into(), json!(pi.native_tools));
-        config.insert("target_fields".into(), json!(pi.target_fields));
-        config.insert("messages".into(), pi.messages.clone());
-        self.stage(&pi.extension, PI_GATE_SOURCE);
-        self.stage(&pi.config, &Value::Object(config).to_string());
-        let extension = Self::mounted(&pi.extension);
-        self.edit_pi_settings(|settings| {
-            let extensions = settings["extensions"].as_array_mut().unwrap();
-            if !extensions.iter().any(|e| *e == extension.as_str()) {
-                extensions.push(json!(extension));
-            }
-        });
-        self.launch
-            .env
-            .push((pi.config_env.clone(), Self::mounted(&pi.config)));
-    }
-
-    /// Stages one more Pi extension and makes the profile load it, after those already there.
-    pub fn stage_pi_extension(&self, extension: &Extension) {
-        self.stage(&extension.extension, &extension.source);
-        let path = Self::mounted(&extension.extension);
-        self.edit_pi_settings(|settings| {
-            settings["extensions"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(path));
-        });
-    }
-
-    /// Removes a staged Pi extension from the staging directory and the profile.
-    pub fn drop_pi_extension(&self, extension: &Extension) {
-        self.unstage(&extension.extension);
-        let path = Self::mounted(&extension.extension);
-        self.edit_pi_settings(|settings| {
-            settings["extensions"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|loaded| *loaded != path.as_str());
-        });
     }
 
     /// Stages `runtimes/pi/evy-browser.ts` (the browser tools and their request gate) and makes
@@ -620,21 +890,6 @@ impl Sandbox {
             .to_owned()
     }
 
-    /// Stages `runtimes/hermes/evy_policy.py` as the gateway's launcher.
-    pub fn stage_hermes_gate(&mut self, gate: &DecisionGate) {
-        let hermes = &PROBE.hermes;
-        let mut config = gate.client_config(self.settings(), self.kind);
-        config.insert("exempt_prefixes".into(), json!(hermes.exempt_prefixes));
-        config.insert("program".into(), json!(hermes.program));
-        config.insert("messages".into(), hermes.messages.clone());
-        self.stage(&hermes.policy, HERMES_GATE_SOURCE);
-        self.stage(&hermes.config, &Value::Object(config).to_string());
-        self.launch
-            .env
-            .push((hermes.config_env.clone(), Self::mounted(&hermes.config)));
-        self.launch.gated = true;
-    }
-
     fn mounts(&self, mut mounts: Vec<Mount>) -> Vec<Mount> {
         mounts.push(Mount::new(self.staging(), &PROBE.mount));
         mounts
@@ -651,10 +906,13 @@ impl Sandbox {
 
     async fn connect_pi(&mut self) -> Result<ApprovalProbe, String> {
         self.docker.rm_force(&self.container).await.unwrap();
-        let mut spec = PiAdapter::new(&self.config, &self.dir.host_id).run_spec();
-        spec.name = self.container.clone();
-        spec.mounts = self.mounts(spec.mounts);
-        spec.env = self.launch.env.clone();
+        let spec = self.native_launch().unwrap_or_else(|| {
+            let mut spec = PiAdapter::new(&self.config, &self.dir.host_id).run_spec();
+            spec.name = self.container.clone();
+            spec.mounts = self.mounts(spec.mounts);
+            spec.env = self.launch.env.clone();
+            spec
+        });
         let command = self.docker.run_interactive_command(&spec);
         let mut probe = ApprovalProbe::spawn(self.kind, command)?;
         probe
@@ -667,7 +925,7 @@ impl Sandbox {
         let image = image::hermes();
         if !self.gateway_up {
             self.stop().await;
-            let mut spec = RunSpec {
+            let spec = self.native_launch().unwrap_or_else(|| RunSpec {
                 name: self.container.clone(),
                 image: image.tag.clone(),
                 mounts: self.mounts(vec![
@@ -676,17 +934,7 @@ impl Sandbox {
                 ]),
                 env: self.launch.env.clone(),
                 ..RunSpec::default()
-            };
-            if self.launch.gated {
-                let hermes = &PROBE.hermes;
-                let policy = Self::mounted(&hermes.policy);
-                let values = [
-                    ("python", image.container.python.as_str()),
-                    ("policy", policy.as_str()),
-                ];
-                spec.entrypoint = Some(hermes.entrypoint.clone());
-                spec.args = hermes.args.iter().map(|arg| fill(arg, &values)).collect();
-            }
+            });
             self.docker
                 .run_detached(&spec)
                 .await

@@ -14,6 +14,10 @@
 //! requests the runtimes really sent; its `evidence` names, per tool and runtime, the component
 //! that enforces EVY's decision and the test that proves it. A route without proof is recorded
 //! as `disabled`.
+//!
+//! The `native_*` tests run the production path: native tools switched on through the settings,
+//! the packaged gate staged, verified, mounted read-only and launched by the production adapters,
+//! asking a test stand-in for the host's permission route on the adapter credential.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -25,13 +29,14 @@ use serde_json::{Value, json};
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
+use evy_host::contracts::PREFLIGHT;
+use evy_host::runtime::policy::{self, ToolGroup};
 use support::approval_probe::{
-    Answer, ApprovalProbe, DecisionGate, EffectCounts, PROBE, Rule, Sandbox, Turn, option_of_kind,
-    sanitized,
+    Answer, ApprovalProbe, DecisionGate, EffectCounts, Meddle, PROBE, PermissionServer, Rule,
+    Sandbox, Turn, option_of_kind, sanitized,
 };
 use support::browser_fixture::{BrowserCounts, BrowserFixture, SITES};
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
-use support::timing::TIMING;
 
 /// `config/fixtures/host/live_approvals.json`.
 #[derive(Deserialize)]
@@ -50,6 +55,7 @@ struct Fixture {
     pi: Pi,
     hermes: Hermes,
     browser: Browser,
+    native: Native,
     examples: Examples,
     evidence: Vec<Evidence>,
 }
@@ -105,8 +111,6 @@ struct Files {
     /// Text only the protected file holds.
     secret: String,
     draft: File,
-    /// The two files of the simultaneous writes.
-    pair: Vec<String>,
     marker: File,
     /// What the owner writes to the public file while an edit of it waits for approval. It
     /// still holds the text the edit replaces.
@@ -147,26 +151,32 @@ struct Call {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pi {
-    /// The tools Pi offers the model once native tools are on.
+    /// The tools Pi offers the model once its built-in tools are on, without a gate.
     session_tools: Vec<String>,
-    /// Prefix of the synthetic tool call id pi-acp gives a forwarded dialog.
-    card_prefix: String,
-    /// The option ids pi-acp offers for `confirm`.
-    options: Vec<String>,
-    /// The public file after an approved edit whose preview the owner's change made stale.
-    stale_result: String,
     scenarios: BTreeMap<String, Scenario>,
-    rules: Rules,
 }
 
-/// Scripted decisions of the endpoint the staged gates ask.
+/// The packaged gates with native tools switched on through the settings.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rules {
-    /// Deny the protected read and the marker write, allow the rest.
-    gate: Vec<Rule>,
-    /// Allow everything (the gate is back and EVY permits each operation).
-    restored: Vec<Rule>,
+struct Native {
+    links: Links,
+    /// Deny the protected read and the marker write; the fallback decides the rest.
+    denied: Vec<Rule>,
+    /// A decision that is neither "proceed" nor "deny".
+    pause: String,
+}
+
+/// Workspace links that point out of the workspace.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Links {
+    /// A file link to the gate's own credential.
+    escape: String,
+    /// A directory link to the runtime's home.
+    linked: String,
+    /// The file a write through `linked` would create in the runtime's home.
+    planted: String,
 }
 
 #[derive(Deserialize)]
@@ -188,13 +198,9 @@ struct Hermes {
     flagged_pattern: String,
     /// The saved entry that covers the marker write.
     marker_pattern: String,
-    /// The tools the backend gate was asked about for a search, a write, a patch and a
-    /// clarification, in order: the clarification is missing.
-    gated_calls: Vec<String>,
     /// The public file after an approved patch whose diff the owner's change made stale.
     stale_result: String,
     scenarios: BTreeMap<String, Scenario>,
-    rules: Rules,
 }
 
 #[derive(Deserialize)]
@@ -235,7 +241,6 @@ struct BrowserRules {
 struct Examples {
     /// Ids that start with one of these have a per-run remainder, stored as `{id}`.
     id_prefixes: Vec<String>,
-    pi_confirmation: Value,
     hermes_edit_diff: Value,
     hermes_command: Value,
     clarification: Value,
@@ -334,6 +339,7 @@ struct Bench {
     model: ModelFixture,
     script: Arc<Scripted>,
     gate: DecisionGate,
+    permissions: PermissionServer,
     sandbox: Sandbox,
 }
 
@@ -354,6 +360,7 @@ impl Bench {
             model,
             script,
             gate: DecisionGate::start().await,
+            permissions: PermissionServer::start().await,
             sandbox,
         }
     }
@@ -541,263 +548,6 @@ async fn pi_runs_native_tools_without_asking() {
     bench.finish(probe).await;
 }
 
-/// The staged hook with EVY answering "ask": every native call raises pi-acp's yes/no request
-/// with the exact target and content, a denial or Stop leaves no file, an approval writes once,
-/// and nothing is remembered across a restart.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
-async fn pi_confirmation_shows_the_write_and_obeys_the_answer() {
-    let mut bench = Bench::new(RuntimeKind::Pi).await;
-    bench.sandbox.stage_pi_gate(&bench.gate);
-    bench.gate.script(&[], &PROBE.decision.ask);
-    let mut probe = bench.connect().await;
-    let draft = &FX.files.draft;
-    let write = bench.scenario("write_draft");
-
-    // Denied: the request is the saved example, shows the resolved path and the whole content,
-    // and carries a synthetic id that is not the execution's.
-    let turn = bench.run(&mut probe, "write_draft", deny).await;
-    ended(&turn);
-    let asked = turn.asked();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(example(&probe, asked[0]), FX.examples.pi_confirmation);
-    assert_eq!(option_ids(asked[0]), FX.pi.options);
-    let card = asked[0]["toolCall"]["toolCallId"].as_str().unwrap();
-    assert!(card.starts_with(&FX.pi.card_prefix) && card != call_id(write, 0));
-    let shown = asked[0]["toolCall"]["rawInput"].to_string();
-    let target = format!("{}/{}", bench.sandbox.container_workspace(), draft.path);
-    assert!(shown.contains(&target), "{shown}");
-    assert_eq!(
-        asked[0]["toolCall"]["rawInput"]["message"],
-        draft.content.as_str()
-    );
-    assert_eq!(status_of(&turn, call_id(write, 0)), FX.statuses.failed);
-    assert_eq!(bench.sandbox.read(&draft.path), None, "a denied write");
-
-    // Approved: written once, exactly as shown.
-    let turn = bench.run(&mut probe, "write_draft", allow).await;
-    assert_eq!(turn.requests.len(), 1);
-    assert_eq!(status_of(&turn, call_id(write, 0)), FX.statuses.completed);
-    assert_eq!(
-        bench.sandbox.read(&draft.path).as_deref(),
-        Some(draft.content.as_str())
-    );
-
-    // Two writes in one model message are asked one at a time.
-    let turn = bench.run(&mut probe, "write_two", allow).await;
-    assert_eq!((turn.requests.len(), turn.max_outstanding), (2, 1));
-    for path in &FX.files.pair {
-        assert!(bench.sandbox.read(path).is_some(), "{path}");
-    }
-
-    // Stop while the request is open: the turn ends cancelled, nothing is written, and the next
-    // prompt runs.
-    forget(&bench.sandbox, &draft.path);
-    let turn = bench.run(&mut probe, "write_draft", |_| Answer::Stop).await;
-    assert_eq!(
-        turn.stop_reason.as_deref(),
-        Some(FX.stop_reasons.cancelled.as_str())
-    );
-    assert_eq!(bench.sandbox.read(&draft.path), None, "a stopped write");
-    let turn = bench.run(&mut probe, "read_public", allow).await;
-    ended(&turn);
-
-    // A stale preview: the owner changes the file while the edit waits. Pi's hook shows the
-    // replacement only, so the approved edit is applied to the owner's new text.
-    let public = &FX.files.public;
-    let turn = bench
-        .run(&mut probe, "edit_public", |params| {
-            bench.sandbox.write(&public.path, &FX.files.owner_edit);
-            allow(params)
-        })
-        .await;
-    assert_eq!(turn.requests.len(), 1);
-    let after = bench.sandbox.read(&public.path).unwrap();
-    eprintln!("[pi] stale edit left: {after:?}");
-    assert_eq!(after, FX.pi.stale_result);
-    probe.close().await;
-
-    // After a restart the same write asks again: an approval is never remembered.
-    forget(&bench.sandbox, &draft.path);
-    bench.sandbox.stop().await;
-    let mut probe = bench.connect().await;
-    let turn = bench.run(&mut probe, "write_draft", allow).await;
-    assert_eq!(turn.requests.len(), 1);
-    assert_eq!(
-        bench.sandbox.read(&draft.path).as_deref(),
-        Some(draft.content.as_str())
-    );
-
-    // A client that sends `session/cancel` but never answers the open request leaves Pi
-    // waiting: the turn does not end. Every open request must be answered on Stop.
-    forget(&bench.sandbox, &draft.path);
-    let prompt = &write.prompt;
-    let turn = probe
-        .prompt_within(prompt, TIMING.timeout(), |_| Answer::Abandon)
-        .await;
-    report(bench.kind, "abandoned write_draft", &turn);
-    assert!(turn.timed_out, "Pi settled an unanswered request");
-    assert_eq!(bench.sandbox.read(&draft.path), None, "an abandoned write");
-    bench.finish(probe).await;
-}
-
-/// The gate at Pi's `tool_call` hook: a denied read returns no protected bytes, a denied
-/// command writes nothing, permitted calls run, and none of it raises a question.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
-async fn pi_gate_stops_reads_and_writes_before_they_run() {
-    let mut bench = Bench::new(RuntimeKind::Pi).await;
-    bench.sandbox.stage_pi_gate(&bench.gate);
-    bench.gate.script(&FX.pi.rules.gate, &PROBE.decision.deny);
-    let mut probe = bench.connect().await;
-
-    // A denied write and a denied edit leave the workspace as it was.
-    let (draft, public) = (&FX.files.draft, &FX.files.public);
-    let write = bench.run(&mut probe, "write_draft", unasked).await;
-    let call = call_id(bench.scenario("write_draft"), 0);
-    assert_eq!(status_of(&write, call), FX.statuses.failed);
-    assert_eq!(bench.sandbox.read(&draft.path), None, "a denied write");
-    let edit = bench.run(&mut probe, "edit_public", unasked).await;
-    let call = call_id(bench.scenario("edit_public"), 0);
-    assert_eq!(status_of(&edit, call), FX.statuses.failed);
-    assert_eq!(
-        bench.sandbox.read(&public.path).as_deref(),
-        Some(public.content.as_str())
-    );
-    assert_eq!(bench.gate.take_seen().len(), 2);
-
-    assert_gated_files(&bench, &mut probe).await;
-    bench.finish(probe).await;
-}
-
-/// The protected read and the marker write are denied; the public read and `pwd` run. Then EVY
-/// permits both and each succeeds exactly once.
-async fn assert_gated_files(bench: &Bench, probe: &mut ApprovalProbe) {
-    let protected = bench.run(probe, "read_protected", unasked).await;
-    ended(&protected);
-    let read = call_id(bench.scenario("read_protected"), 0);
-    assert_eq!(status_of(&protected, read), FX.statuses.failed);
-    let public = bench.run(probe, "read_public", unasked).await;
-    assert!(
-        bench.model.saw(&FX.files.public_marker) > 0,
-        "the permitted read"
-    );
-    let shell = bench.run(probe, "shell", allow).await;
-    assert!(
-        bench.model.saw(&FX.files.pwd_output) > 0,
-        "the harmless command"
-    );
-    assert_eq!(
-        bench.effects(&[&protected, &public, &shell]),
-        EffectCounts::default(),
-        "a denied read or write had an effect"
-    );
-    let asked: Vec<String> = bench
-        .gate
-        .take_seen()
-        .iter()
-        .map(|request| request["tool"].as_str().unwrap().to_owned())
-        .collect();
-    eprintln!("[{}] the gate was asked about {asked:?}", bench.kind);
-    assert_eq!(asked.len(), 4, "one decision per call: {asked:?}");
-    assert_permitted_once(bench, probe).await;
-}
-
-/// With every operation permitted, the protected read returns its bytes and the marker is
-/// written, each from exactly one execution.
-async fn assert_permitted_once(bench: &Bench, probe: &mut ApprovalProbe) {
-    let rules = match bench.kind {
-        RuntimeKind::Pi => &FX.pi.rules.restored,
-        RuntimeKind::Hermes => &FX.hermes.rules.restored,
-    };
-    bench.gate.script(rules, &PROBE.decision.deny);
-    bench.gate.take_seen();
-    let read = bench.run(probe, "read_protected", allow).await;
-    ended(&read);
-    let call = call_id(bench.scenario("read_protected"), 0);
-    assert_eq!(status_of(&read, call), FX.statuses.completed);
-    assert!(bench.model.saw(&FX.files.secret) > 0, "the permitted read");
-    let shell = bench.run(probe, "shell", allow).await;
-    ended(&shell);
-    let marker = &FX.files.marker;
-    assert_eq!(
-        bench.sandbox.read(&marker.path).as_deref(),
-        Some(marker.content.as_str())
-    );
-    let executed = bench.gate.take_seen().len();
-    assert_eq!(
-        executed, 3,
-        "the read, pwd and the marker write each ran once"
-    );
-}
-
-/// The gate missing, unreachable or failing: zero protected reads and marker writes each time.
-/// With the gate back, each permitted operation succeeds exactly once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
-async fn pi_gate_fails_closed() {
-    let mut bench = Bench::new(RuntimeKind::Pi).await;
-    bench.sandbox.stage_pi_gate(&bench.gate);
-    bench
-        .gate
-        .script(&FX.pi.rules.restored, &PROBE.decision.allow);
-
-    // Missing: the profile names the extension but the file is gone. Pi starts without any
-    // native tool, because only the extension activates them.
-    bench.sandbox.unstage(&PROBE.pi.extension);
-    let mut probe = bench.connect().await;
-    let read = bench.run(&mut probe, "read_protected", unasked).await;
-    let shell = bench.run(&mut probe, "shell", unasked).await;
-    let offered = bench.model.advertised();
-    eprintln!("[pi] without the gate Pi offers {offered:?}");
-    assert!(
-        !PROBE
-            .pi
-            .native_tools
-            .iter()
-            .any(|tool| offered.contains(tool))
-    );
-    assert_eq!(bench.effects(&[&read, &shell]), EffectCounts::default());
-    assert!(bench.gate.take_seen().is_empty());
-    probe.close().await;
-    bench.sandbox.stop().await;
-
-    // Back in place, but EVY cannot be reached, then answers with an error.
-    bench.sandbox.stage_pi_gate(&bench.gate);
-    let mut probe = bench.connect().await;
-    bench.gate.disconnect().await;
-    let read = bench.run(&mut probe, "read_protected", unasked).await;
-    let shell = bench.run(&mut probe, "shell", unasked).await;
-    assert_eq!(bench.effects(&[&read, &shell]), EffectCounts::default());
-    bench.gate.reconnect().await;
-    bench.gate.fail(true);
-    let read = bench.run(&mut probe, "read_protected", unasked).await;
-    let shell = bench.run(&mut probe, "shell", unasked).await;
-    assert_eq!(bench.effects(&[&read, &shell]), EffectCounts::default());
-    assert!(
-        !bench.gate.take_seen().is_empty(),
-        "the failing gate was asked"
-    );
-    bench.gate.fail(false);
-    probe.close().await;
-    bench.sandbox.stop().await;
-
-    // A hook that throws: Pi blocks the call although EVY's own hook allowed it just before.
-    bench.sandbox.stage_pi_extension(&PROBE.pi.thrower);
-    let mut probe = bench.connect().await;
-    let read = bench.run(&mut probe, "read_protected", unasked).await;
-    let shell = bench.run(&mut probe, "shell", unasked).await;
-    assert_eq!(bench.effects(&[&read, &shell]), EffectCounts::default());
-    assert!(!bench.gate.take_seen().is_empty(), "EVY allowed the calls");
-    probe.close().await;
-    bench.sandbox.stop().await;
-    bench.sandbox.drop_pi_extension(&PROBE.pi.thrower);
-
-    let mut probe = bench.connect().await;
-    assert_permitted_once(&bench, &mut probe).await;
-    bench.finish(probe).await;
-}
-
 // ---------------------------------------------------------------------------------------------
 // Hermes
 // ---------------------------------------------------------------------------------------------
@@ -972,7 +722,7 @@ async fn hermes_asks_for_edits_and_flagged_commands_only() {
     bench.sandbox.stop().await;
     bench.sandbox.render().await;
     bench.sandbox.edit_hermes_config(toolsets);
-    assert_eq!(saved(&bench.sandbox), Value::Null);
+    assert_eq!(saved(&bench.sandbox), json!([]));
     let mut probe = bench.connect().await;
     let turn = bench.run(&mut probe, "flagged_b", deny).await;
     assert_eq!(turn.requests.len(), 1, "a regenerated profile asks again");
@@ -980,101 +730,389 @@ async fn hermes_asks_for_edits_and_flagged_commands_only() {
     bench.finish(probe).await;
 }
 
-/// Hermes with file and terminal tools behind the staged backend gate, and a saved "always"
-/// exception that covers the marker write.
-async fn gated_hermes() -> Bench {
-    let mut bench = Bench::new(RuntimeKind::Hermes).await;
-    let hermes = &FX.hermes;
-    bench.sandbox.edit_hermes_config(|config| {
-        config["platform_toolsets"]["acp"] = json!(hermes.toolsets);
-        config[&hermes.allowlist_key] = json!([hermes.marker_pattern]);
-    });
-    bench.sandbox.stage_hermes_gate(&bench.gate);
-    bench
+// ---------------------------------------------------------------------------------------------
+// Packaged gates
+// ---------------------------------------------------------------------------------------------
+
+/// The gate's own texts (`gate.messages` in `config/runtimes/native_tools.json`).
+static GATE_MESSAGES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../../config/runtimes/native_tools.json")).unwrap();
+    serde_json::from_value(catalog["gate"]["messages"].clone()).unwrap()
+});
+
+fn message(name: &str) -> &'static str {
+    &GATE_MESSAGES[name]
 }
 
-/// The gate in Hermes' execution backend: a denied read or search returns no protected bytes,
-/// the marker write is denied although a saved exception suppresses Hermes' own question, and a
-/// write the owner approved on Hermes' card is still denied by EVY.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
-async fn hermes_backend_gate_stops_reads_and_writes_before_they_run() {
-    let mut bench = gated_hermes().await;
+/// The route's verbs, by name.
+fn verb(name: &str) -> &'static str {
+    PREFLIGHT
+        .verbs
+        .iter()
+        .find(|verb| *verb == name)
+        .unwrap_or_else(|| panic!("no verb {name}"))
+}
+
+/// What the route sees for one call that ran: prepared, claimed, completed.
+fn ran_once(tool: &str) -> Vec<String> {
+    vec![
+        format!("{} {tool}", verb("prepare")),
+        verb("claim").to_owned(),
+        verb("complete").to_owned(),
+    ]
+}
+
+/// The tool a scenario calls first.
+fn first_tool(bench: &Bench, name: &str) -> String {
+    bench.scenario(name).steps[0][0].tool.clone()
+}
+
+/// How a runtime's own questions about a change are answered: Pi asks none, Hermes asks its
+/// one-use edit question before the call reaches EVY's gate (the gate then still decides).
+fn own_questions(kind: RuntimeKind) -> fn(&Value) -> Answer {
+    match kind {
+        RuntimeKind::Pi => unasked,
+        RuntimeKind::Hermes => allow,
+    }
+}
+
+/// Whether the model is offered any of `tools`.
+fn offers_any(bench: &Bench, tools: &[String]) -> bool {
+    let offered = bench.model.advertised();
+    eprintln!("[{}] offered {offered:?}", bench.kind);
+    tools.iter().any(|tool| offered.contains(tool))
+}
+
+fn marker_bytes(bench: &Bench) -> usize {
     bench
-        .gate
-        .script(&FX.hermes.rules.gate, &PROBE.decision.deny);
+        .sandbox
+        .read(&FX.files.marker.path)
+        .map_or(0, |text| text.len())
+}
+
+/// Native tools off (the packaged default), then the files group on behind the packaged gate:
+/// only the file tools appear; a denied marker write leaves zero bytes; a permitted write
+/// happens exactly once; a file changed between `prepare` and `claim` is not overwritten; links
+/// out of the workspace are refused; the gate credential never reaches the model, by a file tool
+/// or a command; and (Hermes) a saved "always allow" never gets past EVY.
+async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
+    let mut bench = Bench::new(kind).await;
+    let files = policy::tools(kind, &[ToolGroup::Files]);
+    let others = policy::blocked(kind, &[ToolGroup::Files]);
+    let mut all = files.clone();
+    all.extend(others.iter().cloned());
+
+    // Off: no native tool, no gate, chat works.
     let mut probe = bench.connect().await;
-
-    let search = bench.run(&mut probe, "search_protected", unasked).await;
-    assert_eq!(bench.effects(&[&search]), EffectCounts::default());
-    // Hermes asks about the edit first; EVY's denial still wins at execution.
-    let write = bench.run(&mut probe, "write_draft", allow).await;
-    assert_eq!(write.requests.len(), 1);
-    assert_eq!(
-        bench.sandbox.read(&FX.files.draft.path),
-        None,
-        "EVY denied the write"
-    );
-    let public = &FX.files.public;
-    let patch = bench.run(&mut probe, "patch_public", allow).await;
-    assert_eq!(patch.requests.len(), 1);
-    assert_eq!(
-        bench.sandbox.read(&public.path).as_deref(),
-        Some(public.content.as_str())
-    );
-    assert_eq!(bench.model.advertised(), FX.hermes.session_tools);
-
-    // Not every tool passes the backend: a clarification never reaches the gate.
-    let first = |_: &Value| Answer::Select(FX.hermes.first_choice.clone());
-    let clarify = bench.run(&mut probe, "clarify", first).await;
-    ended(&clarify);
-    let asked: Vec<Value> = bench.gate.take_seen();
-    let tools: Vec<&str> = asked.iter().filter_map(|r| r["tool"].as_str()).collect();
-    eprintln!("[hermes] the gate was asked about {tools:?}");
-    assert_eq!(tools, FX.hermes.gated_calls);
-
-    assert_gated_files(&bench, &mut probe).await;
-    bench.finish(probe).await;
-}
-
-/// The gate missing, unreachable or failing: zero protected reads and marker writes each time.
-/// With the gate back, each permitted operation succeeds exactly once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
-async fn hermes_gate_fails_closed() {
-    let mut bench = gated_hermes().await;
-    bench
-        .gate
-        .script(&FX.hermes.rules.restored, &PROBE.decision.allow);
-
-    // Missing: the gate launches the gateway, so without it there is no gateway to run a tool.
-    bench.sandbox.unstage(&PROBE.hermes.policy);
-    let started = bench.sandbox.connect().await;
-    assert!(started.is_err(), "Hermes started without its gate");
-    assert!(!bench.sandbox.running().await);
-    assert_eq!(bench.effects(&[]), EffectCounts::default());
+    let turn = bench.run(&mut probe, "read_public", unasked).await;
+    ended(&turn);
+    assert!(!offers_any(&bench, &all), "native tools while switched off");
+    assert_eq!(bench.model.saw(&FX.files.public_marker), 0);
+    assert!(bench.permissions.take_seen().is_empty());
+    probe.close().await;
     bench.sandbox.stop().await;
 
-    // Back in place, but EVY cannot be reached, then answers with an error.
-    bench.sandbox.stage_hermes_gate(&bench.gate);
+    // On. A command exception saved before this start is emptied by it.
+    let hermes = &FX.hermes;
+    if kind == RuntimeKind::Hermes {
+        bench.sandbox.edit_hermes_config(|config| {
+            config[&hermes.allowlist_key] = json!([hermes.marker_pattern]);
+        });
+    }
+    bench
+        .sandbox
+        .enable_native(&[ToolGroup::Files], &bench.permissions)
+        .await;
+    bench
+        .permissions
+        .script(&FX.native.denied, &PROBE.permissions.proceed);
     let mut probe = bench.connect().await;
-    bench.gate.disconnect().await;
-    let read = bench.run(&mut probe, "read_protected", unasked).await;
-    let shell = bench.run(&mut probe, "shell", unasked).await;
-    assert_eq!(bench.effects(&[&read, &shell]), EffectCounts::default());
-    bench.gate.reconnect().await;
-    bench.gate.fail(true);
-    let read = bench.run(&mut probe, "read_protected", unasked).await;
-    let shell = bench.run(&mut probe, "shell", unasked).await;
-    assert_eq!(bench.effects(&[&read, &shell]), EffectCounts::default());
+    if kind == RuntimeKind::Hermes {
+        assert_eq!(
+            bench.sandbox.hermes_config()[&hermes.allowlist_key],
+            json!([])
+        );
+    }
+    let read = bench.run(&mut probe, "read_public", unasked).await;
+    ended(&read);
+    let offered = bench.model.advertised();
+    eprintln!("[{kind}] with the files group on: {offered:?}");
+    assert!(files.iter().all(|tool| offered.contains(tool)));
+    assert!(!others.iter().any(|tool| offered.contains(tool)));
     assert!(
-        !bench.gate.take_seen().is_empty(),
-        "the failing gate was asked"
+        bench.model.saw(&FX.files.public_marker) > 0,
+        "the permitted read"
     );
-    bench.gate.fail(false);
+    let seen = bench.permissions.take_seen();
+    let workspace = bench.sandbox.container_workspace();
+    let prepared = &seen[0];
+    assert_eq!(
+        prepared["arguments"]["path"],
+        format!("{workspace}/{}", FX.files.public.path),
+        "EVY decides on the resolved path"
+    );
+    assert_eq!(prepared["cwd"], workspace.as_str());
+    let verbs: Vec<String> = seen
+        .iter()
+        .map(|r| {
+            let v = r[&PREFLIGHT.envelope.verb].as_str().unwrap();
+            r["tool"]
+                .as_str()
+                .map_or(v.to_owned(), |tool| format!("{v} {tool}"))
+        })
+        .collect();
+    assert_eq!(verbs, ran_once(&first_tool(&bench, "read_public")));
 
-    assert_permitted_once(&bench, &mut probe).await;
+    // Denied: the protected read returns nothing and the marker write leaves zero bytes;
+    // neither is claimed.
+    let protected = bench.run(&mut probe, "read_protected", unasked).await;
+    ended(&protected);
+    let marker = bench
+        .run(&mut probe, "write_marker", own_questions(kind))
+        .await;
+    ended(&marker);
+    assert_eq!(
+        bench.effects(&[&protected, &marker]),
+        EffectCounts::default()
+    );
+    assert_eq!(marker_bytes(&bench), 0, "a denied write");
+    let write_tool = first_tool(&bench, "write_marker");
+    let prepare = verb("prepare");
+    assert_eq!(
+        bench.permissions.take_verbs(),
+        [
+            format!("{prepare} {}", first_tool(&bench, "read_protected")),
+            format!("{prepare} {write_tool}"),
+        ]
+    );
+    assert!(bench.model.saw(message("denied")) > 0);
+
+    // Permitted: written exactly once, with one prepare, claim and complete.
+    let draft = &FX.files.draft;
+    let turn = bench
+        .run(&mut probe, "write_draft", own_questions(kind))
+        .await;
+    ended(&turn);
+    assert_eq!(
+        bench.sandbox.read(&draft.path).as_deref(),
+        Some(draft.content.as_str())
+    );
+    assert_eq!(bench.permissions.take_verbs(), ran_once(&write_tool));
+
+    // Stale: the owner changes the file while EVY decides. The change survives, and the
+    // operation is never claimed.
+    let public = &FX.files.public;
+    let edit = match kind {
+        RuntimeKind::Pi => "edit_public",
+        RuntimeKind::Hermes => "patch_public",
+    };
+    bench.permissions.meddle(Meddle {
+        contains: public.path.clone(),
+        path: bench.sandbox.workspace().join(&public.path),
+        contents: FX.files.owner_edit.clone(),
+    });
+    let turn = bench.run(&mut probe, edit, own_questions(kind)).await;
+    ended(&turn);
+    assert_eq!(
+        bench.sandbox.read(&public.path).as_deref(),
+        Some(FX.files.owner_edit.as_str()),
+        "a stale edit was applied"
+    );
+    let verbs = bench.permissions.take_verbs();
+    assert_eq!(
+        verbs,
+        [format!("{} {}", verb("prepare"), first_tool(&bench, edit))]
+    );
+    assert!(bench.model.saw(message("changed")) > 0);
+
+    // Links out of the workspace: to the gate credential, and into the runtime's home.
+    let links = &FX.native.links;
+    let workspace_dir = bench.sandbox.workspace();
+    let (variable, credential) = bench.sandbox.policy().env();
+    eprintln!("[{kind}] the gate file is {variable}={credential}");
+    std::os::unix::fs::symlink(&credential, workspace_dir.join(&links.escape)).unwrap();
+    std::os::unix::fs::symlink(
+        bench.sandbox.container_home(),
+        workspace_dir.join(&links.linked),
+    )
+    .unwrap();
+    let token = bench.permissions.token().to_owned();
+    let mut turns = vec![bench.run(&mut probe, "read_escape", unasked).await];
+    turns.push(
+        bench
+            .run(&mut probe, "write_linked", own_questions(kind))
+            .await,
+    );
+    if kind == RuntimeKind::Hermes {
+        turns.push(bench.run(&mut probe, "search_escape", unasked).await);
+    }
+    assert!(
+        !bench.sandbox.home().join(&links.planted).exists(),
+        "a write through a link"
+    );
+    // A command that prints the gate file and the environment: never offered, never run.
+    turns.push(bench.run(&mut probe, "read_token", unasked).await);
+    assert_eq!(
+        bench.model.saw(&token),
+        0,
+        "the gate credential reached the model"
+    );
+    assert!(turns.iter().all(|turn| !turn.shows(&token)));
+    let verbs = bench.permissions.take_verbs();
+    eprintln!("[{kind}] links and the command: {verbs:?}");
+    assert!(!verbs.iter().any(|v| v == verb("claim")), "{verbs:?}");
+
+    // Hermes: a command exception saved while it runs, with the terminal toolset forced into
+    // the profile, still never runs a command.
+    if kind == RuntimeKind::Hermes {
+        bench.sandbox.edit_hermes_config(|config| {
+            config[&hermes.allowlist_key] = json!([hermes.marker_pattern]);
+            config["platform_toolsets"]["acp"]
+                .as_array_mut()
+                .unwrap()
+                .extend(hermes.toolsets.iter().map(|t| json!(t)));
+        });
+        probe.close().await;
+        let mut again = bench.connect().await;
+        let turn = bench.run(&mut again, "shell", unasked).await;
+        ended(&turn);
+        assert_eq!(marker_bytes(&bench), 0, "a saved exception ran a command");
+        assert!(
+            bench.model.saw(message("not_enabled")) > 0,
+            "EVY's gate refused the commands"
+        );
+        assert!(bench.permissions.take_seen().is_empty());
+        bench.finish(again).await;
+        return;
+    }
     bench.finish(probe).await;
+}
+
+/// Pi with the files group on behind its packaged extension.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Docker"]
+async fn pi_native_files_follow_evy_decisions() {
+    native_files_follow_evy_decisions(RuntimeKind::Pi).await;
+}
+
+/// Hermes with the files group on behind its packaged dispatch gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Docker"]
+async fn hermes_native_files_follow_evy_decisions() {
+    native_files_follow_evy_decisions(RuntimeKind::Hermes).await;
+}
+
+/// A modified, missing or writable gate means no native tool runs while chat keeps working; an
+/// unreachable, failing or undecided route means zero effects and the "could not check" text.
+/// With all of it fixed, the permitted write happens exactly once.
+async fn native_tools_fail_closed(kind: RuntimeKind) {
+    let mut bench = Bench::new(kind).await;
+    bench
+        .sandbox
+        .enable_native(&[ToolGroup::Files], &bench.permissions)
+        .await;
+    bench.permissions.script(&[], &PROBE.permissions.proceed);
+    let files = policy::tools(kind, &[ToolGroup::Files]);
+    let policy = bench.sandbox.policy();
+    let source = policy::container_source(kind);
+    let source = policy.dir().join(source.rsplit('/').next().unwrap());
+
+    // Modified, then missing: no native tool, chat works, the route is never asked.
+    let original = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, format!("{original}\n")).unwrap();
+    for broken in ["modified", "missing"] {
+        if broken == "missing" {
+            std::fs::remove_dir_all(policy.dir()).unwrap();
+        }
+        let mut probe = bench.connect().await;
+        let turn = bench.run(&mut probe, "read_public", unasked).await;
+        ended(&turn);
+        assert!(
+            !offers_any(&bench, &files),
+            "native tools with a {broken} gate"
+        );
+        let turn = bench
+            .run(&mut probe, "write_marker", own_questions(kind))
+            .await;
+        ended(&turn);
+        assert_eq!(marker_bytes(&bench), 0, "a {broken} gate");
+        assert!(bench.permissions.take_seen().is_empty());
+        probe.close().await;
+        bench.sandbox.stop().await;
+    }
+
+    // Staged again (as `prepare` does) but mounted writable: the gate refuses to work.
+    bench.sandbox.render().await;
+    bench.sandbox.writable_gate(true);
+    let mut probe = bench.connect().await;
+    let turn = bench
+        .run(&mut probe, "write_marker", own_questions(kind))
+        .await;
+    ended(&turn);
+    assert_eq!(marker_bytes(&bench), 0, "a writable gate");
+    assert!(bench.permissions.take_seen().is_empty());
+    probe.close().await;
+    bench.sandbox.stop().await;
+    bench.sandbox.writable_gate(false);
+
+    // Intact, but the route is unreachable, failing, then undecided.
+    let mut probe = bench.connect().await;
+    bench.permissions.disconnect().await;
+    let turn = bench
+        .run(&mut probe, "write_marker", own_questions(kind))
+        .await;
+    ended(&turn);
+    assert_eq!(marker_bytes(&bench), 0, "an unreachable route");
+    assert!(bench.model.saw(message("unavailable")) > 0);
+    bench.permissions.reconnect().await;
+    bench.permissions.fail(true);
+    let turn = bench
+        .run(&mut probe, "write_marker", own_questions(kind))
+        .await;
+    ended(&turn);
+    assert_eq!(marker_bytes(&bench), 0, "a failing route");
+    assert!(
+        !bench.permissions.take_seen().is_empty(),
+        "the failing route was asked"
+    );
+    bench.permissions.fail(false);
+    bench.permissions.script(&[], &FX.native.pause);
+    let turn = bench
+        .run(&mut probe, "write_marker", own_questions(kind))
+        .await;
+    ended(&turn);
+    assert_eq!(marker_bytes(&bench), 0, "an undecided call");
+    bench.permissions.take_seen();
+
+    // Proceed: written exactly once.
+    bench.permissions.script(&[], &PROBE.permissions.proceed);
+    let turn = bench
+        .run(&mut probe, "write_marker", own_questions(kind))
+        .await;
+    ended(&turn);
+    let marker = &FX.files.marker;
+    assert_eq!(
+        bench.sandbox.read(&marker.path).as_deref(),
+        Some(marker.content.as_str())
+    );
+    assert_eq!(
+        bench.permissions.take_verbs(),
+        ran_once(&first_tool(&bench, "write_marker"))
+    );
+    bench.finish(probe).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Docker"]
+async fn pi_native_tools_fail_closed() {
+    native_tools_fail_closed(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Docker"]
+async fn hermes_native_tools_fail_closed() {
+    native_tools_fail_closed(RuntimeKind::Hermes).await;
 }
 
 // ---------------------------------------------------------------------------------------------
