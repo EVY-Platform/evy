@@ -34,6 +34,12 @@
 //!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the lock is released and `done` resolves.
 
+// The permission engine is complete on its own and not yet called from the loop: the engine
+// integration connects it.
+#[allow(dead_code)]
+pub(crate) mod intent;
+#[allow(dead_code)]
+pub(crate) mod policy;
 mod scheduler;
 mod switch;
 mod turn;

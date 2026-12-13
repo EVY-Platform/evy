@@ -23,6 +23,8 @@ pub struct Limits {
     pub store: StoreLimits,
     pub sync: SyncLimits,
     pub tools: ToolLimits,
+    pub approvals: ApprovalLimits,
+    pub intent: IntentLimits,
     pub docker: DockerLimits,
     /// Longest session id either runtime adapter accepts for a new import (it becomes a file
     /// name and, for Hermes, a variable value).
@@ -98,6 +100,24 @@ pub struct ToolLimits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ApprovalLimits {
+    /// Approval questions that may wait for the owner at once. One more cancels the turn.
+    pub max_pending: usize,
+    /// Bytes of preview text kept across every waiting question together.
+    pub preview_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntentLimits {
+    /// Largest request sent to the local intent model (the owner's text and selections).
+    pub max_request_bytes: usize,
+    /// Largest reply accepted from it.
+    pub max_response_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DockerLimits {
     /// Lines of build output kept for the error message of a failed build.
     pub build_tail_lines: usize,
@@ -144,6 +164,10 @@ impl Limits {
             ("sync page size", self.sync.page),
             ("tool server request limit", self.tools.max_request_bytes),
             ("tool server queue", self.tools.pending_requests),
+            ("pending approval limit", self.approvals.max_pending),
+            ("approval preview budget", self.approvals.preview_bytes),
+            ("intent request limit", self.intent.max_request_bytes),
+            ("intent response limit", self.intent.max_response_bytes),
             ("Docker build tail", self.docker.build_tail_lines),
             (
                 "Docker command description length",

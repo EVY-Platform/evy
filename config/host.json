@@ -21,7 +21,9 @@
     "runtimes": "runtimes",
     "pi_home": "home",
     "hermes_data": "data",
-    "workspace": "workspace"
+    "workspace": "workspace",
+    "permissions": "permissions",
+    "permissions_db": "permissions.sqlite3"
   },
   "tool_server": {
     "port": 0
