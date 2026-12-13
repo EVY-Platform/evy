@@ -1,15 +1,8 @@
 {
-  "gateway": {
-    "macos": "host.docker.internal",
-    "linux": "127.0.0.1"
-  },
+  "gateway": "host.docker.internal",
   "network": {
     "macos": "bridge",
     "linux": "host"
-  },
-  "run_as_host_user": {
-    "macos": false,
-    "linux": true
   },
   "container": {
     "workspace": "/workspace"

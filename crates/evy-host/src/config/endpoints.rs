@@ -9,8 +9,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use anyhow::{Result, bail};
 use url::{Host, Url};
 
-use super::DockerNetwork;
-use super::defaults::{DOCKER, MODEL};
+use super::defaults::{DOCKER, HOST, MODEL};
+use super::{DockerNetwork, Os};
 use crate::contracts::MCP;
 
 /// A host name or address a container uses to reach this machine.
@@ -134,6 +134,15 @@ pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
     Ok(OllamaOrigin { url, management })
 }
 
+/// Packaged gateway for `os`. Host networking uses this machine's loopback, because the
+/// container shares it. Bridge networking uses the name in `config/docker.json`.
+pub(crate) fn default_gateway(os: Os) -> String {
+    match *DOCKER.network.get(os) {
+        DockerNetwork::Host => HOST.loopback.to_string(),
+        DockerNetwork::Bridge => DOCKER.gateway.clone(),
+    }
+}
+
 /// Parse a gateway (packaged default or `EVY_DOCKER_HOSTNAME`): a host name or IP, no port.
 ///
 /// On a bridge network, loopback is the container itself and is refused. `allow_custom`
@@ -144,9 +153,10 @@ pub fn parse_gateway(
     name: &str,
     value: &str,
     allow_custom: bool,
-    default_gateway: &str,
-    network: DockerNetwork,
+    os: Os,
 ) -> Result<(Gateway, Option<String>)> {
+    let network = *DOCKER.network.get(os);
+    let default_gateway = default_gateway(os);
     let shape = format!("a host name or IP address such as {default_gateway}");
     let bracketed;
     let candidate = if value.contains(':') && !value.starts_with('[') {
@@ -165,20 +175,16 @@ pub fn parse_gateway(
     if is_unspecified(&borrowed) {
         bail!("{name} must not be a wildcard address ({shape})");
     }
-    if network == DockerNetwork::Host {
-        if is_loopback(&borrowed) {
-            return Ok((host, None));
-        }
-        bail!(
-            "{name} must be a loopback address or localhost, because on this system containers share the machine's network ({shape})"
-        );
+    if loopback_matches_network(
+        name,
+        &borrowed,
+        network,
+        &shape,
+        "must be a loopback address or localhost, because on this system containers share the machine's network",
+    )? {
+        return Ok((host, None));
     }
-    if is_loopback(&borrowed) {
-        bail!(
-            "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
-        );
-    }
-    if allowed_by_policy(&borrowed, default_gateway) {
+    if allowed_by_policy(&borrowed, &default_gateway) {
         return Ok((host, None));
     }
     if !allow_custom {
@@ -198,6 +204,25 @@ fn borrow(host: &Gateway) -> Host<&str> {
         Host::Domain(d) => Host::Domain(d.as_str()),
         Host::Ipv4(ip) => Host::Ipv4(*ip),
         Host::Ipv6(ip) => Host::Ipv6(*ip),
+    }
+}
+
+/// `Ok(true)` when host networking accepted a loopback address. Bridge networking rejects
+/// loopback (it is the container itself) and otherwise lets the caller continue.
+fn loopback_matches_network(
+    name: &str,
+    host: &Host<&str>,
+    network: DockerNetwork,
+    shape: &str,
+    host_rejection: &str,
+) -> Result<bool> {
+    match (network, is_loopback(host)) {
+        (DockerNetwork::Host, true) => Ok(true),
+        (DockerNetwork::Host, false) => bail!("{name} {host_rejection} ({shape})"),
+        (DockerNetwork::Bridge, true) => bail!(
+            "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
+        ),
+        (DockerNetwork::Bridge, false) => Ok(false),
     }
 }
 
@@ -241,12 +266,13 @@ pub fn parse_container_base(
     value: &str,
     api_path: &str,
     allow_custom: bool,
-    default_gateway: &str,
-    network: DockerNetwork,
+    os: Os,
 ) -> Result<Url> {
+    let network = *DOCKER.network.get(os);
+    let default_gateway = default_gateway(os);
     let shape = format!(
         "a base URL such as {}",
-        example_container_base(api_path, default_gateway)
+        example_container_base(api_path, &default_gateway)
     );
     let mut url = parse_http(name, value, &shape)?;
     if url.path().trim_end_matches('/') != api_path {
@@ -254,20 +280,16 @@ pub fn parse_container_base(
     }
     url.set_path(api_path);
     let host = url.host().expect("checked");
-    if network == DockerNetwork::Host {
-        if is_loopback(&host) {
-            return Ok(url);
-        }
-        bail!(
-            "{name} must name a loopback host: on this system containers share the machine's network ({shape})"
-        );
+    if loopback_matches_network(
+        name,
+        &host,
+        network,
+        &shape,
+        "must name a loopback host: on this system containers share the machine's network",
+    )? {
+        return Ok(url);
     }
-    if is_loopback(&host) {
-        bail!(
-            "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
-        );
-    }
-    if url.scheme() == "http" && !allowed_by_policy(&host, default_gateway) && !allow_custom {
+    if url.scheme() == "http" && !allowed_by_policy(&host, &default_gateway) && !allow_custom {
         bail!("{name} must use https, or http towards a trusted Docker gateway ({shape})");
     }
     Ok(url)

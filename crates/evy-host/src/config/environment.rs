@@ -234,28 +234,24 @@ pub fn env_example() -> String {
             .iter()
             .map(|(os, settings)| (*os, settings.example_default(v.target)))
             .collect();
-        let first = &values[0].1;
-        if values.iter().all(|(_, value)| value == first) {
-            match first {
-                Some(value) => {
-                    let _ = writeln!(out, "# {}={value}", v.name);
-                }
-                None => {
-                    let _ = writeln!(out, "# {}=", v.name);
-                }
-            }
+        let same = values.iter().all(|(_, value)| value == &values[0].1);
+        let rows = if same {
+            &values[..1]
         } else {
-            for (os, value) in &values {
-                let label = ENV.os_labels.get(*os);
-                match value {
-                    Some(value) => {
-                        let _ = writeln!(out, "# {}={value}  ({label})", v.name);
-                    }
-                    None => {
-                        let _ = writeln!(out, "# {}=  ({label})", v.name);
-                    }
-                }
-            }
+            values.as_slice()
+        };
+        for (os, value) in rows {
+            let suffix = if same {
+                String::new()
+            } else {
+                format!("  ({})", ENV.os_labels.get(*os))
+            };
+            let _ = writeln!(
+                out,
+                "# {}={}{suffix}",
+                v.name,
+                value.as_deref().unwrap_or("")
+            );
         }
     }
     out

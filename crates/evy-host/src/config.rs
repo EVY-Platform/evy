@@ -120,7 +120,6 @@ impl HostConfig {
 /// restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    os: Os,
     host: HostSettings,
     model: ModelSettings,
     docker: DockerSettings,
@@ -294,8 +293,6 @@ pub enum DockerNetwork {
 pub struct DockerSettings {
     gateway: Gateway,
     network: DockerNetwork,
-    /// Linux runs the container as this process so it can write the data directory.
-    run_as_host_user: bool,
     binary_candidates: Vec<PathBuf>,
     cli: DockerCli,
 }
@@ -319,11 +316,6 @@ impl DockerSettings {
 
     pub fn network(&self) -> DockerNetwork {
         self.network
-    }
-
-    /// When set, runtime containers are started as this process's uid and gid.
-    pub fn run_as_host_user(&self) -> bool {
-        self.run_as_host_user
     }
 
     /// `EVY_DOCKER`, every `PATH` entry, the packaged locations below `HOME`, then the packaged
@@ -393,18 +385,18 @@ impl Settings {
 
         let allow_custom = flag(env, EnvTarget::AllowCustomGateway)?.unwrap_or(false);
         let network = *defaults::DOCKER.network.get(os);
-        let default_gateway = defaults::DOCKER.gateway.get(os);
         let (gateway_name, gateway_value) = match env.text(EnvTarget::DockerGateway)? {
             Some((n, v)) => (n, v),
-            None => ("config/docker.json gateway", default_gateway.clone()),
+            None => {
+                let name = match network {
+                    DockerNetwork::Host => "config/host.json loopback",
+                    DockerNetwork::Bridge => "config/docker.json gateway",
+                };
+                (name, endpoints::default_gateway(os))
+            }
         };
-        let (gateway, warning) = endpoints::parse_gateway(
-            gateway_name,
-            &gateway_value,
-            allow_custom,
-            default_gateway,
-            network,
-        )?;
+        let (gateway, warning) =
+            endpoints::parse_gateway(gateway_name, &gateway_value, allow_custom, os)?;
         warnings.extend(warning);
         let docker_binary = &defaults::DOCKER.binary;
         let mut docker_candidates: Vec<PathBuf> =
@@ -434,7 +426,6 @@ impl Settings {
         let docker = DockerSettings {
             gateway,
             network,
-            run_as_host_user: *defaults::DOCKER.run_as_host_user.get(os),
             binary_candidates: docker_candidates,
             cli: DockerCli {
                 environment: pairs(&defaults::DOCKER.cli_environment),
@@ -455,14 +446,9 @@ impl Settings {
             }
         };
         let container_base = match env.text(EnvTarget::DockerOllamaUrl)? {
-            Some((n, v)) => endpoints::parse_container_base(
-                n,
-                &v,
-                &MODEL.container_api_path,
-                allow_custom,
-                default_gateway,
-                network,
-            )?,
+            Some((n, v)) => {
+                endpoints::parse_container_base(n, &v, &MODEL.container_api_path, allow_custom, os)?
+            }
             None => endpoints::derive_container_base(
                 &ollama,
                 &docker.gateway,
@@ -509,7 +495,6 @@ impl Settings {
             environment::port(env, target)?;
         }
         let settings = Settings {
-            os,
             host,
             model,
             docker,
@@ -569,11 +554,6 @@ impl Settings {
             );
         }
         Ok(())
-    }
-
-    /// The operating system these settings were resolved for.
-    pub fn os(&self) -> Os {
-        self.os
     }
 
     pub fn host(&self) -> &HostSettings {

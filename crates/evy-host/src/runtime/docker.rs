@@ -538,12 +538,12 @@ fn exec_args(container: &str, spec: &ExecSpec) -> Vec<OsString> {
     args
 }
 
-/// `uid:gid` for `--user` when [`DockerSettings::run_as_host_user`] is set, otherwise `None`.
+/// `uid:gid` for `--user` when the container shares this machine's network, otherwise `None`.
 ///
 /// A Linux container has no Docker Desktop file-sharing layer, so the image user cannot write a
 /// data directory owned by this process. macOS keeps the image's `USER`.
 pub(crate) fn host_user_arg(settings: &DockerSettings) -> Option<String> {
-    settings.run_as_host_user().then(|| {
+    (settings.network() == DockerNetwork::Host).then(|| {
         // SAFETY: these only read this process's credentials.
         let uid = unsafe { libc::getuid() };
         let gid = unsafe { libc::getgid() };
