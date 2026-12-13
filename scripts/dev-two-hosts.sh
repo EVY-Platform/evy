@@ -7,7 +7,8 @@
 # they connect without mDNS or relays. Ctrl-C (or SIGTERM) asks both to shut down gracefully and
 # waits until both have exited. Extra arguments are passed to both hosts (e.g. --fullscreen).
 #
-# Sourcing this file defines `resolve_hosts` without building or launching anything.
+# Sourcing this file defines `resolve_hosts` and `load_hosts` without building or launching
+# anything.
 
 EVY_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DEV_CONFIG=$EVY_ROOT/config/dev.json
@@ -33,8 +34,9 @@ port() {
         fail "$1 must be a port number from 1 to 65535, not '$2'"
 }
 
-# One line per host, tab-separated: label, data directory, runtime (empty: the saved one) and
-# sync port. Fails when two hosts would sync on the same port.
+# One line per host, separated by `|` (never in a plain name or path; unlike a tab, `read` keeps
+# the empty field): label, data directory, runtime (empty: the saved one) and sync port. Fails
+# when two hosts would sync on the same port.
 resolve_hosts() {
     local count base root i label runtime variable sync_port seen=" "
     count=$(config "$DEV_CONFIG" hosts)
@@ -56,16 +58,26 @@ resolve_hosts() {
         fi
         [[ "$seen" != *" $sync_port "* ]] || fail "two hosts would both sync on port $sync_port"
         seen="$seen$sync_port "
-        printf '%s\t%s\t%s\t%s\n' "$label" "$root/$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')" \
+        printf '%s|%s|%s|%s\n' "$label" "$root/$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')" \
             "$runtime" "$sync_port"
     done
+}
+
+# Fills `names`, `dirs`, `runtimes` and `ports` from `resolve_hosts`, one entry per host.
+load_hosts() {
+    local hosts label dir runtime sync_port
+    hosts=$(resolve_hosts) || return 1
+    names=() dirs=() runtimes=() ports=()
+    while IFS='|' read -r label dir runtime sync_port; do
+        names+=("$label") dirs+=("$dir") runtimes+=("$runtime") ports+=("$sync_port")
+    done <<<"$hosts"
 }
 
 main() {
     set -euo pipefail
     cd "$EVY_ROOT"
 
-    local package bin loopback hosts
+    local package bin loopback
     package=$(config "$DEV_CONFIG" package) && plain package "$package"
     bin=$(config "$DEV_CONFIG" binary) && plain binary "$bin"
     loopback=$(config "$HOST_CONFIG" loopback)
@@ -73,12 +85,8 @@ main() {
     local relay_flags=()
     [ "$(config "$DEV_CONFIG" relay)" = true ] || relay_flags=(--no-relay)
     [ "$(config "$DEV_CONFIG" hosts)" = 2 ] || fail "$DEV_CONFIG must describe exactly two hosts"
-    hosts=$(resolve_hosts) || exit 1
-
-    local names=() dirs=() runtimes=() ports=() label dir runtime sync_port
-    while IFS=$'\t' read -r label dir runtime sync_port; do
-        names+=("$label") dirs+=("$dir") runtimes+=("$runtime") ports+=("$sync_port")
-    done <<<"$hosts"
+    local names dirs runtimes ports
+    load_hosts || exit 1
 
     cargo build -p "$package"
 

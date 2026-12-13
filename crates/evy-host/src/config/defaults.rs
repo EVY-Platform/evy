@@ -463,7 +463,8 @@ mod tests {
         }
     }
 
-    /// `resolve_hosts` from the sourced launcher, with only these variables set.
+    /// The hosts the sourced launcher's `load_hosts` parsed, one `|`-separated line each, with
+    /// only these variables set.
     fn launcher_hosts(pairs: &[(&str, String)]) -> std::process::Output {
         let script =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/dev-two-hosts.sh");
@@ -472,7 +473,10 @@ mod tests {
             .env("PATH", &DEV_FX.shell_path)
             .arg("-c")
             // `$0` names the shell, so sourcing defines the functions without running `main`.
-            .arg("source \"$1\" && resolve_hosts")
+            .arg(concat!(
+                "source \"$1\" && load_hosts && for i in \"${!names[@]}\"; do printf ",
+                "'%s|%s|%s|%s\\n' \"${names[i]}\" \"${dirs[i]}\" \"${runtimes[i]}\" \"${ports[i]}\"; done"
+            ))
             .arg(&DEV_FX.shell)
             .arg(script);
         for (k, v) in pairs {
@@ -520,7 +524,7 @@ mod tests {
                 .map(|h| {
                     let runtime = h.runtime.map(RuntimeKind::as_str).unwrap_or_default();
                     format!(
-                        "{}\t{}\t{runtime}\t{}",
+                        "{}|{}|{runtime}|{}",
                         h.label,
                         h.data_dir.display(),
                         h.sync_port
