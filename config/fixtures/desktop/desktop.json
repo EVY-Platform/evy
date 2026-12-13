@@ -101,7 +101,14 @@
     "switcher_segment_height": 22,
     "bubble_max_width_fraction": 0.8,
     "composer_lines": { "min": 1, "max": 10 },
-    "empty_title_size": 24
+    "empty_title_size": 24,
+    "approval": {
+      "max_height_fraction": 0.6,
+      "panel_max_height_fraction": 0.5,
+      "fact_label_width": 96,
+      "arm_delay_ms": 400,
+      "countdown_tick_ms": 1000
+    }
   },
   "debug_panel": {
     "log_cap": 500,
@@ -130,7 +137,13 @@
       "seconds_decimals": 1,
       "millis": "{n} ms",
       "seconds": "{n} s"
-    }
+    },
+    "countdown": {
+      "minute_secs": 60,
+      "minutes": "{m} min {s} s",
+      "seconds": "{s} s"
+    },
+    "escaped_char": "\\u{{hex}}"
   },
   "shutdown": { "cap_ms": 20000 },
   "engine_runtime": {

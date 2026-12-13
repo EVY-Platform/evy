@@ -1,8 +1,9 @@
 //! Debug panel, cmd-D or the header button, on the right (the layout's debug panel width until I
 //! drag its divider): Host, Host rank, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store
 //! (counts, per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up
-//! to the log cap) as the last section of the same scroll. Renders every `HostSnapshot` field.
-//! Jargon is fine here.
+//! to the log cap) as the last section of the same scroll. Renders every `HostSnapshot` field,
+//! except that permissions appear as counts only: what a question would read or send and what a
+//! grant covers stay in the chat's trusted views. Jargon is fine here.
 
 use std::collections::VecDeque;
 
@@ -548,6 +549,23 @@ impl DebugPanel {
         section(ui, "Store", rows).into_any_element()
     }
 
+    /// Counts only: no question, effect, details or grant subject.
+    fn permissions_section(&self) -> AnyElement {
+        let ui = self.settings;
+        let s = &self.snapshot;
+        let pending = u64::try_from(s.pending_approvals.len()).unwrap_or(u64::MAX);
+        let grants = u64::try_from(s.grants.len()).unwrap_or(u64::MAX);
+        section(
+            ui,
+            "Permissions",
+            vec![
+                kv(ui, "pending questions", thousands(pending)),
+                kv(ui, "remembered grants", thousands(grants)),
+            ],
+        )
+        .into_any_element()
+    }
+
     fn switch_section(&self, now: i64) -> AnyElement {
         let ui = self.settings;
         let t = &ui.theme;
@@ -687,6 +705,7 @@ impl Render for DebugPanel {
                     .child(self.model_section())
                     .child(self.peers_section(now, cx))
                     .child(self.store_section())
+                    .child(self.permissions_section())
                     .child(self.switch_section(now))
                     .child(self.log_section()),
             )

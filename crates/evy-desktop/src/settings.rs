@@ -372,6 +372,27 @@ pub struct ChatSettings {
     pub composer_lines: ComposerLines,
     /// "Ask EVY anything."
     pub empty_title_size: Pixels,
+    pub approval: ApprovalSettings,
+}
+
+/// The permission question above the composer and the permissions panel.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalSettings {
+    /// Tallest the question gets, as a fraction of the chat column. Its text and details scroll
+    /// inside; the answer buttons always stay visible.
+    pub max_height_fraction: f32,
+    /// Tallest the permissions panel gets, as a fraction of the chat column.
+    pub panel_max_height_fraction: f32,
+    /// The label column of the effect (recipient, message, amount).
+    pub fact_label_width: Pixels,
+    /// A question that just appeared ignores clicks this long, so a click meant for the question
+    /// it replaced cannot answer it.
+    #[serde(rename = "arm_delay_ms", deserialize_with = "millis")]
+    pub arm_delay: Duration,
+    /// How often the remaining time is redrawn while a question waits.
+    #[serde(rename = "countdown_tick_ms", deserialize_with = "millis")]
+    pub countdown_tick: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -414,6 +435,10 @@ pub struct FormattingSettings {
     pub age: AgeSettings,
     pub thousands: ThousandsSettings,
     pub duration: DurationFormat,
+    pub countdown: CountdownFormat,
+    /// How a control or invisible character in text from a runtime is shown; `{hex}` is its code
+    /// point in lowercase hex.
+    pub escaped_char: String,
 }
 
 /// Ages count whole units of the largest unit that fits (the first unit below that).
@@ -453,6 +478,18 @@ pub struct DurationFormat {
     /// `{n}` milliseconds.
     pub millis: String,
     /// `{n}` seconds.
+    pub seconds: String,
+}
+
+/// Time left to answer a question, in whole seconds rounded up.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CountdownFormat {
+    /// Seconds in a minute: from this many seconds on, minutes are shown too.
+    pub minute_secs: u64,
+    /// `{m}` minutes and `{s}` seconds.
+    pub minutes: String,
+    /// `{s}` seconds.
     pub seconds: String,
 }
 
@@ -534,6 +571,22 @@ impl DesktopSettings {
             c.bubble_max_width_fraction > 0. && c.bubble_max_width_fraction <= 1.,
             "the chat bubble maximum width fraction must be in (0, 1]"
         );
+        let a = &c.approval;
+        for (what, fraction) in [
+            (
+                "chat approval maximum height fraction",
+                a.max_height_fraction,
+            ),
+            (
+                "chat approval panel maximum height fraction",
+                a.panel_max_height_fraction,
+            ),
+        ] {
+            ensure!(
+                fraction > 0. && fraction <= 1.,
+                "the {what} must be in (0, 1]"
+            );
+        }
         let d = &self.debug_panel;
         for (what, value) in [
             (
@@ -542,6 +595,7 @@ impl DesktopSettings {
             ),
             ("chat switcher segment height", c.switcher_segment_height),
             ("chat empty title size", c.empty_title_size),
+            ("chat approval fact label width", a.fact_label_width),
             ("debug panel field key width", d.field_key_width),
             ("debug panel log level width", d.log_level_width),
         ] {
@@ -553,6 +607,8 @@ impl DesktopSettings {
         let r = &self.engine_runtime;
         for (what, duration) in [
             ("debug panel copy feedback", d.copy_feedback),
+            ("chat approval arm delay", a.arm_delay),
+            ("chat approval countdown tick", a.countdown_tick),
             ("shutdown cap", self.shutdown.cap),
             ("engine runtime shutdown timeout", r.shutdown_timeout),
         ] {
@@ -795,6 +851,21 @@ impl FormattingSettings {
         ensure!(
             self.duration.millis.contains("{n}") && self.duration.seconds.contains("{n}"),
             "the formatting duration forms must contain {{n}}"
+        );
+        let countdown = &self.countdown;
+        ensure!(
+            countdown.minute_secs > 0,
+            "the formatting countdown minute must be positive"
+        );
+        ensure!(
+            countdown.minutes.contains("{m}")
+                && countdown.minutes.contains("{s}")
+                && countdown.seconds.contains("{s}"),
+            "the formatting countdown forms must contain {{m}} and {{s}}"
+        );
+        ensure!(
+            self.escaped_char.contains("{hex}"),
+            "the formatting escaped character must contain {{hex}}"
         );
         Ok(())
     }
