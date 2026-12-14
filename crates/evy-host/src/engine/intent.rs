@@ -224,9 +224,9 @@ pub mod benchmark {
         (INTENT.prompt_version.clone(), INTENT.schema_version.clone())
     }
 
-    /// Whether `model` is installed and runnable on the host's Ollama.
-    pub async fn probe(settings: &Settings, model: &str) -> Probe {
-        OllamaExtractor::new(settings).on_model(model).probe().await
+    /// Whether the agent's model is installed and runnable on the host's Ollama.
+    pub async fn probe(settings: &Settings) -> Probe {
+        OllamaExtractor::new(settings).probe().await
     }
 
     /// One extraction.
@@ -240,16 +240,15 @@ pub mod benchmark {
         pub elapsed: Duration,
     }
 
-    /// Run the host's extractor once with `model` on `message` with `selections` (a JSON list
-    /// of trusted selections). Fails only when the selections are malformed.
+    /// Run the host's extractor once on `message` with `selections` (a JSON list of trusted
+    /// selections). Fails only when the selections are malformed.
     pub async fn extract(
         settings: &Settings,
-        model: &str,
         message: &str,
         selections: &Value,
     ) -> Result<Extraction> {
         let input = owner_input(message, selections)?;
-        let extractor = OllamaExtractor::new(settings).on_model(model);
+        let extractor = OllamaExtractor::new(settings);
         let started = Instant::now();
         let (result, reply) = extractor.run_keeping_reply(&input).await;
         let elapsed = started.elapsed();

@@ -11,6 +11,7 @@
   "fake": {
     "bind": "127.0.0.1:0",
     "endpoint": "http://{addr}",
+    "remote_endpoint": "https://{addr}",
     "version": "0.40.21",
     "requires": "0.22.0",
     "newer_requires": "999.0.0",

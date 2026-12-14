@@ -42,6 +42,7 @@ use tokio::time::Instant;
 use super::Core;
 use super::facts::{self, Derived, Shown, TOOL_FACTS};
 use super::grants::{GrantId, NewGrant, PermissionStore};
+use super::intent::ollama::Failure;
 use super::intent::{Candidates, IntentExtractor, OwnerInput, Selection};
 use super::operations::{
     AuditReason, Authority, Code, Event as Audit, Outcome as Observed, Refusal, Source, Verdict,
@@ -53,7 +54,7 @@ use super::policy::{
 use super::turn::TurnPhase;
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
-use crate::config::{Component, IntentMode};
+use crate::config::Component;
 use crate::contracts::wire_name;
 use crate::record::{new_id, now_ms};
 use crate::runtime::RuntimeKind;
@@ -76,10 +77,13 @@ use view::TEXT;
 /// What the owner asked for in this turn, as far as extraction got.
 #[derive(Default)]
 pub(super) enum Intent {
-    /// Extraction is not applied: off, shadow, a scheduled turn, an input too large, or it
-    /// failed or ran out of time.
+    /// Nothing was extracted: a scheduled turn, an input too large, or extraction failed or ran
+    /// out of time. Ordinary policy decides every step.
     #[default]
     None,
+    /// An interactive turn whose first native step has not arrived yet. Extraction starts with
+    /// that step, when the model is no longer busy with the agent's first reply.
+    Deferred(OwnerInput),
     /// Extraction runs; gate calls wait for it.
     Pending,
     Ready {
@@ -278,11 +282,18 @@ pub(super) struct Scripted(pub super::IntentScript);
 #[async_trait]
 impl IntentExtractor for Scripted {
     async fn extract(&self, input: OwnerInput) -> anyhow::Result<Candidates> {
-        let json = (self.0)(&input.text)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("no extraction"))?;
-        Candidates::parse(&json)
+        let json = (self.0)(&input.text).await.ok_or(Failure::Unreachable)?;
+        Ok(Candidates::parse(&json).map_err(|_| Failure::InvalidReply)?)
     }
+}
+
+/// The reason code of an extraction error: all that is logged about it.
+fn failure_code(error: &anyhow::Error) -> String {
+    wire_name(
+        error
+            .downcast_ref::<Failure>()
+            .unwrap_or(&Failure::InvalidReply),
+    )
 }
 
 /// Recover before publishing the store to the engine or its history reader.
@@ -537,7 +548,12 @@ impl Core {
                     .as_millis() as i64,
             state: OpState::Held { reply },
         });
-        if !matches!(turn.approvals.intent, Intent::Pending) {
+        if matches!(turn.approvals.intent, Intent::Deferred(_)) {
+            self.begin_intent();
+        }
+        let pending =
+            (self.turn.as_ref()).is_some_and(|t| matches!(t.approvals.intent, Intent::Pending));
+        if !pending {
             self.decide_operation(&id);
         }
     }
@@ -1266,21 +1282,15 @@ impl Core {
     // Intent
     // -----------------------------------------------------------------------------------------
 
-    /// Start extracting what the owner asked for, off the loop, for the turn `generation`.
+    /// Keep what the owner wrote in the interactive turn, to read when its first native step
+    /// arrives ([`begin_intent`](Self::begin_intent)).
     ///
-    /// Off skips the call. Shadow and enforce use the same extractor. Shadow only logs aggregate
-    /// counts; enforce may cover a request or deny a matched prohibition. The call is cancelled
-    /// when the turn is retired, and a result that arrives afterwards is ignored.
-    pub(super) fn start_intent(
-        &mut self,
-        generation: u64,
-        text: String,
-        selections: Vec<Selection>,
-    ) {
+    /// Every interactive turn that uses a native tool is read; scheduled turns never reach here.
+    /// Extraction shares the agent's model, which answers one request at a time, so starting it
+    /// with the turn would delay the agent's first reply by the whole extraction. A turn that
+    /// uses no native tool needs no extraction at all.
+    pub(super) fn defer_intent(&mut self, text: String, selections: Vec<Selection>) {
         let settings = &self.config.settings.engine().intent;
-        if settings.mode == IntentMode::Off {
-            return;
-        }
         let input = OwnerInput { text, selections };
         let size = input.text.len()
             + input
@@ -1289,13 +1299,36 @@ impl Core {
                 .map(|s| s.label.len() + s.document.as_ref().map_or(0, String::len))
                 .sum::<usize>();
         if size > settings.limits.max_request_bytes {
+            self.log.info(
+                Component::Engine,
+                "this request is too long to read; ordinary permission checks apply",
+            );
             return;
         }
+        let turn = self
+            .turn
+            .as_mut()
+            .expect("intent is kept for an admitted turn");
+        turn.approvals.intent = Intent::Deferred(input);
+    }
 
+    /// Start extracting what the owner asked for, off the loop, at the turn's first native step.
+    ///
+    /// The turn's steps wait until extraction answers or its timeout passes. A verified match
+    /// may cover a requested step once and a matched prohibition denies it; any failure leaves
+    /// ordinary policy in force. The call is cancelled when the turn is retired, and a result
+    /// that arrives afterwards is ignored.
+    fn begin_intent(&mut self) {
         let conn_id = self.running().map(|r| r.conn.id());
-        let timeout = settings.timeout;
-        let enforce = settings.mode == IntentMode::Enforce;
+        let timeout = self.config.settings.engine().intent.timeout;
         let extractor = self.intent.clone();
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let Intent::Deferred(input) = std::mem::take(&mut turn.approvals.intent) else {
+            return;
+        };
+        let generation = turn.generation;
         let message = move |result| super::TaskMsg::Intent {
             generation,
             conn_id,
@@ -1306,28 +1339,26 @@ impl Core {
                 let result =
                     match tokio::time::timeout(timeout, extractor.extract(input.clone())).await {
                         Ok(Ok(candidates)) => Ok((input, candidates)),
-                        Ok(Err(_)) => Err("extraction failed"),
-                        Err(_) => Err("extraction timed out"),
+                        Ok(Err(error)) => Err(failure_code(&error)),
+                        Err(_) => Err(wire_name(&Failure::Timeout)),
                     };
                 message(result)
             },
-            move |_| message(Err("extraction failed")),
+            move |_| message(Err(wire_name(&Failure::Unreachable))),
         );
         let turn = self
             .turn
             .as_mut()
             .expect("intent starts with an admitted turn");
         turn.approvals.extraction = Some(IntentExtraction(task));
-        if enforce {
-            turn.approvals.intent = Intent::Pending;
-        }
+        turn.approvals.intent = Intent::Pending;
     }
 
     pub(super) fn on_intent(
         &mut self,
         generation: u64,
         conn_id: Option<u64>,
-        result: Result<(OwnerInput, Candidates), &'static str>,
+        result: Result<(OwnerInput, Candidates), String>,
     ) {
         let current = self.running().map(|r| r.conn.id());
         let Some(turn) = self.turn.as_mut() else {
@@ -1339,25 +1370,26 @@ impl Core {
         {
             return;
         }
-        if !matches!(turn.approvals.intent, Intent::Pending) {
-            let summary = match result {
-                Ok((_, c)) => format!(
-                    "{} requests, {} exclusions, {} unresolved",
-                    c.requests.len(),
-                    c.exclusions.len(),
-                    c.unresolved.len()
-                ),
-                Err(reason) => reason.to_owned(),
-            };
-            self.log
-                .debug(Component::Engine, format!("shadow intent: {summary}"));
-            return;
-        }
-        turn.approvals.intent = match result {
-            Ok((input, candidates)) if candidates.validate(&input).is_ok() => {
-                Intent::Ready { input, candidates }
+        let checked = result.and_then(|(input, candidates)| match candidates.validate(&input) {
+            Ok(()) => Ok((input, candidates)),
+            Err(_) => Err(wire_name(&Failure::InvalidEvidence)),
+        });
+        turn.approvals.intent = match checked {
+            Ok((input, candidates)) => Intent::Ready { input, candidates },
+            Err(reason) => {
+                // Only the reason code: never the owner's text or the model's reply.
+                self.log.info(
+                    Component::Engine,
+                    format!(
+                        "could not read what was asked in this turn ({reason}); ordinary \
+                         permission checks apply"
+                    ),
+                );
+                Intent::None
             }
-            _ => Intent::None,
+        };
+        let Some(turn) = self.turn.as_mut() else {
+            return;
         };
         let held: Vec<String> = (turn.approvals.ops.iter())
             .filter(|g| matches!(g.state, OpState::Held { .. }))
@@ -1471,12 +1503,7 @@ impl Core {
         };
         let approvals = &mut turn.approvals;
         // Cancel the call and discard any result already queued.
-        if approvals.extraction.take().is_some() && !matches!(approvals.intent, Intent::Pending) {
-            self.log.debug(
-                Component::Engine,
-                "shadow intent: turn ended before measurement",
-            );
-        }
+        approvals.extraction = None;
         approvals.intent = Intent::None;
         if !approvals.questions.is_empty() {
             approvals.interrupted = true;

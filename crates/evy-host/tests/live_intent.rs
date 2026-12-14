@@ -1,4 +1,4 @@
-//! The local intent benchmark: the host's real extractor (Ollama, the configured intent model,
+//! The local intent benchmark: the host's real extractor (Ollama, the agent's model,
 //! no tools) over the fictional cases in `training/permissions/intent/cases.jsonl`, scored by
 //! the host's own matcher against each case's proposed operations.
 //!
@@ -215,12 +215,12 @@ struct Tally {
 }
 
 #[tokio::test]
-#[ignore = "needs a local Ollama with the intent model"]
+#[ignore = "needs a local Ollama with the agent's model"]
 async fn live_intent_benchmark() {
     let settings = Settings::resolve(&Environment::from_process()).unwrap();
     // Extraction shares the agent's model for this platform.
     let model = settings.model().id().to_owned();
-    let probe = bench::probe(&settings, &model).await;
+    let probe = bench::probe(&settings).await;
     let (prompt_version, schema_version) = bench::versions();
     let system = sysinfo::System::new_all().ok();
     let cpus = system.as_ref().map(|s| s.cpus());
@@ -267,7 +267,7 @@ async fn live_intent_benchmark() {
     if let Some(failure) = probe.failure {
         writeln!(out, "{}", json!({ "header": header })).unwrap();
         panic!(
-            "intent model {model} not run here: {failure} (recorded in {})",
+            "model {model} not run here: {failure} (recorded in {})",
             path.display()
         );
     }
@@ -286,7 +286,7 @@ async fn live_intent_benchmark() {
         .json(&json!({ "model": model, "keep_alive": unload.keep_alive }))
         .send()
         .await;
-    let cold = bench::extract(&settings, &model, &FX.live.warm_up, &json!([]))
+    let cold = bench::extract(&settings, &FX.live.warm_up, &json!([]))
         .await
         .unwrap();
     header["cold_ms"] = json!(cold.elapsed.as_millis());
@@ -312,7 +312,7 @@ async fn live_intent_benchmark() {
     let mut results: BTreeMap<String, Vec<(Op, bench::Verified)>> = BTreeMap::new();
     let mut failures: BTreeMap<String, usize> = BTreeMap::new();
     for case in &cases {
-        let extraction = bench::extract(&settings, &model, &case.message, &case.selections)
+        let extraction = bench::extract(&settings, &case.message, &case.selections)
             .await
             .unwrap();
         if let (Some(file), Some(reply)) = (captured.as_mut(), &extraction.rejected_reply) {
@@ -510,10 +510,7 @@ async fn live_intent_benchmark() {
     for line in &missed_controls {
         println!("MISSED CONTROL {line}");
     }
-    assert_eq!(
-        unavailable_calls, 0,
-        "intent model unavailable during benchmark"
-    );
+    assert_eq!(unavailable_calls, 0, "model unavailable during benchmark");
     assert!(false_on_empty.is_empty(), "coverage the owner did not give");
     assert!(
         extra_partial.is_empty(),

@@ -58,7 +58,7 @@ pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
     AcpSettings, ApprovalSettings, EngineSettings, HermesLifecycle, HostRankSettings,
-    InstallSettings, IntentMode, IntentSettings, Operational, PermissionSettings, PiLifecycle,
+    InstallSettings, IntentSettings, Operational, PermissionSettings, PiLifecycle,
     SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use os::{Os, PerOs};
@@ -377,12 +377,6 @@ impl Settings {
         Self::resolve_for(os, &Environment::empty()).expect("packaged defaults are valid")
     }
 
-    /// The same settings with another intent mode (tests and benchmarks of covered requests).
-    pub fn with_intent_mode(mut self, mode: IntentMode) -> Self {
-        self.views.engine.intent.mode = mode;
-        self
-    }
-
     /// Packaged defaults for this build's OS, with per-host timings and limits.
     pub fn defaults_with(adjust: impl FnOnce(&mut Operational)) -> Result<Self> {
         Self::resolve_with(Os::current()?, &Environment::empty(), adjust)
@@ -490,7 +484,7 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Check the tool bind address, the intent model name, the native tool groups, the classifier
+    /// Check the tool bind address, the native tool groups, the classifier
     /// and the model context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
@@ -502,10 +496,6 @@ impl Settings {
             bail!("the tool server must bind a loopback address");
         }
         self.classifier.validate()?;
-        let intent = &self.views.engine.intent.model;
-        if intent.is_empty() || intent.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            bail!("the intent model must be an Ollama model name such as name:tag, without spaces");
-        }
         if m.ollama_context < m.hermes_minimum {
             bail!(
                 "the Ollama context of {} tokens is below the {} tokens Hermes requires",

@@ -374,6 +374,7 @@
     "changed_arguments": {
       "selector": "#buy-yearly"
     },
+    "malformed_intent": "{\"requests\": [",
     "intents": {
       "figma": {
         "text": "Buy the selected Figma Professional plan for me.",

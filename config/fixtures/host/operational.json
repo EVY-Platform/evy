@@ -32,7 +32,6 @@
   "approval_preview_bytes": 65536,
   "permission_audit_rows": 10000,
   "permission_history_rows": 200,
-  "intent_model": "qwen3.5:9b",
   "intent_max_request_bytes": 32768,
   "intent_max_response_bytes": 8192,
   "restart_delays_ms": [

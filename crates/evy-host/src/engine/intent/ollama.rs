@@ -4,9 +4,10 @@
 //!   loopback over plain http (the origin EVY itself manages). Any other origin, a remote agent
 //!   configuration included, receives nothing: the owner's text never leaves the machine for
 //!   extraction. The client uses no proxy and follows no redirect.
-//! - **Its own model.** The model is `settings.engine().intent.model`, independent of the
-//!   agent's model. Nothing is ever pulled: a missing model is reported by [`probe`] and gives
-//!   no candidates.
+//! - **The agent's model.** Extraction uses the agent's model for this platform
+//!   (`settings.model().id()`), so nothing is downloaded or loaded twice. The model manager pulls
+//!   it; extraction never does: a missing model is reported by [`probe`] and gives no
+//!   candidates.
 //! - **Fresh and fixed.** Every call is a new conversation: the versioned system prompt of
 //!   `config/contracts/intent.json`, then one user turn holding the owner's message verbatim,
 //!   the text the owner quoted (listed apart, as data) and the labels of the trusted selections.
@@ -52,7 +53,7 @@ pub enum Failure {
     NotLoopback,
     /// Ollama did not answer, or answered with a redirect (never followed).
     Unreachable,
-    /// The intent model's weights are not installed.
+    /// The model's weights are not installed.
     MissingWeights,
     /// Ollama answers but this build cannot run the model or the request.
     Unsupported,
@@ -76,7 +77,7 @@ impl std::fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// Whether the intent model can run here, without loading or pulling it.
+/// Whether the model can run here, without loading or pulling it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probe {
     /// `None` when the model is installed on a build that can run it.
@@ -152,12 +153,18 @@ impl OllamaExtractor {
         let model = settings.model();
         OllamaExtractor::with(
             model.ollama().clone(),
+            model.id(),
             &settings.engine().intent,
             model.timing(),
         )
     }
 
-    fn with(origin: OllamaOrigin, intent: &IntentSettings, timing: ModelTiming) -> OllamaExtractor {
+    fn with(
+        origin: OllamaOrigin,
+        model: &str,
+        intent: &IntentSettings,
+        timing: ModelTiming,
+    ) -> OllamaExtractor {
         let http = reqwest::Client::builder()
             .connect_timeout(timing.connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -166,7 +173,7 @@ impl OllamaExtractor {
             .expect("reqwest client");
         OllamaExtractor {
             origin,
-            model: intent.model.clone(),
+            model: model.to_owned(),
             timeout: intent.timeout,
             probe_timeout: timing.request_timeout,
             limits: intent.limits,
@@ -188,7 +195,7 @@ impl OllamaExtractor {
         format!("{}{path}", self.origin.base())
     }
 
-    /// Whether the intent model is installed and runnable, from `/api/version`, `/api/tags` and
+    /// Whether the model is installed and runnable, from `/api/version`, `/api/tags` and
     /// `/api/show`. Never loads or pulls anything.
     pub(crate) async fn probe(&self) -> Probe {
         let mut probe = Probe {
@@ -246,15 +253,6 @@ impl OllamaExtractor {
             .error_for_status()?
             .json()
             .await?)
-    }
-
-    /// The same extractor on another installed model. Only the intent benchmark uses this, to
-    /// run the platform's agent model.
-    pub(crate) fn on_model(self, model: &str) -> OllamaExtractor {
-        OllamaExtractor {
-            model: model.to_owned(),
-            ..self
-        }
     }
 
     /// Extract the owner's request. A message that cannot be sent whole gives an unresolved
@@ -464,12 +462,15 @@ mod tests {
         bind: String,
         /// `{addr}` is the bound address.
         endpoint: String,
+        /// The same address as an agent origin EVY does not manage (`EVY_OLLAMA_URL` over
+        /// https), as a remote one is.
+        remote_endpoint: String,
         version: String,
         requires: String,
         /// A least version no Ollama has yet.
         newer_requires: String,
         digest: String,
-        /// The agent's model in these tests: never the intent model.
+        /// The agent's model in these tests, which extraction shares.
         agent_model: String,
         /// A `/api/chat` reply whose `message.content` each test fills.
         envelope: Value,
@@ -573,7 +574,7 @@ mod tests {
 
     async fn tags(State(f): State<Arc<Fake>>) -> Response {
         f.hits.fetch_add(1, Ordering::SeqCst);
-        let model = Settings::defaults().engine().intent.model.clone();
+        let model = FX.fake.agent_model.clone();
         let models: Vec<Value> = (f.installed.then_some(model).into_iter())
             .map(|m| json!({ "name": m, "model": m, "digest": FX.fake.digest }))
             .collect();
@@ -609,7 +610,7 @@ mod tests {
         fill(&FX.fake.endpoint, &[("addr", &addr.to_string())])
     }
 
-    /// Settings pointing at `endpoint`, with the agent on a model other than the intent model.
+    /// Settings pointing at `endpoint`, with the agent on the fixture's model.
     fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
         let env = Environment::empty()
             .with(name(EnvTarget::OllamaUrl), endpoint)
@@ -653,13 +654,9 @@ mod tests {
         let settings = settings(&serve(fake.clone()).await, None);
         OllamaExtractor::new(&settings).run(&input()).await.unwrap();
         let body = fake.chats.lock().unwrap()[0].clone();
-        let intent_model = &settings.engine().intent.model;
-        assert_ne!(
-            intent_model,
-            settings.model().id(),
-            "the agent model differs"
-        );
-        assert_eq!(body["model"], json!(intent_model));
+        // Extraction shares the agent's model, whatever it is.
+        assert_eq!(settings.model().id(), FX.fake.agent_model);
+        assert_eq!(body["model"], json!(settings.model().id()));
         assert_eq!(body["stream"], json!(false));
         assert_eq!(body["think"], json!(INTENT.think));
         assert_eq!(body["format"], INTENT.schema);
@@ -774,12 +771,37 @@ mod tests {
         // The same fixture, treated as a remote, externally managed origin.
         let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
         let settings = settings(&endpoint, None);
-        let extractor =
-            OllamaExtractor::with(remote, &settings.engine().intent, settings.model().timing());
+        let extractor = OllamaExtractor::with(
+            remote,
+            settings.model().id(),
+            &settings.engine().intent,
+            settings.model().timing(),
+        );
         assert_eq!(extractor.run(&input()).await, Err(Failure::NotLoopback));
         let probe = extractor.probe().await;
         assert_eq!(probe.failure, Some(Failure::NotLoopback));
         assert_eq!(fake.hits(), 0);
+    }
+
+    /// With the agent pointed at an origin EVY does not manage, extraction sends nothing to it:
+    /// not a request, not even a connection.
+    #[tokio::test]
+    async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
+        let listener = tokio::net::TcpListener::bind(&FX.fake.bind).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let remote = fill(&FX.fake.remote_endpoint, &[("addr", &addr)]);
+        let settings = settings(&remote, None);
+        assert_eq!(
+            settings.model().ollama().management(),
+            OllamaManagement::External
+        );
+        let extractor = OllamaExtractor::new(&settings);
+        assert_eq!(extractor.run(&input()).await, Err(Failure::NotLoopback));
+        assert_eq!(extractor.probe().await.failure, Some(Failure::NotLoopback));
+        assert!(
+            futures::FutureExt::now_or_never(listener.accept()).is_none(),
+            "nothing connected to the agent's origin"
+        );
     }
 
     #[tokio::test]

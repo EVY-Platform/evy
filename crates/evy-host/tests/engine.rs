@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
@@ -94,6 +94,8 @@ struct ApprovalData {
     /// Arguments a runtime might send at claim instead of the prepared ones.
     changed_arguments: Value,
     intents: BTreeMap<String, IntentCase>,
+    /// An extractor reply that is not in the agreed shape.
+    malformed_intent: String,
 }
 
 #[derive(Deserialize)]
@@ -471,8 +473,6 @@ struct Opts {
     settings: Option<evy_host::config::Settings>,
     /// Answers intent extraction (none: the packaged extractor, which proposes nothing).
     intent: Option<IntentScript>,
-    /// How a scripted extractor is applied. `None` enforces, so a script's matches count.
-    intent_mode: Option<evy_host::config::IntentMode>,
 }
 
 impl Default for Opts {
@@ -487,7 +487,6 @@ impl Default for Opts {
             peer_addrs: BTreeMap::new(),
             settings: None,
             intent: None,
-            intent_mode: None,
         }
     }
 }
@@ -525,12 +524,7 @@ impl Host {
         config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         if let Some(script) = opts.intent {
-            // A scripted extractor stands for a benchmarked one. Enforce unless the test says
-            // otherwise, so its matches count.
-            let mode = opts
-                .intent_mode
-                .unwrap_or(evy_host::config::IntentMode::Enforce);
-            config.settings = Arc::new((*config.settings).clone().with_intent_mode(mode));
+            // A scripted extractor stands for a benchmarked one.
             parts = parts.with_intent_script(script);
         }
         parts.hooks = opts.hooks;
@@ -4020,96 +4014,179 @@ async fn approval_paid_booking_asks_even_when_the_owner_requested_it() {
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn approval_only_enforcement_acts_on_a_prohibition() {
-    use evy_host::config::IntentMode::{Enforce, Off, Shadow};
+/// A scripted extractor that records each call.
+fn counted_intent(
+    answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> (IntentScript, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let script: IntentScript = Arc::new(move |text| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(answer(text)))
+    });
+    (script, calls)
+}
 
+#[tokio::test]
+async fn approval_intent_runs_on_every_interactive_turn_at_its_first_native_step() {
+    let scripted = scripted_intent();
+    let (script, calls) = counted_intent(move |text| futures::executor::block_on(scripted(text)));
+    let opts = Opts {
+        intent: Some(script),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let purchase = call("figma_purchase");
+    let deny = GATE["replies"]["deny"]["reason"].as_str().unwrap();
+    // Every interactive turn is read, with no setting to turn it off: a matched prohibition
+    // denies the purchase each time. The turn is read once, at its first native step.
+    for turn in 1..=2 {
+        let (chat, gate) = host
+            .streaming_request(&FX.approvals.intents["prohibited_purchase"])
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), turn - 1, "not before a step");
+        let reply = gate.prepare("buy", purchase).await;
+        assert!(denied(&reply, deny), "{reply}");
+        assert!(host.snap().pending_approvals.is_empty());
+        assert!(proceeds(
+            &gate.prepare("write", call("workspace_write")).await
+        ));
+        assert!(host.stop(&chat).await.cancelled);
+        assert_eq!(calls.load(Ordering::SeqCst), turn);
+    }
+    // A turn that uses no native tool leaves the shared model to the agent.
+    let (chat, _gate) = host
+        .streaming_request(&FX.approvals.intents["prohibited_purchase"])
+        .await;
+    assert!(host.stop(&chat).await.cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_intent_never_runs_on_a_scheduled_turn() {
+    let (script, calls) = counted_intent(|_| None);
+    let opts = Opts {
+        settings: Some(short_approvals()),
+        intent: Some(script),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let now = now_ms();
+    let schedule = schedule_for(
+        &host,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.scheduled_tool_due_in_ms,
+    );
+    let chat = schedule.conversation_id.clone();
+    host.wait_event(|e| {
+        matches!(
+            e,
+            Event::TurnStarted {
+                scheduled: true,
+                ..
+            }
+        )
+    })
+    .await;
+    let gate = host.gate_for(&chat).await;
+    // The step is decided at once, without waiting for an extraction that never starts.
+    let waiting = gate.ask("page", call("signed_in_page"));
+    let question = host.questions(1).await;
+    assert!(question.scheduled);
+    host.wait_event(|e| is_turn_end(e, &chat)).await;
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("expired")));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    host.shutdown().await;
+}
+
+/// A failed extraction (no answer, a malformed reply, evidence that is not the owner's words, a
+/// timeout) supplies nothing: the purchase asks as it would without any extraction, and the
+/// owner's prohibition is not inferred.
+#[tokio::test]
+async fn approval_a_failed_extraction_leaves_ordinary_policy() {
     let case = &FX.approvals.intents["prohibited_purchase"];
-    for mode in [Off, Shadow, Enforce] {
-        let called = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&called);
-        let script = scripted_intent();
+    // Another request's candidates: their evidence is not in this message.
+    let foreign = FX.approvals.intents["booking"].candidates.to_string();
+    let failures: [(&str, IntentScript); 4] = [
+        ("missing", Arc::new(|_| Box::pin(std::future::ready(None)))),
+        (
+            "malformed",
+            Arc::new(|_| {
+                Box::pin(std::future::ready(Some(
+                    FX.approvals.malformed_intent.clone(),
+                )))
+            }),
+        ),
+        (
+            "not the owner's words",
+            Arc::new(move |_| Box::pin(std::future::ready(Some(foreign.clone())))),
+        ),
+        ("timeout", Arc::new(|_| Box::pin(std::future::pending()))),
+    ];
+    for (why, script) in failures {
         let opts = Opts {
-            intent_mode: Some(mode),
-            intent: Some(Arc::new(move |text| {
-                flag.store(true, Ordering::SeqCst);
-                script(text)
-            })),
+            settings: Some(short_approvals()),
+            intent: Some(script),
             ..Opts::default()
         };
         let (_fixture, mut host) = approval_host(opts).await;
         let (chat, gate) = host.streaming_request(case).await;
-        let purchase = call("figma_purchase");
-        if mode == Enforce {
-            let reply = gate.prepare("buy", purchase).await;
-            assert!(
-                denied(&reply, GATE["replies"]["deny"]["reason"].as_str().unwrap()),
-                "{reply}"
-            );
-            assert!(host.snap().pending_approvals.is_empty());
-            assert!(host.stop(&chat).await.cancelled);
-        } else {
-            let waiting = gate.ask("buy", purchase);
-            let question = host.questions(1).await;
-            assert_eq!(
-                (question.kind, question.risk),
-                (ApprovalKind::Action, ApprovalRisk::High)
-            );
-            if mode == Shadow {
-                host.wait_logged("shadow intent: 1 requests, 1 exclusions, 0 unresolved")
-                    .await;
-            }
-            assert!(host.stop(&chat).await.cancelled);
-            assert!(denied(
-                &waiting.await.unwrap().unwrap(),
-                reason("cancelled")
-            ));
-        }
+        let waiting = gate.ask("buy", call("figma_purchase"));
+        let question = host.questions(1).await;
+        assert_eq!(
+            (question.kind, question.risk),
+            (ApprovalKind::Action, ApprovalRisk::High),
+            "{why}"
+        );
+        host.answer(&question, OwnerDecision::Decline);
+        assert!(
+            denied(&waiting.await.unwrap().unwrap(), reason("declined")),
+            "{why}"
+        );
+        // Ordinary work is not blocked either.
+        assert!(
+            proceeds(&gate.prepare("write", call("workspace_write")).await),
+            "{why}"
+        );
+        assert!(host.stop(&chat).await.cancelled);
         host.shutdown().await;
-        assert_eq!(called.load(Ordering::SeqCst), mode != Off);
     }
 }
 
 #[tokio::test]
 async fn approval_stop_cancels_an_unfinished_extraction() {
-    use evy_host::config::IntentMode::{Enforce, Shadow};
-
-    for mode in [Shadow, Enforce] {
-        let (started, mut calls) = mpsc::unbounded_channel();
-        let opts = Opts {
-            intent_mode: Some(mode),
-            intent: Some(Arc::new(move |_| {
-                let (reply, pending) = oneshot::channel();
-                started.send(reply).unwrap();
-                Box::pin(async move { pending.await.ok() })
-            })),
-            ..Opts::default()
-        };
-        let (_fixture, mut host) = approval_host(opts).await;
-        let (chat, gate) = host.streaming_request(&FX.approvals.intents["figma"]).await;
-        let mut reply = timeout(TIMING.timeout(), calls.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let waiting = gate.ask("buy", call("figma_purchase"));
-        host.wait_logged("asks to use").await;
-        if mode == Shadow {
-            host.questions(1).await;
-        } else {
-            assert!(host.snap().pending_approvals.is_empty());
-        }
-        host.send(Command::CancelTurn);
-        timeout(TIMING.timeout(), reply.closed())
-            .await
-            .expect("extractor still running");
-        assert!(denied(
-            &waiting.await.unwrap().unwrap(),
-            reason("cancelled")
-        ));
-        assert!(host.finish(&chat).await.cancelled);
-        assert!(host.snap().pending_approvals.is_empty());
-        host.shutdown().await;
-    }
+    let (started, mut calls) = mpsc::unbounded_channel();
+    let opts = Opts {
+        intent: Some(Arc::new(move |_| {
+            let (reply, pending) = oneshot::channel();
+            started.send(reply).unwrap();
+            Box::pin(async move { pending.await.ok() })
+        })),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming_request(&FX.approvals.intents["figma"]).await;
+    let waiting = gate.ask("buy", call("figma_purchase"));
+    let mut reply = timeout(TIMING.timeout(), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    host.wait_logged("asks to use").await;
+    // The turn's first step waits for the extraction.
+    assert!(host.snap().pending_approvals.is_empty());
+    host.send(Command::CancelTurn);
+    timeout(TIMING.timeout(), reply.closed())
+        .await
+        .expect("extractor still running");
+    assert!(denied(
+        &waiting.await.unwrap().unwrap(),
+        reason("cancelled")
+    ));
+    assert!(host.finish(&chat).await.cancelled);
+    assert!(host.snap().pending_approvals.is_empty());
+    host.shutdown().await;
 }
 
 #[tokio::test]

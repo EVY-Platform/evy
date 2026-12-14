@@ -217,8 +217,8 @@ impl Engine {
                 ))),
                 SyncConfig::from_host_config(config),
             )
-            // The one place a local intent extractor is chosen: Ollama on this machine only.
-            // `IntentSettings::mode` decides whether its result may cover anything.
+            // The one place the intent extractor is chosen: the agent's model on the Ollama on
+            // this machine only. It runs on every interactive turn.
             .with_intent(Arc::new(intent::ollama::OllamaExtractor::new(
                 &config.settings,
             )))
@@ -492,7 +492,8 @@ enum TaskMsg {
     Intent {
         generation: u64,
         conn_id: Option<u64>,
-        result: Result<(intent::OwnerInput, intent::Candidates), &'static str>,
+        /// An error is a failure's reason code only.
+        result: Result<(intent::OwnerInput, intent::Candidates), String>,
     },
 }
 

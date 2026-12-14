@@ -26,6 +26,7 @@
   "snapshot": {
     "host_id": "abc",
     "name": "A",
-    "data_dir": "/tmp/a"
+    "data_dir": "/tmp/a",
+    "remote_origin": "https://models.example.test"
   }
 }

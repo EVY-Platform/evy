@@ -126,7 +126,7 @@ pub struct PermissionLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntentLimits {
-    /// Largest request sent to the local intent model (the owner's text and selections).
+    /// Largest request sent to the local model for intent extraction (the owner's text and selections).
     pub max_request_bytes: usize,
     /// Largest reply accepted from it.
     pub max_response_bytes: usize,

@@ -173,25 +173,12 @@ pub struct PermissionSettings {
     pub limits: PermissionLimits,
 }
 
-/// Whether the owner's extracted request may stand in for a question.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IntentMode {
-    /// No extraction: every protected step is decided without it. The default.
-    Off,
-    /// Extract and log aggregate counts only. Requests and prohibitions are both ignored.
-    Shadow,
-    /// A verified match covers the requested operation once. A matched prohibition denies it.
-    Enforce,
-}
-
-/// How the owner's request is extracted locally.
+/// How the owner's request is extracted on every interactive turn, with the agent's own model
+/// on the local Ollama.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntentSettings {
-    /// The Ollama model that extracts it: its own setting, whatever model the agent uses.
-    pub model: String,
-    pub mode: IntentMode,
-    /// Bound on one extraction. A later result is dropped.
+    /// Bound on one extraction, during which the turn's first step waits. A later result is
+    /// dropped.
     pub timeout: Duration,
     pub limits: IntentLimits,
 }
@@ -364,8 +351,6 @@ impl Operational {
                     limits: l.permissions,
                 },
                 intent: IntentSettings {
-                    model: super::defaults::MODEL.intent.model.clone(),
-                    mode: super::defaults::MODEL.intent.mode,
                     timeout: t.intent_timeout,
                     limits: l.intent,
                 },
@@ -593,8 +578,6 @@ mod tests {
         assert_eq!(permissions.audit_rows, count("permission_audit_rows"));
         assert_eq!(permissions.history_rows, count("permission_history_rows"));
         let intent = &s.engine().intent;
-        assert_eq!(intent.model, want["intent_model"]);
-        assert_eq!(intent.mode, IntentMode::Off);
         assert_eq!(
             intent.limits.max_request_bytes,
             count("intent_max_request_bytes")
