@@ -24,8 +24,10 @@
 //! - **Lifetime.** All of this belongs to the turn. Stop, expiry, overflow, a switch's drain
 //!   (questions stay answerable until the turn ends) and shutdown retire it: waiting gates are
 //!   denied, permits not yet claimed are cancelled in the store, native requests are answered
-//!   `cancelled`, and a reply that still ends normally afterwards is not committed. Expiry and
-//!   overflow end the turn with a message in its chat, scheduled turns included.
+//!   `cancelled`, in-flight intent extraction is cancelled, and a reply that still ends normally
+//!   afterwards is not committed. An accepted Stop wins over that late normal end even when
+//!   nothing was waiting. Expiry and overflow end the turn with a message in its chat,
+//!   scheduled turns included.
 //! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
 //!   `Debug` shows ids and states only.
 
@@ -72,7 +74,8 @@ use view::TEXT;
 /// What the owner asked for in this turn, as far as extraction got.
 #[derive(Default)]
 pub(super) enum Intent {
-    /// No extraction: a scheduled turn, an input too large, or it failed or ran out of time.
+    /// Extraction is not applied: off, shadow, a scheduled turn, an input too large, or it
+    /// failed or ran out of time.
     #[default]
     None,
     /// Extraction runs; gate calls wait for it.
@@ -83,6 +86,15 @@ pub(super) enum Intent {
     },
 }
 
+/// Cancel the model call when the turn is retired, including on early exits.
+struct IntentExtraction(tokio::task::AbortHandle);
+
+impl Drop for IntentExtraction {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The approval state of the active turn.
 #[derive(Default)]
 pub(super) struct Approvals {
@@ -90,6 +102,8 @@ pub(super) struct Approvals {
     /// Unresolved questions, oldest first.
     questions: Vec<Question>,
     pub intent: Intent,
+    /// Opt-in extraction still running. Dropped on retirement, which cancels it.
+    extraction: Option<IntentExtraction>,
     /// Indices of extracted requests already spent on an operation.
     consumed: BTreeSet<usize>,
     /// A question or native request was cancelled, expired or overflowed: a reply that still
@@ -262,7 +276,9 @@ pub(super) struct Scripted(pub super::IntentScript);
 #[async_trait]
 impl IntentExtractor for Scripted {
     async fn extract(&self, input: OwnerInput) -> anyhow::Result<Candidates> {
-        let json = (self.0)(&input.text).ok_or_else(|| anyhow::anyhow!("no extraction"))?;
+        let json = (self.0)(&input.text)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("no extraction"))?;
         Candidates::parse(&json)
     }
 }
@@ -329,16 +345,20 @@ impl Core {
     }
 
     /// The owner's saved grants in plain words, for the snapshot.
-    pub(super) fn refresh_grants(&mut self) {
+    pub(super) fn refresh_grants(&mut self) -> bool {
         let owner = self.owner();
         let views = self
             .store()
             .map(|store| store.views(&owner, &self.host_id, now_ms()));
         match views {
             Some(Ok(views)) => self.snap.grants = views,
-            Some(Err(e)) => self.log.warn(Component::Engine, format!("{e}")),
+            Some(Err(e)) => {
+                self.log.warn(Component::Engine, format!("{e}"));
+                return false;
+            }
             None => self.snap.grants.clear(),
         }
+        true
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1168,37 +1188,30 @@ impl Core {
     }
 
     pub(super) fn revoke_grant(&mut self, grant: String) {
-        let revoked = self
-            .store()
-            .map(|store| store.revoke(&GrantId::from(grant), now_ms()));
-        match revoked {
-            Some(Ok(true)) => self
-                .log
-                .info(Component::Engine, "a saved permission was withdrawn"),
-            Some(Ok(false)) => {}
-            Some(Err(e)) => self.log.warn(Component::Engine, format!("{e}")),
-            None => {}
+        use crate::api::RevokeOutcome;
+        let write = self.store().ok_or(()).and_then(|store| {
+            store
+                .revoke(&GrantId::from(grant.clone()), now_ms())
+                .map_err(|e| {
+                    self.log
+                        .warn(Component::Engine, format!("withdrawing permission: {e}"));
+                })
+        });
+        // A committed write confirms removal even if refreshing the other grants fails.
+        if write.is_ok() {
+            self.snap.grants.retain(|g| g.id != grant);
         }
-        self.refresh_grants();
-    }
-
-    pub(super) fn show_permission_history(&mut self) {
-        let limit = self
-            .config
-            .settings
-            .engine()
-            .permissions
-            .limits
-            .history_rows;
-        let history = match self.store().map(|store| store.history(limit)) {
-            Some(Ok(history)) => history,
-            Some(Err(e)) => {
-                self.log.warn(Component::Engine, format!("{e}"));
-                Vec::new()
-            }
-            None => Vec::new(),
+        let outcome = match write {
+            Err(()) => RevokeOutcome::Failed {
+                message: TEXT.revoke_failed.clone(),
+            },
+            Ok(false) => RevokeOutcome::Absent,
+            Ok(true) if self.refresh_grants() => RevokeOutcome::Revoked,
+            Ok(true) => RevokeOutcome::RefreshFailed {
+                message: TEXT.refresh_failed.clone(),
+            },
         };
-        self.emit(Event::PermissionHistory(history));
+        self.emit(Event::GrantRevoked { grant, outcome });
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1206,86 +1219,67 @@ impl Core {
     // -----------------------------------------------------------------------------------------
 
     /// Start extracting what the owner asked for, off the loop, for the turn `generation`.
+    ///
+    /// Off skips the call. Shadow and enforce use the same extractor. Shadow only logs aggregate
+    /// counts; enforce may cover a request or deny a matched prohibition. The call is cancelled
+    /// when the turn is retired, and a result that arrives afterwards is ignored.
     pub(super) fn start_intent(
         &mut self,
         generation: u64,
         text: String,
         selections: Vec<Selection>,
     ) {
-        let settings = self.config.settings.engine().intent.clone();
-        let Some(turn) = self.turn.as_mut() else {
+        let settings = &self.config.settings.engine().intent;
+        if settings.mode == IntentMode::Off {
             return;
-        };
+        }
         let input = OwnerInput { text, selections };
         let size = input.text.len()
-            + (input.selections.iter())
+            + input
+                .selections
+                .iter()
                 .map(|s| s.label.len() + s.document.as_ref().map_or(0, String::len))
                 .sum::<usize>();
         if size > settings.limits.max_request_bytes {
-            // The request cannot be extracted whole: nothing is covered by inference.
-            turn.approvals.intent = Intent::None;
             return;
         }
-        match settings.mode {
-            IntentMode::Off => {
-                turn.approvals.intent = Intent::None;
-                return;
-            }
-            IntentMode::Shadow => {
-                // Measure without relying on it: decisions never wait for or use the result,
-                // and only aggregate counts are logged.
-                turn.approvals.intent = Intent::None;
-                let extractor = self.intent.clone();
-                let log = self.log.clone();
-                let work =
-                    async move {
-                        let line =
-                            match tokio::time::timeout(settings.timeout, extractor.extract(input))
-                                .await
-                            {
-                                Ok(Ok(c)) => format!(
-                                    "shadow intent: {} requests, {} exclusions, {} unresolved",
-                                    c.requests.len(),
-                                    c.exclusions.len(),
-                                    c.unresolved.len()
-                                ),
-                                Ok(Err(_)) => "shadow intent: extraction failed".to_owned(),
-                                Err(_) => "shadow intent: extraction timed out".to_owned(),
-                            };
-                        log.debug(Component::Engine, line);
-                    };
-                tokio::spawn(work);
-                return;
-            }
-            IntentMode::Enforce => {}
-        }
-        turn.approvals.intent = Intent::Pending;
-        let extractor = self.intent.clone();
+
         let conn_id = self.running().map(|r| r.conn.id());
-        let work = async move {
-            let result = tokio::time::timeout(settings.timeout, extractor.extract(input.clone()))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map(|candidates| (input, candidates));
-            super::TaskMsg::Intent {
-                generation,
-                conn_id,
-                result,
-            }
-        };
-        self.spawn_task(work, move |_| super::TaskMsg::Intent {
+        let timeout = settings.timeout;
+        let enforce = settings.mode == IntentMode::Enforce;
+        let extractor = self.intent.clone();
+        let message = move |result| super::TaskMsg::Intent {
             generation,
             conn_id,
-            result: None,
-        });
+            result,
+        };
+        let task = self.spawn_task(
+            async move {
+                let result =
+                    match tokio::time::timeout(timeout, extractor.extract(input.clone())).await {
+                        Ok(Ok(candidates)) => Ok((input, candidates)),
+                        Ok(Err(_)) => Err("extraction failed"),
+                        Err(_) => Err("extraction timed out"),
+                    };
+                message(result)
+            },
+            move |_| message(Err("extraction failed")),
+        );
+        let turn = self
+            .turn
+            .as_mut()
+            .expect("intent starts with an admitted turn");
+        turn.approvals.extraction = Some(IntentExtraction(task));
+        if enforce {
+            turn.approvals.intent = Intent::Pending;
+        }
     }
 
     pub(super) fn on_intent(
         &mut self,
         generation: u64,
         conn_id: Option<u64>,
-        result: Option<(OwnerInput, Candidates)>,
+        result: Result<(OwnerInput, Candidates), &'static str>,
     ) {
         let current = self.running().map(|r| r.conn.id());
         let Some(turn) = self.turn.as_mut() else {
@@ -1293,12 +1287,26 @@ impl Core {
         };
         if turn.generation != generation
             || current != conn_id
-            || !matches!(turn.approvals.intent, Intent::Pending)
+            || turn.approvals.extraction.take().is_none()
         {
             return;
         }
+        if !matches!(turn.approvals.intent, Intent::Pending) {
+            let summary = match result {
+                Ok((_, c)) => format!(
+                    "{} requests, {} exclusions, {} unresolved",
+                    c.requests.len(),
+                    c.exclusions.len(),
+                    c.unresolved.len()
+                ),
+                Err(reason) => reason.to_owned(),
+            };
+            self.log
+                .debug(Component::Engine, format!("shadow intent: {summary}"));
+            return;
+        }
         turn.approvals.intent = match result {
-            Some((input, candidates)) if candidates.validate(&input).is_ok() => {
+            Ok((input, candidates)) if candidates.validate(&input).is_ok() => {
                 Intent::Ready { input, candidates }
             }
             _ => Intent::None,
@@ -1414,6 +1422,14 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
+        // Cancel the call and discard any result already queued.
+        if approvals.extraction.take().is_some() && !matches!(approvals.intent, Intent::Pending) {
+            self.log.debug(
+                Component::Engine,
+                "shadow intent: turn ended before measurement",
+            );
+        }
+        approvals.intent = Intent::None;
         if !approvals.questions.is_empty() {
             approvals.interrupted = true;
         }

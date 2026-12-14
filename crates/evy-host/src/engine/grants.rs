@@ -176,7 +176,6 @@ impl PermissionStore {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }

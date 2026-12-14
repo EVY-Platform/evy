@@ -177,12 +177,11 @@ pub struct PermissionSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IntentMode {
-    /// No extraction: every protected step is decided without it.
+    /// No extraction: every protected step is decided without it. The default.
     Off,
-    /// Extract and log aggregate counts only. Nothing is covered by inference. The default until
-    /// the intent benchmark passes on this platform.
+    /// Extract and log aggregate counts only. Requests and prohibitions are both ignored.
     Shadow,
-    /// A verified match covers the requested operation once.
+    /// A verified match covers the requested operation once. A matched prohibition denies it.
     Enforce,
 }
 
@@ -588,6 +587,7 @@ mod tests {
         assert_eq!(permissions.history_rows, count("permission_history_rows"));
         let intent = &s.engine().intent;
         assert_eq!(intent.model, want["intent_model"]);
+        assert_eq!(intent.mode, IntentMode::Off);
         assert_eq!(
             intent.limits.max_request_bytes,
             count("intent_max_request_bytes")

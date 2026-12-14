@@ -124,7 +124,8 @@ type ActiveGeneration = Arc<Mutex<Option<u64>>>;
 impl ToolServer {
     /// Bind `bind` (loopback only) before the runtime profiles start. The gateway forwards to
     /// the host's loopback (Docker Desktop's host.docker.internal by default). Each route
-    /// requires separate credentials for Pi and Hermes, new on every launch.
+    /// requires separate credentials for Pi and Hermes, issued when this server starts. An
+    /// adapter restart rewrites the gate file with that existing token.
     pub(crate) fn start(
         settings: &Settings,
     ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {

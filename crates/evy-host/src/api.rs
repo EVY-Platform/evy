@@ -1,5 +1,5 @@
-//! The UI contract: commands into the engine, events out of it, the published [`HostSnapshot`]
-//! and [`HistoryRequest`]s for saved chats.
+//! The UI contract: commands into the engine, events out of it, the published [`HostSnapshot`],
+//! [`HistoryRequest`]s for saved chats and permission history.
 //!
 //! The desktop app depends only on these types and an [`crate::engine::EngineHandle`] made of
 //! channel ends, so view tests can drive it with a fake engine.
@@ -56,9 +56,9 @@ pub enum Command {
         decision: OwnerDecision,
     },
     /// Withdraw a permission I asked EVY to remember. Takes effect before the next access.
+    /// Answered with [`Event::GrantRevoked`]: a confirmed withdrawal removes the grant even if
+    /// the rest of the list cannot be refreshed.
     RevokeGrant { grant: String },
-    /// Ask for the recent local permission history (answered with `Event::PermissionHistory`).
-    ShowPermissionHistory,
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
 }
@@ -113,9 +113,12 @@ pub enum Event {
     /// the chat list and the open chat again with [`HistoryRequest`]s. Coalesced, so one signal
     /// may cover many records.
     StoreChanged,
-    /// Recent permission decisions and outcomes on this host, newest first. Shown by the trusted
-    /// UI only: never sent to a runtime, synced or exported.
-    PermissionHistory(Vec<AuditView>),
+    /// What [`Command::RevokeGrant`] did to one remembered permission. Shown by the trusted UI
+    /// only. A failed write leaves the grant available for retry.
+    GrantRevoked {
+        grant: String,
+        outcome: RevokeOutcome,
+    },
     Log(LogLine),
 }
 
@@ -136,10 +139,12 @@ pub struct ToolActivity {
 /// go to the host log.
 pub type Reply<T> = oneshot::Sender<Result<T, String>>;
 
-/// UI → engine queries for saved chats, sent on [`crate::engine::EngineHandle::history`] and
+/// UI → engine queries for saved chats and local permission history, sent on [`crate::engine::EngineHandle::history`] and
 /// answered in order, off the UI thread. Not part of [`Command`]: it carries channel ends.
 #[derive(Debug)]
 pub enum HistoryRequest {
+    /// Recent local permission decisions and outcomes, newest first.
+    Permissions { reply: Reply<Vec<AuditView>> },
     /// Every saved chat, most recently updated first.
     List {
         reply: Reply<Vec<ConversationSummary>>,
@@ -359,6 +364,22 @@ pub struct GrantView {
     pub granted_at_ms: i64,
     /// End of this grant’s lifetime (Unix ms). The store rechecks it at dispatch.
     pub expires_at_ms: i64,
+}
+
+/// What withdrawing one remembered permission did. A failed write is not a failed refresh:
+/// [`Self::RefreshFailed`] means the withdrawal committed and the list could not be read afterwards.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum RevokeOutcome {
+    /// It was in force and is withdrawn. Operations still waiting on it were invalidated in that
+    /// same commit.
+    Revoked,
+    /// It was already gone.
+    Absent,
+    /// The withdrawal did not commit. The permission may still be in force.
+    Failed { message: String },
+    /// The withdrawal committed, then the list of permissions could not be read.
+    RefreshFailed { message: String },
 }
 
 /// What became of one protected operation.

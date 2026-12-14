@@ -3,6 +3,10 @@
 //! launch's tool endpoint. Templates never hold a value the settings own; rendering is
 //! structured (JSON and YAML trees, never text substitution), so any model name round-trips.
 //!
+//! With a native tool group on (an [`Activation`]), Pi's profile loads EVY's gate extension from
+//! the read-only policy mount, and Hermes' profile adds the group's toolsets; Hermes' saved command
+//! exceptions are emptied on every render either way.
+//!
 //! Lifecycle and file permissions stay with the adapters.
 
 use std::sync::LazyLock;
@@ -14,6 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::config::ModelSettings;
 use crate::contracts::SESSIONS;
 use crate::runtime::RuntimeKind;
+use crate::runtime::policy::{self, Activation};
 use crate::tools::ToolEndpoint;
 
 pub(crate) const PI_MODELS_JSON: &str = include_str!("../../../../config/runtimes/pi/models.json");
@@ -115,6 +120,24 @@ impl Templates {
         }
         if hermes.get("mcp_servers").is_some() {
             bail!("hermes/config.yaml: mcp_servers is written by EVY");
+        }
+        if hermes["approvals"]["mode"] != json!(policy::hermes_approvals_mode()) {
+            bail!(
+                "hermes/config.yaml: approvals.mode must be {}",
+                policy::hermes_approvals_mode()
+            );
+        }
+        if hermes["approvals"]["timeout"].as_u64().is_none() {
+            bail!("hermes/config.yaml: approvals.timeout must be a number of seconds");
+        }
+        if hermes[policy::hermes_allowlist_key()] != json!([]) {
+            bail!(
+                "hermes/config.yaml: {} must be empty",
+                policy::hermes_allowlist_key()
+            );
+        }
+        if !pi_settings["extensions"].is_array() {
+            bail!("pi/settings.json: extensions must be a list");
         }
         Ok(Templates {
             pi_provider: pi_provider.clone(),
@@ -224,7 +247,27 @@ pub struct PiProfile {
     pub system_md: &'static str,
 }
 
-pub(crate) fn render_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<PiProfile> {
+/// Hermes' own approval timeout must outlast EVY's wait for a decision, or Hermes would give up
+/// on a question EVY is still asking the owner.
+pub(crate) fn check_hermes_approvals(prepare_wait: std::time::Duration) -> Result<()> {
+    let seconds = TEMPLATES.hermes["approvals"]["timeout"]
+        .as_u64()
+        .expect("checked at load");
+    if std::time::Duration::from_secs(seconds) <= prepare_wait {
+        bail!(
+            "hermes/config.yaml: approvals.timeout ({seconds} s) must be longer than EVY's \
+             approval timeout plus grace ({} ms)",
+            prepare_wait.as_millis()
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn render_pi(
+    model: &ModelSettings,
+    tools: Option<&ToolEndpoint>,
+    gate: Option<&Activation>,
+) -> Result<PiProfile> {
     let t = &*TEMPLATES;
     let mut models = t.pi_models.clone();
     let provider = &mut models["providers"][&t.pi_provider];
@@ -238,6 +281,14 @@ pub(crate) fn render_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> 
     let mut settings = t.pi_settings.clone();
     settings["defaultProvider"] = json!(t.pi_provider);
     settings["defaultModel"] = json!(model.id());
+    if gate.is_some() {
+        // `defaultTools` stays empty: the extension activates the enabled tools itself, after its
+        // hook is in place.
+        settings["extensions"]
+            .as_array_mut()
+            .expect("checked at load")
+            .push(json!(policy::container_source(RuntimeKind::Pi)));
+    }
 
     let servers: Map<String, Value> = tools
         .map(|tools| {
@@ -258,8 +309,24 @@ pub(crate) fn render_pi(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> 
 }
 
 /// Hermes' `profiles/<profile>/config.yaml`.
-pub(crate) fn render_hermes(model: &ModelSettings, tools: Option<&ToolEndpoint>) -> Result<String> {
+pub(crate) fn render_hermes(
+    model: &ModelSettings,
+    tools: Option<&ToolEndpoint>,
+    gate: Option<&Activation>,
+) -> Result<String> {
     let mut config = TEMPLATES.hermes.clone();
+    // A saved "always allow" never survives a start (the template's list is empty).
+    config[policy::hermes_allowlist_key()] = json!([]);
+    if let Some(gate) = gate {
+        let acp = config["platform_toolsets"]["acp"]
+            .as_array_mut()
+            .expect("checked at load");
+        acp.extend(
+            policy::hermes_toolsets(&gate.groups)
+                .into_iter()
+                .map(Value::from),
+        );
+    }
     let m = &mut config["model"];
     m["default"] = json!(model.id());
     m["base_url"] = json!(model.container_base().as_str());
@@ -304,7 +371,15 @@ mod tests {
     }
 
     #[derive(serde::Deserialize)]
+    struct NativeCase {
+        /// The last of Pi's extensions with the files group on.
+        pi_extensions_tail: String,
+        hermes_acp: Value,
+    }
+
+    #[derive(serde::Deserialize)]
     struct Fixture {
+        native_tools: NativeCase,
         default: Case,
         overridden: Case,
         punctuated_models: Vec<String>,
@@ -348,14 +423,14 @@ mod tests {
         let f = fixture();
         for case in [f.default, f.overridden] {
             let settings = settings(&case.env);
-            let pi = render_pi(settings.model(), None).unwrap();
+            let pi = render_pi(settings.model(), None, None).unwrap();
             let models: Value = serde_json::from_str(&pi.models_json).unwrap();
             let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
             assert_eq!(models, case.pi_models, "{:?}", case.env);
             assert_eq!(pi_settings, case.pi_settings, "{:?}", case.env);
             let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
             assert_eq!(mcp, json!({"mcpServers": {}}));
-            let hermes = render_hermes(settings.model(), None).unwrap();
+            let hermes = render_hermes(settings.model(), None, None).unwrap();
             assert_eq!(parse_yaml(&hermes), case.hermes, "{:?}", case.env);
         }
     }
@@ -366,12 +441,12 @@ mod tests {
         let settings = Settings::defaults();
         let tools = ToolEndpoint::fixture();
         assert_eq!(
-            render_pi(settings.model(), Some(&tools)).unwrap(),
-            render_pi(settings.model(), Some(&tools)).unwrap()
+            render_pi(settings.model(), Some(&tools), None).unwrap(),
+            render_pi(settings.model(), Some(&tools), None).unwrap()
         );
         assert_eq!(
-            render_hermes(settings.model(), Some(&tools)).unwrap(),
-            render_hermes(settings.model(), Some(&tools)).unwrap()
+            render_hermes(settings.model(), Some(&tools), None).unwrap(),
+            render_hermes(settings.model(), Some(&tools), None).unwrap()
         );
     }
 
@@ -383,13 +458,13 @@ mod tests {
                 id.as_str(),
             )]))
             .unwrap();
-            let pi = render_pi(settings.model(), None).unwrap();
+            let pi = render_pi(settings.model(), None, None).unwrap();
             let models: Value = serde_json::from_str(&pi.models_json).unwrap();
             let entry = &models["providers"][&pi_provider().name]["models"][0];
             assert_eq!(entry["id"], json!(id));
             // A custom model is never shown under the packaged model's label.
             assert_eq!(entry["name"], json!(id));
-            let hermes = parse_yaml(&render_hermes(settings.model(), None).unwrap());
+            let hermes = parse_yaml(&render_hermes(settings.model(), None, None).unwrap());
             assert_eq!(hermes["model"]["default"], json!(id), "{id}");
         }
     }
@@ -397,7 +472,7 @@ mod tests {
     /// PyYAML reads YAML 1.1, where a bare `off` is false: string values must stay quoted.
     #[test]
     fn hermes_strings_stay_strings_for_yaml_1_1_readers() {
-        let text = render_hermes(Settings::defaults().model(), None).unwrap();
+        let text = render_hermes(Settings::defaults().model(), None, None).unwrap();
         let line = text
             .lines()
             .find(|l| l.trim_start().starts_with("enabled:"))
@@ -410,12 +485,55 @@ mod tests {
         let f = fixture().tool_server;
         let tools = ToolEndpoint::fixture();
         let settings = Settings::defaults();
-        let pi = render_pi(settings.model(), Some(&tools)).unwrap();
+        let pi = render_pi(settings.model(), Some(&tools), None).unwrap();
         let mcp: Value = serde_json::from_str(&pi.mcp_json).unwrap();
         assert_eq!(mcp, f.pi);
-        let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools)).unwrap());
+        let hermes = parse_yaml(&render_hermes(settings.model(), Some(&tools), None).unwrap());
         assert_eq!(hermes["platform_toolsets"]["acp"], f.hermes_acp);
         assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
+    }
+
+    /// With the files group on, Pi loads the gate from its read-only mount (and still names no
+    /// default tool), and Hermes enables the file toolset before EVY's server.
+    #[test]
+    fn a_gate_adds_the_extension_and_the_toolsets() {
+        let f = fixture().native_tools;
+        let tools = ToolEndpoint::fixture();
+        let settings = Settings::defaults();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = crate::config::DataLayout::new(dir.path());
+        let gate = |kind| Activation {
+            policy: policy::staged(&layout, kind),
+            groups: vec![policy::ToolGroup::Files],
+        };
+        let pi = render_pi(settings.model(), Some(&tools), Some(&gate(RuntimeKind::Pi))).unwrap();
+        let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
+        let extensions = pi_settings["extensions"].as_array().unwrap();
+        assert_eq!(extensions.last().unwrap(), &json!(f.pi_extensions_tail));
+        assert_eq!(pi_settings["defaultTools"], json!([]));
+        let plain = render_pi(settings.model(), Some(&tools), None).unwrap();
+        assert_eq!(plain.mcp_json, pi.mcp_json);
+
+        let hermes = parse_yaml(
+            &render_hermes(
+                settings.model(),
+                Some(&tools),
+                Some(&gate(RuntimeKind::Hermes)),
+            )
+            .unwrap(),
+        );
+        assert_eq!(hermes["platform_toolsets"]["acp"], f.hermes_acp);
+        assert_eq!(hermes[policy::hermes_allowlist_key()], json!([]));
+    }
+
+    /// Hermes' own question must outlast EVY's wait for the owner.
+    #[test]
+    fn hermes_approvals_outlast_the_approval_deadline() {
+        let wait = Settings::defaults().tools().prepare_wait;
+        check_hermes_approvals(wait).unwrap();
+        let seconds = TEMPLATES.hermes["approvals"]["timeout"].as_u64().unwrap();
+        let longer = std::time::Duration::from_secs(seconds);
+        assert!(check_hermes_approvals(longer).is_err());
     }
 
     /// Sessions created before identity tracking belong to the original model.
@@ -450,8 +568,8 @@ mod tests {
         for env in &f.presentation_only {
             let changed = settings(env);
             assert_ne!(
-                render_pi(changed.model(), None).unwrap(),
-                render_pi(Settings::defaults_for(Os::Macos).model(), None).unwrap(),
+                render_pi(changed.model(), None, None).unwrap(),
+                render_pi(Settings::defaults_for(Os::Macos).model(), None, None).unwrap(),
                 "{env:?} should change the rendered profile"
             );
             for kind in RuntimeKind::ALL {
@@ -472,7 +590,7 @@ mod tests {
         )]);
         for settings in [Settings::defaults(), settings(&other)] {
             assert_eq!(settings.model().reasoning_effort(), f.reasoning_effort);
-            let pi = render_pi(settings.model(), None).unwrap();
+            let pi = render_pi(settings.model(), None, None).unwrap();
             let models: Value = serde_json::from_str(&pi.models_json).unwrap();
             let entry = &models["providers"][&pi_provider().name]["models"][0];
             assert_eq!(
@@ -483,7 +601,7 @@ mod tests {
                 entry["reasoning"],
                 TEMPLATES.pi_models["providers"][&TEMPLATES.pi_provider]["models"][0]["reasoning"]
             );
-            let hermes = parse_yaml(&render_hermes(settings.model(), None).unwrap());
+            let hermes = parse_yaml(&render_hermes(settings.model(), None, None).unwrap());
             assert_eq!(
                 hermes["agent"]["reasoning_effort"],
                 json!(f.reasoning_effort)

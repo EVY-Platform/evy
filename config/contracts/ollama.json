@@ -3,7 +3,9 @@
     "version": "/api/version",
     "tags": "/api/tags",
     "pull": "/api/pull",
-    "ps": "/api/ps"
+    "ps": "/api/ps",
+    "chat": "/api/chat",
+    "show": "/api/show"
   },
   "pull_stream": true,
   "pull_success": "success",

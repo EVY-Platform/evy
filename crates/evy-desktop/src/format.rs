@@ -105,6 +105,48 @@ pub fn duration_ms(ms: u64) -> String {
     }
 }
 
+/// Time left until a deadline, in whole seconds rounded up: "1 min 45 s", "45 s"; "0 s" once it
+/// has passed.
+pub fn countdown(ms_left: i64) -> String {
+    let f = &formatting().countdown;
+    let left = Duration::from_millis(u64::try_from(ms_left).unwrap_or_default());
+    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    if secs < f.minute_secs {
+        return f.seconds.replace("{s}", &secs.to_string());
+    }
+    f.minutes
+        .replace("{m}", &(secs / f.minute_secs).to_string())
+        .replace("{s}", &(secs % f.minute_secs).to_string())
+}
+
+/// Text from a runtime made safe to read: line breaks and tabs stay, every other control
+/// character and every invisible formatting character (zero-width spaces and joiners, direction
+/// marks, embeddings, overrides and isolates, the byte order mark) is shown as its escaped code
+/// point, so nothing in a command or a diff can hide or reorder what is displayed.
+pub fn escape_controls(text: &str) -> String {
+    let template = &formatting().escaped_char;
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_hidden(c) {
+            out.push_str(&template.replace("{hex}", &format!("{:x}", u32::from(c))));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_hidden(c: char) -> bool {
+    match c {
+        '\n' | '\t' => false,
+        '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2069}'
+        | '\u{feff}' => true,
+        c => c.is_control(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::LazyLock;
@@ -121,6 +163,22 @@ mod tests {
         clock: String,
         thousands: Vec<Thousands>,
         duration_ms: Vec<Millis>,
+        countdown: Vec<Countdown>,
+        escape_controls: Vec<Escape>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Countdown {
+        ms_left: i64,
+        expected: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Escape {
+        text: String,
+        expected: String,
     }
 
     #[derive(serde::Deserialize)]
@@ -170,6 +228,26 @@ mod tests {
         }
         for case in &FX.duration_ms {
             assert_eq!(duration_ms(case.ms), case.expected);
+        }
+        for case in &FX.countdown {
+            assert_eq!(
+                countdown(case.ms_left),
+                case.expected,
+                "{} ms",
+                case.ms_left
+            );
+        }
+    }
+
+    #[test]
+    fn control_characters_are_shown_escaped() {
+        for case in &FX.escape_controls {
+            assert_eq!(
+                escape_controls(&case.text),
+                case.expected,
+                "{:?}",
+                case.text
+            );
         }
     }
 }

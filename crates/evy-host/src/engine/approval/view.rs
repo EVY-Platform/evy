@@ -36,6 +36,8 @@ pub(super) struct ApprovalText {
     pub list_separator: String,
     /// What each category is about, as the owner would say it.
     pub subjects: BTreeMap<String, String>,
+    pub revoke_failed: String,
+    pub refresh_failed: String,
     pub turn_errors: TurnErrors,
 }
 
