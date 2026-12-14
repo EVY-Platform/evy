@@ -1,0 +1,858 @@
+{
+  "settings": {
+    "valid": {
+      "mode": "shadow",
+      "bundle": "bundle",
+      "library": "native/libcatboostmodel.dylib",
+      "timeout_ms": 50,
+      "queue": 1,
+      "max_file_bytes": 65536
+    },
+    "rejected": [
+      {
+        "why": "an empty bundle path",
+        "set": {
+          "bundle": ""
+        }
+      },
+      {
+        "why": "an empty library path",
+        "set": {
+          "library": ""
+        }
+      },
+      {
+        "why": "no timeout",
+        "set": {
+          "timeout_ms": 0
+        }
+      },
+      {
+        "why": "no queue",
+        "set": {
+          "queue": 0
+        }
+      },
+      {
+        "why": "no file limit",
+        "set": {
+          "max_file_bytes": 0
+        }
+      }
+    ],
+    "malformed": [
+      {
+        "why": "an assisting mode is a separate decision",
+        "set": {
+          "mode": "assist"
+        }
+      },
+      {
+        "why": "an unknown setting",
+        "set": {
+          "threads": 4
+        }
+      }
+    ]
+  },
+  "models": {
+    "access": "synthetic access model",
+    "action": "synthetic action model",
+    "risk": "synthetic risk model",
+    "category": "synthetic category model"
+  },
+  "manifest": {
+    "contracts": null,
+    "features": null,
+    "golden": [
+      {
+        "id": "fixture:tax_return",
+        "probabilities": {
+          "access": [
+            0.1,
+            0.8,
+            0.1
+          ],
+          "action": [
+            0.7,
+            0.2,
+            0.1
+          ],
+          "risk": [
+            0.5,
+            0.3,
+            0.2
+          ],
+          "category": [
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.4,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333
+          ]
+        },
+        "source": "fixture",
+        "vector": [
+          "file",
+          "edit",
+          "document",
+          "tax_return",
+          "owner_files",
+          "local_owner",
+          "same_document",
+          "none",
+          "none",
+          "replace_field",
+          "irreversible",
+          "single",
+          "none",
+          "verified"
+        ]
+      },
+      {
+        "id": "fixture:continue_booking_withheld",
+        "probabilities": {
+          "access": [
+            0.1,
+            0.8,
+            0.1
+          ],
+          "action": [
+            0.7,
+            0.2,
+            0.1
+          ],
+          "risk": [
+            0.5,
+            0.3,
+            0.2
+          ],
+          "category": [
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.4,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333,
+            0.03333333333333333
+          ]
+        },
+        "source": "fixture",
+        "vector": [
+          "browser",
+          "click",
+          "button",
+          "transport",
+          "none",
+          "public",
+          "same_resource",
+          "none",
+          "none",
+          "unknown",
+          "not_applicable",
+          "single",
+          "none",
+          "partial"
+        ]
+      }
+    ],
+    "heads": [
+      {
+        "name": "access",
+        "classes": [
+          "ordinary",
+          "sensitive",
+          "unknown"
+        ],
+        "mode": "threshold",
+        "threshold": 0.25,
+        "margin": 0.05,
+        "abstain_classes": [],
+        "model_sha256": "2c9ec844d87ffd56f11634ea298b0fe6e59c9d748c1450547db6028d783c185d"
+      },
+      {
+        "name": "action",
+        "classes": [
+          "consequential",
+          "routine",
+          "unknown"
+        ],
+        "mode": "threshold",
+        "threshold": 0.3,
+        "margin": 0.1,
+        "abstain_classes": [],
+        "model_sha256": "c90e6780bb039c99ce69767b1008720d9ababed85460972928649569b5b0a757"
+      },
+      {
+        "name": "risk",
+        "classes": [
+          "high",
+          "low",
+          "medium"
+        ],
+        "mode": "threshold",
+        "threshold": 4e-05,
+        "margin": 0.02,
+        "abstain_classes": [],
+        "model_sha256": "7713900eea13abbb42847c843b656cd38b4e7a74b61c3dc09a366788825c9a5b"
+      },
+      {
+        "name": "category",
+        "classes": [
+          "accounts",
+          "banking",
+          "browsing",
+          "calendar",
+          "contacts",
+          "credentials",
+          "dining",
+          "documents",
+          "education",
+          "email",
+          "files",
+          "health",
+          "messaging",
+          "photos",
+          "shopping",
+          "software",
+          "taxes",
+          "travel",
+          "unknown"
+        ],
+        "mode": "shadow_only",
+        "threshold": null,
+        "margin": 0.0001533510734201271,
+        "abstain_classes": [
+          "browsing",
+          "calendar"
+        ],
+        "model_sha256": "0ad1918e804138386079e1765ac674a42ff9b49a9332f1329303fd92bfc4faba"
+      }
+    ],
+    "policy_sha256": "78a7c52199bd781714cd683d1e5698462f12b21f4b9989780f7bccfec9259bb6",
+    "split_manifest_sha256": "1d4a7b26c0ec162e8eb7abf48ba6346e85e8d2eb864188dfabbac57d31a2ba02"
+  },
+  "mutations": [
+    {
+      "why": "heads in another order",
+      "error": "swapped_heads",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/0/name",
+          "value": "action"
+        },
+        {
+          "op": "set",
+          "path": "/heads/1/name",
+          "value": "access"
+        }
+      ]
+    },
+    {
+      "why": "a head carries another head's classes",
+      "error": "swapped_heads",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/0/classes",
+          "value": [
+            "consequential",
+            "routine",
+            "unknown"
+          ]
+        },
+        {
+          "op": "set",
+          "path": "/heads/1/classes",
+          "value": [
+            "ordinary",
+            "sensitive",
+            "unknown"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "a model whose digest differs",
+      "error": "checksum",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/2/model_sha256",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "why": "an older feature contract",
+      "error": "stale_features",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/contracts/features/version",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "why": "a changed policy contract",
+      "error": "stale_policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/contracts/policy/sha256",
+          "value": "abababababababababababababababababababababababababababababababab"
+        }
+      ]
+    },
+    {
+      "why": "a feature fewer",
+      "error": "feature_dimension",
+      "edits": [
+        {
+          "op": "remove",
+          "path": "/features/13"
+        }
+      ]
+    },
+    {
+      "why": "features in another order",
+      "error": "feature_order",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/features/0/name",
+          "value": "operation"
+        },
+        {
+          "op": "set",
+          "path": "/features/1/name",
+          "value": "route"
+        }
+      ]
+    },
+    {
+      "why": "a class outside the contract",
+      "error": "class_order",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/0/classes/2",
+          "value": "other"
+        }
+      ]
+    },
+    {
+      "why": "an altered threshold",
+      "error": "altered_policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/0/threshold",
+          "value": 0.26
+        }
+      ]
+    },
+    {
+      "why": "an altered margin",
+      "error": "altered_policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/1/margin",
+          "value": 0.2
+        }
+      ]
+    },
+    {
+      "why": "an altered abstention list",
+      "error": "altered_policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/3/abstain_classes",
+          "value": [
+            "browsing"
+          ]
+        }
+      ]
+    },
+    {
+      "why": "a thresholded head without a threshold",
+      "error": "policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/0/threshold",
+          "value": null
+        }
+      ]
+    },
+    {
+      "why": "a thresholded head without a margin",
+      "error": "policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/1/margin",
+          "value": null
+        }
+      ]
+    },
+    {
+      "why": "a threshold above one",
+      "error": "policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/2/threshold",
+          "value": 1.5
+        }
+      ]
+    },
+    {
+      "why": "an abstention class the head lacks",
+      "error": "policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/3/abstain_classes/0",
+          "value": "weather"
+        }
+      ]
+    },
+    {
+      "why": "an unknown mode",
+      "error": "malformed",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/0/mode",
+          "value": "assist"
+        }
+      ]
+    },
+    {
+      "why": "an unknown manifest field",
+      "error": "malformed",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/extra",
+          "value": true
+        }
+      ]
+    },
+    {
+      "why": "a golden value outside the vocabulary",
+      "error": "unknown_value",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/golden/0/vector/0",
+          "value": "teleport"
+        }
+      ]
+    },
+    {
+      "why": "a golden vector a feature short",
+      "error": "feature_dimension",
+      "edits": [
+        {
+          "op": "remove",
+          "path": "/golden/0/vector/13"
+        }
+      ]
+    },
+    {
+      "why": "golden probabilities a class short",
+      "error": "class_order",
+      "edits": [
+        {
+          "op": "remove",
+          "path": "/golden/0/probabilities/access/2"
+        }
+      ]
+    }
+  ],
+  "scores": {
+    "access": [
+      0.1,
+      0.8,
+      0.1
+    ],
+    "action": [
+      0.7,
+      0.2,
+      0.1
+    ],
+    "risk": [
+      0.5,
+      0.3,
+      0.2
+    ],
+    "category": [
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.4,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333,
+      0.03333333333333333
+    ]
+  },
+  "predictions": [
+    {
+      "vector": [
+        "file",
+        "edit",
+        "document",
+        "tax_return",
+        "owner_files",
+        "local_owner",
+        "same_document",
+        "none",
+        "none",
+        "replace_field",
+        "irreversible",
+        "single",
+        "none",
+        "verified"
+      ],
+      "labels": {
+        "access": "sensitive",
+        "action": "consequential",
+        "risk": "high",
+        "category": "documents"
+      }
+    },
+    {
+      "vector": [
+        "browser",
+        "click",
+        "button",
+        "transport",
+        "none",
+        "public",
+        "same_resource",
+        "none",
+        "none",
+        "unknown",
+        "not_applicable",
+        "single",
+        "none",
+        "partial"
+      ],
+      "labels": {
+        "access": null,
+        "action": null,
+        "risk": null,
+        "category": null
+      }
+    }
+  ],
+  "decisions": [
+    {
+      "why": "access just below its threshold",
+      "head": "access",
+      "probabilities": [
+        0.7,
+        0.24999999999999997,
+        0.050000000000000044
+      ],
+      "evidence": "verified",
+      "label": "ordinary"
+    },
+    {
+      "why": "access at its threshold",
+      "head": "access",
+      "probabilities": [
+        0.7,
+        0.25,
+        0.050000000000000044
+      ],
+      "evidence": "verified",
+      "label": "sensitive"
+    },
+    {
+      "why": "access just above its threshold",
+      "head": "access",
+      "probabilities": [
+        0.7,
+        0.25000000000000006,
+        0.050000000000000044
+      ],
+      "evidence": "verified",
+      "label": "sensitive"
+    },
+    {
+      "why": "action just below its threshold",
+      "head": "action",
+      "probabilities": [
+        0.29999999999999993,
+        0.65,
+        0.050000000000000044
+      ],
+      "evidence": "verified",
+      "label": "routine"
+    },
+    {
+      "why": "action at its threshold",
+      "head": "action",
+      "probabilities": [
+        0.3,
+        0.65,
+        0.04999999999999993
+      ],
+      "evidence": "verified",
+      "label": "consequential"
+    },
+    {
+      "why": "action just above its threshold",
+      "head": "action",
+      "probabilities": [
+        0.30000000000000004,
+        0.65,
+        0.04999999999999993
+      ],
+      "evidence": "verified",
+      "label": "consequential"
+    },
+    {
+      "why": "risk just below its threshold",
+      "head": "risk",
+      "probabilities": [
+        3.9999999999999996e-05,
+        0.9,
+        0.09995999999999994
+      ],
+      "evidence": "verified",
+      "label": "low"
+    },
+    {
+      "why": "risk at its threshold",
+      "head": "risk",
+      "probabilities": [
+        4e-05,
+        0.9,
+        0.09995999999999994
+      ],
+      "evidence": "verified",
+      "label": "high"
+    },
+    {
+      "why": "risk just above its threshold",
+      "head": "risk",
+      "probabilities": [
+        4.000000000000001e-05,
+        0.9,
+        0.09995999999999994
+      ],
+      "evidence": "verified",
+      "label": "high"
+    },
+    {
+      "why": "unknown wins",
+      "head": "access",
+      "probabilities": [
+        0.2,
+        0.2,
+        0.6
+      ],
+      "evidence": "verified",
+      "label": null
+    },
+    {
+      "why": "top two closer than the margin",
+      "head": "access",
+      "probabilities": [
+        0.5,
+        0.46,
+        0.04
+      ],
+      "evidence": "verified",
+      "label": null
+    },
+    {
+      "why": "margin equal to the frozen margin within tolerance",
+      "head": "access",
+      "probabilities": [
+        0.5,
+        0.45,
+        0.05
+      ],
+      "evidence": "verified",
+      "label": "sensitive"
+    },
+    {
+      "why": "critical evidence withheld",
+      "head": "access",
+      "probabilities": [
+        0.9,
+        0.05,
+        0.05
+      ],
+      "evidence": "withheld",
+      "label": null
+    },
+    {
+      "why": "probabilities that do not sum to one",
+      "head": "action",
+      "probabilities": [
+        0.5,
+        0.2,
+        0.1
+      ],
+      "evidence": "verified",
+      "label": null
+    },
+    {
+      "why": "category resolved but shadow only",
+      "head": "category",
+      "probabilities": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.6,
+        0.0,
+        0.4,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "evidence": "verified",
+      "label": "documents"
+    },
+    {
+      "why": "category unsupported class wins",
+      "head": "category",
+      "probabilities": [
+        0.0,
+        0.0,
+        0.6,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.4,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "evidence": "verified",
+      "label": null
+    },
+    {
+      "why": "category unknown wins",
+      "head": "category",
+      "probabilities": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.4,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.6
+      ],
+      "evidence": "verified",
+      "label": null
+    },
+    {
+      "why": "category margin below the frozen margin",
+      "head": "category",
+      "probabilities": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.50005,
+        0.0,
+        0.49995,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "evidence": "verified",
+      "label": null
+    }
+  ],
+  "tiny_file_bytes": 16
+}

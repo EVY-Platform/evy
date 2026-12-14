@@ -1,5 +1,5 @@
-//! Saved chats come from the engine: a view sends a [`HistoryRequest`] and applies the reply on
-//! the GPUI thread, so neither the event pump nor a render waits for a read.
+//! Saved chats and permission history come from the engine: a view sends a [`HistoryRequest`] and
+//! applies the reply on the GPUI thread, so neither the event pump nor a render waits for a read.
 //!
 //! - [`Requests`] keeps each view to one request in flight plus one follow-up: a burst of
 //!   `StoreChanged` while a read runs costs one more read.
@@ -8,13 +8,22 @@
 
 use std::future::Future;
 
-use evy_host::api::{ConversationHistory, ConversationSummary, HistoryRequest};
+use evy_host::api::{AuditView, ConversationHistory, ConversationSummary, HistoryRequest};
 use gpui::{Context, Task};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 /// What a view shows when the engine is gone and cannot answer.
 pub fn engine_gone() -> String {
     "EVY closed.".to_owned()
+}
+
+/// Ask for recent permission decisions, newest first.
+pub fn permissions(
+    history: &UnboundedSender<HistoryRequest>,
+) -> impl Future<Output = Result<Vec<AuditView>, String>> + use<> {
+    let (reply, rx) = oneshot::channel();
+    let _ = history.send(HistoryRequest::Permissions { reply });
+    answer(rx)
 }
 
 /// Ask for the chat list.

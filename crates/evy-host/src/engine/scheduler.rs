@@ -320,6 +320,7 @@ impl Core {
             self.admit_prompt(
                 Some(schedule.conversation_id.clone()),
                 schedule.prompt.clone(),
+                Vec::new(),
                 Some(turn),
             );
         }

@@ -82,6 +82,11 @@
       "platform_toolsets": {
         "acp": []
       },
+      "approvals": {
+        "mode": "manual",
+        "timeout": 300
+      },
+      "command_allowlist": [],
       "tools": {
         "tool_search": {
           "enabled": "off"
@@ -183,6 +188,11 @@
       "platform_toolsets": {
         "acp": []
       },
+      "approvals": {
+        "mode": "manual",
+        "timeout": 300
+      },
+      "command_allowlist": [],
       "tools": {
         "tool_search": {
           "enabled": "off"
@@ -241,5 +251,9 @@
   "legacy_identity_digests": {
     "pi": "24fc45c351ffecadb30bb5f545a123ba64a97713b6d2f5d970bb110e26e683c8",
     "hermes": "c00087db3b90329929364da398c16167e8e155f13e71f6b7a7815b09b4de9deb"
+  },
+  "native_tools": {
+    "pi_extensions_tail": "/opt/evy/policy/evy-approval.ts",
+    "hermes_acp": ["file", "evy-schedule"]
   }
 }

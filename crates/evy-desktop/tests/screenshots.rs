@@ -1,7 +1,11 @@
 //! Offscreen PNGs (`harness = false`): renders the real views with `HeadlessAppContext` +
 //! `capture_screenshot` (GPUI's offscreen renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
-//! PNGs in `target/screenshots/`, including the scheduling scene.
+//! PNGs in `target/screenshots/`, including the scheduling scene. The permission scenes (a
+//! Pi overwrite question, a long Hermes diff, several
+//! choices, a narrow window, a question from a background schedule and the permissions panel) go
+//! to the fixture's approvals directory under the
+//! repository root (`training/permissions/artifacts/approvals/screenshots/`, git-ignored).
 //!
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails.
 //!
@@ -17,9 +21,10 @@ use evy_desktop::app_view::AppView;
 use evy_desktop::chat_view::Row;
 use evy_host::acp::AgentInfo;
 use evy_host::api::{
-    ActiveTurn, ChunkKind, Command, Event, HostSnapshot, LogLevel, LogLine, MissedSchedule,
-    ModelState, PeerPath, PeerPathKind, PeerState, PeerStatus, RuntimeState, ScheduleRank,
-    SwitchStatus, SwitchStep, ToolActivity,
+    ActiveTurn, ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk,
+    ApprovalView, AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView, HostSnapshot,
+    LogLevel, LogLine, MissedSchedule, ModelState, OwnerDecision, PeerPath, PeerPathKind,
+    PeerState, PeerStatus, RuntimeState, ScheduleRank, SwitchStatus, SwitchStep, ToolActivity,
 };
 use evy_host::engine::EngineHandle;
 use evy_host::host_rank::HostRankSample;
@@ -49,6 +54,8 @@ use timing::{Exceptions, TIMING, Timing};
 struct Fixture {
     ids: Ids,
     windows: Windows,
+    /// Where the permission scenes go, relative to the repository root.
+    approvals_dir: PathBuf,
     host_rank: HostRankSample,
     debug_scroll_to_end: f32,
     peer_direct_addr: String,
@@ -78,6 +85,8 @@ struct WindowSize {
 struct Windows {
     default: WindowSize,
     fullscreen: WindowSize,
+    /// The narrowest window EVY opens at.
+    narrow: WindowSize,
 }
 
 #[derive(serde::Deserialize)]
@@ -179,9 +188,43 @@ fn main() {
             (FX.windows.default.width, FX.windows.default.height),
         ),
     ];
+    let approvals_dir = approvals_dir();
+    if let Err(e) = std::fs::create_dir_all(&approvals_dir) {
+        eprintln!(
+            "screenshots: cannot create {}: {e}",
+            approvals_dir.display()
+        );
+        std::process::exit(1);
+    }
+    let default = (FX.windows.default.width, FX.windows.default.height);
+    let approval_scenes: [(&str, SceneFn, (f32, f32)); 7] = [
+        // Synthetic: an ordinary workspace write does not ask.
+        ("pi-write", scene_approval_pi_write, default),
+        ("hermes-long-diff", scene_approval_hermes_diff, default),
+        ("multiple-options", scene_approval_options, default),
+        (
+            "narrow-window",
+            scene_approval_options,
+            (FX.windows.narrow.width, FX.windows.narrow.height),
+        ),
+        ("background-schedule", scene_approval_background, default),
+        (
+            "background-schedule-opened",
+            scene_approval_background_opened,
+            default,
+        ),
+        ("permissions-panel", scene_permissions_panel, default),
+    ];
+    let scenes =
+        scenes
+            .into_iter()
+            .map(|(name, build, size)| (out_dir.join(format!("{name}.png")), build, size))
+            .chain(approval_scenes.into_iter().map(|(name, build, size)| {
+                (approvals_dir.join(format!("{name}.png")), build, size)
+            }));
     let mut failed = 0;
-    for (name, build, (w, h)) in scenes {
-        let path = out_dir.join(format!("{name}.png"));
+    for (path, build, (w, h)) in scenes {
+        let name = path.display().to_string();
         match capture(build, w, h, &path) {
             Ok((pw, ph)) => println!("screenshots: wrote {} ({pw}x{ph})", path.display()),
             Err(e) => {
@@ -212,6 +255,15 @@ fn screenshots_dir() -> PathBuf {
         .join("screenshots")
 }
 
+/// The approvals directory under the repository root.
+fn approvals_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the crate sits two levels below the repository root")
+        .join(&FX.approvals_dir)
+}
+
 /// Builds a scene's fixture state on top of the open window.
 type SceneFn = fn(&mut Scene) -> Result<()>;
 
@@ -224,7 +276,7 @@ struct Scene {
     snapshot: watch::Sender<HostSnapshot>,
     /// Seeds the fake history responder (only test support reads it).
     store: Arc<Store>,
-    _history: FakeHistory,
+    history: FakeHistory,
     _commands: mpsc::UnboundedReceiver<Command>,
     _done: oneshot::Sender<()>,
     _dir: tempfile::TempDir,
@@ -258,6 +310,17 @@ impl Scene {
         self.cx
             .update(|cx| app.update(cx, |a, cx| a.set_debug_open(true, cx)));
         self.cx.run_until_parked();
+    }
+
+    /// Click an element of the window, as I would.
+    fn click(&mut self, id: &str) -> Result<()> {
+        let id = gpui::SharedString::from(id.to_string());
+        self.cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })?;
+        self.cx.run_until_parked();
+        Ok(())
     }
 
     fn stream(&self, conversation: &str, user: &str, runtime: RuntimeKind, chunks: &[&str]) {
@@ -336,7 +399,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         events: events_tx,
         snapshot: snapshot_tx,
         store,
-        _history: history,
+        history,
         _commands: commands_rx,
         _done: done_tx,
         _dir: dir,
@@ -829,6 +892,390 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
             gpui::ScrollDelta::Pixels(gpui::point(Pixels::ZERO, px(FX.debug_scroll_to_end)));
         window.scroll("debug-sections", to_end, cx);
     })?;
+    Ok(())
+}
+
+// ---- permission scenes --------------------------------------------------------------------------
+
+/// What a scene's question says and offers.
+struct Ask<'a> {
+    request: &'a str,
+    conversation: &'a str,
+    runtime: RuntimeKind,
+    scheduled: bool,
+    kind: ApprovalKind,
+    risk: ApprovalRisk,
+    category: &'a str,
+    remembers: Option<&'a str>,
+    question: &'a str,
+    explanation: &'a str,
+    effect: &'a [(&'a str, &'a str)],
+    details: String,
+    choices: &'a [(OwnerDecision, &'a str)],
+    /// Seconds left to answer.
+    secs_left: i64,
+}
+
+impl Ask<'_> {
+    fn view(&self) -> ApprovalView {
+        ApprovalView {
+            request: ApprovalKey(self.request.into()),
+            conversation_id: self.conversation.into(),
+            runtime: self.runtime,
+            scheduled: self.scheduled,
+            kind: self.kind,
+            risk: self.risk,
+            category: self.category.into(),
+            remembers: self.remembers.map(str::to_string),
+            question: self.question.into(),
+            explanation: self.explanation.into(),
+            effect: self
+                .effect
+                .iter()
+                .map(|(label, value)| ApprovalFact {
+                    label: (*label).into(),
+                    value: (*value).into(),
+                })
+                .collect(),
+            details: self.details.clone(),
+            details_clipped: false,
+            choices: self
+                .choices
+                .iter()
+                .map(|(decision, label)| ApprovalChoice {
+                    decision: *decision,
+                    label: (*label).into(),
+                })
+                .collect(),
+            expires_at_ms: now_ms() + self.secs_left * 1_000,
+        }
+    }
+}
+
+/// The ferry chat open with EVY replying to `prompt` in it, and `questions` pending.
+fn asking_in_ferry(
+    scene: &mut Scene,
+    prompt: &str,
+    runtime: RuntimeKind,
+    reply: &[&str],
+    questions: Vec<ApprovalView>,
+) -> Result<()> {
+    seed(&scene.store, 2);
+    let snapshot = rich_snapshot(&scene.store);
+    scene.set_snapshot(|s| {
+        *s = snapshot;
+        s.selected_runtime = runtime;
+        s.runtime.kind = runtime;
+        s.runtime.state = RuntimeState::Busy;
+        s.active_turn = Some(ActiveTurn {
+            conversation_id: ferry().into(),
+            runtime,
+            user_text: prompt.into(),
+            started_at_ms: now_ms() - 3_000,
+            cancelling: false,
+            scheduled: false,
+        });
+    });
+    scene.send(Event::StoreChanged);
+    scene.cx.run_until_parked();
+    scene.open_conversation(ferry())?;
+    scene.stream(ferry(), prompt, runtime, reply);
+    scene.cx.run_until_parked();
+    scene.set_snapshot(move |s| s.pending_approvals = questions);
+    scene.cx.run_until_parked();
+    Ok(())
+}
+
+/// Pi asks before replacing an existing workspace file. This scene shows its details.
+fn scene_approval_pi_write(scene: &mut Scene) -> Result<()> {
+    let details = [
+        "Pi · write",
+        "path: /workspace/trip-notes/packing-list.md",
+        "+ # Packing list for Naxos",
+        "+ - Passport or ID and the booking code ZX-4471",
+        "+ - Sunscreen, hat and sunglasses",
+        "+ - A refillable water bottle",
+        "+ - Swimsuit and a small towel",
+        "+ - Phone charger",
+    ]
+    .join("\n");
+    let ask = Ask {
+        request: "pi-write",
+        conversation: ferry(),
+        runtime: RuntimeKind::Pi,
+        scheduled: false,
+        kind: ApprovalKind::Action,
+        risk: ApprovalRisk::Medium,
+        category: "file",
+        remembers: Some("changes to files in trip-notes"),
+        question: "Can EVY create packing-list.md in my trip notes?",
+        explanation: "It will hold the packing list I asked for. Nothing else in the folder changes.",
+        effect: &[
+            ("File", "trip-notes/packing-list.md"),
+            ("Change", "New file, 7 lines"),
+        ],
+        details,
+        choices: &[
+            (OwnerDecision::Approve, "Create file"),
+            (OwnerDecision::Remember, "Create and allow file changes"),
+            (OwnerDecision::Decline, "Don't create"),
+        ],
+        secs_left: 105,
+    };
+    asking_in_ferry(
+        scene,
+        "Save that packing list in my trip notes",
+        RuntimeKind::Pi,
+        &["I'll save it as a new note."],
+        vec![ask.view()],
+    )?;
+    scene.click("approval-details-toggle")
+}
+
+/// Hermes asks to apply a long, high-risk diff: the details scroll, the buttons stay put.
+fn scene_approval_hermes_diff(scene: &mut Scene) -> Result<()> {
+    let mut lines = vec![
+        "Hermes · patch".to_string(),
+        "--- a/trip-planner/booking.py".to_string(),
+        "+++ b/trip-planner/booking.py".to_string(),
+        "@@ -12,31 +12,48 @@ def book_ferry(route, date, passengers):".to_string(),
+    ];
+    for n in 0..48 {
+        lines.push(format!(
+            "+    fare_{n} = quote(route, date, passengers, seat_class=\"economy\", retries={n})"
+        ));
+        if n % 3 == 0 {
+            lines.push(format!("-    fare_{n} = quote(route, date)"));
+        }
+    }
+    let ask = Ask {
+        request: "hermes-diff",
+        conversation: ferry(),
+        runtime: RuntimeKind::Hermes,
+        scheduled: false,
+        kind: ApprovalKind::Action,
+        risk: ApprovalRisk::High,
+        category: "code",
+        remembers: None,
+        question: "Can EVY change booking.py in my trip planner?",
+        explanation: "It rewrites how fares are fetched. This change runs my code the next time you book.",
+        effect: &[
+            ("File", "trip-planner/booking.py"),
+            ("Change", "48 lines added, 16 removed"),
+        ],
+        details: lines.join("\n"),
+        choices: &[
+            (OwnerDecision::Approve, "Apply change"),
+            (OwnerDecision::Decline, "Don't change"),
+        ],
+        secs_left: 72,
+    };
+    asking_in_ferry(
+        scene,
+        "Make the ferry booking script retry when a fare lookup fails",
+        RuntimeKind::Hermes,
+        &["I've prepared the change to `booking.py`."],
+        vec![ask.view()],
+    )?;
+    scene.click("approval-details-toggle")
+}
+
+/// An email send with approve, remember and decline, and two more questions waiting.
+fn scene_approval_options(scene: &mut Scene) -> Result<()> {
+    let send = Ask {
+        request: "send-email",
+        conversation: ferry(),
+        runtime: RuntimeKind::Pi,
+        scheduled: false,
+        kind: ApprovalKind::Action,
+        risk: ApprovalRisk::Medium,
+        category: "email",
+        remembers: Some("email actions for alice@example.com"),
+        question: "Send this email to Alice Chen at alice@example.com?",
+        explanation: "I asked for a draft, so sending is a separate step.",
+        effect: &[
+            ("To", "Alice Chen <alice@example.com>"),
+            ("Subject", "Naxos on Friday"),
+            (
+                "Message",
+                "The 6 pm flight works for me. Shall we go together? I'll bring the ferry \
+                 booking code ZX-4471.",
+            ),
+            ("Attachment", "packing-list.md"),
+        ],
+        details: "Pi · send_email\nto: alice@example.com\nattachments: 1".into(),
+        choices: &[
+            (OwnerDecision::Approve, "Send"),
+            (OwnerDecision::Remember, "Send and allow email actions"),
+            (OwnerDecision::Decline, "Cancel"),
+        ],
+        secs_left: 118,
+    };
+    let balance = Ask {
+        request: "read-balance",
+        kind: ApprovalKind::Access,
+        category: "bank balance",
+        remembers: None,
+        question: "Can EVY read the balance of my account ending in 4821?",
+        details: "Pi · bank.read_balance\naccount: ending in 4821".into(),
+        ..send
+    };
+    asking_in_ferry(
+        scene,
+        "Email Alice about the 6 pm flight and check I can afford the trip",
+        RuntimeKind::Pi,
+        &["Here's the draft. "],
+        vec![send.view(), balance.view(), {
+            let mut booking = balance.view();
+            booking.request = ApprovalKey("book-table".into());
+            booking
+        }],
+    )
+}
+
+/// A scheduled run asks in its own chat while I read the ferry chat.
+fn background_schedule(scene: &mut Scene) -> Result<()> {
+    seed(&scene.store, 3);
+    let quiz = "weekly-plan";
+    let prompt = "Every Monday at 8: plan my week from my calendar";
+    let now = now_ms();
+    add_conversation(
+        &scene.store,
+        me(),
+        quiz,
+        "Weekly plan",
+        now - 3 * 24 * 60 * 60_000,
+    );
+    let snapshot = rich_snapshot(&scene.store);
+    let ask = Ask {
+        request: "calendar",
+        conversation: quiz,
+        runtime: RuntimeKind::Pi,
+        scheduled: true,
+        kind: ApprovalKind::Access,
+        risk: ApprovalRisk::Low,
+        category: "calendar",
+        remembers: Some("reading the Work calendar"),
+        question: "Can EVY read my Work calendar for next week?",
+        explanation: "My Monday schedule plans the week from it. This only lets EVY read events.",
+        effect: &[("Calendar", "Work"), ("Dates", "Dec 14 to Dec 20")],
+        details: "Pi · calendar.list_events\ncalendar: work\nrange: 2026-12-14..2026-12-20".into(),
+        choices: &[
+            (OwnerDecision::Approve, "Allow this read"),
+            (OwnerDecision::Remember, "Always allow reading Work"),
+            (OwnerDecision::Decline, "Don't allow"),
+        ],
+        secs_left: 96,
+    };
+    scene.set_snapshot(|s| {
+        *s = snapshot;
+        s.runtime.state = RuntimeState::Busy;
+        s.active_turn = Some(ActiveTurn {
+            conversation_id: quiz.into(),
+            runtime: RuntimeKind::Pi,
+            user_text: prompt.into(),
+            started_at_ms: now - 4_000,
+            cancelling: false,
+            scheduled: true,
+        });
+        s.pending_approvals = vec![ask.view()];
+    });
+    scene.send(Event::StoreChanged);
+    scene.cx.run_until_parked();
+    scene.open_conversation(ferry())?;
+    scene.send(Event::TurnStarted {
+        conversation_id: quiz.into(),
+        turn_id: format!("{quiz}-scheduled"),
+        user_text: prompt.into(),
+        runtime: RuntimeKind::Pi,
+        scheduled: true,
+        title: "Weekly plan".into(),
+    });
+    scene.cx.run_until_parked();
+    Ok(())
+}
+
+/// The background-chat link says EVY is asking.
+fn scene_approval_background(scene: &mut Scene) -> Result<()> {
+    background_schedule(scene)
+}
+
+/// After following the link: the question, marked as started by a schedule.
+fn scene_approval_background_opened(scene: &mut Scene) -> Result<()> {
+    background_schedule(scene)?;
+    scene.click("show-reply")
+}
+
+/// The permissions panel: two remembered permissions and the recent history.
+fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
+    seed(&scene.store, 3);
+    let snapshot = rich_snapshot(&scene.store);
+    let now = now_ms();
+    let day = 24 * 60 * 60_000;
+    scene.set_snapshot(|s| {
+        *s = snapshot;
+        s.grants = vec![
+            GrantView {
+                id: "g-mail".into(),
+                kind: ApprovalKind::Action,
+                category: "email".into(),
+                account: Some("alice@example.com".into()),
+                scope: None,
+                granted_at_ms: now - 2 * day,
+                expires_at_ms: now + 28 * day,
+            },
+            GrantView {
+                id: "g-docs".into(),
+                kind: ApprovalKind::Access,
+                category: "documents".into(),
+                account: None,
+                scope: Some("Trip planning folder".into()),
+                granted_at_ms: now - 9 * day,
+                expires_at_ms: now + 21 * day,
+            },
+        ];
+    });
+    scene.send(Event::StoreChanged);
+    scene.cx.run_until_parked();
+    scene.open_conversation(ferry())?;
+    scene.click("toggle-permissions")?;
+    let history = [
+        (
+            5,
+            AuditOutcome::Denied,
+            "email",
+            "I declined an email action.",
+        ),
+        (
+            40,
+            AuditOutcome::Completed,
+            "payments",
+            "EVY paid for one restaurant booking.",
+        ),
+        (
+            90,
+            AuditOutcome::Unknown,
+            "email",
+            "EVY isn't sure the email to Alice went out. It won't send it again by itself.",
+        ),
+        (
+            200,
+            AuditOutcome::Expired,
+            "bank balance",
+            "A question about my bank balance timed out.",
+        ),
+    ]
+    .into_iter()
+    .map(|(mins, outcome, category, summary)| AuditView {
+        ts_ms: now - mins * 60_000,
+        kind: Some(ApprovalKind::Action),
+        category: category.into(),
+        outcome,
+        summary: summary.into(),
+    })
+    .collect();
+    scene.history.set_permissions(history);
+    scene.click("show-history")?;
     Ok(())
 }
 

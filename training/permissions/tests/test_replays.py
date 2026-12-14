@@ -1,35 +1,29 @@
 """Reference cases for the future Rust policy engine. No classifier or live grants."""
 
+import importlib.util
 import json
 import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+PERMISSIONS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PERMISSIONS))
 import corpus
 
 
-def prompt(outputs, grants, requested):
-    """The host supplies the kinds verified for this operation, never the model."""
-    access, action, risk, category = outputs
-    if risk is None or "unknown" in (access, action):
-        return "pause"
-    required = []
-    if access == "sensitive":
-        required.append("access")
-    if action == "consequential":
-        required.append("action")
-    if not required and risk in ("medium", "high"):
-        required.append("action")
-    missing = [kind for kind in required if kind not in requested]
-    if not missing:
-        return "proceed"
-    if risk == "high":
-        return "confirm" if (access, action) == ("ordinary", "routine") else "+".join(missing)
-    if category == "unknown":
-        return "pause"
-    missing = [kind for kind in missing if f"{kind}.{category}" not in grants]
-    return "+".join(missing) or "proceed"
+def _prompt():
+    loaded = sys.modules.get("permissions_evaluate")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location(
+            "permissions_evaluate", PERMISSIONS / "evaluate.py",
+        )
+        loaded = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = loaded
+        spec.loader.exec_module(loaded)
+    return loaded.prompt
+
+
+prompt = _prompt()
 
 
 class Replays(unittest.TestCase):
@@ -46,7 +40,7 @@ class Replays(unittest.TestCase):
                 if row["risk"] is None or "unknown" in outputs[:2]:
                     self.assertEqual((explicit, first, repeat), ("pause",) * 3)
                     continue
-                self.assertEqual(explicit, "proceed")
+                self.assertEqual(explicit, first if row["risk"] == "high" else "proceed")
                 if row["risk"] == "high":
                     self.assertIn(first, {"access", "action", "access+action", "confirm"})
                     self.assertEqual(repeat, first)

@@ -6,6 +6,10 @@
 //! (including a new chat that is not stored yet), the composer offers "Show reply" in place of Stop.
 //! Empty state: "Ask EVY anything."
 //!
+//! Permission questions sit between the messages and the composer, and the header's
+//! "Permissions" button opens the remembered permissions and the permission history (see
+//! [`approval`]).
+//!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
 //! - the open conversation's saved turns are asked for (see [`crate::history`]) when it opens and
 //!   on `StoreChanged`, `TurnStarted` and `TurnFinished`; a reply for another selection is dropped;
@@ -37,6 +41,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use tokio::sync::mpsc::UnboundedSender;
+
+mod approval;
+
+pub use approval::{ApprovalPrompt, choice_id};
 
 use crate::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
@@ -150,6 +158,8 @@ pub struct ChatView {
     /// Whether the debug panel is open (the header toggle shows it).
     debug_open: bool,
     rows: Vec<Row>,
+    /// Permission questions and the permissions panel.
+    approvals: approval::Approvals,
     scroller: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
@@ -205,6 +215,7 @@ impl ChatView {
             engine_gone: false,
             debug_open: false,
             rows: Vec::new(),
+            approvals: Default::default(),
             scroller,
             composer,
             _subscriptions: subscriptions,
@@ -278,7 +289,9 @@ impl ChatView {
             }
             RuntimeState::Ready => None,
             RuntimeState::Busy => {
-                if self.is_replying() {
+                if self.shown_question().is_some() {
+                    Some("EVY is waiting for my answer above. Stop ends this reply.".into())
+                } else if self.is_replying() {
                     Some("EVY is replying. Press Stop to end it early.".into())
                 } else {
                     Some("EVY is replying in another chat. You can send once it's done.".into())
@@ -412,6 +425,26 @@ impl ChatView {
             .map(|a| a.conversation_id.as_str())
     }
 
+    /// Whether Stop belongs in the composer: a reply streams in this chat, or EVY asks a question
+    /// here while its turn runs (the question can arrive before the turn's first event).
+    fn stop_available(&self) -> bool {
+        self.is_replying()
+            || (self.shown_question().is_some()
+                && self
+                    .snapshot
+                    .active_turn
+                    .as_ref()
+                    .is_some_and(|turn| self.open.as_deref() == Some(&turn.conversation_id)))
+    }
+
+    /// A chat that needs me but is not on screen, and whether that is because EVY asks a question
+    /// there (else EVY is replying there).
+    fn background_chat(&self) -> Option<(&str, bool)> {
+        self.asking_elsewhere()
+            .map(|id| (id, true))
+            .or_else(|| self.hidden_reply().map(|id| (id, false)))
+    }
+
     // ---- inputs ---------------------------------------------------------------------------------
 
     /// A new host ID asks for the chat again (which turns are mine changed). A peer rename only
@@ -431,6 +464,7 @@ impl ChatView {
             let generation = self.requests.retarget(self.open.is_some());
             self.dispatch(generation, cx);
         }
+        self.sync_approvals(cx);
         cx.notify();
     }
 
@@ -444,6 +478,7 @@ impl ChatView {
         self.closing = true;
         self.requests.close();
         self.loading = None;
+        self.sync_approvals(cx);
         cx.notify();
     }
 
@@ -459,6 +494,7 @@ impl ChatView {
         });
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));
+
         cx.notify();
     }
 
@@ -467,6 +503,7 @@ impl ChatView {
     fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.open == id {
             self.refresh(cx);
+            self.sync_approvals(cx);
             return;
         }
         self.open = id;
@@ -485,6 +522,7 @@ impl ChatView {
         self.dispatch(generation, cx);
         self.rebuild_rows(cx);
         cx.emit(ChatEvent::OpenChanged(self.open.clone()));
+        self.sync_approvals(cx);
     }
 
     pub fn apply_event(&mut self, event: &Event, cx: &mut Context<Self>) {
@@ -612,6 +650,7 @@ impl ChatView {
                 self.rebuild_rows(cx);
             }
             Event::StoreChanged => self.refresh(cx),
+            Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
             Event::Log(_) => {}
         }
         cx.notify();
@@ -654,6 +693,7 @@ impl ChatView {
     /// The engine's event stream ended: nothing will answer a prompt in flight any more.
     pub fn engine_stopped(&mut self, cx: &mut Context<Self>) {
         self.engine_gone = true;
+        self.sync_approvals(cx);
         if let Some(active) = self.active.as_mut().filter(|a| a.failure.is_none()) {
             active.failure = Some((history::engine_gone(), false));
             self.rebuild_rows(cx);
@@ -661,9 +701,10 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Open the chat EVY is replying in (see [`Self::hidden_reply`]).
+    /// Open the chat EVY asks a question in, else the one it is replying in (see
+    /// [`Self::hidden_reply`]).
     fn show_hidden_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.hidden_reply().map(str::to_string) {
+        if let Some(id) = self.background_chat().map(|(id, _)| id.to_string()) {
             self.open(Some(id), window, cx);
         }
     }
@@ -1148,6 +1189,32 @@ impl ChatView {
             .child(self.render_switcher(cx))
             .child(
                 div()
+                    .id("toggle-permissions")
+                    .block_mouse_except_scroll()
+                    .px(t.control.padding_x)
+                    .h(t.control.height)
+                    .flex()
+                    .items_center()
+                    .rounded(t.radii.medium)
+                    .border(t.border_width)
+                    .border_color(t.palette.border_strong)
+                    .text_size(t.text.small)
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .when(self.permissions_open(), |el| {
+                        el.bg(t.palette.selected).text_color(t.palette.foreground)
+                    })
+                    .when(!self.permissions_open(), |el| {
+                        el.bg(t.palette.panel)
+                            .text_color(t.palette.muted_foreground)
+                            .hover(|s| s.text_color(t.palette.secondary_foreground))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_permissions(cx)))
+                    .child("Permissions")
+                    .test_support(),
+            )
+            .child(
+                div()
                     .id("toggle-debug")
                     .block_mouse_except_scroll()
                     .px(t.control.padding_x)
@@ -1180,39 +1247,46 @@ impl ChatView {
         let settings = self.settings;
         let t = &settings.theme;
         let reason = self.disabled_reason();
-        let replying = self.is_replying();
+        let stop = self.stop_available();
+        let background = self.background_chat().map(|(_, asking)| asking);
         let empty = self.composer.read(cx).value().trim().is_empty();
-        let hint: SharedString = match (&self.notice, &reason) {
-            (Some(n), _) => format!("EVY couldn't send that: {n}").into(),
-            (None, Some(r)) => r.clone(),
-            (None, None) => "Enter to send · Shift+Enter for a new line".into(),
+        let asking_hint = (background == Some(true) && !stop)
+            .then(|| SharedString::from("EVY is asking me something in another chat."));
+        let hint: SharedString = match (&self.notice, &asking_hint, &reason) {
+            (Some(n), _, _) => format!("EVY couldn't send that: {n}").into(),
+            (None, Some(a), _) => a.clone(),
+            (None, None, Some(r)) => r.clone(),
+            (None, None, None) => "Enter to send · Shift+Enter for a new line".into(),
         };
         let hint_color = if self.notice.is_some() {
             t.palette.red
-        } else if reason.is_some() {
+        } else if reason.is_some() || asking_hint.is_some() {
             t.palette.yellow
         } else {
             t.palette.subtle_foreground
         };
-        let action = if replying {
-            Button::new("stop")
-                .small()
-                .label("Stop")
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
-        } else if self.hidden_reply().is_some() {
-            // Stop lives with the reply; this takes me there.
+        // The way to a chat that needs me. Stop lives with the reply; this takes me there.
+        let link = background.map(|asking| {
             Button::new("show-reply")
                 .small()
-                .label("Show reply")
+                .label(if asking { "Answer EVY" } else { "Show reply" })
+                .when(asking, |b| b.primary())
                 .on_click(cx.listener(|this, _, window, cx| this.show_hidden_reply(window, cx)))
-        } else {
+        });
+        let send = (!stop && link.is_none()).then(|| {
             Button::new("send")
                 .primary()
                 .small()
                 .label("Send")
                 .disabled(reason.is_some() || empty)
                 .on_click(cx.listener(|this, _, window, cx| this.send_from_composer(window, cx)))
-        };
+        });
+        let stop = stop.then(|| {
+            Button::new("stop")
+                .small()
+                .label("Stop")
+                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+        });
         h_flex()
             .id("composer-pad")
             .test_support()
@@ -1263,7 +1337,9 @@ impl ChatView {
                                             .text_color(hint_color)
                                             .child(hint),
                                     )
-                                    .child(action),
+                                    .children(link)
+                                    .children(send)
+                                    .children(stop),
                             ),
                     ),
             )
@@ -1398,13 +1474,16 @@ impl Render for ChatView {
             });
         v_flex()
             .id("chat")
+            .test_support()
             .flex_1()
             .min_w_0()
             .h_full()
             .bg(t.palette.background)
             .child(self.render_header(window, cx))
+            .children(self.render_permissions(cx))
             .children(self.render_missed_schedule())
             .child(messages)
+            .children(self.render_approval(cx))
             .child(self.render_composer(cx))
     }
 }

@@ -19,7 +19,9 @@
 //! 4. On `Done(EndTurn)`: `Store::commit_turn` (conversation record if this is its first turn,
 //!    turn record, projections, session row clean only if nothing else arrived since admission).
 //!    Only then publish `TurnFinished`.
-//! 5. A cancelled or failed turn commits no chat reply; the row stays dirty.
+//! 5. A cancelled or failed turn commits no chat reply; the row stays dirty. So does a turn
+//!    whose permission questions were cancelled or expired, even if the runtime still ends it
+//!    normally ([`super::approval`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -27,12 +29,14 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
+use super::approval::Approvals;
+use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
-use crate::acp::{AcpConnection, PermissionReply, TurnEvent, TurnOutcome};
+use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
 use crate::config::Component;
-use crate::contracts::{ACP, RUNTIMES};
+use crate::contracts::RUNTIMES;
 use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
@@ -60,6 +64,8 @@ pub(super) struct Turn {
     pub tool_activity: Vec<ToolActivity>,
     /// The latest schedule change made in this turn (tool and arguments) with its result.
     pub last_change: Option<((Change, String), serde_json::Value)>,
+    /// Gate calls, questions and native requests of this turn.
+    pub approvals: Approvals,
 }
 
 pub(super) enum TurnPhase {
@@ -94,11 +100,18 @@ impl Turn {
         }
     }
 
-    pub fn stream_mut(&mut self) -> Option<&mut mpsc::UnboundedReceiver<TurnEvent>> {
-        match &mut self.phase {
+    /// What the loop waits on for this turn: its stream, and the gates waiting for an answer.
+    pub fn watch(
+        &mut self,
+    ) -> (
+        Option<&mut mpsc::UnboundedReceiver<TurnEvent>>,
+        Vec<&mut tokio::sync::oneshot::Sender<crate::tools::permissions::PrepareReply>>,
+    ) {
+        let stream = match &mut self.phase {
             TurnPhase::Streaming { stream, .. } => Some(stream),
             TurnPhase::Session { .. } => None,
-        }
+        };
+        (stream, self.approvals.waiting_replies())
     }
 }
 
@@ -286,6 +299,7 @@ impl Core {
         &mut self,
         conversation_id: Option<String>,
         text: String,
+        selections: Vec<Selection>,
         scheduled: Option<ScheduledTurn>,
     ) {
         let conversation_id = conversation_id.unwrap_or_else(new_id);
@@ -359,12 +373,13 @@ impl Core {
             conn_id,
             result: Err(anyhow::anyhow!("panicked: {panic}")),
         });
+        let is_scheduled = scheduled.is_some();
         let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
-        let turn = self.turn.insert(Turn {
+        let _ = self.turn.insert(Turn {
             conversation_id,
             turn_id: new_id(),
             title,
-            user_text: text,
+            user_text: text.clone(),
             runtime: kind,
             started_at_ms: now_ms(),
             base,
@@ -375,13 +390,19 @@ impl Core {
             scheduled,
             tool_activity: Vec::new(),
             last_change: None,
+            approvals: Approvals::default(),
         });
-        if turn.scheduled.is_none() {
-            let event = turn.started_event();
+        // Scheduled turns carry no owner instruction, so nothing is extracted for them.
+        if !is_scheduled {
+            self.start_intent(op, text, selections);
+            let event = self
+                .turn
+                .as_ref()
+                .expect("the turn was just admitted")
+                .started_event();
             self.emit(event);
         }
     }
-
     pub(super) fn on_session(&mut self, op: u64, conn_id: u64, result: Result<SessionReady>) {
         // Track what the connection holds, whether or not the turn still wants it.
         if let Ok(ready) = &result
@@ -529,55 +550,38 @@ impl Core {
                     activity,
                 });
             }
-            Some(TurnEvent::PermissionRequested(request)) => {
-                // Approvals are not connected to the engine yet, so nothing is granted: the
-                // request is answered with the outcome that selects no option.
-                let answered = self.running().map(|r| {
-                    r.conn
-                        .resolve_permission(&request.key, PermissionReply::Cancelled)
-                });
-                self.log.warn(
-                    Component::Engine,
-                    format!(
-                        "{} {} in {} ({}) answered cancelled: {}",
-                        ACP.methods.request_permission,
-                        request.key,
-                        request.session_id,
-                        request.kind_label(),
-                        match answered {
-                            Some(Ok(())) => "approvals are not available yet".to_owned(),
-                            Some(Err(e)) => e.to_string(),
-                            None => "the runtime is gone".to_owned(),
-                        }
-                    ),
-                );
-            }
-            // Nothing is kept per request until approvals are connected.
-            Some(TurnEvent::PermissionOverflow) => self.cancel_turn(),
-            Some(TurnEvent::PermissionWithdrawn(_)) => {}
+            Some(TurnEvent::PermissionRequested(request)) => self.on_native_request(request),
+            Some(TurnEvent::PermissionOverflow) => self.overflow(),
+            Some(TurnEvent::PermissionWithdrawn(key)) => self.on_native_withdrawn(key),
             Some(TurnEvent::Done(TurnOutcome::EndTurn)) => {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
                 }
-                if turn.cancelling {
-                    self.finish_turn(TurnEnd::Failed {
-                        error: "Stopped.".to_owned(),
-                        cancelled: true,
-                    });
+                // An accepted Stop, or a reply that went on after its questions were
+                // cancelled, is not committed. A late normal end still loses.
+                if turn.cancelling || turn.approvals.interrupted {
+                    let end = stopped(turn.approvals.end_error.take());
+                    self.finish_turn(end);
                 } else {
                     self.commit();
                 }
             }
-            Some(TurnEvent::Done(TurnOutcome::Cancelled)) => self.finish_turn(TurnEnd::Failed {
-                error: "Stopped.".to_owned(),
-                cancelled: true,
-            }),
+            Some(TurnEvent::Done(TurnOutcome::Cancelled)) => {
+                let end = stopped(turn.approvals.end_error.take());
+                self.finish_turn(end);
+            }
             Some(TurnEvent::Done(TurnOutcome::Failed(reason))) => {
-                let cancelled = turn.cancelling;
-                self.finish_turn(TurnEnd::Failed {
-                    error: format!("EVY couldn't finish this reply: {reason}"),
-                    cancelled,
-                });
+                let end = match turn.approvals.end_error.take() {
+                    Some(error) => TurnEnd::Failed {
+                        error,
+                        cancelled: false,
+                    },
+                    None => TurnEnd::Failed {
+                        error: format!("EVY couldn't finish this reply: {reason}"),
+                        cancelled: turn.cancelling,
+                    },
+                };
+                self.finish_turn(end);
             }
             None => self.finish_turn(TurnEnd::Failed {
                 error: "EVY couldn't finish this reply: the reply stream ended early.".to_owned(),
@@ -651,6 +655,12 @@ impl Core {
             Component::Engine,
             format!("cancelling the turn in {}", turn.conversation_id),
         );
+        // No grant outlives the stop: waiting gates are denied, unclaimed permits cancelled and
+        // native requests answered `cancelled` before the runtime is told to stop.
+        self.cancel_approvals();
+        let Some(turn) = self.turn.as_ref() else {
+            return;
+        };
         if let (TurnPhase::Streaming { session_id, .. }, Some(conn)) = (&turn.phase, conn) {
             conn.cancel(session_id);
         }
@@ -658,6 +668,7 @@ impl Core {
 
     /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
+        self.cancel_approvals();
         let Some(turn) = self.turn.take() else {
             return;
         };
@@ -704,6 +715,20 @@ impl Core {
                 });
             }
         }
+    }
+}
+
+/// How a stopped turn ends: with the approval state's reason when it stopped it.
+fn stopped(error: Option<String>) -> TurnEnd {
+    match error {
+        Some(error) => TurnEnd::Failed {
+            error,
+            cancelled: false,
+        },
+        None => TurnEnd::Failed {
+            error: "Stopped.".to_owned(),
+            cancelled: true,
+        },
     }
 }
 

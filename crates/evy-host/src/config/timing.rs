@@ -1,6 +1,6 @@
-//! Shared timing: `config/timing.json`. Every duration EVY waits, polls or retries with comes from
-//! one of these values; each is shared by every consumer that makes the same decision, so tuning
-//! one changes all of them together. Each field lists its consumers.
+//! Shared timing: `config/timing.json`. Every duration EVY waits, polls, retries or expires with
+//! comes from one of these values; each is shared by every consumer that makes the same decision,
+//! so tuning one changes all of them together. Each field lists its consumers.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -35,20 +35,22 @@ pub struct Timing {
     /// output is still read after the agent exited.
     #[serde(rename = "cleanup_retry_ms", deserialize_with = "millis")]
     pub cleanup_retry: Duration,
-    /// Engine stop and shutdown waits, ACP kill wait, Pi stop wait and how long a host with
-    /// peers waits for their first election offer.
+    /// Engine stop and shutdown waits, ACP kill wait, Pi stop wait, how long a host with
+    /// peers waits for their first election offer and how much longer than the approval timeout
+    /// a gate's `prepare` call stays open.
     #[serde(rename = "grace_ms", deserialize_with = "millis")]
     pub grace: Duration,
     /// Model HTTP requests and SQLite's busy timeout.
     #[serde(rename = "request_timeout_ms", deserialize_with = "millis")]
     pub request_timeout: Duration,
-    /// Sync hello, tool request body and Hermes `docker stop -t` (whole seconds).
+    /// Sync hello, tool and permission request bodies and Hermes `docker stop -t` (whole seconds).
     #[serde(rename = "bounded_wait_ms", deserialize_with = "millis")]
     pub bounded_wait: Duration,
     /// Docker commands and stop margin, and the model's start deadline.
     #[serde(rename = "command_timeout_ms", deserialize_with = "millis")]
     pub command_timeout: Duration,
-    /// ACP `initialize` and an MCP tool call's wait for the engine.
+    /// ACP `initialize` and how long an MCP tool call, or a gate's `claim` or `complete`, waits
+    /// for the engine.
     #[serde(rename = "operation_timeout_ms", deserialize_with = "millis")]
     pub operation_timeout: Duration,
     /// `docker run` and Hermes readiness, one deadline across run and retries.
@@ -70,6 +72,20 @@ pub struct Timing {
     /// How often the host's own rank is measured again.
     #[serde(rename = "rank_refresh_ms", deserialize_with = "millis")]
     pub rank_refresh: Duration,
+    /// How long one approval question waits for the owner, from its receipt. A question asked
+    /// after part of the prepare wait has already passed expires with what remains, less the
+    /// grace. Anything that holds an operation open for the answer must wait at least this long.
+    #[serde(rename = "approval_timeout_ms", deserialize_with = "millis")]
+    pub approval_timeout: Duration,
+    /// How long local intent extraction may take for one owner turn. Shorter than the approval
+    /// timeout, so a question never expires while the request is still being read.
+    #[serde(rename = "intent_timeout_ms", deserialize_with = "millis")]
+    pub intent_timeout: Duration,
+    /// How long a saved grant stays in force, from `issued_at_ms`. The permission store uses it
+    /// for the owner's list, for treating a repeat save as the grant already in force, and for
+    /// the checks when an operation is begun and claimed.
+    #[serde(rename = "grant_lifetime_ms", deserialize_with = "millis")]
+    pub grant_lifetime: Duration,
     /// Growth factor of the engine's restart delays and of sync's reconnect delays.
     pub backoff_multiplier: u32,
     /// Supervised restarts of a runtime that keeps stopping, before it is marked failed.
@@ -94,8 +110,8 @@ impl Timing {
             .collect()
     }
 
-    /// Positive durations, whole Docker seconds, ordered polling bounds and restart delays
-    /// that fit.
+    /// Positive durations, whole Docker seconds, ordered polling bounds, restart delays that
+    /// fit and an intent timeout inside the approval timeout.
     pub(crate) fn validate(&self) -> Result<()> {
         let durations = [
             ("poll", self.poll),
@@ -113,6 +129,9 @@ impl Timing {
             ("refresh interval", self.refresh_interval),
             ("offline gap", self.offline_gap),
             ("rank refresh", self.rank_refresh),
+            ("approval timeout", self.approval_timeout),
+            ("intent timeout", self.intent_timeout),
+            ("grant lifetime", self.grant_lifetime),
         ];
         for (what, value) in durations {
             if value.is_zero() {
@@ -147,6 +166,9 @@ impl Timing {
         }
         if self.tick > self.offline_gap {
             bail!("the tick must not exceed the offline gap");
+        }
+        if self.intent_timeout >= self.approval_timeout {
+            bail!("the intent timeout must be shorter than the approval timeout");
         }
         Ok(())
     }

@@ -1,0 +1,133 @@
+{
+  "questions": {
+    "page": {
+      "question": "Can EVY open my signed-in page on {site}?",
+      "explanation": "EVY wants to read this page to carry on with my request. Approving lets it read this page once.",
+      "approve": "Allow this read",
+      "remembers": "Reading my signed-in pages on {site}"
+    },
+    "submit": {
+      "question": "Can EVY submit this form on {site}?",
+      "explanation": "Nothing is submitted until I approve. Approving covers this one submission.",
+      "approve": "Submit",
+      "remembers": "Submitting forms on {site}"
+    },
+    "send": {
+      "question": "Can EVY send this form to {recipients} on {site}?",
+      "explanation": "Nothing is sent until I approve. Approving covers this one submission to these recipients.",
+      "approve": "Send",
+      "remembers": "Sending forms on {site}"
+    },
+    "pay": {
+      "question": "Can EVY pay {amount} {currency} on {site}?",
+      "explanation": "Nothing is paid until I approve. Approving covers this one payment of {amount} {currency}, {recurrence}.",
+      "approve": "Pay",
+      "remembers": "Payments on {site}"
+    },
+    "command": {
+      "question": "Can EVY run this command?",
+      "explanation": "EVY asks before each command like this. Approving covers this command once, in {folder}.",
+      "approve": "Run this command",
+      "remembers": "Running commands"
+    },
+    "overwrite": {
+      "question": "Can EVY overwrite {file}?",
+      "explanation": "This replaces the file that is already there. Approving covers this one overwrite of {file}.",
+      "approve": "Overwrite",
+      "remembers": "Overwriting {file}"
+    },
+    "access": {
+      "question": "Can EVY look at {subject}?",
+      "explanation": "EVY wants to read this to carry on with my request. Approving lets it read this once.",
+      "approve": "Allow this read",
+      "remembers": "Looking at {subject}"
+    },
+    "action": {
+      "question": "Can EVY go ahead with an action involving {subject}?",
+      "explanation": "Nothing changes until I approve. Approving covers this one action.",
+      "approve": "Allow",
+      "remembers": "Actions involving {subject}"
+    }
+  },
+  "native": {
+    "edit": {
+      "question": "Can EVY make this change?",
+      "approve": "Allow this change",
+      "category": "files"
+    },
+    "delete": {
+      "question": "Can EVY delete this?",
+      "approve": "Delete",
+      "category": "files"
+    },
+    "execute": {
+      "question": "Can EVY run this command?",
+      "approve": "Run this command",
+      "category": "software"
+    },
+    "read": {
+      "question": "Can EVY read this?",
+      "approve": "Allow this read",
+      "category": "files"
+    },
+    "other": {
+      "question": "Can EVY go ahead with this step?",
+      "approve": "Allow",
+      "category": "unknown"
+    },
+    "explanation": "EVY stopped before this step. Approving covers this step once."
+  },
+  "choices": {
+    "remember": "Allow and remember",
+    "decline": "Don't allow"
+  },
+  "remember_explanation": "EVY saves this permission only after I approve the whole operation. It expires automatically, and I can withdraw it sooner.",
+  "clipped_explanation": "This step is too long to show in full, so it cannot be approved here.",
+  "labels": {
+    "site": "Site",
+    "receiver": "Receiver",
+    "page": "Page",
+    "recipients": "Recipients",
+    "amount": "Amount",
+    "billing": "Billing",
+    "command": "Command",
+    "folder": "Folder",
+    "file": "File",
+    "step": "Step"
+  },
+  "details": "{runtime} asked to use {tool}.",
+  "recurrence": {
+    "once": "once",
+    "weekly": "every week",
+    "monthly": "every month",
+    "yearly": "every year"
+  },
+  "list_separator": ", ",
+  "subjects": {
+    "accounts": "my account",
+    "banking": "my banking details",
+    "browsing": "a web page",
+    "calendar": "my calendar",
+    "contacts": "my contacts",
+    "credentials": "my passwords and sign-in details",
+    "dining": "my dining plans",
+    "documents": "my documents",
+    "education": "my education records",
+    "email": "my email",
+    "files": "my files",
+    "health": "my health information",
+    "messaging": "my messages",
+    "photos": "my photos",
+    "shopping": "my shopping",
+    "software": "my software projects",
+    "taxes": "my taxes",
+    "travel": "my travel plans",
+    "unknown": "something EVY could not identify"
+  },
+  "revoke_failed": "EVY couldn't withdraw this permission.",
+  "refresh_failed": "EVY withdrew this permission, but couldn't refresh the list.",
+  "turn_errors": {
+    "expired": "A permission question was not answered in time, so EVY stopped this reply.",
+    "too_many_questions": "EVY needed too many permission answers at once, so it stopped this reply."
+  }
+}

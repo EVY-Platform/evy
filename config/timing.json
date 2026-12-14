@@ -14,6 +14,9 @@
   "refresh_interval_ms": 50,
   "offline_gap_ms": 60000,
   "rank_refresh_ms": 30000,
+  "approval_timeout_ms": 120000,
+  "intent_timeout_ms": 30000,
+  "grant_lifetime_ms": 2592000000,
   "backoff_multiplier": 2,
   "restart_attempts": 5
 }

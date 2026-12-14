@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use evy_host::api::HistoryRequest;
+use evy_host::api::{AuditView, HistoryRequest};
 use evy_host::store::Store;
 use gpui::{ForegroundExecutor, Task};
 use tokio::sync::mpsc;
@@ -22,12 +22,15 @@ use tokio::sync::mpsc;
 /// What a request asked for, in arrival order (for assertions on traffic).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
+    Permissions,
     List,
     Open(String),
 }
 
 struct State {
     store: Arc<Store>,
+    /// Seeded by the test. Permission history is not read from SQLite here.
+    permissions: Vec<AuditView>,
     holding: bool,
     held: VecDeque<HistoryRequest>,
     asked: Vec<Asked>,
@@ -47,6 +50,7 @@ impl FakeHistory {
         let (tx, mut rx) = mpsc::unbounded_channel::<HistoryRequest>();
         let state = Rc::new(RefCell::new(State {
             store,
+            permissions: Vec::new(),
             holding: false,
             held: VecDeque::new(),
             asked: Vec::new(),
@@ -59,11 +63,16 @@ impl FakeHistory {
                 if state.holding {
                     state.held.push_back(request);
                 } else {
-                    answer(&state.store, request);
+                    answer(&state, request);
                 }
             }
         });
         (tx, FakeHistory { state, _task: task })
+    }
+
+    /// What [`HistoryRequest::Permissions`] answers with until the next call. Empty by default.
+    pub fn set_permissions(&self, rows: Vec<AuditView>) {
+        self.state.borrow_mut().permissions = rows;
     }
 
     /// Queue requests from now on instead of answering them.
@@ -76,7 +85,7 @@ impl FakeHistory {
         let mut state = self.state.borrow_mut();
         state.holding = false;
         while let Some(request) = state.held.pop_front() {
-            answer(&state.store, request);
+            answer(&state, request);
         }
     }
 
@@ -90,7 +99,7 @@ impl FakeHistory {
         let mut state = self.state.borrow_mut();
         let request = pop(&mut state.held, None);
         let what = asked(&request);
-        answer(&state.store, request);
+        answer(&state, request);
         what
     }
 
@@ -105,7 +114,7 @@ impl FakeHistory {
     pub fn release_first(&self, what: &Asked) {
         let mut state = self.state.borrow_mut();
         let request = pop(&mut state.held, Some(what));
-        answer(&state.store, request);
+        answer(&state, request);
     }
 
     /// Fail the oldest queued request for `what` with `message`. Panics if none is queued.
@@ -130,6 +139,7 @@ fn pop(held: &mut VecDeque<HistoryRequest>, what: Option<&Asked>) -> HistoryRequ
 
 fn asked(request: &HistoryRequest) -> Asked {
     match request {
+        HistoryRequest::Permissions { .. } => Asked::Permissions,
         HistoryRequest::List { .. } => Asked::List,
         HistoryRequest::Open {
             conversation_id, ..
@@ -137,18 +147,26 @@ fn asked(request: &HistoryRequest) -> Asked {
     }
 }
 
-/// Answer as the engine's worker does, from the same store reads.
-fn answer(store: &Store, request: HistoryRequest) {
+/// Answer as the engine's worker does. Chats come from the store. Permission rows come from
+/// [`FakeHistory::set_permissions`], never from the permission database.
+fn answer(state: &State, request: HistoryRequest) {
     match request {
+        HistoryRequest::Permissions { reply } => drop(reply.send(Ok(state.permissions.clone()))),
         HistoryRequest::List { reply } => {
-            let _ = reply.send(store.history_summaries().map_err(|e| format!("{e:#}")));
+            let _ = reply.send(
+                state
+                    .store
+                    .history_summaries()
+                    .map_err(|e| format!("{e:#}")),
+            );
         }
         HistoryRequest::Open {
             conversation_id,
             reply,
         } => {
             let _ = reply.send(
-                store
+                state
+                    .store
                     .history(&conversation_id)
                     .map_err(|e| format!("{e:#}")),
             );
@@ -159,6 +177,7 @@ fn answer(store: &Store, request: HistoryRequest) {
 fn reject(request: HistoryRequest, message: &str) {
     let message = message.to_owned();
     match request {
+        HistoryRequest::Permissions { reply } => drop(reply.send(Err(message))),
         HistoryRequest::List { reply } => drop(reply.send(Err(message))),
         HistoryRequest::Open { reply, .. } => drop(reply.send(Err(message))),
     }
