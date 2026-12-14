@@ -9,7 +9,8 @@
     "reasoning_effort": "none"
   },
   "intent": {
-    "model": "qwen3.5:9b"
+    "model": "qwen3.5:9b",
+    "mode": "off"
   },
   "context": {
     "ollama_tokens": 65536,

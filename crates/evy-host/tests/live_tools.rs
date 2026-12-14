@@ -3,32 +3,28 @@
 //! overrides are ignored). Requires Docker; no model, accounts or free port needed.
 //! Run with `cargo test -p evy-host --test live_tools -- --ignored --nocapture`.
 //!
-//! Prompts and scripted model answers live in `config/fixtures/host/live_tools.json`; waits are
-//! the shared test defaults ([`TIMING`]).
+//! Prompts and scripted model answers live in `config/fixtures/host/live_tools.json`; the
+//! fixture model server itself is [`support::scripted_model`]. Waits are the shared test
+//! defaults ([`TIMING`]).
 
-use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use axum::extract::State;
-use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use evy_host::api::{Command, Event, LogLevel, RuntimeState};
-use evy_host::config::{Environment, HostConfig, Settings};
+use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
 use evy_host::schedule::{RunState, ScheduleStatus};
 use evy_host::store::Store;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::live::{ContainerGuard, Dir, inspect_store, refuse_approval_log};
+use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_tools.json`.
@@ -36,14 +32,9 @@ use support::timing::TIMING;
 #[serde(deny_unknown_fields)]
 struct Fixture {
     host_name: String,
-    /// Loopback, port 0: the OS assigns the fixture Ollama's port.
-    listener: SocketAddr,
-    /// `{addr}` is the assigned listener address.
-    origin: String,
-    /// `config/env.json` targets cleared from the ambient environment.
-    isolated_targets: Vec<String>,
-    /// The `config/env.json` target that points EVY at the fixture.
-    origin_target: String,
+    /// The fixture model server, read by [`support::scripted_model`].
+    #[serde(rename = "model")]
+    _model: IgnoredAny,
     profiles: Profiles,
     prompts: Prompts,
     answers: Answers,
@@ -51,8 +42,6 @@ struct Fixture {
     tool_status: String,
     tools: Tools,
     schedule: Value,
-    ollama: Ollama,
-    completion: Completion,
 }
 
 /// Managed profile files, relative to the data directory.
@@ -90,36 +79,6 @@ struct Tools {
     time: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Ollama {
-    routes: Routes,
-    version: String,
-    architecture: String,
-    owned_by: String,
-    created: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Routes {
-    version: String,
-    tags: String,
-    ps: String,
-    show: String,
-    models: String,
-    completions: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Completion {
-    id: String,
-    /// `{tool}` is the called tool.
-    tool_call_id: String,
-    usage: Value,
-}
-
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../config/fixtures/host/live_tools.json"
@@ -127,23 +86,11 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// The variable `config/env.json` maps to `target`.
-fn env_name(target: &str) -> String {
-    let env: Value = serde_json::from_str(include_str!("../../../config/env.json")).unwrap();
-    env["variables"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|variable| variable["target"] == target)
-        .and_then(|variable| variable["name"].as_str())
-        .unwrap_or_else(|| panic!("config/env.json has no {target} variable"))
-        .to_owned()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires Docker"]
 async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
-    let model = ModelFixture::start().await;
+    let script = Arc::new(ScheduleScript::default());
+    let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
     let containers = ContainerGuard::new(&[&dir]);
     let mut config =
@@ -178,7 +125,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     let schedule = &schedules[0];
     assert_eq!(schedule.conversation_id, created.conversation_id);
     assert_eq!(schedule.prompt, FX.prompts.task);
-    *model.state.schedule_id.lock().unwrap() = Some(schedule.id.clone());
+    *script.schedule_id.lock().unwrap() = Some(schedule.id.clone());
 
     host.commands
         .send(Command::SwitchRuntime(RuntimeKind::Hermes))
@@ -230,14 +177,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         .expect("engine shutdown timed out")
         .expect("engine dropped shutdown notification");
     containers.assert_none_left().await;
-    assert!(
-        model
-            .state
-            .completions
-            .load(std::sync::atomic::Ordering::SeqCst)
-            > 0,
-        "no request reached the fixture"
-    );
+    assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();
 }
 
@@ -343,215 +283,60 @@ fn assert_tool(turn: &TurnBody, name: &str) {
     assert!(call.output.is_some(), "{call:?}");
 }
 
-/// What the fixture answers with: the model and context of the settings under test.
-struct FixtureState {
+/// The scheduling scenario: create a schedule, run it, and (inside the scheduled turn) try a
+/// blocked mutation before reading the time.
+#[derive(Default)]
+struct ScheduleScript {
+    /// The schedule the create prompt made, once the test has read it from the store.
     schedule_id: Mutex<Option<String>>,
-    model: String,
-    context: u64,
-    completions: std::sync::atomic::AtomicUsize,
 }
 
-struct ModelFixture {
-    state: Arc<FixtureState>,
-    /// The host settings, pointing at this fixture.
-    settings: Settings,
-    /// Holds the packaged default Ollama port when it was free, counting connections to it.
-    sentinel: Option<(Arc<std::sync::atomic::AtomicUsize>, JoinHandle<()>)>,
-    task: JoinHandle<()>,
-}
-
-impl ModelFixture {
-    async fn start() -> Self {
-        let listener = tokio::net::TcpListener::bind(FX.listener).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        // The real environment, minus anything that could point the runtimes elsewhere.
-        let mut env = Environment::from_process();
-        for target in &FX.isolated_targets {
-            env = env.without(env_name(target));
-        }
-        let origin = FX.origin.replace("{addr}", &addr.to_string());
-        let env = env.with(env_name(&FX.origin_target), origin);
-        let settings = Settings::resolve(&env).expect("fixture settings");
-        let sentinel = Self::hold_default_port().await;
-        let state = Arc::new(FixtureState {
-            schedule_id: Mutex::new(None),
-            model: settings.model().id().to_owned(),
-            context: settings.model().ollama_context(),
-            completions: Default::default(),
-        });
-        let routes = &FX.ollama.routes;
-        let router = Router::new()
-            .route(&routes.version, get(|| async { Json(json!({"version": FX.ollama.version})) }))
-            .route(&routes.tags, get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"models": [{"name": s.model}]})) }))
-            .route(&routes.ps, get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"models": [{"name": s.model, "context_length": s.context}]})) }))
-            .route(&routes.show, post(|State(s): State<Arc<FixtureState>>| async move {
-                let arch = &FX.ollama.architecture;
-                Json(json!({"model_info": {"general.architecture": arch, format!("{arch}.context_length"): s.context}}))
-            }))
-            .route(&routes.models, get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"data": [{"id": s.model, "object": "model", "created": FX.ollama.created, "owned_by": FX.ollama.owned_by}]})) }))
-            .route(&routes.completions, post(completion))
-            .with_state(state.clone());
-        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Self {
-            state,
-            settings,
-            sentinel,
-            task,
-        }
-    }
-
-    /// Hold the packaged default Ollama port when it is free, so a request that ignored the
-    /// override would be seen. An occupied port belongs to a real service: leave it alone.
-    async fn hold_default_port() -> Option<(Arc<std::sync::atomic::AtomicUsize>, JoinHandle<()>)> {
-        let defaults = Settings::defaults();
-        let url = defaults.model().ollama().url();
-        let port = url.port_or_known_default()?;
-        let listener = tokio::net::TcpListener::bind((FX.listener.ip(), port))
-            .await
-            .ok()?;
-        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = hits.clone();
-        let task = tokio::spawn(async move {
-            while listener.accept().await.is_ok() {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        });
-        Some((hits, task))
-    }
-
-    fn assert_default_port_untouched(&self) {
-        match &self.sentinel {
-            Some((hits, _)) => assert_eq!(
-                hits.load(std::sync::atomic::Ordering::SeqCst),
-                0,
-                "a request went to the packaged default Ollama port"
-            ),
-            None => eprintln!("the default Ollama port is in use; left it untouched"),
-        }
-    }
-}
-
-impl Drop for ModelFixture {
-    fn drop(&mut self) {
-        self.task.abort();
-        if let Some((_, task)) = &self.sentinel {
-            task.abort();
-        }
-    }
-}
-
-async fn completion(
-    State(state): State<Arc<FixtureState>>,
-    Json(request): Json<Value>,
-) -> Response {
-    state
-        .completions
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let schedule_id = &state.schedule_id;
-    let model = state.model.as_str();
-    let Some(messages) = request["messages"].as_array() else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let Some(user) = messages
-        .iter()
-        .rposition(|message| message["role"] == "user")
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let prompt = messages[user]["content"].to_string();
-    let mut results = messages[user + 1..]
-        .iter()
-        .filter(|message| message["role"] == "tool");
-    let first_result = results.next();
-    let (prompts, answers, tools) = (&FX.prompts, &FX.answers, &FX.tools);
-    let (tool, arguments, answer, done) = if prompt.contains(&prompts.create) {
-        let mut arguments = FX.schedule.clone();
-        arguments["prompt"] = json!(prompts.task);
-        (
-            &tools.create,
-            arguments,
-            &answers.created,
-            first_result.is_some(),
-        )
-    } else if prompt.contains(&prompts.run) {
-        (
-            &tools.run,
-            json!({"id": schedule_id.lock().unwrap().as_deref()}),
-            &answers.run_queued,
-            first_result.is_some(),
-        )
-    } else if prompt.contains(&prompts.task) {
-        if first_result.is_some() {
+impl Script for ScheduleScript {
+    fn reply(&self, turn: &Turn<'_>) -> Reply {
+        let schedule_id = &self.schedule_id;
+        let prompt = &turn.prompt;
+        let mut results = turn.results.iter();
+        let first_result = results.next();
+        let (prompts, answers, tools) = (&FX.prompts, &FX.answers, &FX.tools);
+        let (tool, arguments, answer, done) = if prompt.contains(&prompts.create) {
+            let mut arguments = FX.schedule.clone();
+            arguments["prompt"] = json!(prompts.task);
             (
-                &tools.time,
-                json!({}),
-                &answers.task_result,
-                results.next().is_some(),
+                &tools.create,
+                arguments,
+                &answers.created,
+                first_result.is_some(),
             )
-        } else {
+        } else if prompt.contains(&prompts.run) {
             (
-                &tools.pause,
+                &tools.run,
                 json!({"id": schedule_id.lock().unwrap().as_deref()}),
-                &answers.task_result,
-                false,
+                &answers.run_queued,
+                first_result.is_some(),
             )
+        } else if prompt.contains(&prompts.task) {
+            if first_result.is_some() {
+                (
+                    &tools.time,
+                    json!({}),
+                    &answers.task_result,
+                    results.next().is_some(),
+                )
+            } else {
+                (
+                    &tools.pause,
+                    json!({"id": schedule_id.lock().unwrap().as_deref()}),
+                    &answers.task_result,
+                    false,
+                )
+            }
+        } else {
+            // Hermes may send its own background title requests to the configured model.
+            return Reply::Say(answers.title.clone());
+        };
+        if done {
+            return Reply::Say(answer.clone());
         }
-    } else {
-        // Hermes may send its own background title requests to the configured model.
-        return openai_reply(
-            &request,
-            model,
-            json!({"role":"assistant", "content": answers.title}),
-            "stop",
-        );
-    };
-    if done {
-        return openai_reply(
-            &request,
-            model,
-            json!({"role":"assistant", "content":answer}),
-            "stop",
-        );
+        Reply::Call(vec![ToolCall::new(tool, arguments)])
     }
-    let name = request["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|definition| definition["function"]["name"].as_str())
-        .find(|name| name.ends_with(tool.as_str()));
-    let Some(name) = name else {
-        eprintln!("packaged runtime did not advertise {tool}");
-        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
-    };
-    openai_reply(
-        &request,
-        model,
-        json!({
-            "role": "assistant",
-            "tool_calls": [{"index": 0, "id": FX.completion.tool_call_id.replace("{tool}", tool), "type": "function",
-                            "function": {"name": name, "arguments": arguments.to_string()}}],
-        }),
-        "tool_calls",
-    )
-}
-
-fn openai_reply(request: &Value, model: &str, message: Value, finish: &str) -> Response {
-    if request["stream"] != true {
-        return Json(json!({
-            "id": FX.completion.id, "object": "chat.completion", "created": FX.ollama.created, "model": model,
-            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-            "usage": FX.completion.usage,
-        }))
-        .into_response();
-    }
-    let mut body = String::new();
-    for (delta, reason) in [(message, None), (json!({}), Some(finish))] {
-        let event = json!({
-            "id": FX.completion.id, "object": "chat.completion.chunk", "created": FX.ollama.created, "model": model,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
-        });
-        body.push_str(&format!("data: {event}\n\n"));
-    }
-    body.push_str("data: [DONE]\n\n");
-    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
 }

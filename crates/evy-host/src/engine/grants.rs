@@ -339,6 +339,7 @@ impl PermissionStore {
 
     /// The owner disconnected `account`: every grant for it stops counting, and every
     /// operation waiting on one is invalidated. Returns how many grants were in force.
+    #[cfg(test)]
     pub(crate) fn disconnect(&self, account: &str, now_ms: i64) -> Result<usize, StoreUnavailable> {
         let policy_version = self.policy_version;
         self.audited(|tx| {

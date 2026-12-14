@@ -189,6 +189,7 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
+    #[cfg(test)]
     pub(crate) fn code(&self) -> Option<Code> {
         match self {
             Refusal::Refused(code) => Some(*code),
@@ -230,6 +231,7 @@ pub(crate) struct DispatchPermit {
 }
 
 impl DispatchPermit {
+    #[cfg(test)]
     pub(crate) fn operation(&self) -> &str {
         &self.operation
     }
@@ -911,11 +913,18 @@ impl PermissionStore {
         Ok(ids_in(&self.lock(), State::Unknown)?)
     }
 
+    #[cfg(test)]
     /// The newest audit events, newest first, each as one plain sentence. At most `limit`, and
     /// never more than the configured history page.
     pub(crate) fn history(&self, limit: usize) -> Result<Vec<AuditView>, StoreUnavailable> {
         let limit = limit.min(self.settings().limits.history_rows);
-        let conn = self.lock();
+        Self::history_from(&self.lock(), limit)
+    }
+
+    pub(super) fn history_from(
+        conn: &Connection,
+        limit: usize,
+    ) -> Result<Vec<AuditView>, StoreUnavailable> {
         let mut stmt = conn.prepare_cached(
             "SELECT ts_ms, kind, category, source, outcome FROM audit ORDER BY id DESC LIMIT ?1",
         )?;

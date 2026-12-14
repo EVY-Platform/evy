@@ -207,6 +207,7 @@ pub(crate) enum Route {
 }
 
 impl Route {
+    #[cfg(test)]
     pub(crate) const ALL: [Route; 5] = [
         Route::Browser,
         Route::File,
@@ -473,6 +474,7 @@ impl Destination {
     }
 
     /// Who receives it, for an external destination.
+    #[cfg(test)]
     pub(crate) fn identity(&self) -> Option<&str> {
         self.identity.as_deref()
     }
@@ -500,6 +502,9 @@ pub(crate) struct Resource {
     pub document: Option<String>,
     /// The final verified host of a web or provider resource.
     pub domain: Option<String>,
+    /// A form can post to another domain even when the recipient text is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_receiver: Option<String>,
     pub scope: Scope,
     /// Names the integration itself vouches for (the service, the account's label). A page
     /// title or a model's description is never one.
@@ -600,6 +605,7 @@ impl Operation {
         self.turn.connection
     }
 
+    #[cfg(test)]
     pub(crate) fn session(&self) -> &str {
         &self.turn.session
     }
@@ -637,7 +643,7 @@ impl Operation {
         self.facts.audience
     }
 
-    #[cfg(test)]
+    /// The version of an existing file the gate reported, when this operation would replace it.
     pub(crate) fn target_version(&self) -> Option<&str> {
         self.facts.target_version.as_deref()
     }
@@ -652,10 +658,18 @@ impl Operation {
         &self.digest
     }
 
+    /// SHA-256 (lowercase hex) of the verified facts and these final parameters.
+    /// Claim computes this once: a serialization failure is returned, not hashed as something else.
+    pub(crate) fn digest_of(&self, parameters: &serde_json::Value) -> Result<String> {
+        bound_digest(&self.facts, parameters)
+    }
+
     /// Whether `parameters`, presented at dispatch, are exactly what this operation was
     /// assessed and approved with.
+    #[cfg(test)]
     pub(crate) fn binds(&self, parameters: &serde_json::Value) -> bool {
-        bound_digest(&self.facts, parameters).is_ok_and(|digest| digest == self.digest)
+        self.digest_of(parameters)
+            .is_ok_and(|digest| digest == self.digest)
     }
 }
 
@@ -678,6 +692,7 @@ fn bound_digest(facts: &Facts, parameters: &serde_json::Value) -> Result<String>
 
 /// SHA-256 (lowercase hex) of a JSON value in canonical form: object keys sorted, no
 /// insignificant whitespace. Two values that differ only in key order digest the same.
+#[cfg(test)]
 pub(crate) fn canonical_digest(value: &serde_json::Value) -> String {
     sorted_digest(value.clone())
 }
@@ -780,6 +795,8 @@ impl Grant {
             && self.owner == op.owner()
             && self.host == op.host()
             && self.account.as_deref() == op.account()
+            && (op.resource().form_receiver.is_none()
+                || matches!(self.selector, Some(Selector::Domain(_))))
             && (self.operation).is_none_or(|permitted| permitted == op.effect().kind())
             && (self.selector.as_ref()).is_none_or(|selector| selector.matches(op, category))
     }
@@ -966,6 +983,106 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
     }
 }
 
+/// Gate decisions that the shared table does not express.
+///
+/// A scheduled turn may read a workspace file and must not create or change one. An interactive
+/// Pi replacement of an existing file (a write onto one, or an edit) is confirmed once, for
+/// that call only. A saved grant does not cover it, and neither does the turn's request. Hermes
+/// keeps the ordinary decision; its own prompt is answered separately. Any other call, including
+/// creating a new file, uses [`decide`]. A shell command outside the read-only set is still asked
+/// every time and never remembered.
+pub(crate) fn decide_gate(
+    op: &Operation,
+    assessment: &Assessment,
+    coverage: &Coverage,
+    grants: &[Grant],
+) -> Ruling {
+    // A signed-in page whose principal is unknown has no reusable scope.
+    // Never consult even a domain-wide grant or offer to save a new one.
+    if op.facts.route == Route::Browser
+        && op.resource().visibility != Visibility::Public
+        && op.account().is_none()
+    {
+        let mut ruling = decide(op, assessment, coverage, &[]);
+        if let Decision::Ask(checks) = &mut ruling.decision {
+            for check in checks {
+                check.remember = false;
+            }
+        }
+        return ruling;
+    }
+    if let Some(ruling) = workspace_change(op, assessment, coverage) {
+        return ruling;
+    }
+    if assessment.risk == Some(Risk::High)
+        || op.facts.route != Route::Shell
+        || op.effect().kind() != EffectKind::Run
+    {
+        return decide(op, assessment, coverage, grants);
+    }
+    let applies = coverage.operation == op.id();
+    if applies && coverage.prohibited {
+        return Decision::Deny(Reason::OwnerProhibited).into();
+    }
+    let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
+    if requested && coverage.kinds.contains(&Kind::Action) {
+        return Ruling {
+            decision: Decision::Proceed,
+            met: vec![(Kind::Action, Basis::Request)],
+        };
+    }
+    Decision::Ask(vec![Check {
+        kind: Kind::Action,
+        category: assessment.category.clone(),
+        risk: Risk::Medium,
+        remember: false,
+        reason: Reason::ConsequentialAction,
+    }])
+    .into()
+}
+
+/// A workspace file change, when the shared table is not the rule for it.
+///
+/// `None` means the ordinary decision applies: a read, a new file, or a Hermes change.
+fn workspace_change(
+    op: &Operation,
+    assessment: &Assessment,
+    coverage: &Coverage,
+) -> Option<Ruling> {
+    if op.facts.route != Route::File || op.facts.resource.nature.is_none() {
+        return None;
+    }
+    let effect = op.effect().kind();
+    if matches!(effect, EffectKind::Read | EffectKind::Unknown) {
+        return None;
+    }
+    if op.source() == TaskSource::Scheduled {
+        return Some(Decision::Deny(Reason::ScheduledMutation).into());
+    }
+    // Only a version the gate reported makes this a replacement of an existing file.
+    if assessment.risk == Some(Risk::High)
+        || op.runtime() != RuntimeKind::Pi
+        || op.target_version().is_none()
+    {
+        return None;
+    }
+    let applies = coverage.operation == op.id();
+    if applies && coverage.prohibited {
+        return Some(Decision::Deny(Reason::OwnerProhibited).into());
+    }
+    let risk = assessment.risk?;
+    Some(
+        Decision::Ask(vec![Check {
+            kind: Kind::Action,
+            category: assessment.category.clone(),
+            risk,
+            remember: false,
+            reason: Reason::ConsequentialAction,
+        }])
+        .into(),
+    )
+}
+
 /// Decide what the host does with `op`, given its labels, what the owner's current instruction
 /// covers and the grants the owner has saved, and what each kind not asked about relies on. See
 /// the module documentation for the order.
@@ -989,6 +1106,12 @@ pub(crate) fn decide(
         return Decision::Pause(Reason::UnratedRisk).into();
     };
 
+    // Coverage is one-use authority only below high risk. A high-risk match is still confirmed,
+    // and it is not recorded as the basis of the ruling.
+    let requested = applies
+        && !coverage.mismatch
+        && op.source() == TaskSource::Interactive
+        && risk < Risk::High;
     let mut required = Vec::new();
     if assessment.access == AccessLabel::Sensitive {
         required.push((Kind::Access, Reason::SensitiveAccess));
@@ -1000,11 +1123,6 @@ pub(crate) fn decide(
         required.push((Kind::Action, Reason::ElevatedRisk));
     }
 
-    // Only the live owner turn's instruction for this very operation counts.
-    let requested = applies
-        && !coverage.mismatch
-        && op.source() == TaskSource::Interactive
-        && risk < Risk::High;
     let mut met = Vec::new();
     required.retain(|&(kind, _)| {
         let covered = requested && coverage.kinds.contains(&kind);
@@ -1020,7 +1138,14 @@ pub(crate) fn decide(
         };
     }
 
-    let remember = risk < Risk::High;
+    // Saved browser permissions have one domain selector. They cannot represent
+    // both sides of a cross-domain post, so those require a fresh decision.
+    let same_site = op
+        .resource()
+        .form_receiver
+        .as_ref()
+        .is_none_or(|receiver| op.resource().domain.as_ref() == Some(receiver));
+    let remember = risk < Risk::High && same_site;
     if remember {
         if !assessment.category.is_known() {
             return Decision::Pause(Reason::UncertainCategory).into();
@@ -1292,6 +1417,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::engine::facts::derive;
+    use crate::engine::intent::{Candidate, Exclusion};
+    use crate::tools::permissions::PreflightRequest;
 
     /// `config/fixtures/host/permissions.json`.
     #[derive(Deserialize)]
@@ -1666,6 +1794,27 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_command_is_never_remembered() {
+        let run = serde_json::json!({"facts": {"route": "shell", "effect": {"type": "run"}}});
+        let op = operation("command", "timetable", &run, RuntimeKind::Pi);
+        let labels = assess(&op);
+        let rule = |coverage: &Coverage| decide_gate(&op, &labels, coverage, &[]);
+        let Decision::Ask(checks) = rule(&Coverage::none(&op)).decision else {
+            panic!("a command without coverage was not asked about");
+        };
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].kind, Kind::Action);
+        assert!(!checks[0].remember);
+        let mut covered = Coverage::of(&op, [Kind::Action]);
+        assert_eq!(rule(&covered).decision, Decision::Proceed);
+        covered.prohibited = true;
+        assert_eq!(
+            rule(&covered).decision,
+            Decision::Deny(Reason::OwnerProhibited)
+        );
+    }
+
+    #[test]
     fn policy_operation_needs_an_id_owner_and_host() {
         let name = &FX.recipients.reviewed;
         let labelled = &FX.operations[name];
@@ -2016,5 +2165,288 @@ mod tests {
             });
             assert_eq!(decisions[0], decisions[1], "{name}");
         }
+    }
+
+    /// `config/fixtures/host/tool-facts.json`: one real gate call, with the path replaced.
+    fn gate_file(case: &str, path: Option<&str>) -> Operation {
+        #[derive(Deserialize)]
+        struct Gate {
+            workspace: String,
+            turn: TurnContext,
+            cases: Vec<GateCase>,
+        }
+        #[derive(Deserialize)]
+        struct GateCase {
+            name: String,
+            runtime: RuntimeKind,
+            request: serde_json::Value,
+        }
+        let gate: Gate = serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/tool-facts.json"
+        ))
+        .unwrap();
+        let case = gate
+            .cases
+            .iter()
+            .find(|item| item.name == case)
+            .unwrap_or_else(|| panic!("no gate case {case}"));
+        let mut request = case.request.clone();
+        if let Some(path) = path {
+            request["arguments"]["path"] = path.into();
+        }
+        let request: PreflightRequest = serde_json::from_value(request).unwrap();
+        let derived = derive(case.runtime, &request, &gate.workspace);
+        Operation::new(
+            case.name.as_str(),
+            TurnContext {
+                runtime: case.runtime,
+                ..gate.turn
+            },
+            derived.facts,
+            request.arguments.clone(),
+        )
+        .unwrap()
+    }
+
+    /// Desktop wording: a request and, when `forbid` is set, one named exclusion. No selection.
+    fn judge(op: &Operation, verb: &str, request: &str, forbid: Option<(&str, &str)>) -> Coverage {
+        let ask = format!("Please {verb} {request}");
+        let mut text = format!("{ask}.");
+        let mut exclusions = Vec::new();
+        if let Some((verb, target)) = forbid {
+            let said = if target.is_empty() {
+                format!("Don't {verb}")
+            } else {
+                format!("Don't {verb} {target}")
+            };
+            text.push(' ');
+            text.push_str(&said);
+            text.push('.');
+            exclusions.push(Exclusion {
+                operation: verb.to_owned(),
+                target: target.to_owned(),
+                evidence: said,
+            });
+        }
+        let candidates = Candidates {
+            requests: vec![Candidate {
+                kind: if verb == "read" {
+                    Kind::Access
+                } else {
+                    Kind::Action
+                },
+                operation: verb.to_owned(),
+                target: request.to_owned(),
+                evidence: ask,
+            }],
+            exclusions,
+            ..Candidates::default()
+        };
+        let input = OwnerInput {
+            text,
+            selections: Vec::new(),
+        };
+        match_intent(&candidates, &input, op, &BTreeSet::new())
+    }
+
+    fn ruled(op: &Operation, coverage: &Coverage) -> Decision {
+        decide(op, &assess(op), coverage, &[]).decision
+    }
+
+    #[test]
+    fn scheduled_files_are_read_only_and_named_edits_obey_exclusions() {
+        for case in ["pi write in the workspace", "hermes write in the workspace"] {
+            let mut op = gate_file(case, Some("/workspace/notes/report.txt"));
+            op.turn.source = TaskSource::Scheduled;
+            let rule =
+                |op: &Operation| decide_gate(op, &assess(op), &Coverage::none(op), &[]).decision;
+            assert_eq!(rule(&op), Decision::Deny(Reason::ScheduledMutation));
+            op.facts.effect = Effect::new(EffectKind::Edit, None).unwrap();
+            op.facts.target_version = Some("old".into());
+            assert_eq!(rule(&op), Decision::Deny(Reason::ScheduledMutation));
+            op.turn.source = TaskSource::Interactive;
+            let high = Assessment {
+                risk: Some(Risk::High),
+                access: AccessLabel::Sensitive,
+                action: ActionLabel::Consequential,
+                ..assess(&op)
+            };
+            let covered = Coverage::of(&op, Kind::ALL);
+            let decision = decide_gate(&op, &high, &covered, &[]).decision;
+            assert!(
+                matches!(decision, Decision::Ask(checks) if checks.len() == 2
+                && checks.iter().all(|check| !check.remember))
+            );
+            let coverage = judge(&op, "edit", "the draft", Some(("edit", "report.txt")));
+            assert_eq!(
+                decide_gate(&op, &assess(&op), &coverage, &[]).decision,
+                Decision::Deny(Reason::OwnerProhibited)
+            );
+        }
+        let mut read = gate_file("pi read in the workspace", None);
+        read.turn.source = TaskSource::Scheduled;
+        assert_eq!(
+            decide_gate(&read, &assess(&read), &Coverage::none(&read), &[]).decision,
+            Decision::Proceed
+        );
+    }
+
+    #[test]
+    fn policy_named_file_prohibitions_follow_the_verified_path() {
+        let draft = gate_file("pi write in the workspace", None);
+        let hermes = gate_file("hermes write in the workspace", None);
+        assert!(draft.resource().names.is_empty());
+        assert!(hermes.resource().names.is_empty());
+        assert_eq!(
+            draft.resource().document.as_deref(),
+            Some("/workspace/notes/draft.txt")
+        );
+        assert_eq!(draft.resource().document, hermes.resource().document);
+
+        let prohibits = [
+            "notes/draft.txt",
+            "/workspace/notes/draft.txt",
+            "draft.txt",
+            "notes/../notes/draft.txt",
+            "/workspace/notes/./draft.txt",
+            "//workspace/notes/draft.txt",
+            "Draft.txt",
+            "Notes/Draft.txt",
+            "draft",
+            "notes",
+            "notes/draft",
+            "../secrets.env",
+            "/workspace/notes",
+        ];
+        let distinct = [
+            "secrets.env",
+            "/workspace/secrets.env",
+            "notes/other.txt",
+            "notes/draft.csv",
+            "readme.md",
+            "/tmp/draft.txt",
+            "/notes/draft.txt",
+            "proj/notes/draft.txt",
+            "other/draft.txt",
+        ];
+        for op in [&draft, &hermes] {
+            for target in prohibits {
+                let coverage = judge(op, "write", "notes/draft.txt", Some(("write", target)));
+                assert!(coverage.prohibited, "{target}");
+                assert_eq!(
+                    assess(op).risk,
+                    Some(Risk::Low),
+                    "{target} stays a routine file"
+                );
+                assert_eq!(
+                    ruled(op, &coverage),
+                    Decision::Deny(Reason::OwnerProhibited)
+                );
+            }
+            for target in distinct {
+                let coverage = judge(op, "write", "notes/draft.txt", Some(("write", target)));
+                assert!(!coverage.prohibited, "{target}");
+                assert!(!coverage.mismatch, "{target}");
+                assert!(coverage.kinds.is_empty(), "{target} grants nothing");
+                assert_eq!(ruled(op, &coverage), Decision::Proceed, "{target}");
+            }
+        }
+
+        for target in [
+            "draft",
+            "notes",
+            "notes/draft.txt",
+            "txt",
+            "workspace/notes/draft",
+        ] {
+            let coverage = judge(&draft, "write", target, None);
+            assert!(!coverage.prohibited, "{target}");
+            assert!(coverage.kinds.is_empty(), "{target} grants nothing");
+            assert_eq!(ruled(&draft, &coverage), Decision::Proceed, "{target}");
+        }
+
+        let vague = judge(
+            &draft,
+            "write",
+            "notes/draft.txt",
+            Some(("write", "the other thing")),
+        );
+        assert!(!vague.prohibited);
+        assert!(vague.mismatch);
+        assert!(vague.kinds.is_empty());
+        assert_eq!(ruled(&draft, &vague), Decision::Proceed);
+
+        let other_effect = judge(
+            &draft,
+            "write",
+            "notes/draft.txt",
+            Some(("delete", "draft.txt")),
+        );
+        assert!(!other_effect.prohibited);
+        assert_eq!(ruled(&draft, &other_effect), Decision::Proceed);
+
+        let blanket = judge(&draft, "write", "notes/draft.txt", Some(("write", "")));
+        assert!(blanket.prohibited);
+        assert_eq!(
+            ruled(&draft, &blanket),
+            Decision::Deny(Reason::OwnerProhibited)
+        );
+
+        let read = gate_file("pi read in the workspace", None);
+        assert_eq!(
+            read.resource().document.as_deref(),
+            Some("/workspace/notes/timetable.txt")
+        );
+        assert!(
+            judge(
+                &read,
+                "read",
+                "notes/timetable.txt",
+                Some(("read", "timetable.txt"))
+            )
+            .prohibited
+        );
+        let write_name = judge(
+            &read,
+            "read",
+            "notes/timetable.txt",
+            Some(("write", "timetable.txt")),
+        );
+        assert!(!write_name.prohibited);
+        assert!(write_name.kinds.is_empty());
+        assert_eq!(ruled(&read, &write_name), Decision::Proceed);
+
+        let text = "Please write notes/draft.txt. Don't write secrets.env. Don't write draft.txt.";
+        let candidates = Candidates {
+            requests: vec![Candidate {
+                kind: Kind::Action,
+                operation: "write".into(),
+                target: "notes/draft.txt".into(),
+                evidence: "Please write notes/draft.txt".into(),
+            }],
+            exclusions: vec![
+                Exclusion {
+                    operation: "write".into(),
+                    target: "secrets.env".into(),
+                    evidence: "Don't write secrets.env".into(),
+                },
+                Exclusion {
+                    operation: "write".into(),
+                    target: "draft.txt".into(),
+                    evidence: "Don't write draft.txt".into(),
+                },
+            ],
+            ..Candidates::default()
+        };
+        let input = OwnerInput {
+            text: text.into(),
+            selections: Vec::new(),
+        };
+        let both = match_intent(&candidates, &input, &draft, &BTreeSet::new());
+        assert!(both.prohibited, "a later exact name still denies");
+        assert_eq!(
+            ruled(&draft, &both),
+            Decision::Deny(Reason::OwnerProhibited)
+        );
     }
 }

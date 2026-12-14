@@ -4,7 +4,8 @@
 //!
 //! - **Private.** The route shares the MCP listener and is no part of MCP: it is not in the tool
 //!   list, it answers none of MCP's methods and the MCP credential does not open it. Each
-//!   runtime's gate has its own credential, new on every launch. A request with an `Origin`
+//!   runtime's gate has its own credential, issued when the tool server starts. An adapter
+//!   restart rewrites that credential with the existing token. A request with an `Origin`
 //!   header, a wrong credential, an oversized or slow body, another protocol version, an unknown
 //!   verb or an unknown field is refused with an HTTP error and reaches nothing.
 //! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming the protocol
@@ -61,6 +62,7 @@ pub(crate) enum ExecutorRequest {
         runtime: RuntimeKind,
         /// Generation of the turn that was active when the call arrived.
         generation: u64,
+        deadline: tokio::time::Instant,
         request: PreflightRequest,
         reply: oneshot::Sender<PrepareReply>,
     },
@@ -189,6 +191,19 @@ pub(crate) struct FormObserved {
     /// The fields that say who receives the submission, with their current values.
     #[serde(default)]
     pub recipients: Vec<FormField>,
+    /// What submitting it charges, as the page states it at submission.
+    pub charge: Option<Box<ChargeObserved>>,
+}
+
+/// A charge a form commits the owner to: an exact amount, its currency and how often.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChargeObserved {
+    /// A plain decimal, such as `15.00`.
+    pub amount: String,
+    /// ISO 4217 code.
+    pub currency: String,
+    pub recurrence: crate::engine::policy::Recurrence,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -427,11 +442,14 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
         Call::Prepare(request) => {
             let answer = match generation {
                 Some(generation) => state
-                    .ask(state.tools.prepare_wait, |reply| ExecutorRequest::Prepare {
-                        runtime,
-                        generation,
-                        request,
-                        reply,
+                    .ask(state.tools.prepare_wait, |reply, deadline| {
+                        ExecutorRequest::Prepare {
+                            deadline,
+                            runtime,
+                            generation,
+                            request,
+                            reply,
+                        }
                     })
                     .await
                     .unwrap_or_else(|reason| PrepareReply::Deny { reason }),
@@ -444,7 +462,7 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
         Call::Claim(request) => {
             let answer = match generation {
                 Some(generation) => state
-                    .ask(state.tools.tool_wait, |reply| ExecutorRequest::Claim {
+                    .ask(state.tools.tool_wait, |reply, _| ExecutorRequest::Claim {
                         runtime,
                         generation,
                         request,
@@ -460,11 +478,13 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
         }
         Call::Complete(request) => {
             let recorded = state
-                .ask(state.tools.tool_wait, |reply| ExecutorRequest::Complete {
-                    runtime,
-                    generation,
-                    request,
-                    reply,
+                .ask(state.tools.tool_wait, |reply, _| {
+                    ExecutorRequest::Complete {
+                        runtime,
+                        generation,
+                        request,
+                        reply,
+                    }
                 })
                 .await;
             match recorded {
@@ -481,15 +501,16 @@ impl PermissionState {
     async fn ask<T>(
         &self,
         wait: Duration,
-        call: impl FnOnce(oneshot::Sender<T>) -> ExecutorRequest,
+        call: impl FnOnce(oneshot::Sender<T>, tokio::time::Instant) -> ExecutorRequest,
     ) -> Result<T, String> {
         let (reply, answer) = oneshot::channel();
-        if self.requests.try_send(call(reply)).is_err() {
+        let deadline = tokio::time::Instant::now() + wait;
+        if self.requests.try_send(call(reply, deadline)).is_err() {
             return Err(PREFLIGHT.reasons.unavailable.clone());
         }
         // Dropping `answer` here, or with this whole future when the gate hangs up, is what
         // closes the engine's reply handle.
-        match tokio::time::timeout(wait, answer).await {
+        match tokio::time::timeout_at(deadline, answer).await {
             Ok(Ok(answer)) => Ok(answer),
             _ => Err(PREFLIGHT.reasons.no_answer.clone()),
         }
@@ -1008,6 +1029,7 @@ mod tests {
                 generation,
                 request,
                 reply,
+                ..
             }) = h.engine.recv().await
             else {
                 panic!("expected the prepare");
@@ -1024,6 +1046,7 @@ mod tests {
                 generation,
                 request,
                 reply,
+                ..
             }) = h.engine.recv().await
             else {
                 panic!("expected the claim");
@@ -1040,6 +1063,7 @@ mod tests {
                 generation,
                 request,
                 reply,
+                ..
             }) = h.engine.recv().await
             else {
                 panic!("expected the outcome");
@@ -1162,6 +1186,7 @@ mod tests {
             generation,
             request: parsed(&fx().prepare),
             reply: prepare,
+            deadline: tokio::time::Instant::now(),
         }
         .refuse();
         ExecutorRequest::Claim {

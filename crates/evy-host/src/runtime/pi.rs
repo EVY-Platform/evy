@@ -9,6 +9,12 @@
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | wait, within the stop timeout, for `--rm` to remove the container after the client exited, then `docker rm -f` |
 //!
+//! Native tools (`native_tools.pi` in the settings, packaged empty) run only behind EVY's gate,
+//! `runtimes/pi/evy-approval.ts` (see [`policy`]): `prepare` stages it, every `start` verifies it,
+//! writes this launch's gate file, mounts its directory read-only and names the extension in
+//! `settings.json`. A missing or modified gate leaves the extension out: Pi then runs with EVY's
+//! tools only.
+//!
 //! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` excludes native
 //! tools and the managed `mcp.json` supplies EVY's tools. `samplingParams.reasoning_effort: "none"`
 //! turns thinking off; the provider needs a placeholder `apiKey`. Capabilities: `loadSession`,
@@ -28,14 +34,15 @@ use serde_json::Value;
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
 use crate::config::{
-    AcpSettings, DataLayout, DockerSettings, HostConfig, ModelSettings, PiLifecycle,
+    AcpSettings, DataLayout, DockerSettings, HostConfig, ModelSettings, PiLifecycle, ToolSettings,
 };
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
 use crate::runtime::docker::{Docker, Mount, RunSpec};
+use crate::runtime::policy::{Activation, GateEndpoint, ToolGroup};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, image, pi_session, profiles, valid_session_id, write_atomic,
+    container_name, image, pi_session, policy, profiles, valid_session_id, write_atomic,
     write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
@@ -48,6 +55,11 @@ pub struct PiAdapter {
     acp: AcpSettings,
     container: String,
     tools: Option<ToolEndpoint>,
+    /// The native tool groups the settings enable.
+    groups: Vec<ToolGroup>,
+    /// The permission route the gate asks; without one no native tool is activated.
+    gate: Option<GateEndpoint>,
+    timing: ToolSettings,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
     log: Mutex<LogSink>,
 }
@@ -64,6 +76,9 @@ impl PiAdapter {
             lifecycle: config.settings.pi().clone(),
             container: container_name(host_id, RuntimeKind::Pi),
             tools: None,
+            groups: config.settings.native_tools(RuntimeKind::Pi).to_vec(),
+            gate: None,
+            timing: config.settings.tools(),
             log: Mutex::new(LogSink::discard()),
         }
     }
@@ -71,6 +86,32 @@ impl PiAdapter {
     pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
         self.tools = Some(tools);
         self
+    }
+
+    /// The permission route the gate asks (the engine passes Pi's adapter credential).
+    pub fn with_gate(mut self, gate: GateEndpoint) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// Writes the profile and returns the `docker run` arguments of the next start. With a native
+    /// tool group on, verifies the staged gate first: only an intact gate is mounted and named
+    /// in the profile; otherwise Pi starts with EVY's tools alone and `log` says why.
+    pub fn launch(&self, log: &LogSink) -> Result<RunSpec> {
+        let activation = policy::activate(
+            &self.layout,
+            RuntimeKind::Pi,
+            &self.groups,
+            self.gate.as_ref(),
+            self.timing,
+            log,
+        );
+        self.write_config(activation.as_ref())?;
+        let mut spec = self.run_spec();
+        if let Some(activation) = &activation {
+            activation.apply_to(&mut spec);
+        }
+        Ok(spec)
     }
 
     /// `<pi-home>/agent` (Pi's `PI_CODING_AGENT_DIR`).
@@ -127,7 +168,7 @@ impl PiAdapter {
     }
 
     /// Write the EVY-managed config files and create the mount directories.
-    fn write_config(&self) -> Result<()> {
+    fn write_config(&self, gate: Option<&Activation>) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
             agent
@@ -137,7 +178,7 @@ impl PiAdapter {
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        let profile = profiles::render_pi(&self.model, self.tools.as_ref())?;
+        let profile = profiles::render_pi(&self.model, self.tools.as_ref(), gate)?;
         write_atomic(
             &agent.join(&PI_SESSION.layout.models),
             profile.models_json.as_bytes(),
@@ -240,7 +281,11 @@ impl RuntimeAdapter for PiAdapter {
             .build_if_missing(&docker, progress, "building the Pi image…")
             .await?;
         progress.report("writing Pi settings…");
-        self.write_config()
+        if !self.groups.is_empty() && self.gate.is_some() {
+            // A failure here shows at `start`, which then runs without native tools and logs why.
+            let _ = policy::stage(&self.layout, RuntimeKind::Pi);
+        }
+        self.write_config(None)
     }
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
@@ -248,8 +293,8 @@ impl RuntimeAdapter for PiAdapter {
         let docker = Docker::locate(&self.docker)?;
         docker.rm_force(&self.container).await?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
-        self.write_config()?;
-        let cmd = docker.run_interactive_command(&self.run_spec());
+        let spec = self.launch(&log)?;
+        let cmd = docker.run_interactive_command(&spec);
         log.info(
             RuntimeKind::Pi.as_str(),
             format!("starting container {}", self.container),
@@ -571,9 +616,9 @@ mod tests {
         // A file left by an earlier launch is replaced, not merged.
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &FX.stale_files.mcp).unwrap();
-        a.write_config().unwrap();
+        a.write_config(None).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
-        let expected = profiles::render_pi(&a.model, Some(&endpoint)).unwrap();
+        let expected = profiles::render_pi(&a.model, Some(&endpoint), None).unwrap();
         assert_eq!(written, expected.mcp_json);
         let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
         assert_eq!(
@@ -587,18 +632,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let l = &FX.layout;
         let a = adapter_in(tmp.path());
-        a.write_config().unwrap();
+        a.write_config(None).unwrap();
         let agent = tmp.path().join(&l.agent);
         assert!(agent.join(&l.sessions).is_dir());
         assert!(tmp.path().join(&l.workspace).is_dir());
-        let expected = profiles::render_pi(&a.model, None).unwrap();
+        let expected = profiles::render_pi(&a.model, None, None).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.system)).unwrap(),
             expected.system_md
         );
         // EVY-managed: overwritten on every start.
         std::fs::write(agent.join(&l.settings), &FX.stale_files.settings).unwrap();
-        a.write_config().unwrap();
+        a.write_config(None).unwrap();
         assert_eq!(
             std::fs::read_to_string(agent.join(&l.settings)).unwrap(),
             expected.settings_json
@@ -785,5 +830,49 @@ mod tests {
         for bad in ids.invalid.iter().chain([&too_long]) {
             assert!(!valid_session_id(bad, max), "{bad:?}");
         }
+    }
+
+    /// With the files group on and an intact gate, a launch mounts only the gate's directory,
+    /// read-only, tells Pi where its file is and loads the extension; the image stays the same.
+    /// A modified gate leaves all of that out.
+    #[test]
+    fn launch_activates_only_an_intact_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = crate::config::Settings::defaults()
+            .with_native_tools(RuntimeKind::Pi, &[ToolGroup::Files])
+            .unwrap();
+        let config = HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings);
+        let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
+        let a = PiAdapter::new(&config, &FX.host.id).with_gate(gate);
+        let log = LogSink::discard();
+        let staged = policy::stage(&a.layout, RuntimeKind::Pi).unwrap();
+
+        let spec = a.launch(&log).unwrap();
+        assert_eq!(spec.image, a.run_spec().image);
+        let mounts: Vec<_> = spec.mounts.iter().filter(|m| m.read_only).collect();
+        assert_eq!(mounts, [&staged.mount()]);
+        assert!(spec.env.contains(&staged.env()));
+        let settings_file = a.agent_dir().join(&PI_SESSION.layout.settings);
+        let extension = policy::container_source(RuntimeKind::Pi);
+        assert!(
+            std::fs::read_to_string(&settings_file)
+                .unwrap()
+                .contains(&extension)
+        );
+
+        let source = staged.dir().join(
+            policy::container_source(RuntimeKind::Pi)
+                .rsplit('/')
+                .next()
+                .unwrap(),
+        );
+        std::fs::write(&source, "export default function () {}\n").unwrap();
+        let spec = a.launch(&log).unwrap();
+        assert_eq!(spec, a.run_spec());
+        assert!(
+            !std::fs::read_to_string(&settings_file)
+                .unwrap()
+                .contains(&extension)
+        );
     }
 }
