@@ -28,6 +28,7 @@ pub mod endpoints;
 pub mod environment;
 pub mod limits;
 pub mod operational;
+pub mod os;
 pub mod timing;
 
 use std::collections::BTreeMap;
@@ -41,6 +42,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
 use iroh::SecretKey;
+use serde::Deserialize;
 use url::Url;
 
 use crate::runtime::RuntimeKind;
@@ -55,6 +57,7 @@ pub use operational::{
     IntentMode, IntentSettings, Operational, PermissionSettings, PiLifecycle, SchedulerSettings,
     StoreSettings, SyncSettings,
 };
+pub use os::{Os, PerOs};
 pub use timing::Timing;
 
 /// Everything a host needs to start. Built by the desktop CLI (or tests).
@@ -117,8 +120,9 @@ impl HostConfig {
     }
 }
 
-/// The resolved configuration: packaged defaults with environment overrides applied, validated.
-/// Immutable; built once by [`Settings::resolve`]. Changes take effect on restart.
+/// The resolved configuration: packaged defaults for one [`Os`], with environment overrides
+/// applied, validated. Immutable; built once by [`Settings::resolve`]. Changes take effect on
+/// restart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     host: HostSettings,
@@ -164,7 +168,8 @@ impl HostSettings {
         &self.name
     }
 
-    /// `EVY_DATA_DIR`, else `$HOME/<packaged relative path>`.
+    /// `EVY_DATA_DIR`, else on Linux an absolute `$XDG_DATA_HOME` plus the packaged suffix, else
+    /// `$HOME` plus the path for this operating system.
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -285,10 +290,22 @@ impl ModelSettings {
     }
 }
 
+/// How a runtime container is attached to the network.
+///
+/// `bridge` is Docker's network, where loopback is the container itself. `host` shares this
+/// machine's network, including loopback, so the tool server can stay bound there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockerNetwork {
+    Bridge,
+    Host,
+}
+
 /// Container networking and the Docker executable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DockerSettings {
     gateway: Gateway,
+    network: DockerNetwork,
     binary_candidates: Vec<PathBuf>,
     cli: DockerCli,
 }
@@ -310,6 +327,10 @@ impl DockerSettings {
         &self.gateway
     }
 
+    pub fn network(&self) -> DockerNetwork {
+        self.network
+    }
+
     /// `EVY_DOCKER`, every `PATH` entry, the packaged locations below `HOME`, then the packaged
     /// install locations; the first executable file wins.
     pub fn binary_candidates(&self) -> &[PathBuf] {
@@ -322,9 +343,16 @@ impl DockerSettings {
 }
 
 impl Settings {
-    /// Packaged defaults with no environment at all. Unit tests and programmatic hosts.
+    /// Packaged defaults for this build's OS, with no environment at all.
     pub fn defaults() -> Settings {
-        Settings::resolve(&Environment::empty()).expect("packaged defaults are valid")
+        Self::defaults_for(Os::current().expect("this operating system is supported"))
+    }
+
+    /// Packaged defaults for `os`, with no environment at all.
+    ///
+    /// Tests use this to assert every OS's expectations on either platform.
+    pub fn defaults_for(os: Os) -> Settings {
+        Self::resolve_for(os, &Environment::empty()).expect("packaged defaults are valid")
     }
 
     /// The same settings with another intent mode (tests and benchmarks of covered requests).
@@ -333,19 +361,25 @@ impl Settings {
         self
     }
 
-    /// Packaged defaults with per-host timings and limits.
+    /// Packaged defaults for this build's OS, with per-host timings and limits.
     pub fn defaults_with(adjust: impl FnOnce(&mut Operational)) -> Result<Self> {
-        Self::resolve_with(&Environment::empty(), adjust)
+        Self::resolve_with(Os::current()?, &Environment::empty(), adjust)
     }
 
-    /// Packaged defaults overridden by `env`. Fails, naming the variable, on any invalid
-    /// override, before anything is created.
+    /// Packaged defaults for this build's OS, overridden by `env`. Fails, naming the variable,
+    /// on any invalid override, before anything is created.
     pub fn resolve(env: &Environment) -> Result<Settings> {
-        Self::resolve_with(env, |_| {})
+        Self::resolve_for(Os::current()?, env)
     }
 
-    /// Apply per-host adjustments before deriving any of the component settings.
+    /// [`Settings::resolve`] for a chosen OS, so a test can assert both platforms here.
+    pub fn resolve_for(os: Os, env: &Environment) -> Result<Settings> {
+        Self::resolve_with(os, env, |_| {})
+    }
+
+    /// Apply per-host adjustments before deriving any of the component settings for `os`.
     pub(crate) fn resolve_with(
+        os: Os,
         env: &Environment,
         adjust: impl FnOnce(&mut Operational),
     ) -> Result<Self> {
@@ -355,17 +389,11 @@ impl Settings {
         let mut operational = operational::PACKAGED.clone();
         adjust(&mut operational);
         operational.validate()?;
-        let views = operational.views();
+        let views = operational.views(os);
 
         let home = env.system_path(EnvTarget::Home);
         let search_path = env.search_path(EnvTarget::SearchPath);
-        let data_dir = match env.path(EnvTarget::DataDir)? {
-            Some(dir) => dir,
-            None => home
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(&HOST.data_dir.home_fallback))
-                .join(&HOST.data_dir.relative_to_home),
-        };
+        let data_dir = data_directory(os, env, home.as_deref())?;
         let tool_bind = SocketAddr::new(HOST.loopback, HOST.tool_server.port);
         let host = HostSettings {
             name: HOST.name.clone(),
@@ -375,15 +403,19 @@ impl Settings {
         };
 
         let allow_custom = flag(env, EnvTarget::AllowCustomGateway)?.unwrap_or(false);
+        let network = *defaults::DOCKER.network.get(os);
         let (gateway_name, gateway_value) = match env.text(EnvTarget::DockerGateway)? {
             Some((n, v)) => (n, v),
-            None => (
-                "config/docker.json gateway",
-                defaults::DOCKER.gateway.clone(),
-            ),
+            None => {
+                let name = match network {
+                    DockerNetwork::Host => "config/host.json loopback",
+                    DockerNetwork::Bridge => "config/docker.json gateway",
+                };
+                (name, endpoints::default_gateway(os))
+            }
         };
         let (gateway, warning) =
-            endpoints::parse_gateway(gateway_name, &gateway_value, allow_custom)?;
+            endpoints::parse_gateway(gateway_name, &gateway_value, allow_custom, os)?;
         warnings.extend(warning);
         let docker_binary = &defaults::DOCKER.binary;
         let mut docker_candidates: Vec<PathBuf> =
@@ -412,6 +444,7 @@ impl Settings {
         };
         let docker = DockerSettings {
             gateway,
+            network,
             binary_candidates: docker_candidates,
             cli: DockerCli {
                 environment: pairs(&defaults::DOCKER.cli_environment),
@@ -432,16 +465,22 @@ impl Settings {
             }
         };
         let container_base = match env.text(EnvTarget::DockerOllamaUrl)? {
-            Some((n, v)) => {
-                endpoints::parse_container_base(n, &v, &MODEL.container_api_path, allow_custom)?
-            }
+            Some((n, v)) => endpoints::parse_container_base(
+                n,
+                &v,
+                &MODEL.container_api_path,
+                allow_custom,
+                os,
+                &ollama,
+            )?,
             None => endpoints::derive_container_base(
                 &ollama,
                 &docker.gateway,
+                docker.network,
                 &MODEL.container_api_path,
             ),
         };
-        let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.id.clone());
+        let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.ids.get(os).clone());
         let ollama_context =
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
         // Pi plans for the whole window Ollama serves unless told to use less.
@@ -635,12 +674,36 @@ impl Settings {
             EnvTarget::DevBSyncPort => defaults::DEV.port(1).map(|port| port.to_string()),
             EnvTarget::LiveScenes => Some(false.to_string()),
             EnvTarget::DataDir
+            | EnvTarget::DataHome
             | EnvTarget::DockerBinary
             | EnvTarget::OllamaBinary
             | EnvTarget::Home
             | EnvTarget::SearchPath => None,
         }
     }
+}
+
+/// `EVY_DATA_DIR` wins. On Linux an absolute `$XDG_DATA_HOME` is the next choice: a relative value
+/// is not a base directory under the XDG spec, so it is ignored. macOS never reads that variable.
+/// Otherwise `$HOME` (or the packaged fallback) plus the path for `os`.
+fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<PathBuf> {
+    if let Some(dir) = env.path(EnvTarget::DataDir)? {
+        return Ok(dir);
+    }
+    let data_home = match os {
+        Os::Linux => env
+            .system_path(EnvTarget::DataHome)
+            .filter(|dir| dir.is_absolute()),
+        Os::Macos => None,
+    };
+    if let Some(data_home) = data_home {
+        return Ok(data_home.join(&HOST.data_dir.relative_to_data_home));
+    }
+    let base = match home {
+        Some(dir) => dir.to_path_buf(),
+        None => PathBuf::from(&HOST.data_dir.home_fallback),
+    };
+    Ok(base.join(HOST.data_dir.relative_to_home.get(os)))
 }
 
 /// `executable` in each install directory, in order.

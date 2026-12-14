@@ -9,7 +9,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use anyhow::{Result, bail};
 use url::{Host, Url};
 
-use super::defaults::{DOCKER, MODEL};
+use super::defaults::{DOCKER, HOST, MODEL};
+use super::{DockerNetwork, Os};
 use crate::contracts::{MCP, PREFLIGHT};
 
 /// A host name or address a container uses to reach this machine.
@@ -108,6 +109,17 @@ fn parse_http(name: &str, value: &str, shape: &str) -> Result<Url> {
     Ok(url)
 }
 
+/// `localhost` becomes 127.0.0.1, so URLs naming this machine compare equal however they spell it.
+fn normalise_localhost(url: &mut Url) {
+    if url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
+    {
+        url.set_ip_host(IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .expect("http URLs accept an IP host");
+    }
+}
+
 /// Parse the host Ollama origin (packaged default or `EVY_OLLAMA_URL`).
 pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
     let shape = format!("an origin such as {}", MODEL.ollama_url);
@@ -116,14 +128,7 @@ pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
         bail!("{name} must be an origin without a path ({shape})");
     }
     let local = is_loopback(&url.host().expect("checked"));
-    if local
-        && url
-            .host_str()
-            .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
-    {
-        url.set_ip_host(IpAddr::V4(Ipv4Addr::LOCALHOST))
-            .expect("http URLs accept an IP host");
-    }
+    normalise_localhost(&mut url);
     let management = match (local, url.scheme()) {
         (true, "http") => OllamaManagement::Local,
         (true, _) => OllamaManagement::External,
@@ -133,15 +138,31 @@ pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
     Ok(OllamaOrigin { url, management })
 }
 
+/// Packaged gateway for `os`. Host networking uses the loopback address the tool server binds,
+/// because the container shares it. Bridge networking uses the name in `config/docker.json`.
+pub(crate) fn default_gateway(os: Os) -> String {
+    match *DOCKER.network.get(os) {
+        DockerNetwork::Host => HOST.loopback.to_string(),
+        DockerNetwork::Bridge => DOCKER.gateway.clone(),
+    }
+}
+
 /// Parse a gateway (packaged default or `EVY_DOCKER_HOSTNAME`): a host name or IP, no port.
-/// `allow_custom` (`EVY_ALLOW_CUSTOM_GATEWAY`) admits names outside the packaged policy; the
-/// returned warning says what that trusts.
+///
+/// On a bridge network, loopback is the container itself and is refused. `allow_custom`
+/// (`EVY_ALLOW_CUSTOM_GATEWAY`) admits names outside the packaged policy; the returned warning
+/// says what that trusts. On the host network the container already shares this machine's
+/// loopback, so only the address the tool server binds is accepted (another loopback address or
+/// `localhost` could reach a different listener) and `allow_custom` changes nothing.
 pub fn parse_gateway(
     name: &str,
     value: &str,
     allow_custom: bool,
+    os: Os,
 ) -> Result<(Gateway, Option<String>)> {
-    let shape = format!("a host name or IP address such as {}", DOCKER.gateway);
+    let network = *DOCKER.network.get(os);
+    let default_gateway = default_gateway(os);
+    let shape = format!("a host name or IP address such as {default_gateway}");
     let bracketed;
     let candidate = if value.contains(':') && !value.starts_with('[') {
         bracketed = format!("[{value}]");
@@ -159,12 +180,15 @@ pub fn parse_gateway(
     if is_unspecified(&borrowed) {
         bail!("{name} must not be a wildcard address ({shape})");
     }
-    if is_loopback(&borrowed) {
-        bail!(
-            "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
-        );
+    match network {
+        DockerNetwork::Host if host == ip_host(HOST.loopback) => return Ok((host, None)),
+        DockerNetwork::Host => bail!(
+            "{name} must be {}, the address the tool server listens on, because on this system containers share the machine's network",
+            HOST.loopback
+        ),
+        DockerNetwork::Bridge => reject_bridge_loopback(name, &borrowed, &shape)?,
     }
-    if allowed_by_policy(&borrowed) {
+    if allowed_by_policy(&borrowed, &default_gateway) {
         return Ok((host, None));
     }
     if !allow_custom {
@@ -187,58 +211,96 @@ fn borrow(host: &Gateway) -> Host<&str> {
     }
 }
 
-/// The packaged gateway and its additional aliases, and private addresses when the policy
-/// allows them. An override never trusts itself: it must be one of these or opt in.
-fn allowed_by_policy(host: &Host<&str>) -> bool {
+/// On a bridge network loopback is the container itself.
+fn reject_bridge_loopback(name: &str, host: &Host<&str>, shape: &str) -> Result<()> {
+    if is_loopback(host) {
+        bail!(
+            "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
+        );
+    }
+    Ok(())
+}
+
+/// The resolved default gateway and its additional aliases, and private addresses when the
+/// policy allows them. An override never trusts itself: it must be one of these or opt in.
+fn allowed_by_policy(host: &Host<&str>, default_gateway: &str) -> bool {
     let policy = &DOCKER.gateway_policy;
     match host {
-        Host::Domain(d) => std::iter::once(&DOCKER.gateway)
-            .chain(&policy.additional_aliases)
+        Host::Domain(d) => std::iter::once(default_gateway)
+            .chain(policy.additional_aliases.iter().map(String::as_str))
             .any(|a| a.eq_ignore_ascii_case(d)),
         Host::Ipv4(ip) => policy.allow_private_addresses && ip.is_private(),
         Host::Ipv6(ip) => policy.allow_private_addresses && ip.is_unique_local(),
     }
 }
 
-/// The OpenAI-compatible base a container uses: a loopback origin is reached through the
-/// gateway on the same scheme and port; any other origin as is. The API path is appended once.
-pub fn derive_container_base(origin: &OllamaOrigin, gateway: &Gateway, api_path: &str) -> Url {
+/// The OpenAI-compatible base a container uses. On the host network the container shares this
+/// machine's network, so it uses the origin itself. On a bridge network a loopback origin is
+/// reached through the gateway on the same scheme and port, any other origin as is. The API path
+/// is appended once.
+pub fn derive_container_base(
+    origin: &OllamaOrigin,
+    gateway: &Gateway,
+    network: DockerNetwork,
+    api_path: &str,
+) -> Url {
     let mut url = origin.url.clone();
-    if is_loopback(&url.host().expect("validated origins have a host")) {
+    if network == DockerNetwork::Bridge
+        && is_loopback(&url.host().expect("validated origins have a host"))
+    {
         set_gateway(&mut url, gateway);
     }
     url.set_path(api_path);
     url
 }
 
-/// The packaged container base, for messages: the default origin seen through the default gateway.
-fn example_container_base(api_path: &str) -> String {
+/// The packaged container base, for messages: the default origin seen through `default_gateway`.
+fn example_container_base(api_path: &str, default_gateway: &str) -> String {
     let mut url = Url::parse(&MODEL.ollama_url).expect("the packaged origin parses");
-    let _ = url.set_host(Some(&DOCKER.gateway));
+    let _ = url.set_host(Some(default_gateway));
     format!("{}{api_path}", url.as_str().trim_end_matches('/'))
 }
 
-/// Parse `EVY_DOCKER_OLLAMA_URL`: a complete base ending in the API path. Plain http is accepted
-/// only towards a gateway the policy trusts.
+/// Parse `EVY_DOCKER_OLLAMA_URL`: a complete base ending in the API path. On the host network the
+/// container shares this machine's network, so it reaches exactly what EVY reaches: the URL must
+/// have the scheme, host and port of `origin`, the Ollama EVY probes, and no gateway is trusted.
+/// On a bridge network loopback is the container itself, and plain http to a host other than
+/// loopback is accepted only towards a gateway the policy trusts.
 pub fn parse_container_base(
     name: &str,
     value: &str,
     api_path: &str,
     allow_custom: bool,
+    os: Os,
+    origin: &OllamaOrigin,
 ) -> Result<Url> {
-    let shape = format!("a base URL such as {}", example_container_base(api_path));
+    let network = *DOCKER.network.get(os);
+    let default_gateway = default_gateway(os);
+    let shape = format!(
+        "a base URL such as {}",
+        example_container_base(api_path, &default_gateway)
+    );
     let mut url = parse_http(name, value, &shape)?;
     if url.path().trim_end_matches('/') != api_path {
         bail!("{name} must end in {api_path} ({shape})");
     }
     url.set_path(api_path);
-    let host = url.host().expect("checked");
-    if is_loopback(&host) {
-        bail!(
-            "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
-        );
+    normalise_localhost(&mut url);
+    if network == DockerNetwork::Host {
+        let same_origin = url.scheme() == origin.url.scheme()
+            && url.host() == origin.url.host()
+            && url.port_or_known_default() == origin.url.port_or_known_default();
+        if !same_origin {
+            bail!(
+                "{name} must use the same scheme, host and port as {}, because on this system containers share the machine's network ({shape})",
+                super::environment::name(super::defaults::EnvTarget::OllamaUrl)
+            );
+        }
+        return Ok(url);
     }
-    if url.scheme() == "http" && !allowed_by_policy(&host) && !allow_custom {
+    let host = url.host().expect("checked");
+    reject_bridge_loopback(name, &host, &shape)?;
+    if url.scheme() == "http" && !allowed_by_policy(&host, &default_gateway) && !allow_custom {
         bail!("{name} must use https, or http towards a trusted Docker gateway ({shape})");
     }
     Ok(url)
@@ -263,7 +325,7 @@ pub fn mcp_url(host: &Gateway, port: u16) -> Url {
 
 /// The MCP endpoint at a bound socket address (the local caller's view).
 pub fn mcp_local_url(addr: std::net::SocketAddr) -> Url {
-    mcp_url(&host_of(addr), addr.port())
+    mcp_url(&ip_host(addr.ip()), addr.port())
 }
 
 /// The private permission endpoint on `host` at `port`: the same listener as MCP, on the route
@@ -274,7 +336,7 @@ pub fn permission_url(host: &Gateway, port: u16) -> Url {
 
 /// The private permission endpoint at a bound socket address (the local caller's view).
 pub fn permission_local_url(addr: std::net::SocketAddr) -> Url {
-    permission_url(&host_of(addr), addr.port())
+    permission_url(&ip_host(addr.ip()), addr.port())
 }
 
 fn route_url(scheme: &str, host: &Gateway, port: u16, route: &str) -> Url {
@@ -285,8 +347,8 @@ fn route_url(scheme: &str, host: &Gateway, port: u16, route: &str) -> Url {
     url
 }
 
-fn host_of(addr: std::net::SocketAddr) -> Gateway {
-    match addr.ip() {
+fn ip_host(ip: IpAddr) -> Gateway {
+    match ip {
         IpAddr::V4(ip) => Host::Ipv4(ip),
         IpAddr::V6(ip) => Host::Ipv6(ip),
     }

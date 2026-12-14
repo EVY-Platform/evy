@@ -1,0 +1,79 @@
+# Arch image for scripts/linux-test.sh. Official Arch publishes no arm64 image;
+# the outer script passes --platform when the config sets one (linux/amd64).
+# Package names are the distro's. The X11 half of xkbcommon, which GPUI links,
+# is its own package (libxkbcommon-x11).
+# Xvfb is shipped as xorg-server-xvfb. RUSTUP_HOME and this CARGO_HOME are the
+# toolchain; the test user's CARGO_HOME is a volume.
+
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+# Pacman supplies ollama. The install URL and version are still build args so
+# this file and the Ubuntu one share one docker build command; Ubuntu is what
+# pins the version the fixtures were recorded with.
+ARG OLLAMA_INSTALL_URL
+ARG OLLAMA_VERSION
+LABEL evy.ollama.install="${OLLAMA_INSTALL_URL}" \
+      evy.ollama.version="${OLLAMA_VERSION}"
+
+# pacman's download sandbox needs seccomp and Landlock calls that are missing
+# when this amd64 image runs under emulation.
+RUN sed -i 's/^#DisableSandbox/DisableSandbox/' /etc/pacman.conf \
+    && grep -q '^DisableSandbox' /etc/pacman.conf \
+    && pacman -Syu --noconfirm \
+    && pacman -S --noconfirm --needed \
+        clang \
+        cmake \
+        pkgconf \
+        gcc \
+        make \
+        git \
+        curl \
+        ca-certificates \
+        zstd \
+        libxkbcommon \
+        libxkbcommon-x11 \
+        wayland \
+        libxcb \
+        libx11 \
+        fontconfig \
+        freetype2 \
+        alsa-lib \
+        openssl \
+        vulkan-icd-loader \
+        vulkan-headers \
+        vulkan-swrast \
+        ttf-dejavu \
+        jq \
+        xorg-server-xvfb \
+        xorg-xauth \
+        xorg-xwininfo \
+        imagemagick \
+        docker \
+        iproute2 \
+        ollama \
+    && if [ ! -e /usr/bin/cc ]; then ln -s gcc /usr/bin/cc; fi \
+    && fc-cache -f \
+    && rm -rf /var/cache/pacman/pkg/*
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH}
+
+ARG RUST_CHANNEL
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --default-toolchain "${RUST_CHANNEL}" \
+        --profile minimal --component rustfmt --component clippy \
+    && rm /tmp/rustup-init.sh \
+    && chmod -R a+rX "${RUSTUP_HOME}" "${CARGO_HOME}"
+
+# The docker package's sysusers entry may not run without systemd. groupadd -f
+# creates the group either way. useradd --create-home writes /home/$TEST_USER;
+# runuser sets HOME from that. Stay root: the inside script chowns volumes
+# and starts dockerd, then drops to this user.
+ARG TEST_USER
+ARG TEST_UID
+RUN groupadd -f docker \
+    && useradd --create-home --uid "${TEST_UID}" --groups docker --shell /bin/bash "${TEST_USER}"
+
+WORKDIR /src
