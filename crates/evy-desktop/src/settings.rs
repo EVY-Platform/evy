@@ -14,16 +14,19 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
+use evy_host::config::{Os, PerOs};
 use gpui::{App, Global, Hsla, Keystroke, OperatingSystem, Pixels, Rems, rems};
 use gpui_kit::component::ThemeMode;
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 /// `config/desktop.json`.
 pub const DESKTOP_JSON: &str = include_str!("../../../config/desktop.json");
 
 static PACKAGED: LazyLock<DesktopSettings> = LazyLock::new(|| {
     let name = "config/desktop.json";
-    let settings = DesktopSettings::parse(DESKTOP_JSON)
+    let os = Os::current().unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
+    let settings = DesktopSettings::parse_for(DESKTOP_JSON, os)
         .unwrap_or_else(|e| panic!("packaged {name} is invalid: {e:#}"));
     settings
         .validate()
@@ -53,6 +56,7 @@ pub fn current(cx: &App) -> &'static DesktopSettings {
 pub struct DesktopSettings {
     pub window: WindowSettings,
     /// In declaration order: a control's shortcut hint shows the first binding of its action.
+    /// The file stores one list per OS; parsing keeps the list for the OS these settings name.
     pub keybindings: Vec<KeyBindingSetting>,
     pub menus: Vec<MenuSetting>,
     pub theme: ThemeSettings,
@@ -63,6 +67,11 @@ pub struct DesktopSettings {
     pub formatting: FormattingSettings,
     pub shutdown: ShutdownSettings,
     pub engine_runtime: EngineRuntimeSettings,
+    /// The OS `keybindings` and the mono font were resolved for. Hints use its key labels.
+    /// Skipped on read: [`Self::parse_for`] sets it after flattening the dictionaries.
+    /// [`Os::default`] is only the placeholder until then.
+    #[serde(skip)]
+    os: Os,
 }
 
 // ---- window ---------------------------------------------------------------------------------------
@@ -175,7 +184,7 @@ pub struct ThemeSettings {
     pub mode: ThemeMode,
     pub palette: Palette,
     pub selection: SelectionSetting,
-    /// Monospace face for ids, paths and the log.
+    /// Monospace face for ids, paths and the log. The file names one face per OS.
     pub mono_font: String,
     pub text: TextSizes,
     /// The spacing scale for paddings, margins and gaps, in rems of the normal text size.
@@ -543,10 +552,32 @@ fn parse_color(text: &str) -> Result<Hsla> {
 }
 
 impl DesktopSettings {
-    /// Parse a desktop settings document (strict: every field required, none unknown). Call
-    /// [`Self::validate`] before using it.
+    /// Parse a desktop settings document for [`Os::current`] (strict: every field required, none
+    /// unknown). Call [`Self::validate`] before using it.
     pub fn parse(text: &str) -> Result<Self> {
-        Ok(serde_json::from_str(text)?)
+        Self::parse_for(text, Os::current()?)
+    }
+
+    /// Parse a desktop settings document for `os`.
+    ///
+    /// `keybindings` and `theme.mono_font` are per-OS dictionaries in the file and flat fields
+    /// here, so views keep reading `settings.keybindings` and `theme.mono_font`.
+    pub fn parse_for(text: &str, os: Os) -> Result<Self> {
+        let mut doc: Value = serde_json::from_str(text)?;
+        resolve_dictionary(&mut doc, "/keybindings", os)?;
+        resolve_dictionary(&mut doc, "/theme/mono_font", os)?;
+        let mut settings: Self = serde_json::from_value(doc)?;
+        settings.os = os;
+        Ok(settings)
+    }
+
+    /// The OS these settings were parsed for.
+    fn host_os(&self) -> OperatingSystem {
+        // GPUI calls this system `Mac`; the config key is `macos`.
+        match self.os {
+            Os::Macos => OperatingSystem::Mac,
+            Os::Linux => OperatingSystem::Linux,
+        }
     }
 
     /// Positive sizes, durations and counts, minimums within their defaults, well-formed key
@@ -625,33 +656,42 @@ impl DesktopSettings {
         Ok(())
     }
 
-    /// The first binding of `action`, in declaration order, as macOS prints it: each chord
-    /// through GPUI's keystroke formatter (`⌘N`, `⌃⌥N`), chords separated by a space. `None`
-    /// when the action has no binding or its keys do not parse ([`Self::validate`] refuses both
-    /// for a hinted action).
+    /// The first binding of `action`, in declaration order, as the OS these settings were parsed
+    /// for prints it: each chord through GPUI's keystroke formatter (`⌘N` on macOS, `ctrl-N` on
+    /// Linux), chords separated by a space. `None` when the action has no binding or its keys do
+    /// not parse ([`Self::validate`] refuses both for a hinted action).
     pub fn shortcut_hint(&self, action: AppAction) -> Option<String> {
         let binding = self.keybindings.iter().find(|b| b.action == action)?;
-        let chords = parse_keys(&binding.keys).ok()?;
+        let os = self.host_os();
+        let chords = parse_keys(&binding.keys, os).ok()?;
         Some(
             chords
                 .iter()
-                .map(|k| k.display(OperatingSystem::Mac).to_string())
+                .map(|k| k.display(os).to_string())
                 .collect::<Vec<_>>()
                 .join(" "),
         )
     }
 
+    /// Each binding's keys in the canonical spelling for the OS these settings were parsed for,
+    /// with its action. GPUI would resolve `secondary-` for the OS it runs on; the canonical
+    /// spelling never contains it, so the binding matches the keys [`Self::shortcut_hint`] prints
+    /// for the settings' OS. Fails on keys that do not parse ([`Self::validate`] refuses them).
+    pub fn installed_keybindings(&self) -> Result<Vec<(String, AppAction)>> {
+        let os = self.host_os();
+        self.keybindings
+            .iter()
+            .map(|binding| Ok((canonical_keys(&binding.keys, os)?, binding.action)))
+            .collect()
+    }
+
     fn validate_bindings_and_menus(&self) -> Result<()> {
         ensure!(!self.keybindings.is_empty(), "the key bindings are empty");
         let mut bound = HashMap::new();
+        let os = self.host_os();
         for binding in &self.keybindings {
-            let chords = parse_keys(&binding.keys)?;
             // The canonical spelling, so `shift-cmd-k` and `cmd-shift-k` are the same chord.
-            let canonical = chords
-                .iter()
-                .map(|k| k.unparse(OperatingSystem::Mac))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let canonical = canonical_keys(&binding.keys, os)?;
             if let Some(other) = bound.insert(canonical, binding.action) {
                 bail!(
                     "the key binding {:?} is bound to both {other:?} and {:?}",
@@ -871,15 +911,37 @@ impl FormattingSettings {
     }
 }
 
-/// A binding's chords, parsed with macOS modifier names.
-fn parse_keys(keys: &str) -> Result<Vec<Keystroke>> {
+/// A binding's chords. `secondary-` and the canonical spelling follow `os`, the system these
+/// settings were parsed for, so a hint names the same keys the binding matches.
+fn parse_keys(keys: &str, os: OperatingSystem) -> Result<Vec<Keystroke>> {
     let chords = keys
         .split_whitespace()
-        .map(|chord| Keystroke::parse_with_os(chord, OperatingSystem::Mac))
+        .map(|chord| Keystroke::parse_with_os(chord, os))
         .collect::<Result<Vec<_>, _>>()
         .with_context(|| format!("the key binding {keys:?} is invalid"))?;
     ensure!(!chords.is_empty(), "a key binding has no keys");
     Ok(chords)
+}
+
+/// A binding's chords as GPUI spells them for `os`, separated by a space.
+fn canonical_keys(keys: &str, os: OperatingSystem) -> Result<String> {
+    Ok(parse_keys(keys, os)?
+        .iter()
+        .map(|k| k.unparse(os))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// Replace a `{ "macos", "linux" }` value with the side for `os`. An unknown key or a missing
+/// side fails here, before the flat settings are read.
+fn resolve_dictionary(doc: &mut Value, pointer: &str, os: Os) -> Result<()> {
+    let Some(slot) = doc.pointer_mut(pointer) else {
+        bail!("desktop settings are missing {pointer}");
+    };
+    let dictionary = serde_json::from_value::<PerOs<Value>>(slot.take())
+        .with_context(|| format!("desktop settings {pointer} must set macos and linux"))?;
+    *slot = dictionary.get(os).clone();
+    Ok(())
 }
 
 fn positive(value: f32) -> bool {

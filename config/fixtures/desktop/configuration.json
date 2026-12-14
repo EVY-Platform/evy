@@ -1,5 +1,8 @@
 {
-  "default_data_dir_under_home": "Library/Application Support/EVY/default",
+  "default_data_dir_under_home": {
+    "macos": "Library/Application Support/EVY/default",
+    "linux": ".local/share/EVY/default"
+  },
   "secret_key_file": "secret.key",
   "host_id_hex_length": 64,
   "invalid": {
@@ -11,13 +14,25 @@
     "EVY_OLLAMA": "/nonexistent/ollama"
   },
   "shortcut_hints": {
-    "packaged": { "new_chat": "⌘N", "toggle_debug_panel": "⌘D" },
-    "quit": ["cmd-q", "cmd-w"],
-    "remapped": [
-      { "action": "new_chat", "keys": "cmd-shift-n", "hint": "⌘⇧N" },
-      { "action": "new_chat", "keys": "ctrl-alt-n", "hint": "^⌥N" },
-      { "action": "toggle_debug_panel", "keys": "cmd-k cmd-d", "hint": "⌘K ⌘D" },
-      { "action": "toggle_debug_panel", "keys": "ctrl-x shift-tab", "hint": "^X ⇧⇥" }
-    ]
+    "macos": {
+      "packaged": { "new_chat": "⌘N", "toggle_debug_panel": "⌘D" },
+      "quit": ["cmd-q", "cmd-w"],
+      "remapped": [
+        { "action": "new_chat", "keys": "cmd-shift-n", "hint": "⌘⇧N" },
+        { "action": "new_chat", "keys": "ctrl-alt-n", "hint": "^⌥N" },
+        { "action": "toggle_debug_panel", "keys": "cmd-k cmd-d", "hint": "⌘K ⌘D" },
+        { "action": "toggle_debug_panel", "keys": "ctrl-x shift-tab", "hint": "^X ⇧⇥" }
+      ]
+    },
+    "linux": {
+      "packaged": { "new_chat": "ctrl-N", "toggle_debug_panel": "ctrl-D" },
+      "quit": ["ctrl-q", "ctrl-w"],
+      "remapped": [
+        { "action": "new_chat", "keys": "cmd-shift-n", "hint": "❖shift-N" },
+        { "action": "new_chat", "keys": "ctrl-alt-n", "hint": "ctrl-alt-N" },
+        { "action": "toggle_debug_panel", "keys": "cmd-k cmd-d", "hint": "❖K ❖D" },
+        { "action": "toggle_debug_panel", "keys": "ctrl-x shift-tab", "hint": "ctrl-X shift-tab" }
+      ]
+    }
   }
 }

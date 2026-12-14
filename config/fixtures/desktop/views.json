@@ -23,9 +23,20 @@
     "border_width": 3
   },
   "remapped_keys": {
-    "new_chat": "cmd-shift-n",
-    "toggle_debug_panel": "cmd-k cmd-d",
-    "debug_hint": "⌘K ⌘D"
+    "macos": {
+      "new_chat": "cmd-shift-n",
+      "toggle_debug_panel": "cmd-k cmd-d",
+      "debug_hint": "⌘K ⌘D",
+      "secondary_new_chat": "secondary-alt-n",
+      "secondary_new_chat_pressed": "cmd-alt-n"
+    },
+    "linux": {
+      "new_chat": "cmd-shift-n",
+      "toggle_debug_panel": "cmd-k cmd-d",
+      "debug_hint": "❖K ❖D",
+      "secondary_new_chat": "secondary-alt-n",
+      "secondary_new_chat_pressed": "ctrl-alt-n"
+    }
   },
   "approval": {
     "timeout_ms": 120000,
