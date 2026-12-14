@@ -5,10 +5,6 @@
     "relative_to_home": "Library/Application Support/EVY/default"
   },
   "runtime_fallback": "pi",
-  "native_tools": {
-    "pi": [],
-    "hermes": []
-  },
   "loopback": "127.0.0.1",
   "install_dirs": {
     "homebrew": "/opt/homebrew/bin",
@@ -25,10 +21,7 @@
     "runtimes": "runtimes",
     "pi_home": "home",
     "hermes_data": "data",
-    "workspace": "workspace",
-    "permissions": "permissions",
-    "permissions_db": "permissions.sqlite3",
-    "policies": "policies"
+    "workspace": "workspace"
   },
   "tool_server": {
     "port": 0
@@ -56,13 +49,5 @@
   "sync": {
     "fixed_port_bind": "0.0.0.0",
     "mdns_service": "evy-host"
-  },
-  "classifier": {
-    "mode": "off",
-    "bundle": "classifier/bundle",
-    "library": "classifier/libcatboostmodel-darwin-universal2-1.2.8.dylib",
-    "timeout_ms": 1000,
-    "queue": 4,
-    "max_file_bytes": 16777216
   }
 }

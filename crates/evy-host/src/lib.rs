@@ -18,11 +18,6 @@ pub mod store;
 pub mod sync;
 mod tools;
 
-/// The intent benchmark's narrow entry point (`tests/live_intent.rs`): the host's local intent
-/// extractor and matcher over JSON. See `engine::intent::benchmark`.
-#[doc(hidden)]
-pub use engine::intent::benchmark as intent_benchmark;
-
 /// The shared test waits (`config/fixtures/defaults.json`).
 #[cfg(test)]
 #[path = "../../test-support/timing.rs"]

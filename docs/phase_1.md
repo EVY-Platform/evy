@@ -20,8 +20,6 @@ EVY works while it is open. When I close EVY on a device, its channel connection
 
 If I ask EVY to reserve a particular restaurant with my credit card, it can make that booking without asking me to confirm payment again. If I only ask for suggestions, it needs my approval before paying. That approval covers one payment.
 
-I can explain the project I'm working on and then ask EVY to buy a Figma subscription. EVY [checks what I asked for locally](phase_1_specs.md#local-intent-extraction). If I already chose a plan and billing period, it uses that choice. If I left the choice open, it asks which subscription I want.
-
 When EVY proposes archiving my entire inbox, it asks once and remembers my approval for email actions on that account. Reading my mail is a separate permission. I can withdraw either grant at any time.
 
 ### Pair another device

@@ -5,10 +5,6 @@
     "id": "qwen3.5:9b-mlx",
     "reasoning_effort": "none"
   },
-  "intent": {
-    "model": "qwen3.5:9b",
-    "mode": "shadow"
-  },
   "context": {
     "ollama_tokens": 65536,
     "hermes_minimum_tokens": 64000

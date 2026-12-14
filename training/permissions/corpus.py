@@ -1,4 +1,4 @@
-"""Validate the authored examples and optionally export review and classifier CSVs."""
+"""Validate the authored examples and optionally export a flat review CSV."""
 
 import argparse
 import csv
@@ -8,18 +8,23 @@ from collections import Counter
 from itertools import product
 from pathlib import Path
 
-from features import COLUMNS as FEATURES, TARGET_CLASSES, project as project_features
-
-ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
-ARTIFACTS = ROOT / "artifacts"
+DATA = Path(__file__).resolve().parent / "data"
 WORKFLOWS = ("files", "web", "messaging", "accounts", "shell")
-TARGETS = {name: classes for name, classes in TARGET_CLASSES.items()}
-ACCESS = TARGETS["access"]
-ACTION = TARGETS["action"]
-RISKS = TARGETS["risk"]
-CATEGORIES = TARGETS["category"]
+RISKS = ("low", "medium", "high")
+ACCESS = ("ordinary", "sensitive", "unknown")
+ACTION = ("routine", "consequential", "unknown")
+CATEGORIES = (
+    "accounts", "banking", "browsing", "calendar", "contacts", "credentials",
+    "dining", "documents", "education", "email", "files", "health", "messaging",
+    "photos", "shopping", "software", "taxes", "travel", "unknown",
+)
+TARGETS = {"access": ACCESS, "action": ACTION, "risk": RISKS, "category": CATEGORIES}
 SPLITS = ("train", "validation", "calibration", "test")
+FEATURES = (
+    "route", "operation", "resource_kind", "document_category",
+    "workspace_relation", "authentication", "destination", "audience_change",
+    "outbound_data", "effect", "reversibility", "scope_size", "payment", "evidence",
+)
 FIELDS = (
     "id", "workflow", "family", "group", "service", "origin", "scenario",
     "features", "basis", "split", *TARGETS,
@@ -54,10 +59,9 @@ def validate(rows):
         features = row["features"]
         if set(features) != set(FEATURES):
             raise ValueError(f"{uid} missing or unexpected features")
-        try:
-            vector = tuple(project_features(features))
-        except ValueError as error:
-            raise ValueError(f"{uid} invalid features") from error
+        vector = tuple(features[name] for name in FEATURES)
+        if not all(isinstance(v, str) and re.fullmatch("[a-z_]+", v) for v in vector):
+            raise ValueError(f"{uid} expected categorical tokens")
         if vector in vectors:
             raise ValueError(f"{uid} has the same inputs as {vectors[vector]}")
         vectors[vector] = uid
@@ -115,24 +119,11 @@ def export_training(rows, root):
                         writer.writerow({**row["features"], target: row[target]})
 
 
-def output_path(value):
-    path = Path(value)
-    if path.resolve().is_relative_to(ROOT.parents[1] / "target"):
-        raise argparse.ArgumentTypeError(f"Cargo can delete this path. Use {ARTIFACTS} instead.")
-    return path
-
-
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--csv", type=output_path, nargs="?", const=ARTIFACTS / "examples.csv",
-                        help="write a review copy (default: artifacts/examples.csv)")
-    parser.add_argument("--training", type=output_path, nargs="?", const=ARTIFACTS / "classifiers",
-                        help="export four single-target datasets (default: artifacts/classifiers/)")
-    return parser.parse_args(argv)
-
-
 if __name__ == "__main__":
-    args = parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--csv", type=Path, help="write a review copy, owner examples first")
+    parser.add_argument("--training", type=Path, help="export four single-target datasets")
+    args = parser.parse_args()
     rows = list(load())
     validate(rows)
     print(f"{len(rows)} examples, {len({r['family'] for r in rows})} families, "

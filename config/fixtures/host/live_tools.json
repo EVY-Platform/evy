@@ -1,40 +1,15 @@
 {
   "host_name": "Tools proof",
-  "model": {
-    "listener": "127.0.0.1:0",
-    "origin": "http://{addr}",
-    "isolated_targets": [
-      "ollama_url",
-      "docker_ollama_url",
-      "model",
-      "ollama_context_length",
-      "pi_context_length"
-    ],
-    "origin_target": "ollama_url",
-    "ollama": {
-      "routes": {
-        "version": "/api/version",
-        "tags": "/api/tags",
-        "ps": "/api/ps",
-        "show": "/api/show",
-        "models": "/v1/models",
-        "completions": "/v1/chat/completions"
-      },
-      "version": "0.40.21",
-      "architecture": "qwen35",
-      "owned_by": "fixture",
-      "created": 0
-    },
-    "completion": {
-      "id": "chatcmpl-fixture",
-      "tool_call_id": "call_{tool}",
-      "usage": {
-        "prompt_tokens": 50,
-        "completion_tokens": 20,
-        "total_tokens": 70
-      }
-    }
-  },
+  "listener": "127.0.0.1:0",
+  "origin": "http://{addr}",
+  "isolated_targets": [
+    "ollama_url",
+    "docker_ollama_url",
+    "model",
+    "ollama_context_length",
+    "pi_context_length"
+  ],
+  "origin_target": "ollama_url",
   "profiles": {
     "pi_models": "runtimes/pi/home/agent/models.json",
     "hermes_config": "runtimes/hermes/data/profiles/evy/config.yaml"
@@ -62,5 +37,28 @@
     "starts_at": "2099-01-01T09:00",
     "time_zone": "Australia/Sydney",
     "recurrence": "once"
+  },
+  "ollama": {
+    "routes": {
+      "version": "/api/version",
+      "tags": "/api/tags",
+      "ps": "/api/ps",
+      "show": "/api/show",
+      "models": "/v1/models",
+      "completions": "/v1/chat/completions"
+    },
+    "version": "0.40.21",
+    "architecture": "qwen35",
+    "owned_by": "fixture",
+    "created": 0
+  },
+  "completion": {
+    "id": "chatcmpl-fixture",
+    "tool_call_id": "call_{tool}",
+    "usage": {
+      "prompt_tokens": 50,
+      "completion_tokens": 20,
+      "total_tokens": 70
+    }
   }
 }

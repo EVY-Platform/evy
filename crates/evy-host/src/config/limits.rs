@@ -23,9 +23,6 @@ pub struct Limits {
     pub store: StoreLimits,
     pub sync: SyncLimits,
     pub tools: ToolLimits,
-    pub approvals: ApprovalLimits,
-    pub permissions: PermissionLimits,
-    pub intent: IntentLimits,
     pub docker: DockerLimits,
     /// Longest session id either runtime adapter accepts for a new import (it becomes a file
     /// name and, for Hermes, a variable value).
@@ -97,39 +94,6 @@ pub struct ToolLimits {
     pub max_request_bytes: usize,
     /// Calls waiting for the engine before new ones are refused.
     pub pending_requests: usize,
-    /// Largest body accepted on the private permission route. It carries a native tool's whole
-    /// arguments (a file's new content), so it is larger than an MCP request.
-    pub max_permission_bytes: usize,
-    /// Permission calls waiting for the engine before new ones are refused.
-    pub pending_permissions: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApprovalLimits {
-    /// Approval questions that may wait for the owner at once. One more cancels the turn.
-    pub max_pending: usize,
-    /// Bytes of preview text kept across every waiting question together.
-    pub preview_bytes: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PermissionLimits {
-    /// Audit events kept in the permission store. Older ones are dropped as new ones arrive;
-    /// operation records are kept, so a dropped event never makes an operation run again.
-    pub audit_rows: usize,
-    /// The most audit events one history request returns.
-    pub history_rows: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IntentLimits {
-    /// Largest request sent to the local intent model (the owner's text and selections).
-    pub max_request_bytes: usize,
-    /// Largest reply accepted from it.
-    pub max_response_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -180,14 +144,6 @@ impl Limits {
             ("sync page size", self.sync.page),
             ("tool server request limit", self.tools.max_request_bytes),
             ("tool server queue", self.tools.pending_requests),
-            ("permission request limit", self.tools.max_permission_bytes),
-            ("permission queue", self.tools.pending_permissions),
-            ("pending approval limit", self.approvals.max_pending),
-            ("approval preview budget", self.approvals.preview_bytes),
-            ("permission audit retention", self.permissions.audit_rows),
-            ("permission history page", self.permissions.history_rows),
-            ("intent request limit", self.intent.max_request_bytes),
-            ("intent response limit", self.intent.max_response_bytes),
             ("Docker build tail", self.docker.build_tail_lines),
             (
                 "Docker command description length",

@@ -1,11 +1,9 @@
 """The four classifiers share rows and group boundaries, never each other's targets."""
 
 import csv
-import io
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,22 +14,6 @@ class TrainingData(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.rows = list(corpus.load())
-
-    def test_export_locations(self):
-        root = Path(__file__).resolve().parents[1]
-        args = corpus.parse_args(["--csv", "--training"])
-        self.assertEqual(args.csv, root / "artifacts/examples.csv")
-        self.assertEqual(args.training, root / "artifacts/classifiers")
-        self.assertIsNone(corpus.parse_args([]).csv)
-        self.assertIsNone(corpus.parse_args([]).training)
-
-    def test_reject_cargo_outputs(self):
-        target = corpus.ROOT / ".." / ".." / "target"
-        for flag in ("--csv", "--training"):
-            with self.subTest(flag=flag), redirect_stderr(io.StringIO()) as error:
-                with self.assertRaises(SystemExit):
-                    corpus.parse_args([flag, str(target / "permissions")])
-                self.assertIn("Cargo", error.getvalue())
 
     def test_four_independent_targets(self):
         self.assertEqual(set(corpus.TARGETS), {"access", "action", "risk", "category"})

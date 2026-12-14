@@ -31,13 +31,6 @@ pub enum Command {
         conversation_id: Option<String>,
         text: String,
     },
-    /// Like `SendPrompt`, with what I selected in the app (an offer, an account, a document) as
-    /// the host verified it. A selection is how "buy this" is tied to exact terms.
-    SendPromptWithSelections {
-        conversation_id: Option<String>,
-        text: String,
-        selections: Vec<PromptSelection>,
-    },
     /// Cancel the active turn, if any.
     CancelTurn,
     /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
@@ -50,15 +43,6 @@ pub enum Command {
     RemovePeer(String),
     /// Answer the missed-run question for one schedule version: one catch-up run, or none.
     ResolveMissed { version: String, run: bool },
-    /// My answer to one pending permission question. Stale or unknown keys are ignored.
-    ResolvePermission {
-        request: ApprovalKey,
-        decision: OwnerDecision,
-    },
-    /// Withdraw a permission I asked EVY to remember. Takes effect before the next access.
-    RevokeGrant { grant: String },
-    /// Ask for the recent local permission history (answered with `Event::PermissionHistory`).
-    ShowPermissionHistory,
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
 }
@@ -113,9 +97,6 @@ pub enum Event {
     /// the chat list and the open chat again with [`HistoryRequest`]s. Coalesced, so one signal
     /// may cover many records.
     StoreChanged,
-    /// Recent permission decisions and outcomes on this host, newest first. Shown by the trusted
-    /// UI only: never sent to a runtime, synced or exported.
-    PermissionHistory(Vec<AuditView>),
     Log(LogLine),
 }
 
@@ -197,194 +178,6 @@ pub struct MissedSchedule {
     pub occurrences: Vec<Occurrence>,
     /// `occurrences` reached the listing limit: there may be more. The answer covers them too.
     pub capped: bool,
-}
-
-// ---------------------------------------------------------------------------------------------
-// Permissions
-// ---------------------------------------------------------------------------------------------
-
-/// Names one pending question. Issued by the engine; the UI only echoes it back.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ApprovalKey(pub String);
-
-/// Something I selected when sending a prompt, with the facts the app verified for it. Shown
-/// in `Debug` by label only.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromptSelection {
-    /// The name shown to me.
-    pub label: String,
-    /// Verified host of the service.
-    pub domain: Option<String>,
-    /// Canonical identity of the exact item, when the selection is that specific.
-    pub document: Option<String>,
-    pub account: Option<String>,
-    /// The exact payment terms of a selected offer.
-    pub terms: Option<PromptTerms>,
-}
-
-impl fmt::Debug for PromptSelection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PromptSelection")
-            .field("label", &self.label)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Payment terms of a selected offer: a decimal amount, an ISO currency code and how often it
-/// is charged (`once`, `weekly`, `monthly` or `yearly`).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromptTerms {
-    pub amount: String,
-    pub currency: String,
-    pub recurrence: String,
-}
-
-impl fmt::Debug for PromptTerms {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PromptTerms").finish_non_exhaustive()
-    }
-}
-
-/// The two questions EVY can ask: may it see something, and may it change something.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalKind {
-    Access,
-    Action,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalRisk {
-    Low,
-    Medium,
-    High,
-}
-
-/// What I can answer. The engine maps it to one operation; runtime option IDs stay internal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OwnerDecision {
-    /// Allow this one operation.
-    Approve,
-    /// Allow it and remember the permission for this subject and kind. Never offered at high risk.
-    Remember,
-    /// Block this operation. The turn continues with whatever does not depend on it.
-    Decline,
-}
-
-/// One button of a pending question, in display order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ApprovalChoice {
-    pub decision: OwnerDecision,
-    /// A specific verb, e.g. "Send" or "Allow this read".
-    pub label: String,
-}
-
-/// One labelled fact of the exact effect, e.g. recipient, message, attachment, payee or amount.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct ApprovalFact {
-    pub label: String,
-    #[serde(skip)]
-    pub value: String,
-}
-
-/// An unresolved question for me. Display data only: the reply handle, the raw request and the
-/// evidence stay in the engine. The effect and details are left out of serialization and `Debug`,
-/// so a debug dump or a log line never carries what a request would read or send.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct ApprovalView {
-    pub request: ApprovalKey,
-    pub conversation_id: String,
-    pub runtime: RuntimeKind,
-    /// A schedule started the turn that asks.
-    pub scheduled: bool,
-    pub kind: ApprovalKind,
-    pub risk: ApprovalRisk,
-    /// The subject I would recognise, e.g. "email".
-    pub category: String,
-    /// What `OwnerDecision::Remember` would keep, in plain words; `None` when nothing may be kept.
-    pub remembers: Option<String>,
-    /// The question in everyday language.
-    #[serde(skip)]
-    pub question: String,
-    /// Why EVY asks and what the answer covers.
-    #[serde(skip)]
-    pub explanation: String,
-    /// The exact effect: who, what and how much.
-    pub effect: Vec<ApprovalFact>,
-    /// Runtime name, command or diff. Inert text, shown on demand.
-    #[serde(skip)]
-    pub details: String,
-    /// `details` was shortened: the full effect cannot be shown, so approving is not offered.
-    pub details_clipped: bool,
-    pub choices: Vec<ApprovalChoice>,
-    /// When the question expires unanswered (Unix ms).
-    pub expires_at_ms: i64,
-}
-
-impl fmt::Debug for ApprovalFact {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ApprovalFact")
-            .field("label", &self.label)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for ApprovalView {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ApprovalView")
-            .field("request", &self.request)
-            .field("conversation_id", &self.conversation_id)
-            .field("runtime", &self.runtime)
-            .field("scheduled", &self.scheduled)
-            .field("kind", &self.kind)
-            .field("risk", &self.risk)
-            .field("category", &self.category)
-            .field("expires_at_ms", &self.expires_at_ms)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A permission I asked EVY to remember on this host.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct GrantView {
-    pub id: String,
-    pub kind: ApprovalKind,
-    pub category: String,
-    /// The account or connection it applies to, in plain words.
-    pub account: Option<String>,
-    /// A narrower limit (a document, folder or site), in plain words.
-    pub scope: Option<String>,
-    pub granted_at_ms: i64,
-}
-
-/// What became of one protected operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuditOutcome {
-    Requested,
-    Allowed,
-    Denied,
-    Expired,
-    Cancelled,
-    Revoked,
-    Dispatched,
-    Completed,
-    Failed,
-    /// It may have happened: EVY could not confirm either way and will not try again by itself.
-    Unknown,
-}
-
-/// One line of the local permission history. No recipients, amounts, addresses or content.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct AuditView {
-    pub ts_ms: i64,
-    pub kind: Option<ApprovalKind>,
-    pub category: String,
-    pub outcome: AuditOutcome,
-    /// One plain sentence, e.g. "I declined an email action."
-    pub summary: String,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -568,11 +361,6 @@ pub struct HostSnapshot {
     pub switch: Option<SwitchStatus>,
     pub active_turn: Option<ActiveTurn>,
     pub missed_schedules: Vec<MissedSchedule>,
-    /// Every unresolved permission question, oldest first, bounded by the configured limit. A
-    /// watch receiver can skip updates, so each snapshot carries the whole list.
-    pub pending_approvals: Vec<ApprovalView>,
-    /// The permissions I asked EVY to remember on this host.
-    pub grants: Vec<GrantView>,
 }
 
 impl HostSnapshot {
@@ -599,8 +387,6 @@ impl HostSnapshot {
             switch: None,
             active_turn: None,
             missed_schedules: Vec::new(),
-            pending_approvals: Vec::new(),
-            grants: Vec::new(),
         }
     }
 

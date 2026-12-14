@@ -86,13 +86,7 @@ Treat [Xybrid device benchmarks](https://www.xybrid.ai/leaderboard?platform=mobi
 
 ### Permission decisions
 
-| Planned component | Input and responsibility |
-| --- | --- |
-| [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) via local Ollama | Extract the owner's requested reads, actions, targets and limits. Use the portable `qwen3.5:9b` tag and [structured output](https://docs.ollama.com/capabilities/structured-outputs) independently of Pi and Hermes. |
-| CatBoost via its native library | Classify the verified tool operation for access, action, risk and category. The four classifiers receive structured facts only. |
-| Rust host | Verify the requested scope, enforce the [permission rules](phase_1_specs.md#permissions) and decide whether to proceed, ask or pause. |
-
-Evaluate [intent extraction](phase_1_specs.md#local-intent-extraction) separately with long requests, distractions, negation and ambiguous references. The earlier 60-operation comparison measured classification of synthetic operations. The best local candidate missed three sensitive reads and one consequential action. It did not test understanding owner messages.
+Use local machine learning to flag risks when an operation is ambiguous. The host enforces the [permission rules](phase_1_specs.md#permissions). In tests on 60 synthetic operations, the most accurate local approach still missed three sensitive reads and one consequential action.
 
 ### Running models locally
 

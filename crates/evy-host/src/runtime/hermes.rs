@@ -9,17 +9,6 @@
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | `docker stop -t <stop timeout> <name>`, then `docker rm -f` |
 //!
-//! Native tools (`native_tools.hermes` in the settings, packaged empty) run only behind EVY's
-//! gate, `runtimes/hermes/evy_policy.py` (see [`policy`]): `prepare` stages it; every `start`
-//! verifies it, writes this launch's gate file, adds the group's toolsets to the profile, mounts
-//! the gate's directory read-only and launches the gateway *through* the gate, which wraps
-//! Hermes' tool dispatch before the gateway starts. A missing or modified gate means the plain
-//! gateway without those toolsets: chat and EVY's tools keep working.
-//!
-//! Settling after Stop or an expired question: the engine cancels the turn and waits for it to
-//! end ([`HermesAdapter::settle`]). Only if the gateway is still busy past the grace does it stop
-//! and remove the gateway container; supervision then starts it again.
-//!
 //! Paths and versions come from `config/runtimes/hermes/image.json`, timings from
 //! `config/timing.json`.
 //!
@@ -41,14 +30,12 @@ use crate::acp::AcpConnection;
 use crate::api::LogSink;
 use crate::config::{
     AcpSettings, DataLayout, DockerSettings, HermesLifecycle, HostConfig, ModelSettings,
-    ToolSettings,
 };
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::docker::{Docker, ExecSpec, Mount, RunSpec};
-use crate::runtime::policy::{Activation, GateEndpoint, ToolGroup};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, image, policy, profiles, valid_session_id, write_atomic, write_atomic_private,
+    container_name, image, profiles, valid_session_id, write_atomic, write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
@@ -62,11 +49,6 @@ pub struct HermesAdapter {
     acp: AcpSettings,
     container: String,
     tools: Option<ToolEndpoint>,
-    /// The native tool groups the settings enable.
-    groups: Vec<ToolGroup>,
-    /// The permission route the gate asks; without one no native tool is activated.
-    gate: Option<GateEndpoint>,
-    timing: ToolSettings,
 }
 
 impl HermesAdapter {
@@ -81,98 +63,12 @@ impl HermesAdapter {
             lifecycle: config.settings.hermes().clone(),
             container: container_name(host_id, RuntimeKind::Hermes),
             tools: None,
-            groups: config.settings.native_tools(RuntimeKind::Hermes).to_vec(),
-            gate: None,
-            timing: config.settings.tools(),
         }
     }
 
     pub(crate) fn with_tools(mut self, tools: ToolEndpoint) -> Self {
         self.tools = Some(tools);
         self
-    }
-
-    /// The permission route the gate asks (the engine passes Hermes' adapter credential).
-    pub fn with_gate(mut self, gate: GateEndpoint) -> Self {
-        self.gate = Some(gate);
-        self
-    }
-
-    /// Writes the profile and returns the gateway's `docker run -d` arguments. With a native
-    /// tool group on, verifies the staged gate first: only an intact gate is mounted, adds its
-    /// toolsets and launches the gateway; otherwise the plain gateway runs with EVY's tools alone
-    /// and `log` says why.
-    pub fn launch(&self, log: &LogSink) -> Result<RunSpec> {
-        let activation = policy::activate(
-            &self.layout,
-            RuntimeKind::Hermes,
-            &self.groups,
-            self.gate.as_ref(),
-            self.timing,
-            log,
-        );
-        self.write_files(activation.as_ref())?;
-        let mut spec = self.run_spec();
-        if let Some(activation) = &activation {
-            activation.apply_to(&mut spec);
-            // `<init> -- <python> <gate> <command>`: the gate wraps the dispatch, then runs
-            // Hermes' own entry point. Without the gate there is no gated gateway.
-            let image = image::hermes();
-            let (init, rest) = image
-                .entrypoint
-                .split_first()
-                .context("the Hermes image has no entrypoint")?;
-            let prefix = &rest[..rest.len().saturating_sub(1)];
-            spec.entrypoint = Some(init.clone());
-            spec.args = prefix
-                .iter()
-                .cloned()
-                .chain([
-                    image.container.python.clone(),
-                    policy::container_source(RuntimeKind::Hermes),
-                ])
-                .chain(image.command.iter().cloned())
-                .collect();
-        }
-        Ok(spec)
-    }
-
-    /// After Stop or an expired question: waits up to `grace` for the gateway to finish the
-    /// call it is running (`idle` reports whether it has). If it has not, stops and removes the
-    /// gateway container, so nothing the owner did not allow can still happen; the caller's
-    /// supervision starts it again. Returns whether the gateway had to be stopped.
-    pub async fn settle<F, Fut>(&self, grace: Duration, idle: F) -> Result<bool>
-    where
-        F: FnMut() -> Fut + Send,
-        Fut: std::future::Future<Output = bool> + Send,
-    {
-        self.settle_with(&Docker::locate(&self.docker)?, grace, idle)
-            .await
-    }
-
-    /// [`HermesAdapter::settle`] with a given `docker`.
-    async fn settle_with<F, Fut>(
-        &self,
-        docker: &Docker,
-        grace: Duration,
-        mut idle: F,
-    ) -> Result<bool>
-    where
-        F: FnMut() -> Fut + Send,
-        Fut: std::future::Future<Output = bool> + Send,
-    {
-        let deadline = Instant::now() + grace;
-        loop {
-            if idle().await {
-                return Ok(false);
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(self.lifecycle.ready_retry.min(grace)).await;
-        }
-        self.stop_with(docker).await?;
-        Ok(true)
     }
 
     pub fn container(&self) -> &str {
@@ -186,11 +82,11 @@ impl HermesAdapter {
 
     /// Write the EVY-managed profile config and create the mount directories. Overwrites the
     /// config every time, so EVY's settings always win.
-    fn write_files(&self, gate: Option<&Activation>) -> Result<()> {
+    fn write_files(&self) -> Result<()> {
         let workspace = self.layout.hermes_workspace();
         std::fs::create_dir_all(&workspace)
             .with_context(|| format!("creating {}", workspace.display()))?;
-        let config = profiles::render_hermes(&self.model, self.tools.as_ref(), gate)?;
+        let config = profiles::render_hermes(&self.model, self.tools.as_ref())?;
         if self.tools.is_some() {
             // Holds this launch's tool credential: owner-only.
             write_atomic_private(&self.config_path(), config.as_bytes())
@@ -228,8 +124,8 @@ impl HermesAdapter {
 
     /// `docker run -d` the gateway. A failed (e.g. timed-out) run may still have started it, so
     /// stop it gracefully before returning the run's error; a failed cleanup is only logged.
-    async fn run_gateway(&self, docker: &Docker, log: &LogSink, spec: &RunSpec) -> Result<()> {
-        let Err(error) = docker.run_detached(spec).await else {
+    async fn run_gateway(&self, docker: &Docker, log: &LogSink) -> Result<()> {
+        let Err(error) = docker.run_detached(&self.run_spec()).await else {
             return Ok(());
         };
         if let Err(e) = self.stop_with(docker).await {
@@ -269,23 +165,18 @@ impl RuntimeAdapter for HermesAdapter {
             .build_if_missing(&docker, progress, "building the Hermes image…")
             .await?;
         progress.report("writing Hermes config…");
-        if !self.groups.is_empty() && self.gate.is_some() {
-            // A failure here shows at `start`, which then runs without native tools and logs why.
-            let _ = policy::stage(&self.layout, RuntimeKind::Hermes);
-        }
-        self.write_files(None)
+        self.write_files()
     }
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
         let docker = Docker::locate(&self.docker)?;
+        // `prepare` normally wrote these already; make sure the mounts exist either way.
+        self.write_files()?;
         // A supervised restart can find the gateway still running a turn (only the ACP process
         // died): stop it gracefully so it releases its session locks.
         self.stop_container().await?;
-        // `prepare` normally wrote these already; rewriting drops anything the last run saved
-        // (such as a command exception) and checks the gate again.
-        let spec = self.launch(&log)?;
         let started = Instant::now();
-        self.run_gateway(&docker, &log, &spec).await?;
+        self.run_gateway(&docker, &log).await?;
         log.info(
             RuntimeKind::Hermes.as_str(),
             format!("started {} (gateway); waiting for ACP", self.container),
@@ -387,8 +278,7 @@ impl HermesAdapter {
             .join(import_file_name(session_id))
     }
 
-    /// The gateway's `docker run` arguments without a gate.
-    pub fn run_spec(&self) -> RunSpec {
+    fn run_spec(&self) -> RunSpec {
         let image = image::hermes();
         RunSpec {
             name: self.container.clone(),
@@ -686,11 +576,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let endpoint = ToolEndpoint::fixture();
         let a = adapter(tmp.path()).with_tools(endpoint.clone());
-        a.write_files(None).unwrap();
+        a.write_files().unwrap();
         let yaml = std::fs::read_to_string(a.config_path()).unwrap();
         assert_eq!(
             yaml,
-            profiles::render_hermes(&a.model, Some(&endpoint), None).unwrap()
+            profiles::render_hermes(&a.model, Some(&endpoint)).unwrap()
         );
         let mode = a.config_path().metadata().unwrap().permissions().mode();
         let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
@@ -698,7 +588,7 @@ mod tests {
         // A new launch's credential replaces the previous one.
         let rotated = ToolEndpoint::rotated_fixture();
         let a = adapter(tmp.path()).with_tools(rotated.clone());
-        a.write_files(None).unwrap();
+        a.write_files().unwrap();
         let yaml = std::fs::read_to_string(a.config_path()).unwrap();
         assert!(!yaml.contains(&endpoint.authorization()));
         assert!(yaml.contains(&rotated.authorization()));
@@ -708,12 +598,12 @@ mod tests {
     fn write_files_creates_mounts_and_overwrites_the_config() {
         let tmp = tempfile::tempdir().unwrap();
         let a = adapter(tmp.path());
-        let expected = profiles::render_hermes(&a.model, None, None).unwrap();
-        a.write_files(None).unwrap();
+        let expected = profiles::render_hermes(&a.model, None).unwrap();
+        a.write_files().unwrap();
         assert!(tmp.path().join(&FX.workspace_dir).is_dir());
         assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
         std::fs::write(a.config_path(), &FX.stale_config).unwrap();
-        a.write_files(None).unwrap();
+        a.write_files().unwrap();
         assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
         // No temp file left behind.
         let names: Vec<_> = std::fs::read_dir(a.config_path().parent().unwrap())
@@ -884,7 +774,7 @@ mod tests {
 
         let (dir, docker) = fake_docker(&g.run_fails);
         let err = a
-            .run_gateway(&docker, &LogSink::discard(), &a.run_spec())
+            .run_gateway(&docker, &LogSink::discard())
             .await
             .unwrap_err();
         assert!(err.to_string().contains(&g.run_error), "{err:#}");
@@ -898,10 +788,7 @@ mod tests {
 
         let (dir, docker) = fake_docker(&g.run_and_stop_fail);
         let (log, mut lines) = LogSink::channel();
-        let err = a
-            .run_gateway(&docker, &log, &a.run_spec())
-            .await
-            .unwrap_err();
+        let err = a.run_gateway(&docker, &log).await.unwrap_err();
         assert!(err.to_string().contains(&g.run_error), "{err:#}");
         assert!(!format!("{err:#}").contains(&g.stop_error), "{err:#}");
         let warning = lines.try_recv().unwrap();
@@ -1063,77 +950,5 @@ mod tests {
             serde_json::to_value(&import.args).unwrap(),
             Value::Array(argv)
         );
-    }
-
-    /// With the files group on and an intact gate, the gateway is launched through the gate from
-    /// its read-only mount and the profile enables the file toolset; the image stays the same. A
-    /// missing gate means the plain gateway without it.
-    #[test]
-    fn launch_runs_the_gateway_through_an_intact_gate() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings = crate::config::Settings::defaults()
-            .with_native_tools(RuntimeKind::Hermes, &[ToolGroup::Files])
-            .unwrap();
-        let config = HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings);
-        let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
-        let a = HermesAdapter::new(&config, &FX.host.id).with_gate(gate);
-        let log = LogSink::discard();
-        let staged = policy::stage(&a.layout, RuntimeKind::Hermes).unwrap();
-        let image = image::hermes();
-
-        let spec = a.launch(&log).unwrap();
-        assert_eq!(spec.image, a.run_spec().image);
-        assert!(spec.mounts.contains(&staged.mount()));
-        assert!(spec.env.contains(&staged.env()));
-        assert_eq!(spec.entrypoint.as_ref(), image.entrypoint.first());
-        let source = policy::container_source(RuntimeKind::Hermes);
-        let gate_at = spec.args.iter().position(|arg| *arg == source).unwrap();
-        assert_eq!(spec.args[gate_at - 1], image.container.python);
-        assert_eq!(spec.args[gate_at + 1..], image.command[..]);
-        let profile: Value =
-            serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
-        let toolsets = policy::hermes_toolsets(&[ToolGroup::Files]);
-        assert!(toolsets.iter().all(|t| {
-            profile["platform_toolsets"]["acp"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(t))
-        }));
-
-        std::fs::remove_dir_all(staged.dir()).unwrap();
-        let spec = a.launch(&log).unwrap();
-        assert_eq!(spec, a.run_spec());
-        let profile: Value =
-            serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
-        assert_eq!(profile["platform_toolsets"]["acp"], json!([]));
-    }
-
-    /// Settling waits for an idle gateway and leaves it alone; one still busy past the grace is
-    /// stopped gracefully and removed.
-    #[tokio::test]
-    async fn settling_stops_only_a_gateway_still_busy_past_the_grace() {
-        use crate::runtime::docker::tests::{calls, fake_docker};
-        let tmp = tempfile::tempdir().unwrap();
-        let a = adapter(tmp.path());
-        let (dir, docker) = fake_docker("");
-        let stopped = a
-            .settle_with(&docker, TIMING.poll(), || async { true })
-            .await
-            .unwrap();
-        assert!(!stopped);
-        assert!(calls(&dir).is_empty());
-
-        let stopped = a
-            .settle_with(&docker, TIMING.poll(), || async { false })
-            .await
-            .unwrap();
-        assert!(stopped);
-        let cleanup: Vec<String> = FX
-            .gateway
-            .cleanup_calls
-            .iter()
-            .map(|c| with_container(c))
-            .collect();
-        assert_eq!(calls(&dir), cleanup);
     }
 }

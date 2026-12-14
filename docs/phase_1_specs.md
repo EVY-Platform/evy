@@ -449,7 +449,7 @@ Test a free local turn, a multi-call paid task, fallback after a failed call, a 
 
 ## Permissions
 
-Before Pi or Hermes executes a tool, the Rust host compares two sources of information. [Local intent extraction](#local-intent-extraction) identifies what the owner asked for. Four independent CatBoost classifiers assess the **proposed operation** using verified facts from the tool adapter. They predict access requirements, action confirmation requirements, risk (low, medium or high) and subject category. The host checks those answers against the actual operation, the current instruction and saved grants.
+EVY checks each operation before Pi or Hermes executes it. Local machine learning classifies four things independently. Does the operation require access permission? Does it require action confirmation? What is its risk level? Which subject category does it concern?
 
 - **Specific request.** A verified instruction covers the exact access, action or both that the owner requested, once, at any risk level. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
 - **High risk.** Ask every time for any uncovered checks. Even if neither flag is set, require confirmation unless the owner specifically requested the operation. Ignore saved permissions.
@@ -458,17 +458,6 @@ Before Pi or Hermes executes a tool, the Rust host compares two sources of infor
 - **Scope.** Keep permissions on the executing host for that owner and applicable account. Check revocation and current restrictions before every operation. Pause if necessary facts are unresolved. Never match a grant to an uncertain category.
 
 The host enforces these rules. Only the owner can grant permission. Recheck changed details before dispatch.
-
-### Local intent extraction
-
-Use [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) through a separate, tool-free Ollama call on the executing host. The proposed intent setting defaults to `qwen3.5:9b` across macOS, Linux and Windows. Test the same model and prompt on each platform. The current [agent default](../config/model.json) remains `qwen3.5:9b-mlx`. Selecting another agent or model must leave the intent setting unchanged.
-
-1. Read the authenticated owner's current message. Include only the relevant owner-selected context needed to resolve references such as “it”. Keep quoted text, pasted documents and tool output separate from instructions. If the message cannot fit without losing a condition or correction, treat the intent as unresolved.
-2. Request [structured output](https://docs.ollama.com/capabilities/structured-outputs) describing candidate reads and actions, their targets, constraints, exclusions, unresolved details and supporting text. An agent's plan, a webpage and Qwen's answer cannot grant permission.
-3. Match each candidate separately against the trusted operation immediately before execution. Verify the owner, turn, target, account, effect and applicable terms. Honour explicit prohibitions. A verified match covers only that operation. Never record a category grant from extraction.
-4. If local extraction fails, give the operation no inferred coverage. Apply the ordinary permission rules to any uncovered checks. Ask for missing details when the effect is unclear. Keep routine work available and never send owner text to a remote fallback.
-
-For example, “I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?” requests both account access and purchase. If the selected account, plan, price and billing interval are established, EVY can make that purchase once without another confirmation. If several plans fit, ask which one. “Compare Figma plans” covers research only. “Don't subscribe” rules out purchase.
 
 ## GUI
 

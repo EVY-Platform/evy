@@ -12,13 +12,9 @@
       "pi_home": "/d/runtimes/pi/home",
       "pi_workspace": "/d/runtimes/pi/workspace",
       "hermes_data": "/d/runtimes/hermes/data",
-      "hermes_workspace": "/d/runtimes/hermes/workspace",
-      "permissions_dir": "/d/permissions",
-      "permissions_db": "/d/permissions/permissions.sqlite3"
+      "hermes_workspace": "/d/runtimes/hermes/workspace"
     },
-    "created_root": "host",
-    "private_dir_mode": "700",
-    "loose_dir_mode": "755"
+    "created_root": "host"
   },
   "secret_key": {
     "created_root": "nested",
@@ -70,8 +66,6 @@
       "refresh_interval_ms": 41,
       "offline_gap_ms": 43,
       "rank_refresh_ms": 47,
-      "approval_timeout_ms": 59,
-      "intent_timeout_ms": 53,
       "backoff_multiplier": 3,
       "restart_attempts": 2
     },
@@ -91,8 +85,6 @@
       "refresh_interval_ms": 141,
       "offline_gap_ms": 143,
       "rank_refresh_ms": 147,
-      "approval_timeout_ms": 159,
-      "intent_timeout_ms": 153,
       "backoff_multiplier": 1,
       "restart_attempts": 4
     },

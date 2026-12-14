@@ -16,9 +16,6 @@
 //! runtimes/pi/workspace/        → /workspace
 //! runtimes/hermes/data/         → /data   (profile at profiles/evy/)
 //! runtimes/hermes/workspace/    → /workspace
-//! permissions/                  owner-only (0700), never mounted into a runtime
-//! permissions/permissions.sqlite3   grants, operation records and audit history
-//! policies/<runtime>-<digest>/  a staged runtime gate, mounted read-only into its runtime only
 //! ```
 //!
 //! The names above come from `config/host.json`.
@@ -44,16 +41,14 @@ use iroh::SecretKey;
 use url::Url;
 
 use crate::runtime::RuntimeKind;
-use crate::runtime::policy::ToolGroup;
 use defaults::{EnvTarget, HOST, MODEL};
 use endpoints::{Gateway, OllamaOrigin};
 pub use environment::Environment;
 pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
-    AcpSettings, ApprovalSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings,
-    IntentMode, IntentSettings, Operational, PermissionSettings, PiLifecycle, SchedulerSettings,
-    StoreSettings, SyncSettings,
+    AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings, Operational,
+    PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use timing::Timing;
 
@@ -127,85 +122,18 @@ pub struct Settings {
     tools: ToolSettings,
     timing: Timing,
     views: operational::Views,
-    classifier: ClassifierSettings,
     live_scenes: bool,
-    /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
-    /// `config/host.json`, packaged empty).
-    native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
     warnings: Vec<String>,
 }
 
-/// Whether the local permission classifier runs. It never decides anything on its own: in
-/// `shadow` it only scores operations beside the unchanged rules.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ClassifierMode {
-    Off,
-    Shadow,
-}
-
-/// The `classifier` section of `config/host.json`: the optional CatBoost permission classifier.
-/// Relative paths are inside the data directory. A missing bundle or native library, or a build
-/// without the `permission-catboost` feature, leaves `shadow` behaving as `off`.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClassifierSettings {
-    pub mode: ClassifierMode,
-    /// The exported bundle directory (`manifest.json` and one model per head).
-    pub bundle: PathBuf,
-    /// The pinned CatBoost model library, loaded at runtime.
-    pub library: PathBuf,
-    /// Bound on one prediction, queueing included. A later result is dropped.
-    #[serde(rename = "timeout_ms", deserialize_with = "operational::millis")]
-    pub timeout: Duration,
-    /// Predictions that may wait for the worker; one more is refused, never queued.
-    pub queue: usize,
-    /// Largest manifest or model file read.
-    pub max_file_bytes: u64,
-}
-
-impl ClassifierSettings {
-    /// The bundle directory for a host whose data directory is `data_dir`.
-    pub fn bundle_dir(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join(&self.bundle)
-    }
-
-    /// The native library for a host whose data directory is `data_dir`.
-    pub fn library_path(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join(&self.library)
-    }
-
-    /// Nonempty paths and a nonzero timeout, queue and file bound.
-    pub fn validate(&self) -> Result<()> {
-        if self.bundle.as_os_str().is_empty() || self.library.as_os_str().is_empty() {
-            bail!("the classifier bundle and library paths must not be empty");
-        }
-        if self.timeout.is_zero() {
-            bail!("the classifier timeout must be above zero");
-        }
-        if self.queue == 0 {
-            bail!("the classifier queue must hold at least one prediction");
-        }
-        if self.max_file_bytes == 0 {
-            bail!("the classifier file limit must be above zero");
-        }
-        Ok(())
-    }
-}
-
-/// Limits of the MCP tool server and of the private permission route beside it.
+/// Limits of the MCP tool server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolSettings {
     pub limits: limits::ToolLimits,
     /// How long a request body may take to arrive.
     pub body_wait: Duration,
-    /// How long a call waits for the engine: an MCP tool call, and a gate's `claim` or
-    /// `complete`.
+    /// How long a call waits for the engine.
     pub tool_wait: Duration,
-    /// How long a gate's `prepare` may stay open for the decision. The owner may be answering a
-    /// question, so it is the approval timeout plus the grace: the engine's own expiry always
-    /// answers first.
-    pub prepare_wait: Duration,
 }
 
 /// Host defaults that do not depend on the model or Docker.
@@ -386,12 +314,6 @@ impl Settings {
         Settings::resolve(&Environment::empty()).expect("packaged defaults are valid")
     }
 
-    /// The same settings with another intent mode (tests and benchmarks of covered requests).
-    pub fn with_intent_mode(mut self, mode: IntentMode) -> Self {
-        self.views.engine.intent.mode = mode;
-        self
-    }
-
     /// Packaged defaults with per-host timings and limits.
     pub fn defaults_with(adjust: impl FnOnce(&mut Operational)) -> Result<Self> {
         Self::resolve_with(&Environment::empty(), adjust)
@@ -546,9 +468,7 @@ impl Settings {
             tools,
             timing: operational.timing,
             views,
-            classifier: HOST.classifier.clone(),
             live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
-            native_tools: HOST.native_tools.clone(),
             warnings,
         };
         settings.validate().map_err(|e| {
@@ -562,21 +482,11 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Check the tool bind address, the intent model name, the native tool groups, the classifier
-    /// and the model context budgets.
+    /// Check the tool bind address and model context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
-        for (kind, groups) in &self.native_tools {
-            crate::runtime::policy::check_groups(*kind, groups)?;
-        }
-        crate::runtime::profiles::check_hermes_approvals(self.tools.prepare_wait)?;
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
-        }
-        self.classifier.validate()?;
-        let intent = &self.views.engine.intent.model;
-        if intent.is_empty() || intent.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            bail!("the intent model must be an Ollama model name such as name:tag, without spaces");
         }
         if m.ollama_context < m.hermes_minimum {
             bail!(
@@ -641,18 +551,6 @@ impl Settings {
         &self.views.hermes
     }
 
-    /// The optional permission classifier.
-    pub fn classifier(&self) -> &ClassifierSettings {
-        &self.classifier
-    }
-
-    /// These settings with another classifier section, validated.
-    pub fn with_classifier(mut self, classifier: ClassifierSettings) -> Result<Settings> {
-        self.classifier = classifier;
-        self.validate()?;
-        Ok(self)
-    }
-
     /// The shared timing every view is derived from.
     pub fn timing(&self) -> &Timing {
         &self.timing
@@ -661,23 +559,6 @@ impl Settings {
     /// Whether the screenshot harness should start real engines.
     pub fn live_scenes(&self) -> bool {
         self.live_scenes
-    }
-
-    /// The native tool groups `kind` may use, behind EVY's gate. Empty unless configured.
-    pub fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
-        self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
-    }
-
-    /// The same settings with `kind`'s native tool groups replaced, validated. How a test or a
-    /// release check switches a group on without changing the packaged default.
-    pub fn with_native_tools(
-        mut self,
-        kind: RuntimeKind,
-        groups: &[ToolGroup],
-    ) -> Result<Settings> {
-        self.native_tools.insert(kind, groups.to_vec());
-        self.validate()?;
-        Ok(self)
     }
 
     pub fn tools(&self) -> ToolSettings {
@@ -743,7 +624,6 @@ fn tool_settings(o: &Operational) -> ToolSettings {
         limits: o.limits.tools,
         body_wait: o.timing.bounded_wait,
         tool_wait: o.timing.operation_timeout,
-        prepare_wait: o.timing.approval_timeout.saturating_add(o.timing.grace),
     }
 }
 
@@ -828,42 +708,19 @@ impl DataLayout {
             .join(&HOST.layout.workspace)
     }
 
-    /// The directories mounted into a runtime container. Nothing private to the host may live
-    /// in or above one of them.
-    pub fn runtime_mounts(&self) -> [PathBuf; 4] {
-        [
+    /// Create the root, `logs/` and every runtime mount directory.
+    pub fn create_dirs(&self) -> Result<()> {
+        for dir in [
+            self.root.clone(),
+            self.logs_dir(),
             self.pi_home(),
             self.pi_workspace(),
             self.hermes_data(),
             self.hermes_workspace(),
-        ]
-    }
-
-    /// `permissions/`: the permission store with SQLite's side files. Only the owner may enter
-    /// it, and it is outside every runtime mount, chat storage and sync.
-    pub fn permissions_dir(&self) -> PathBuf {
-        self.root.join(&HOST.layout.permissions)
-    }
-
-    /// `permissions/permissions.sqlite3`: grants, operation records and audit history.
-    pub fn permissions_db(&self) -> PathBuf {
-        self.permissions_dir().join(&HOST.layout.permissions_db)
-    }
-
-    /// `policies/`: the staged runtime gates, one digest-named directory per gate version. Never
-    /// mounted as a whole: a launch mounts only its own gate's directory, read-only.
-    pub fn policies_dir(&self) -> PathBuf {
-        self.root.join(&HOST.layout.policies)
-    }
-
-    /// Create the root, `logs/`, every runtime mount directory and the owner-only permission
-    /// directory.
-    pub fn create_dirs(&self) -> Result<()> {
-        let mounts = self.runtime_mounts();
-        for dir in [self.root.clone(), self.logs_dir()].iter().chain(&mounts) {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        ] {
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        create_private_dir(&self.permissions_dir())
+        Ok(())
     }
 
     /// Take the single-process lock (`host.lock`). See [`HostLock::acquire`].
@@ -875,25 +732,6 @@ impl DataLayout {
     pub fn load_or_create_secret_key(&self) -> Result<SecretKey> {
         load_or_create_secret_key(&self.secret_key())
     }
-}
-
-/// Create a directory only the owner may enter, or tighten one that already exists.
-pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, crate::contracts::FILES.private_dir_mode);
-    builder
-        .create(dir)
-        .with_context(|| format!("creating {}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::Permissions::from_mode(crate::contracts::FILES.private_dir_mode);
-        std::fs::set_permissions(dir, mode)
-            .with_context(|| format!("restricting {}", dir.display()))?;
-    }
-    Ok(())
 }
 
 /// One process per data dir: an OS advisory lock on `host.lock` (`File::try_lock`), released when
@@ -1034,10 +872,6 @@ mod tests {
         paths: LayoutPaths,
         /// Directory under a temporary dir that `create_dirs` builds.
         created_root: String,
-        /// Octal permission bits of the permission directory, and of one left too open by an
-        /// earlier run.
-        private_dir_mode: String,
-        loose_dir_mode: String,
     }
 
     /// Expected paths for `data_dir`.
@@ -1054,8 +888,6 @@ mod tests {
         pi_workspace: PathBuf,
         hermes_data: PathBuf,
         hermes_workspace: PathBuf,
-        permissions_dir: PathBuf,
-        permissions_db: PathBuf,
     }
 
     #[derive(Deserialize)]
@@ -1101,65 +933,6 @@ mod tests {
         serde_json::from_str(include_str!("../../../config/fixtures/host/config.json")).unwrap()
     });
 
-    /// The `settings` section of `config/fixtures/host/classifier.json`.
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ClassifierCases {
-        valid: serde_json::Value,
-        rejected: Vec<ClassifierCase>,
-        malformed: Vec<ClassifierCase>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ClassifierCase {
-        why: String,
-        set: serde_json::Map<String, serde_json::Value>,
-    }
-
-    impl ClassifierCases {
-        fn merged(&self, case: &ClassifierCase) -> serde_json::Value {
-            let mut value = self.valid.clone();
-            for (key, v) in &case.set {
-                value[key] = v.clone();
-            }
-            value
-        }
-    }
-
-    #[test]
-    fn classifier_settings_are_validated() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../config/fixtures/host/classifier.json"
-        ))
-        .unwrap();
-        let cases: ClassifierCases = serde_json::from_value(fixture["settings"].clone()).unwrap();
-        let defaults = Settings::defaults();
-        assert_eq!(defaults.classifier().mode, ClassifierMode::Off);
-
-        let valid: ClassifierSettings = serde_json::from_value(cases.valid.clone()).unwrap();
-        let accepted = defaults.clone().with_classifier(valid.clone()).unwrap();
-        assert_eq!(accepted.classifier(), &valid);
-        let data_dir = Path::new(&FX.layout.data_dir);
-        assert_eq!(valid.bundle_dir(data_dir), data_dir.join(&valid.bundle));
-        assert_eq!(valid.library_path(data_dir), data_dir.join(&valid.library));
-
-        for case in &cases.rejected {
-            let settings: ClassifierSettings =
-                serde_json::from_value(cases.merged(case)).expect(&case.why);
-            assert!(settings.validate().is_err(), "{}", case.why);
-            assert!(
-                defaults.clone().with_classifier(settings).is_err(),
-                "{}",
-                case.why
-            );
-        }
-        for case in &cases.malformed {
-            let parsed = serde_json::from_value::<ClassifierSettings>(cases.merged(case));
-            assert!(parsed.is_err(), "{}", case.why);
-        }
-    }
-
     #[test]
     fn layout_paths() {
         let case = &FX.layout;
@@ -1175,8 +948,6 @@ mod tests {
         assert_eq!(l.pi_workspace(), want.pi_workspace);
         assert_eq!(l.hermes_data(), want.hermes_data);
         assert_eq!(l.hermes_workspace(), want.hermes_workspace);
-        assert_eq!(l.permissions_dir(), want.permissions_dir);
-        assert_eq!(l.permissions_db(), want.permissions_db);
         assert_eq!(
             HostConfig::new(case.host_name.as_str(), &case.data_dir).layout(),
             l
@@ -1198,44 +969,6 @@ mod tests {
             assert!(d.is_dir(), "{} missing", d.display());
         }
         l.create_dirs().unwrap(); // idempotent
-    }
-
-    /// The permission store's directory is the owner's alone, stays that way when an earlier
-    /// run left it open, and no runtime container can see it.
-    #[test]
-    fn create_dirs_keeps_the_permission_store_private() {
-        let case = &FX.layout;
-        let tmp = tempfile::tempdir().unwrap();
-        let l = DataLayout::new(tmp.path().join(&case.created_root));
-        l.create_dirs().unwrap();
-        let dir = l.permissions_dir();
-        assert!(dir.is_dir());
-        assert_eq!(l.permissions_db().parent(), Some(dir.as_path()));
-        assert!(
-            !l.permissions_db().exists(),
-            "the store creates its own file"
-        );
-        for mount in l.runtime_mounts() {
-            assert!(!dir.starts_with(&mount), "{} is mounted", dir.display());
-            assert!(!mount.starts_with(&dir), "{} holds a mount", dir.display());
-        }
-        for kind in RuntimeKind::ALL {
-            assert!(!dir.starts_with(l.runtime_dir(kind)));
-        }
-        assert_ne!(l.permissions_db(), l.db());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let bits = |text: &str| u32::from_str_radix(text, 8).unwrap();
-            let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(), bits(&case.private_dir_mode));
-            let loose = std::fs::Permissions::from_mode(bits(&case.loose_dir_mode));
-            std::fs::set_permissions(&dir, loose).unwrap();
-            assert_eq!(mode(), bits(&case.loose_dir_mode));
-            l.create_dirs().unwrap();
-            assert_eq!(mode(), bits(&case.private_dir_mode));
-        }
     }
 
     #[test]

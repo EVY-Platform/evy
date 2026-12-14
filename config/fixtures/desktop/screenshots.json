@@ -12,13 +12,8 @@
     "fullscreen": {
       "width": 1728,
       "height": 1117
-    },
-    "narrow": {
-      "width": 720,
-      "height": 560
     }
   },
-  "approvals_dir": "training/permissions/artifacts/approvals/screenshots",
   "host_rank": {
     "rank": {
       "plugged_in": true,

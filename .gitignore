@@ -2,5 +2,3 @@ target/
 .DS_Store
 benchmarks/
 docs/plans/
-/training/permissions/artifacts/
-/training/**/__pycache__/

@@ -629,22 +629,18 @@ struct VersionResponse {
     version: String,
 }
 
-/// `GET /api/tags`. Also read by local intent extraction to find its own model.
 #[derive(Deserialize, Default)]
-pub(crate) struct TagsResponse {
+struct TagsResponse {
     #[serde(default)]
     models: Vec<TagModel>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct TagModel {
+struct TagModel {
     #[serde(default)]
     name: String,
     #[serde(default)]
     model: String,
-    /// The content digest of the installed weights.
-    #[serde(default)]
-    pub(crate) digest: Option<String>,
     #[serde(default)]
     details: Option<TagDetails>,
 }
@@ -656,7 +652,7 @@ struct TagDetails {
 }
 
 impl TagsResponse {
-    pub(crate) fn find(&self, model: &str) -> Option<&TagModel> {
+    fn find(&self, model: &str) -> Option<&TagModel> {
         self.models
             .iter()
             .find(|m| same_model(&m.name, model) || same_model(&m.model, model))
