@@ -26,5 +26,50 @@
     "new_chat": "cmd-shift-n",
     "toggle_debug_panel": "cmd-k cmd-d",
     "debug_hint": "⌘K ⌘D"
+  },
+  "approval": {
+    "timeout_ms": 120000,
+    "conversation": "trip",
+    "other_conversation": "groceries",
+    "prompt": "Draft an email to Alice about the trip",
+    "question": "Send this email to Alice Chen at alice@example.com?",
+    "explanation": "I asked for a draft, so sending is a separate step.",
+    "category": "email",
+    "remembers": "email actions for alice@example.com",
+    "effect": [
+      { "label": "To", "value": "Alice Chen <alice@example.com>" },
+      { "label": "Message", "value": "The 6 pm flight works for me. Shall we go together?" }
+    ],
+    "details": "pi · send_email\nto: alice@example.com\nsubject: Naxos on Friday",
+    "choices": [
+      { "decision": "approve", "label": "Send" },
+      { "decision": "remember", "label": "Send and allow email actions" },
+      { "decision": "decline", "label": "Cancel" }
+    ],
+    "second_question": "Can EVY read the balance of your account ending in 4821?",
+    "third_question": "Book a table for two at Taverna Naxos?",
+    "control": {
+      "question": "Run \u001b[2Kthis command?",
+      "question_shown": "Run \\u{1b}[2Kthis command?",
+      "value": "invoice\u202egnp.exe",
+      "value_shown": "invoice\\u{202e}gnp.exe",
+      "details": "rm -rf ./build\r\u0007done",
+      "details_shown": "rm -rf ./build\\u{d}\\u{7}done"
+    },
+    "long": {
+      "line": "+ let total: u64 = prices.iter().copied().sum(); // running total in cents for the booking summary",
+      "lines": 400,
+      "message_repeats": 60
+    },
+    "focus_attempts": 40,
+    "grants": [
+      { "id": "g-mail", "kind": "action", "category": "email", "account": "alice@example.com", "scope": null, "granted_at_ms": 1797224825000 },
+      { "id": "g-docs", "kind": "access", "category": "documents", "account": null, "scope": "Trip planning folder", "granted_at_ms": 1797138425000 }
+    ],
+    "history": [
+      { "ts_ms": 1797224825000, "kind": "action", "category": "email", "outcome": "denied", "summary": "I declined an email action." },
+      { "ts_ms": 1797224725000, "kind": "action", "category": "payments", "outcome": "completed", "summary": "EVY paid for one restaurant booking." },
+      { "ts_ms": 1797224625000, "kind": "action", "category": "email", "outcome": "unknown", "summary": "EVY isn't sure the email to Alice went out." }
+    ]
   }
 }
