@@ -38,8 +38,10 @@
 //!   (see [`permission`]). Every stream event is pushed with the state lock held, and a request
 //!   is retired in the same critical section that ends its prompt, so a decision racing the
 //!   prompt's response either answers the request or learns that the prompt ended, never both,
-//!   and nothing follows `Done`. While a request waits, `tool_call` updates for its tool call
-//!   only mirror the question and are dropped.
+//!   and nothing follows `Done`. A request past the pending limit is not registered: the stream
+//!   gets [`TurnEvent::PermissionOverflow`] and then the requests already waiting are withdrawn.
+//!   While a request waits, `tool_call` updates for its tool call only mirror the question and
+//!   are dropped.
 //! - A permission request outside a live prompt (no prompt in that session, one being
 //!   cancelled, a `session/load` in flight, the connection closing) is answered `cancelled` at
 //!   once and goes to the log sink only.
@@ -114,6 +116,9 @@ pub enum TurnEvent {
     /// The request no longer waits and was not answered by a reply: its prompt ended or was
     /// cancelled, or the connection is going away. It was answered `cancelled`.
     PermissionWithdrawn(RequestKey),
+    /// Another request would exceed what may wait. Pushed before those already waiting are
+    /// withdrawn, so the engine stops the turn for too many questions.
+    PermissionOverflow,
     Done(TurnOutcome),
 }
 
@@ -1130,6 +1135,8 @@ impl Dispatcher {
             }
         };
         if !state.inbound.admits(&request, limits) {
+            // Before withdrawal, so Core retires approvals and stops for too many questions.
+            let _ = tx.send(TurnEvent::PermissionOverflow);
             refuse();
             let retired = state.cancel_prompt(prompt, &self.out);
             drop(state);
@@ -1972,6 +1979,32 @@ mod tests {
         assert_eq!(w.answers(&p.ids.number), std::slice::from_ref(&p.selected));
     }
 
+    /// A second request over the pending limit is signalled before the one already waiting
+    /// is withdrawn. The new request is answered first, then the prompt is cancelled.
+    #[tokio::test]
+    async fn overflow_is_signalled_before_withdrawal() {
+        let p = &FX.permission;
+        let mut w = wire();
+        let (mut rx, _) = w.prompt(&p.session);
+        w.ask(&p.ids.number, &p.request);
+        let first = asked(&mut rx);
+        w.ask(&p.ids.text, &p.request);
+        assert_eq!(
+            seen(&mut rx),
+            [
+                TurnEvent::PermissionOverflow,
+                TurnEvent::PermissionWithdrawn(first.key),
+            ]
+        );
+        let written = w.written();
+        assert_eq!(written.len(), 3, "{written:?}");
+        assert_eq!(written[0]["id"], p.ids.text);
+        assert_eq!(written[0]["result"], cancelled());
+        assert!(is_cancel_of(&written[1], &p.session), "{written:?}");
+        assert_eq!(written[2]["id"], p.ids.number);
+        assert_eq!(written[2]["result"], cancelled());
+    }
+
     /// More to show than the budget allows, or a message over the size limit: refused before
     /// anything is queued for a decision.
     #[tokio::test]
@@ -1980,7 +2013,8 @@ mod tests {
         let mut w = wire_with(|limits| limits.pending_permission_bytes = p.tiny_budget_bytes);
         let (mut rx, _) = w.prompt(&p.session);
         w.ask(&p.ids.number, &p.request);
-        assert!(seen(&mut rx).is_empty());
+        // Not registered. Core still hears the overflow before the prompt is cancelled.
+        assert_eq!(seen(&mut rx), [TurnEvent::PermissionOverflow]);
         let written = w.written();
         assert_eq!(written.len(), 2, "{written:?}");
         assert_eq!(written[0]["result"], cancelled());

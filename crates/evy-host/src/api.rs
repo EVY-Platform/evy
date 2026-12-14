@@ -362,6 +362,8 @@ pub struct GrantView {
     /// A narrower limit (a document, folder or site), in plain words.
     pub scope: Option<String>,
     pub granted_at_ms: i64,
+    /// End of this grant’s lifetime (Unix ms). The store rechecks it at dispatch.
+    pub expires_at_ms: i64,
 }
 
 /// What withdrawing one remembered permission did. A failed write is not a failed refresh:

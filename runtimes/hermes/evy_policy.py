@@ -17,7 +17,7 @@ This module replaces that method with one that, for each call:
 - refuses every other tool that is not an enabled native tool, without asking;
 - for an enabled tool, resolves the paths it touches to absolute workspace paths, refuses any
   that leave the workspace or pass through a link, and asks EVY (``prepare``) with those
-  arguments, the working directory and, for a change, the version of the file it would change;
+  arguments, the working directory and, for a change, the exact version reviewed in the native question;
 - just before the handler runs, rebuilds the same arguments from the file as it is now, refuses
   if they differ (a stale diff), ``claim``s the operation and only then runs Hermes' handler on
   the resolved absolute paths, then reports the outcome (``complete``).
@@ -32,6 +32,7 @@ unreachable, failing or malformed answer from EVY denies the call.
 Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON file
 the host writes beside it for this launch; ``EVY_GATE_CONFIG`` names that file.
 """
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -154,7 +155,7 @@ def open_file(config, absolute):
         return None
     try:
         try:
-            fd = os.open(os.path.basename(absolute), os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent)
+            fd = os.open(os.path.basename(absolute), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         except FileNotFoundError:
             return None
         except OSError:
@@ -241,15 +242,16 @@ def decided(config, name, args):
     return resolved
 
 
-def permissive_editor(config):
-    """Whether this chat runs a more permissive edit mode than one review per edit."""
-    try:
-        from acp_adapter.edit_approval import _EDIT_APPROVAL_REQUESTER
-        from gateway.session_local_editor import request_editor_edit
-    except Exception:
-        return True
-    requester = _EDIT_APPROVAL_REQUESTER.get()
-    return requester is not None and requester is not request_editor_edit
+def preview_matches(config, proposal, baseline):
+    """Compare raw bytes with the baseline and decoded text with Hermes' preview."""
+    fd = open_file(config, proposal.path)
+    if fd is None:
+        return not baseline["exists"] and proposal.old_text is None
+    with os.fdopen(fd, "rb") as source:
+        raw = source.read()
+    # Hermes reads utf-8-sig in universal newline mode. Fail closed on invalid UTF-8.
+    text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(raw).hexdigest() == baseline["sha256"] and text == proposal.old_text
 
 
 def install(config):
@@ -268,9 +270,60 @@ def install(config):
     sample = mcp_prefixed_tool_name(config["mcp_server"], probe)
     evy_tools = sample[: len(sample) - len(probe)]  # Hermes' prefix of every tool of EVY's server
 
+    # The pinned tools.calls imports this guard inside each call. Keep the native
+    # approval local to that call, separate from EVY's prepare and claim.
+    from acp_adapter import edit_approval
+    from gateway.session_local_editor import request_editor_edit
+
+    require = edit_approval.maybe_require_edit_approval
+    reviewed = ContextVar("evy_reviewed_edit", default=None)
+
+    def review(name, args):
+        reviewed.set(None)
+        if name not in changes:
+            return require(name, args)
+        if name not in enabled:
+            return tool_error(messages["not_enabled"])
+        if edit_approval._EDIT_APPROVAL_REQUESTER.get() is not request_editor_edit:
+            return tool_error(messages["permissive_editor"])
+        try:
+            # Resolve and confine the path before Hermes reads a preview. Build
+            # the proposal from exactly the arguments the handler would receive.
+            checked = decided(config, name, args)
+            snapshot = canonical(checked)
+            baseline = checked.pop(keys["target"])
+
+            def ask_once(proposal):
+                if proposal.path != checked[keys["path"]] or proposal.paths:
+                    return False
+                if not preview_matches(config, proposal, baseline):
+                    return False
+                if not request_editor_edit(proposal):
+                    return False
+                reviewed.set((name, snapshot))
+                return True
+
+            # Leave proposal construction, denial text and guard errors to the pinned
+            # adapter. A guard returning without a real approval leaves no binding.
+            token = edit_approval.set_edit_approval_requester(ask_once)
+            try:
+                return require(name, checked)
+            finally:
+                edit_approval.reset_edit_approval_requester(token)
+        except Refused as refused:
+            return tool_error(str(refused))
+        except Exception:
+            return tool_error(messages["unavailable"])
+
+    edit_approval.maybe_require_edit_approval = review
+
     def gated(self, name, args, kwargs):
         args = args if isinstance(args, dict) else {}
+        approval = reviewed.get()
+        reviewed.set(None)
         arguments = decided(config, name, args)
+        if name in changes and approval != (name, canonical(arguments)):
+            raise Refused(messages["changed"])
         try:
             answer = ask(config, protocol["verbs"]["prepare"], {
                 "session_id": str(kwargs.get("session_id") or ""),
@@ -287,8 +340,6 @@ def install(config):
             raise Refused(refusal(config, answer.get(gate["reason_field"])))
 
         # Immediately before the effect: the same operation, on the file as it is now.
-        if name in changes and permissive_editor(config):
-            raise Refused(messages["permissive_editor"])
         final = decided(config, name, args)
         if canonical(final) != canonical(arguments):
             stale = {**final, keys["target"]: None} == {**arguments, keys["target"]: None}
