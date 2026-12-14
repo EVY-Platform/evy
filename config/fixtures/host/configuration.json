@@ -221,30 +221,6 @@
       }
     },
     {
-      "why": "linux accepts localhost as the gateway",
-      "os": "linux",
-      "env": {
-        "EVY_DOCKER_HOSTNAME": "localhost"
-      },
-      "expect": {
-        "gateway": "localhost",
-        "container_base": "http://localhost:11434/v1",
-        "mcp": "http://localhost:4321/mcp"
-      }
-    },
-    {
-      "why": "linux accepts IPv6 loopback as the gateway",
-      "os": "linux",
-      "env": {
-        "EVY_DOCKER_HOSTNAME": "::1"
-      },
-      "expect": {
-        "gateway": "[::1]",
-        "container_base": "http://[::1]:11434/v1",
-        "mcp": "http://[::1]:4321/mcp"
-      }
-    },
-    {
       "why": "linux: an explicit loopback container URL leaves MCP and the host origin alone",
       "os": "linux",
       "env": {
@@ -257,9 +233,10 @@
       }
     },
     {
-      "why": "linux: a trailing slash on a loopback container URL",
+      "why": "linux: a trailing slash on a container URL with the origin's IPv6 loopback host",
       "os": "linux",
       "env": {
+        "EVY_OLLAMA_URL": "http://[::1]:11434",
         "EVY_DOCKER_OLLAMA_URL": "http://[::1]:31434/v1/"
       },
       "expect": {
@@ -279,7 +256,7 @@
       }
     },
     {
-      "why": "linux: an IPv6 loopback origin is reached through the loopback gateway",
+      "why": "linux: containers reach an IPv6 loopback origin at that origin, not through the gateway",
       "os": "linux",
       "env": {
         "EVY_OLLAMA_URL": "http://[::1]:11434"
@@ -287,7 +264,22 @@
       "expect": {
         "ollama": "http://[::1]:11434",
         "management": "local",
-        "container_base": "http://127.0.0.1:11434/v1"
+        "gateway": "127.0.0.1",
+        "container_base": "http://[::1]:11434/v1",
+        "mcp": "http://127.0.0.1:4321/mcp"
+      }
+    },
+    {
+      "why": "linux: an explicit container URL on the host of an external origin",
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://models.example.test",
+        "EVY_DOCKER_OLLAMA_URL": "https://models.example.test:8443/v1"
+      },
+      "expect": {
+        "ollama": "https://models.example.test",
+        "management": "external",
+        "container_base": "https://models.example.test:8443/v1"
       }
     },
     {
@@ -679,6 +671,30 @@
     {
       "os": "linux",
       "env": {
+        "EVY_DOCKER_HOSTNAME": "::1"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "the address the tool server listens on"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "127.0.0.2"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "the address the tool server listens on"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "localhost"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "the address the tool server listens on"
+    },
+    {
+      "os": "linux",
+      "env": {
         "EVY_DOCKER_OLLAMA_URL": "http://host.docker.internal:11434/v1"
       },
       "names": "EVY_DOCKER_OLLAMA_URL",
@@ -692,6 +708,23 @@
       },
       "names": "EVY_DOCKER_OLLAMA_URL",
       "says": "containers share the machine's network"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_OLLAMA_URL": "http://[::1]:11434/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same host as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://models.example.test",
+        "EVY_DOCKER_OLLAMA_URL": "http://models.example.test/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "https"
     }
   ],
   "non_unicode": {

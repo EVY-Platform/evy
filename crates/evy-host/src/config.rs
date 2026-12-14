@@ -446,12 +446,18 @@ impl Settings {
             }
         };
         let container_base = match env.text(EnvTarget::DockerOllamaUrl)? {
-            Some((n, v)) => {
-                endpoints::parse_container_base(n, &v, &MODEL.container_api_path, allow_custom, os)?
-            }
+            Some((n, v)) => endpoints::parse_container_base(
+                n,
+                &v,
+                &MODEL.container_api_path,
+                allow_custom,
+                os,
+                &ollama,
+            )?,
             None => endpoints::derive_container_base(
                 &ollama,
                 &docker.gateway,
+                docker.network,
                 &MODEL.container_api_path,
             ),
         };
