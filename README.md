@@ -75,12 +75,21 @@ This starts two connected hosts on the same computer with separate data director
 
 ### Run tests
 
+[GitHub Actions](.github/workflows/ci.yml) checks every pull request and push to `dev`.
+Run the same checks from the repository root with Rust, Python 3 and `jq` installed.
 The default tests run without Docker or Ollama.
 
 ```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+python3 -m unittest discover -s training/permissions/tests
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked --no-fail-fast
 ```
+
+**EVY Formatting** and **EVY Permission tests** run on Ubuntu. CI fails if Python
+discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
+run Clippy and the workspace tests. The desktop tests render seven scenes in
+`target/screenshots/` using Mesa on Ubuntu and Metal on macOS.
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
