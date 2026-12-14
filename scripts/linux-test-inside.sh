@@ -181,11 +181,14 @@ start_dockerd() {
     return 1
 }
 
+# Fails if the child had already exited, ignores SIGTERM, or exits non-zero after it.
 stop_pid() {
-    local child=$1 waited=0
+    local child=$1 waited=0 status=0
     [ -n "$child" ] || return 0
-    if kill -0 "$child" 2>/dev/null; then
-        kill -TERM "$child" 2>/dev/null || true
+    if ! kill -TERM "$child" 2>/dev/null; then
+        wait "$child" 2>/dev/null || status=$?
+        echo "process $child exited on its own with status $status before SIGTERM" >&2
+        return 1
     fi
     while kill -0 "$child" 2>/dev/null; do
         if [ "$waited" -ge "$SHUTDOWN_WAIT" ]; then
@@ -195,22 +198,37 @@ stop_pid() {
         sleep "$POLL"
         waited=$((waited + POLL))
     done
-    wait "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "process $child exited with status $status after SIGTERM" >&2
+        return 1
+    fi
+}
+
+# The id of the first window whose line in the tree holds the title, or nothing.
+# The title holds an em dash; in the C locale xwininfo prints a conversion error instead.
+find_window() {
+    local tree line id rest
+    tree=$(LC_ALL=C.UTF-8 xwininfo -root -tree 2>/dev/null) || return 0
+    line=$(printf '%s\n' "$tree" | grep -F -- "$WINDOW_TITLE") || return 0
+    read -r id rest <<<"$line"
+    case "$id" in
+        0x*) printf '%s\n' "$id" ;;
+    esac
 }
 
 # Runs under xvfb-run, as the test user, so DISPLAY is set and new files in
 # the data directory are owned by that user. X11 is selected because DISPLAY
 # is set and WAYLAND_DISPLAY is not.
 window_capture() {
-    local data=$1 bin=$2 seen=0 elapsed=0 strangers
+    local data=$1 bin=$2 window= elapsed=0 strangers
     [ -n "$data" ] && [ -n "$bin" ] || fail "window capture needs a data directory and the evy binary"
     [ -x "$bin" ] || fail "evy binary is not executable: $bin"
     "$bin" --data-dir "$data" >"${OUT}/evy.log" 2>&1 &
     EVY_PID=$!
     while [ "$elapsed" -lt "$WINDOW_WAIT" ]; do
-        # The title holds an em dash; in the C locale xwininfo prints a conversion error instead.
-        if LC_ALL=C.UTF-8 xwininfo -root -tree 2>/dev/null | grep -F -q -- "$WINDOW_TITLE"; then
-            seen=1
+        window=$(find_window)
+        if [ -n "$window" ]; then
             break
         fi
         if ! kill -0 "$EVY_PID" 2>/dev/null; then
@@ -220,12 +238,15 @@ window_capture() {
         sleep "$POLL"
         elapsed=$((elapsed + POLL))
     done
-    if [ "$seen" != 1 ]; then
+    if [ -z "$window" ]; then
         echo "no window title containing ${WINDOW_TITLE} after ${WINDOW_WAIT}s; see ${OUT}/evy.log" >&2
         return 1
     fi
-    import -window root "${OUT}/window.png"
-    stop_pid "$EVY_PID"
+    import -window "$window" "${OUT}/window.png"
+    stop_pid "$EVY_PID" || {
+        echo "see ${OUT}/evy.log" >&2
+        return 1
+    }
     EVY_PID=
     strangers=$(find "$data" ! -user "$TEST_USER" -print)
     if [ -n "$strangers" ]; then
@@ -315,8 +336,8 @@ main() {
     load_config
     case "${1-}" in
         --window-capture)
-            # The EXIT trap stops EVY_PID. It must not replace window_capture's status.
-            trap 'status=$?; trap - EXIT; [ -z "${EVY_PID-}" ] || stop_pid "$EVY_PID" || true; exit "$status"' EXIT
+            # The EXIT trap stops EVY_PID if it still runs. It must not replace window_capture's status.
+            trap 'status=$?; trap - EXIT; if [ -n "${EVY_PID-}" ] && kill -0 "$EVY_PID" 2>/dev/null; then stop_pid "$EVY_PID" || true; fi; exit "$status"' EXIT
             window_capture "${2-}" "${3-}"
             ;;
         --window-smoke)
