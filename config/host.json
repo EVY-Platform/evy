@@ -2,7 +2,11 @@
   "name": "EVY",
   "data_dir": {
     "home_fallback": ".",
-    "relative_to_home": "Library/Application Support/EVY/default"
+    "relative_to_home": {
+      "macos": "Library/Application Support/EVY/default",
+      "linux": ".local/share/EVY/default"
+    },
+    "relative_to_data_home": "EVY/default"
   },
   "runtime_fallback": "pi",
   "loopback": "127.0.0.1",
@@ -30,22 +34,47 @@
   },
   "host_rank": {
     "power_probe": {
-      "program": "/usr/bin/pmset",
-      "args": [
-        "-g",
-        "batt"
-      ],
-      "plugged_in_marker": "'AC Power'"
+      "macos": {
+        "source": "command",
+        "program": "/usr/bin/pmset",
+        "args": [
+          "-g",
+          "batt"
+        ],
+        "plugged_in_marker": "'AC Power'"
+      },
+      "linux": {
+        "source": "power_supply",
+        "root": "/sys/class/power_supply"
+      }
     },
     "memory_probe": {
-      "program": "/usr/bin/vm_stat",
-      "args": [],
-      "page_size_marker": "page size of ",
-      "available_labels": [
-        "Pages free",
-        "Pages inactive",
-        "Pages speculative"
-      ]
+      "macos": {
+        "source": "command",
+        "program": "/usr/bin/vm_stat",
+        "args": [],
+        "page_size_marker": "page size of ",
+        "available_labels": [
+          "Pages free",
+          "Pages inactive",
+          "Pages speculative"
+        ]
+      },
+      "linux": {
+        "source": "system"
+      }
+    },
+    "connectivity_probe": {
+      "macos": {
+        "source": "system"
+      },
+      "linux": {
+        "source": "default_route",
+        "routes": "/proc/net/route",
+        "interfaces": "/sys/class/net",
+        "up_flag": 1,
+        "reject_flag": 512
+      }
     }
   },
   "sync": {

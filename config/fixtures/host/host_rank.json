@@ -5,7 +5,8 @@
     "c"
   ],
   "memory": {
-    "enough_bytes": 1001
+    "enough_bytes": 1001,
+    "unknown_bytes": 0
   },
   "cpu": {
     "cores": 8,
@@ -13,5 +14,201 @@
     "nearby_usage": 82,
     "available": 2,
     "frequency_mhz": 3200
-  }
+  },
+  "power": [
+    {
+      "name": "laptop_on_ac",
+      "unreadable": false,
+      "supplies": [
+        {
+          "name": "ADP0",
+          "files": {
+            "type": "Mains\n",
+            "online": "1\n"
+          }
+        },
+        {
+          "name": "BAT0",
+          "files": {
+            "type": "Battery\n",
+            "status": "Charging\n"
+          }
+        }
+      ],
+      "plugged_in": true,
+      "power_known": true
+    },
+    {
+      "name": "laptop_on_battery",
+      "unreadable": false,
+      "supplies": [
+        {
+          "name": "ADP0",
+          "files": {
+            "type": "Mains\n",
+            "online": "0\n"
+          }
+        },
+        {
+          "name": "BAT0",
+          "files": {
+            "type": "Battery\n",
+            "status": "Discharging\n"
+          }
+        }
+      ],
+      "plugged_in": false,
+      "power_known": true
+    },
+    {
+      "name": "desktop_no_supplies",
+      "unreadable": false,
+      "supplies": [],
+      "plugged_in": true,
+      "power_known": true
+    },
+    {
+      "name": "desktop_device_battery",
+      "unreadable": false,
+      "supplies": [
+        {
+          "name": "hidpp_battery_0",
+          "files": {
+            "type": "Battery\n",
+            "scope": "Device\n",
+            "capacity": "80\n"
+          }
+        }
+      ],
+      "plugged_in": true,
+      "power_known": true
+    },
+    {
+      "name": "usb_c",
+      "unreadable": false,
+      "supplies": [
+        {
+          "name": "ucsi-source-psy-USBC000:001",
+          "files": {
+            "type": "USB\n",
+            "online": "1\n"
+          }
+        },
+        {
+          "name": "BAT0",
+          "files": {
+            "type": "Battery\n"
+          }
+        }
+      ],
+      "plugged_in": true,
+      "power_known": true
+    },
+    {
+      "name": "usb_c_programmable",
+      "unreadable": false,
+      "supplies": [
+        {
+          "name": "ucsi-source-psy-USBC000:001",
+          "files": {
+            "type": "USB\n",
+            "online": "2\n"
+          }
+        },
+        {
+          "name": "BAT0",
+          "files": {
+            "type": "Battery\n"
+          }
+        }
+      ],
+      "plugged_in": true,
+      "power_known": true
+    },
+    {
+      "name": "unreadable",
+      "unreadable": true,
+      "supplies": [],
+      "plugged_in": false,
+      "power_known": false
+    }
+  ],
+  "routes": [
+    {
+      "name": "ethernet",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\neth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+      "interfaces": ["eth0"],
+      "wireless": [],
+      "connectivity": "ethernet",
+      "interface": "Ethernet"
+    },
+    {
+      "name": "wifi",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\nwlan0\t0000A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n",
+      "interfaces": ["wlan0"],
+      "wireless": ["wlan0"],
+      "connectivity": "wifi",
+      "interface": "Wifi"
+    },
+    {
+      "name": "lowest_metric",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\neth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\neth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n",
+      "interfaces": ["eth0", "wlan0"],
+      "wireless": ["wlan0"],
+      "connectivity": "ethernet",
+      "interface": "Ethernet"
+    },
+    {
+      "name": "no_default",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n",
+      "interfaces": ["eth0"],
+      "wireless": [],
+      "connectivity": "unknown",
+      "interface": null
+    },
+    {
+      "name": "vpn_half_routes_are_not_default",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\ntun0\t00000000\t0100080A\t0003\t0\t0\t0\t00000080\t0\t0\t0\ntun0\t00000080\t0100080A\t0003\t0\t0\t0\t00000080\t0\t0\t0\n",
+      "interfaces": ["tun0", "wlan0"],
+      "wireless": [
+        "wlan0"
+      ],
+      "connectivity": "wifi",
+      "interface": "Wifi"
+    },
+    {
+      "name": "down_route_is_not_default",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t00000000\t0101A8C0\t0002\t0\t0\t100\t00000000\t0\t0\t0\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n",
+      "interfaces": ["eth0", "wlan0"],
+      "wireless": [
+        "wlan0"
+      ],
+      "connectivity": "wifi",
+      "interface": "Wifi"
+    },
+    {
+      "name": "reject_route_is_not_default",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t00000000\t00000000\t0201\t0\t0\t0\t00000000\t0\t0\t0\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n",
+      "interfaces": ["eth0", "wlan0"],
+      "wireless": ["wlan0"],
+      "connectivity": "wifi",
+      "interface": "Wifi"
+    },
+    {
+      "name": "unreachable_default_alone_is_unknown",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n*\t00000000\t00000000\t0201\t0\t0\t0\t00000000\t0\t0\t0\n",
+      "interfaces": [],
+      "wireless": [],
+      "connectivity": "unknown",
+      "interface": null
+    },
+    {
+      "name": "missing_interface_is_unknown",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth1\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+      "interfaces": ["eth0"],
+      "wireless": [],
+      "connectivity": "unknown",
+      "interface": null
+    }
+  ]
 }
