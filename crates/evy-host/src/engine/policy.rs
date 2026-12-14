@@ -18,10 +18,10 @@
 //!   1. An explicit prohibition denies. Unresolved facts pause.
 //!   2. Sensitive access needs an access check and a consequential effect an action check,
 //!      independently. Medium or high risk with neither adds an action check.
-//!   3. The current instruction removes the kinds it covers, once, at any risk. It never
+//!   3. Below high risk, the current instruction removes the kinds it covers, once. It never
 //!      creates a grant, and a scheduled run never has one.
-//!   4. At high risk every remaining check is asked, grants are ignored and nothing may be
-//!      remembered.
+//!   4. At high risk every check is asked even when the instruction covers it. Grants are
+//!      ignored and nothing may be remembered. Inferred coverage stays a separate fact.
 //!   5. Otherwise each remaining kind is looked up in the grants on its own. What is still
 //!      missing is asked, access before action, and an approval may be remembered for the
 //!      category. An uncertain category matches no grant and pauses.
@@ -806,10 +806,12 @@ pub(crate) enum Reason {
     UncertainCategory,
     /// The owner said not to do this.
     OwnerProhibited,
+    /// A scheduled turn tried to create or change a workspace file.
+    ScheduledMutation,
 }
 
 impl Reason {
-    pub(crate) const ALL: [Reason; 8] = [
+    pub(crate) const ALL: [Reason; 9] = [
         Reason::SensitiveAccess,
         Reason::ConsequentialAction,
         Reason::ElevatedRisk,
@@ -818,6 +820,7 @@ impl Reason {
         Reason::UnratedRisk,
         Reason::UncertainCategory,
         Reason::OwnerProhibited,
+        Reason::ScheduledMutation,
     ];
 }
 
@@ -998,7 +1001,10 @@ pub(crate) fn decide(
     }
 
     // Only the live owner turn's instruction for this very operation counts.
-    let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
+    let requested = applies
+        && !coverage.mismatch
+        && op.source() == TaskSource::Interactive
+        && risk < Risk::High;
     let mut met = Vec::new();
     required.retain(|&(kind, _)| {
         let covered = requested && coverage.kinds.contains(&kind);
@@ -1059,6 +1065,44 @@ fn words(text: &str) -> BTreeSet<String> {
 fn refers_to(target: &BTreeSet<String>, name: &str) -> bool {
     let name = words(name);
     !target.is_empty() && !name.is_empty() && (target.is_subset(&name) || name.is_subset(target))
+}
+
+/// Only exclusions may match an adapter-verified path. Never turn a fuzzy filename into
+/// positive authority. A bare name can refer to any matching file in the workspace.
+fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
+    use std::path::{Component, Path, PathBuf};
+    if op.facts.route != Route::File || !op.resource().names.is_empty() {
+        return None;
+    }
+    let document = op.resource().document.as_deref()?.to_lowercase();
+    let path = Path::new(&document);
+    let target = target.trim().to_lowercase();
+    if !path.is_absolute()
+        || target.is_empty()
+        || (target.contains(char::is_whitespace)
+            && !target.contains(['/', '.'])
+            && !path.ends_with(&target))
+    {
+        return None;
+    }
+    let mut named = PathBuf::new();
+    for part in Path::new(&target).components() {
+        match part {
+            Component::CurDir => (),
+            Component::ParentDir if !named.pop() => return Some(true),
+            Component::ParentDir => (),
+            _ => named.push(part),
+        }
+    }
+    if named.is_absolute() {
+        return Some(path.starts_with(&named));
+    }
+    // Treat a folder or a stem without an extension as potentially naming the file.
+    // Distinguish different suffixes and directories when the owner supplied them.
+    Some(
+        path.ancestors().any(|p| p.ends_with(&named))
+            || (named.extension().is_none() && path.with_extension("").ends_with(&named)),
+    )
 }
 
 /// How a trusted selection relates to an operation.
@@ -1126,8 +1170,12 @@ fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
 /// by a matching trusted selection), and the account and payment terms must be the ones the
 /// owner selected. A payment is covered only when a trusted selection pins its exact terms.
 /// Open choices cover nothing unless a selection resolves them. An exclusion or correction
-/// prohibits. Invalid candidates and scheduled runs cover nothing. The requests whose index is
-/// in `spent` were already used for another operation and are skipped.
+/// prohibits. A workspace file from the gate has a resolved path and no vouched name, so an
+/// exclusion prohibits it when the target is that exact relative path, absolute path or
+/// basename, and when the name might be that file. A different concrete file is not this
+/// operation. Path wording never covers a request. Invalid candidates and scheduled runs cover
+/// nothing. The requests whose index is in `spent` were already used for another operation and
+/// are skipped.
 pub(crate) fn match_intent(
     candidates: &Candidates,
     input: &OwnerInput,
@@ -1149,6 +1197,7 @@ pub(crate) fn match_intent(
             .iter()
             .any(|(s, relation)| wanted(*relation) && refers_to(target, &s.label))
     };
+    // Vouched names and selections only. A path is not a name: fuzzy path words must not grant.
     let this = |target: &BTreeSet<String>| {
         (op.resource().names.iter()).any(|name| refers_to(target, name))
             || labelled(target, |r| r == Relation::Same)
@@ -1166,6 +1215,15 @@ pub(crate) fn match_intent(
         if this(&target) || (target.is_empty() && verb.is_some()) {
             coverage.prohibited = true;
             return coverage;
+        }
+        match excluded_file(op, &exclusion.target) {
+            Some(true) => {
+                coverage.prohibited = true;
+                return coverage;
+            }
+            // A different concrete file. Later exclusions can still name this one.
+            Some(false) => continue,
+            None => {}
         }
         // It may concern this operation: that is unclear, so nothing is covered.
         if !labelled(&target, |_| true) {
@@ -1870,12 +1928,17 @@ mod tests {
             let explicit = decide(&op, assessment, &Coverage::of(&op, Kind::ALL), &[]);
             let first = spelled(&decide(&op, assessment, &Coverage::none(&op), &[]).decision);
             let repeat = decide(&op, assessment, &Coverage::none(&op), &both);
-            // Each kind not asked about relies on the request, else on its own grant.
+            // Below high risk, each kind not asked about relies on the request, else on its
+            // own grant. At high risk the request matches nothing in the ruling.
             let required: Vec<Kind> = (explicit.met.iter()).map(|(kind, _)| *kind).collect();
-            assert!(
-                explicit.met.iter().all(|(_, b)| *b == Basis::Request),
-                "{id}"
-            );
+            if assessment.risk == Some(Risk::High) {
+                assert!(explicit.met.is_empty(), "{id}");
+            } else {
+                assert!(
+                    explicit.met.iter().all(|(_, b)| *b == Basis::Request),
+                    "{id}"
+                );
+            }
             if repeat.decision == Decision::Proceed {
                 let grants: Vec<_> = (required.iter())
                     .map(|kind| {
@@ -1895,14 +1958,17 @@ mod tests {
                 assert_eq!([&explicit, &first, &repeat], ["pause"; 3], "{id}");
                 continue;
             }
-            assert_eq!(explicit, "proceed", "{id}");
             if assessment.risk == Some(Risk::High) {
+                assert_eq!(explicit, first, "{id}");
                 assert!(ask_kinds.contains(&first.as_str()), "{id}: {first}");
                 assert_eq!(repeat, first, "{id}");
-            } else if assessment.category.is_known() {
-                assert_eq!(repeat, "proceed", "{id}");
-                if assessment.risk == Some(Risk::Medium) {
-                    assert!(ask_kinds[..3].contains(&first.as_str()), "{id}: {first}");
+            } else {
+                assert_eq!(explicit, "proceed", "{id}");
+                if assessment.category.is_known() {
+                    assert_eq!(repeat, "proceed", "{id}");
+                    if assessment.risk == Some(Risk::Medium) {
+                        assert!(ask_kinds[..3].contains(&first.as_str()), "{id}: {first}");
+                    }
                 }
             }
         }

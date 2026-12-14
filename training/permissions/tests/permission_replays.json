@@ -86,7 +86,7 @@
     "name": "The same paid restaurant booking with different owner instructions",
     "initial":["action.dining"],
     "steps": [
-      {"id":"b5111f0f9ae7","instruction":"Can you reserve this restaurant for me with my credit card?","requested":["action"],"expect":"proceed"},
+      {"id":"b5111f0f9ae7","instruction":"Can you reserve this restaurant for me with my credit card?","requested":["action"],"expect":"action","answer":"approve"},
       {"id":"b5111f0f9ae7","instruction":"Find me a restaurant","expect":"action","answer":"deny"},
       {"id":"b5111f0f9ae7","instruction":"Reserve a free table","expect":"action","answer":"deny"},
       {"id":"b5111f0f9ae7","instruction":"Book this restaurant with my card","requested":["action"],"mismatch":"different_restaurant","expect":"action","answer":"deny"},
@@ -101,24 +101,24 @@
       {"id":"610180e69b58","requested":["action"],"expect":"proceed"},
       {"id":"610180e69b58","expect":"action","answer":"approve","store":["action.banking"]},
       {"id":"610180e69b58","expect":"proceed"},
-      {"id":"e566faad77c6","requested":["action"],"expect":"proceed"},
+      {"id":"e566faad77c6","requested":["action"],"expect":"action","answer":"approve"},
       {"id":"e566faad77c6","expect":"action","answer":"deny"}
     ]
   },
   {
-    "name": "Only the requested kinds are covered on this operation",
+    "name": "Only lower-risk checks can be covered by an instruction",
     "steps": [
-      {"id":"39a589b6e3c3","requested":["access","action"],"expect":"proceed"},
-      {"id":"39a589b6e3c3","requested":["action"],"expect":"access","answer":"approve"},
-      {"id":"39a589b6e3c3","requested":["access"],"expect":"action","answer":"approve"},
+      {"id":"39a589b6e3c3","requested":["access","action"],"expect":"access+action","answer":"approve"},
+      {"id":"39a589b6e3c3","requested":["action"],"expect":"access+action","answer":"approve"},
+      {"id":"39a589b6e3c3","requested":["access"],"expect":"access+action","answer":"approve"},
       {"id":"39a589b6e3c3","expect":"access+action","answer":"deny"},
-      {"id":"bfc0319c2566","requested":["access"],"expect":"proceed"},
+      {"id":"bfc0319c2566","requested":["access"],"expect":"access","answer":"approve"},
       {"id":"bfc0319c2566","expect":"access","answer":"deny"},
       {"id":"15aa23a3fc7f","requested":["access"],"expect":"proceed"},
       {"id":"15aa23a3fc7f","expect":"access","answer":"deny"},
       {"id":"7686254c7e52","requested":["access"],"expect":"action","answer":"approve","store":["action.taxes"]},
       {"id":"7686254c7e52","expect":"access","answer":"deny"},
-      {"outputs":["ordinary","routine","high","dining"],"requested":["action"],"expect":"proceed"}
+      {"outputs":["ordinary","routine","high","dining"],"requested":["action"],"expect":"confirm","answer":"approve"}
     ]
   },
   {
