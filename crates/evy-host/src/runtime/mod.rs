@@ -10,6 +10,7 @@ pub mod hermes;
 pub mod image;
 pub mod pi;
 pub mod pi_session;
+pub mod policy;
 pub mod profiles;
 
 use std::collections::BTreeMap;

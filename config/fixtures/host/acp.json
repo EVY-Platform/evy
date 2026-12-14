@@ -69,6 +69,7 @@
           ]
         }
       },
+      "permission_id": 7,
       "permission_cancelled": {
         "outcome": {
           "outcome": "cancelled"
@@ -81,6 +82,533 @@
       "limit": 301,
       "kept_chars": 151,
       "short": "short"
+    },
+    "permission": {
+      "session": "s1",
+      "other_session": "s2",
+      "cwd": "/workspace",
+      "ids": {
+        "number": 7,
+        "text": "7"
+      },
+      "request": {
+        "sessionId": "s1",
+        "toolCall": {
+          "toolCallId": "call-9",
+          "title": "Run a command",
+          "kind": "execute",
+          "rawInput": {
+            "command": "ls -la"
+          }
+        },
+        "options": [
+          {
+            "optionId": "yes",
+            "name": "Yes",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "no",
+            "name": "No",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "tool_call": "call-9",
+      "title": "Run a command",
+      "kind": "execute",
+      "preview": "ls -la",
+      "allow": "yes",
+      "option_names": [
+        "Yes",
+        "No"
+      ],
+      "selected": {
+        "outcome": {
+          "outcome": "selected",
+          "optionId": "yes"
+        }
+      },
+      "prompt_done": {
+        "stopReason": "end_turn"
+      },
+      "close_reason": "agent exited with code 3",
+      "raised_cap": 2,
+      "tiny_preview_bytes": 4,
+      "tiny_budget_bytes": 4,
+      "small_request_bytes": 64,
+      "cases": [
+        {
+          "name": "a command",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "kind": "execute",
+              "rawInput": {
+                "command": "ls -la"
+              }
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "ok",
+          "preview": "ls -la"
+        },
+        {
+          "name": "a change to a file",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "kind": "edit",
+              "content": [
+                {
+                  "type": "diff",
+                  "path": "/workspace/notes.txt",
+                  "oldText": "milk\neggs",
+                  "newText": "milk\nbread"
+                }
+              ]
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "ok",
+          "preview": "/workspace/notes.txt\n-milk\n-eggs\n+milk\n+bread"
+        },
+        {
+          "name": "a new file, a note and structured input",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Write a file",
+              "content": [
+                {
+                  "type": "diff",
+                  "path": "/workspace/new.txt",
+                  "newText": "hello"
+                },
+                {
+                  "type": "content",
+                  "content": {
+                    "type": "text",
+                    "text": "Creates the file."
+                  }
+                }
+              ],
+              "rawInput": {
+                "path": "/workspace/new.txt"
+              }
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "ok",
+          "preview": "/workspace/new.txt\n+hello\n\nCreates the file.\n\n{\n  \"path\": \"/workspace/new.txt\"\n}"
+        },
+        {
+          "name": "raw input that is plain text, with control characters kept",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "rawInput": "printf '\u001b[2Jhidden'"
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "ok",
+          "preview": "printf '\u001b[2Jhidden'"
+        },
+        {
+          "name": "a title alone",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Delete the draft"
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "ok",
+          "preview": ""
+        },
+        {
+          "name": "nothing to show",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "  "
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "no tool call",
+          "params": {
+            "sessionId": "s1",
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "an empty tool call id",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": " ",
+              "title": "Run a command"
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "no options",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "kind": "execute",
+              "rawInput": {
+                "command": "ls -la"
+              }
+            },
+            "options": []
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "an option without an id",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "kind": "execute",
+              "rawInput": {
+                "command": "ls -la"
+              }
+            },
+            "options": [
+              {
+                "optionId": "",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "an option without a name",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "kind": "execute",
+              "rawInput": {
+                "command": "ls -la"
+              }
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": " ",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "two options sharing an id",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "kind": "execute",
+              "rawInput": {
+                "command": "ls -la"
+              }
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "yes",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "an option of an unknown kind",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "kind": "execute",
+              "rawInput": {
+                "command": "ls -la"
+              }
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_forever"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "a title that is not text",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": 5,
+              "rawInput": {
+                "command": "ls -la"
+              }
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "content of an unknown type",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "content": [
+                {
+                  "type": "mystery"
+                }
+              ]
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "content that is not text",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Show a picture",
+              "content": [
+                {
+                  "type": "content",
+                  "content": {
+                    "type": "image",
+                    "data": "AAAA",
+                    "mimeType": "image/png"
+                  }
+                }
+              ]
+            },
+            "options": [
+              {
+                "optionId": "yes",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "a question with answers only",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Which file do you mean?"
+            },
+            "options": [
+              {
+                "optionId": "a",
+                "name": "notes.txt",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "b",
+                "name": "todo.txt",
+                "kind": "allow_once"
+              }
+            ]
+          },
+          "expect": "clarification"
+        },
+        {
+          "name": "refusals only",
+          "params": {
+            "sessionId": "s1",
+            "toolCall": {
+              "toolCallId": "call-9",
+              "title": "Run a command",
+              "kind": "execute",
+              "rawInput": {
+                "command": "ls -la"
+              }
+            },
+            "options": [
+              {
+                "optionId": "no",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "expect": "clarification"
+        }
+      ]
     }
   },
   "connection": {
@@ -107,7 +635,14 @@
     },
     "unknown_session": "does-not-exist",
     "unprepared_session": "nope",
-    "permission_outcome": "cancelled",
+    "permission": {
+      "cancelled": "cancelled",
+      "kind": "execute",
+      "not_offered": "allow-everything",
+      "raised_cap": 2,
+      "race_rounds": 24,
+      "race_step_ms": 1
+    },
     "history": {
       "session": "evy-history",
       "turns": 40,

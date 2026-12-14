@@ -20,5 +20,22 @@
   "duration_ms": [
     { "ms": 850, "expected": "850 ms" },
     { "ms": 2400, "expected": "2.4 s" }
+  ],
+  "countdown": [
+    { "ms_left": 120000, "expected": "2 min 0 s" },
+    { "ms_left": 105000, "expected": "1 min 45 s" },
+    { "ms_left": 45000, "expected": "45 s" },
+    { "ms_left": 400, "expected": "1 s" },
+    { "ms_left": 0, "expected": "0 s" },
+    { "ms_left": -5000, "expected": "0 s" }
+  ],
+  "escape_controls": [
+    { "text": "rm -rf ./build\n\tdone", "expected": "rm -rf ./build\n\tdone" },
+    { "text": "ok\u001b[2Kcleared", "expected": "ok\\u{1b}[2Kcleared" },
+    { "text": "line\rover", "expected": "line\\u{d}over" },
+    { "text": "invoice\u202egnp.exe", "expected": "invoice\\u{202e}gnp.exe" },
+    { "text": "pay\u200bpal", "expected": "pay\\u{200b}pal" },
+    { "text": "\ufeffstart\u0000", "expected": "\\u{feff}start\\u{0}" },
+    { "text": "Café ✓", "expected": "Café ✓" }
   ]
 }

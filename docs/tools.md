@@ -86,7 +86,13 @@ Treat [Xybrid device benchmarks](https://www.xybrid.ai/leaderboard?platform=mobi
 
 ### Permission decisions
 
-Use local machine learning to flag risks when an operation is ambiguous. The host enforces the [permission rules](phase_1_specs.md#permissions). In tests on 60 synthetic operations, the most accurate local approach still missed three sensitive reads and one consequential action.
+| Component | Current role |
+| --- | --- |
+| Rust host | Applies the [permission rules](architecture.html#permission-rules) to verified facts and decides whether to proceed, ask, pause or deny. |
+| [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) via local Ollama | Extracts requests and prohibitions from chat using [structured output](https://docs.ollama.com/capabilities/structured-outputs). The packaged default is [off](architecture.html#intent). Shadow leaves decisions unchanged and is cancelled with the turn. |
+| [CatBoost](architecture.html#classifier) | Predicts access, action, risk and category from structured facts in offline evaluations. The engine keeps it off and never calls it during turns. [Phase 1](phase_1_specs.md#permissions) describes the target. The [validation report](../training/permissions/reports/d4c8e1f63a12-validation.md) recorded 20 missed checks and 91 unnecessary prompts across 675 replays. |
+
+The earlier comparison used 60 synthetic operations. The best local candidate missed three sensitive reads and one consequential action. That comparison measured classification. The separate [intent benchmark](architecture.html#intent-benchmark) fails if the model is missing, if coverage exceeds the expected checks, if the model misses a prohibition or if a positive control misses a required check.
 
 ### Running models locally
 

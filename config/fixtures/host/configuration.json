@@ -11,6 +11,8 @@
       "mcp": "http://host.docker.internal:4321/mcp",
       "model": "qwen3.5:9b-mlx",
       "label": "qwen3.5:9b-mlx",
+      "intent_model": "qwen3.5:9b",
+      "classifier_mode": "off",
       "ollama_context": 65536,
       "pi_context": 65536,
       "data_dir_under_home": "Library/Application Support/EVY/default",
@@ -26,6 +28,8 @@
       "mcp": "http://127.0.0.1:4321/mcp",
       "model": "qwen3.5:9b",
       "label": "qwen3.5:9b",
+      "intent_model": "qwen3.5:9b",
+      "classifier_mode": "off",
       "ollama_context": 65536,
       "pi_context": 65536,
       "data_dir_under_home": ".local/share/EVY/default",
@@ -153,13 +157,14 @@
       }
     },
     {
-      "why": "a custom model is shown by its id",
+      "why": "a custom model is shown by its id and leaves the intent model alone",
       "env": {
         "EVY_MODEL": "llama3.2:3b"
       },
       "expect": {
         "model": "llama3.2:3b",
-        "label": "llama3.2:3b"
+        "label": "llama3.2:3b",
+        "intent_model": "qwen3.5:9b"
       }
     },
     {

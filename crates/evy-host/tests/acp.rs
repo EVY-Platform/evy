@@ -11,7 +11,10 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
+use evy_host::acp::{
+    AcpConnection, AgentInfo, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
+    ResolveError, TurnEvent, TurnOutcome, WireId,
+};
 use evy_host::api::{LogLevel, LogLine, LogSink};
 use evy_host::config::operational::millis;
 use evy_host::contracts::fill;
@@ -37,7 +40,7 @@ struct Fixture {
     prompts: Prompts,
     unknown_session: String,
     unprepared_session: String,
-    permission_outcome: String,
+    permission: Permission,
     history: History,
     recall: Recall,
     commands: Commands,
@@ -76,6 +79,25 @@ struct Prompts {
     after_cancel: String,
     hi: String,
     still_open: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Permission {
+    /// The outcome the fake agent reports for a request nobody chose an option for.
+    cancelled: String,
+    /// The tool kind of the fake agent's request, as logged.
+    kind: String,
+    /// An option id the fake agent never offers.
+    not_offered: String,
+    /// A pending limit that lets two requests wait together.
+    raised_cap: usize,
+    /// How often the decision is raced against the prompt's final response.
+    race_rounds: u32,
+    /// Each round the decision waits this much longer than in the one before, so that the
+    /// rounds sweep from deciding first to deciding after the prompt ended.
+    #[serde(rename = "race_step_ms", deserialize_with = "millis")]
+    race_step: Duration,
 }
 
 /// A long replayed history; `{i}` is the turn index.
@@ -181,10 +203,18 @@ fn acp_settings() -> evy_host::config::AcpSettings {
 }
 
 async fn spawn(state_dir: &Path, extra: &[&str]) -> Agent {
+    spawn_with(state_dir, extra, &acp_settings()).await
+}
+
+async fn spawn_with(
+    state_dir: &Path,
+    extra: &[&str],
+    settings: &evy_host::config::AcpSettings,
+) -> Agent {
     let (log, logs) = LogSink::channel();
     let (conn, info) = timeout(
         t(),
-        AcpConnection::spawn(command(state_dir, extra), log, &acp_settings()),
+        AcpConnection::spawn(command(state_dir, extra), log, settings),
     )
     .await
     .expect("spawn timed out")
@@ -554,25 +584,505 @@ async fn prompt_error_fails_the_turn() {
     a.conn.shutdown(t()).await;
 }
 
+/// Reads the stream up to the next permission request and returns it with the events before
+/// it. The prompt ending first is a failure.
+async fn next_request(
+    rx: &mut mpsc::UnboundedReceiver<TurnEvent>,
+) -> (Vec<TurnEvent>, PermissionRequest) {
+    let mut before = Vec::new();
+    loop {
+        match timeout(t(), rx.recv()).await.expect("stream stalled") {
+            Some(TurnEvent::PermissionRequested(request)) => return (before, request),
+            Some(TurnEvent::Done(outcome)) => {
+                panic!("the prompt ended ({outcome:?}) without asking; got {before:?}")
+            }
+            Some(event) => before.push(event),
+            None => panic!("stream ended without asking; got {before:?}"),
+        }
+    }
+}
+
+fn requests(events: &[TurnEvent]) -> Vec<&PermissionRequest> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::PermissionRequested(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+fn withdrawn(events: &[TurnEvent]) -> Vec<&RequestKey> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::PermissionWithdrawn(key) => Some(key),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fake agent's reply after one request: the exact outcome and one response.
+fn answered_once(outcome: &str) -> String {
+    FAKE.replies.permission(outcome, 1)
+}
+
+/// Waits for the fake agent's stderr report of an answered request: `outcome`, one response.
+async fn wait_report(logs: &mut mpsc::UnboundedReceiver<LogLine>, key: &RequestKey, outcome: &str) {
+    let report = FAKE
+        .replies
+        .permission_report(&key.wire_id().to_string(), outcome, 1);
+    wait_log(logs, |l| l.message.contains(&report)).await;
+}
+
+/// The request the fake agent sends for the `permission` keywords, as the stream shows it.
+fn assert_usual_request(request: &PermissionRequest, conn: &AcpConnection, session_id: &str) {
+    let p = &FAKE.permission;
+    assert_eq!(request.key.connection_id(), conn.id());
+    assert_eq!(request.session_id, session_id);
+    assert_eq!(request.tool_call_id, p.tool_call);
+    assert_eq!(request.title.as_deref(), Some(p.title.as_str()));
+    assert_eq!(request.kind_label(), FX.permission.kind);
+    assert_eq!(request.preview, p.command);
+    assert!(!request.preview_clipped);
+    let options: Vec<_> = request
+        .options
+        .iter()
+        .map(|o| (o.id.as_str(), o.name.as_str(), o.kind))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            (
+                p.allow.id.as_str(),
+                p.allow.name.as_str(),
+                PermissionOptionKind::AllowOnce
+            ),
+            (
+                p.reject.id.as_str(),
+                p.reject.name.as_str(),
+                PermissionOptionKind::RejectOnce
+            ),
+        ]
+    );
+}
+
+/// Nothing the owner would be shown may reach the log: not the title, the command or an option.
+fn assert_logs_are_sanitized(lines: &[LogLine]) {
+    let p = &FAKE.permission;
+    for line in lines {
+        for secret in [&p.title, &p.command, &p.allow.name, &p.reject.name] {
+            assert!(!line.message.contains(secret.as_str()), "{line:?}");
+        }
+    }
+}
+
+/// Every choice reaches the fake agent once, preserving the request id's wire type.
 #[tokio::test]
-async fn permission_request_is_answered_cancelled() {
+async fn permission_replies_reach_the_agent_exactly_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = spawn(dir.path(), &[]).await;
+    let sid = agent.conn.new_session(&FX.cwd).await.unwrap();
+    let p = &FAKE.permission;
+    let usual = &FAKE.keywords.permission;
+    let text = &FAKE.keywords.permission_string_id;
+    for (keyword, option) in [
+        (usual, Some(&p.allow.id)),
+        (text, Some(&p.allow.id)),
+        (usual, Some(&p.reject.id)),
+        (usual, None),
+    ] {
+        let mut rx = agent.conn.prompt(&sid, keyword);
+        let (_, request) = next_request(&mut rx).await;
+        assert_usual_request(&request, &agent.conn, &sid);
+        assert_eq!(
+            matches!(request.key.wire_id(), WireId::Text(_)),
+            keyword == text
+        );
+        let (reply, expected) = match option {
+            Some(id) => (
+                PermissionReply::Selected(id.clone()),
+                FAKE.replies.permission_selected(id),
+            ),
+            None => (PermissionReply::Cancelled, FX.permission.cancelled.clone()),
+        };
+        agent.conn.resolve_permission(&request.key, reply).unwrap();
+        let (events, outcome) = collect(rx).await;
+        assert_eq!(outcome, TurnOutcome::EndTurn);
+        assert_eq!(message_text(&events), answered_once(&expected));
+        assert!(withdrawn(&events).is_empty(), "{events:?}");
+    }
+    assert_logs_are_sanitized(&drain(&mut agent.logs));
+    agent.conn.shutdown(t()).await;
+}
+
+/// An option the request does not offer is refused and the request keeps waiting; once it is
+/// answered, a second answer is refused and the agent still got exactly one response.
+#[tokio::test]
+async fn permission_double_resolve_sends_one_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = spawn(dir.path(), &[]).await;
+    let b = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let allow = PermissionReply::Selected(FAKE.permission.allow.id.clone());
+    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission);
+    let (_, request) = next_request(&mut rx).await;
+    let key = &request.key;
+
+    let stray = PermissionReply::Selected(FX.permission.not_offered.clone());
+    assert_eq!(
+        a.conn.resolve_permission(key, stray),
+        Err(ResolveError::NotOffered)
+    );
+    // Another connection never saw this request.
+    assert_eq!(
+        b.conn.resolve_permission(key, allow.clone()),
+        Err(ResolveError::Unknown)
+    );
+    assert_eq!(a.conn.resolve_permission(key, allow.clone()), Ok(()));
+    assert_eq!(
+        a.conn.resolve_permission(key, allow.clone()),
+        Err(ResolveError::AlreadyAnswered)
+    );
+    assert_eq!(
+        a.conn.resolve_permission(key, PermissionReply::Cancelled),
+        Err(ResolveError::AlreadyAnswered)
+    );
+    let (events, outcome) = collect(rx).await;
+    assert_eq!(outcome, TurnOutcome::EndTurn);
+    assert_eq!(
+        message_text(&events),
+        answered_once(&FAKE.replies.permission_selected(&FAKE.permission.allow.id))
+    );
+    // After its prompt ended the request is simply gone.
+    assert_eq!(
+        a.conn.resolve_permission(key, allow),
+        Err(ResolveError::PromptEnded)
+    );
+    a.conn.shutdown(t()).await;
+    b.conn.shutdown(t()).await;
+}
+
+/// An ask that cannot be shown truthfully (an option without an id, two options sharing one)
+/// and a question that is not an approval never reach the stream and grant nothing.
+#[tokio::test]
+async fn permission_unsupported_requests_are_answered_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = spawn(dir.path(), &[]).await;
     let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    // Numeric request id from the agent, then a string id.
-    for keyword in [
-        &FAKE.keywords.permission,
-        &FAKE.keywords.permission_string_id,
+    let k = &FAKE.keywords;
+    for (keyword, level) in [
+        (&k.permission_empty_option, LogLevel::Warn),
+        (&k.permission_duplicate_option, LogLevel::Warn),
+        (&k.permission_clarify, LogLevel::Info),
     ] {
         let (events, outcome) = collect(a.conn.prompt(&sid, keyword)).await;
-        assert_eq!(outcome, TurnOutcome::EndTurn);
+        assert_eq!(outcome, TurnOutcome::EndTurn, "{keyword}");
+        assert!(requests(&events).is_empty(), "{keyword}: {events:?}");
+        assert!(withdrawn(&events).is_empty(), "{keyword}: {events:?}");
         assert_eq!(
             message_text(&events),
-            FAKE.replies.permission(&FX.permission_outcome)
+            answered_once(&FX.permission.cancelled),
+            "{keyword}"
         );
-        let line = wait_log(&mut a.logs, |l| l.message.contains("request_permission")).await;
-        assert_eq!(line.level, LogLevel::Warn);
+        let lines = drain(&mut a.logs);
+        let refusal = lines
+            .iter()
+            .find(|l| l.message.contains("answered cancelled"))
+            .unwrap_or_else(|| panic!("{keyword}: no refusal in {lines:?}"));
+        assert_eq!(refusal.level, level, "{refusal:?}");
+        assert_logs_are_sanitized(&lines);
+        let clarify = &FAKE.permission.clarify;
+        for line in &lines {
+            assert!(!line.message.contains(&clarify.title), "{line:?}");
+        }
     }
+    a.conn.shutdown(t()).await;
+}
+
+/// One request may wait by default. A second one cancels the prompt, and both are answered
+/// `cancelled` exactly once.
+#[tokio::test]
+async fn permission_requests_over_the_cap_cancel_the_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.permission_two)).await;
+    assert_eq!(outcome, TurnOutcome::Cancelled);
+    let asked = requests(&events);
+    assert_eq!(asked.len(), 1, "{events:?}");
+    assert_eq!(withdrawn(&events), [&asked[0].key], "{events:?}");
+    assert_eq!(
+        a.conn
+            .resolve_permission(&asked[0].key, PermissionReply::Cancelled),
+        Err(ResolveError::PromptEnded)
+    );
+    // Both requests, the one that waited and the one over the cap, got one `cancelled`.
+    wait_report(&mut a.logs, &asked[0].key, &FX.permission.cancelled).await;
+    let first = FAKE.replies.permission_report(
+        &asked[0].key.wire_id().to_string(),
+        &FX.permission.cancelled,
+        1,
+    );
+    let any = FAKE
+        .replies
+        .permission_report("\n", &FX.permission.cancelled, 1);
+    let (head, tail) = any.split_once('\n').unwrap();
+    wait_log(&mut a.logs, |l| {
+        l.message.contains(head) && l.message.ends_with(tail) && !l.message.contains(&first)
+    })
+    .await;
+
+    // The connection is still usable.
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.after_cancel)).await;
+    assert_eq!(outcome, TurnOutcome::EndTurn);
+    assert_eq!(
+        message_text(&events),
+        FAKE.replies.echo(&FX.prompts.after_cancel)
+    );
+    a.conn.shutdown(t()).await;
+}
+
+/// With a configured cap of two, two requests wait together and each gets its own answer.
+#[tokio::test]
+async fn permission_two_requests_within_a_raised_cap() {
+    let settings = evy_host::config::Settings::defaults_with(|o| {
+        o.limits.acp.pending_permissions = FX.permission.raised_cap
+    })
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let a = spawn_with(dir.path(), &[], &settings.engine().acp).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let p = &FAKE.permission;
+    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission_two);
+    let (_, first) = next_request(&mut rx).await;
+    let (_, second) = next_request(&mut rx).await;
+    assert_ne!(first.key, second.key);
+    assert_eq!(first.tool_call_id, p.tool_call);
+    assert_eq!(second.tool_call_id, p.second_tool_call);
+    // Answered in the other order than they were asked.
+    a.conn
+        .resolve_permission(&second.key, PermissionReply::Selected(p.reject.id.clone()))
+        .unwrap();
+    a.conn
+        .resolve_permission(&first.key, PermissionReply::Selected(p.allow.id.clone()))
+        .unwrap();
+    let (events, outcome) = collect(rx).await;
+    assert_eq!(outcome, TurnOutcome::EndTurn);
+    assert_eq!(
+        message_text(&events),
+        format!(
+            "{}{}{}",
+            answered_once(&FAKE.replies.permission_selected(&p.allow.id)),
+            FAKE.replies.permission_separator,
+            answered_once(&FAKE.replies.permission_selected(&p.reject.id)),
+        )
+    );
+    a.conn.shutdown(t()).await;
+}
+
+/// The agent finishes the prompt without waiting: the request is withdrawn before `Done`, and a
+/// decision that comes after the prompt ended is refused.
+#[tokio::test]
+async fn permission_withdrawn_when_the_prompt_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.permission_withdraw)).await;
+    assert_eq!(outcome, TurnOutcome::EndTurn);
+    assert_eq!(message_text(&events), FAKE.replies.permission_withdrawn);
+    let asked = requests(&events);
+    assert_eq!(asked.len(), 1, "{events:?}");
+    let key = &asked[0].key;
+    assert_eq!(withdrawn(&events), [key], "{events:?}");
+    // The withdrawal is the last thing before `Done`: the reply was streamed while it waited.
+    assert!(
+        matches!(events.last(), Some(TurnEvent::PermissionWithdrawn(_))),
+        "{events:?}"
+    );
+    let allow = PermissionReply::Selected(FAKE.permission.allow.id.clone());
+    assert_eq!(
+        a.conn.resolve_permission(key, allow),
+        Err(ResolveError::PromptEnded)
+    );
+    a.conn.shutdown(t()).await;
+}
+
+/// A decision racing the prompt's final response either answers the request or learns that the
+/// prompt ended; the stream says which, and always ends with one `Done`.
+#[tokio::test]
+async fn permission_decision_races_the_final_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let allow = PermissionReply::Selected(FAKE.permission.allow.id.clone());
+    let mut seen = std::collections::HashSet::new();
+    for round in 0..FX.permission.race_rounds {
+        let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission_withdraw);
+        let (_, request) = next_request(&mut rx).await;
+        assert!(seen.insert(request.key.clone()), "key reused: {seen:?}");
+        tokio::time::sleep(FX.permission.race_step * round).await;
+        let decided = a.conn.resolve_permission(&request.key, allow.clone());
+        // `collect` checks the one `Done`, last.
+        let (events, outcome) = collect(rx).await;
+        assert_eq!(outcome, TurnOutcome::EndTurn);
+        match decided {
+            Ok(()) => assert!(withdrawn(&events).is_empty(), "round {round}: {events:?}"),
+            Err(ResolveError::PromptEnded) => {
+                assert_eq!(withdrawn(&events), [&request.key], "round {round}")
+            }
+            Err(other) => panic!("round {round}: {other:?}"),
+        }
+        assert_eq!(
+            a.conn.resolve_permission(&request.key, allow.clone()),
+            Err(match decided {
+                Ok(()) => ResolveError::PromptEnded,
+                Err(e) => e,
+            }),
+            "round {round}"
+        );
+    }
+    a.conn.shutdown(t()).await;
+}
+
+/// The same wire id twice cannot be told apart by one answer: the request is answered
+/// `cancelled` once, never twice, and the prompt is cancelled.
+#[tokio::test]
+async fn permission_replayed_wire_id_gets_one_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (events, outcome) = collect(a.conn.prompt(&sid, &FAKE.keywords.permission_replay)).await;
+    assert_eq!(outcome, TurnOutcome::Cancelled);
+    let asked = requests(&events);
+    assert_eq!(asked.len(), 1, "{events:?}");
+    assert_eq!(withdrawn(&events), [&asked[0].key], "{events:?}");
+    wait_report(&mut a.logs, &asked[0].key, &FX.permission.cancelled).await;
+    a.conn.shutdown(t()).await;
+}
+
+#[tokio::test]
+async fn permission_withdrawn_when_the_agent_disconnects() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (events, outcome) =
+        collect(a.conn.prompt(&sid, &FAKE.keywords.permission_disconnect)).await;
+    assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
+    let asked = requests(&events);
+    assert_eq!(asked.len(), 1, "{events:?}");
+    assert_eq!(withdrawn(&events), [&asked[0].key], "{events:?}");
+    let allow = PermissionReply::Selected(FAKE.permission.allow.id.clone());
+    assert_eq!(
+        a.conn.resolve_permission(&asked[0].key, allow),
+        Err(ResolveError::PromptEnded)
+    );
+    a.conn.shutdown(t()).await;
+}
+
+/// `cancel` answers what waits in that session without granting, and the next prompt in the
+/// session asks afresh.
+#[tokio::test]
+async fn permission_cancel_retires_the_waiting_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let allow = PermissionReply::Selected(FAKE.permission.allow.id.clone());
+    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission);
+    let (_, request) = next_request(&mut rx).await;
+    a.conn.cancel(&sid);
+    assert_eq!(
+        a.conn.resolve_permission(&request.key, allow.clone()),
+        Err(ResolveError::PromptEnded)
+    );
+    let (events, outcome) = collect(rx).await;
+    assert_eq!(outcome, TurnOutcome::Cancelled);
+    assert_eq!(withdrawn(&events), [&request.key], "{events:?}");
+    wait_report(&mut a.logs, &request.key, &FX.permission.cancelled).await;
+
+    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission);
+    let (_, again) = next_request(&mut rx).await;
+    assert_ne!(again.key, request.key);
+    a.conn.resolve_permission(&again.key, allow).unwrap();
+    let (events, outcome) = collect(rx).await;
+    assert_eq!(outcome, TurnOutcome::EndTurn);
+    assert_eq!(
+        message_text(&events),
+        answered_once(&FAKE.replies.permission_selected(&FAKE.permission.allow.id))
+    );
+    a.conn.shutdown(t()).await;
+}
+
+/// Nobody can answer once the stream's reader is gone: the request is answered `cancelled` and
+/// the prompt is cancelled instead of waiting forever.
+#[tokio::test]
+async fn permission_dropped_stream_cancels_the_waiting_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission);
+    let (_, request) = next_request(&mut rx).await;
+    drop(rx);
+    wait_report(&mut a.logs, &request.key, &FX.permission.cancelled).await;
+    assert_eq!(
+        a.conn
+            .resolve_permission(&request.key, PermissionReply::Cancelled),
+        Err(ResolveError::PromptEnded)
+    );
+    a.conn.shutdown(t()).await;
+}
+
+#[tokio::test]
+async fn permission_withdrawn_on_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission);
+    let (_, request) = next_request(&mut rx).await;
+    a.conn.shutdown(t()).await;
+    let (events, outcome) = collect(rx).await;
+    assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
+    assert_eq!(withdrawn(&events), [&request.key], "{events:?}");
+}
+
+/// While a request waits, an update for its own tool call is only the agent's card for the
+/// question and is dropped; another tool's progress still arrives.
+#[tokio::test]
+async fn permission_card_updates_are_dropped_but_other_tools_arrive() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = spawn(dir.path(), &[]).await;
+    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let (p, card) = (&FAKE.permission, &FAKE.permission.card);
+    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission_card);
+    let (_, request) = next_request(&mut rx).await;
+    assert_eq!(request.tool_call_id, p.tool_call);
+    // The other tool's start arrives while the request still waits.
+    let started = timeout(t(), rx.recv()).await.unwrap().unwrap();
+    match &started {
+        TurnEvent::ToolActivity(activity) => {
+            assert_eq!(activity.id, card.tool_call);
+            assert_eq!(activity.title.as_deref(), Some(card.title.as_str()));
+            assert_eq!(activity.status.as_deref(), Some(card.started.as_str()));
+        }
+        other => panic!("expected the other tool's start, got {other:?}"),
+    }
+    a.conn
+        .resolve_permission(&request.key, PermissionReply::Selected(p.allow.id.clone()))
+        .unwrap();
+    let (events, outcome) = collect(rx).await;
+    assert_eq!(outcome, TurnOutcome::EndTurn);
+    let activity: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            TurnEvent::ToolActivity(activity) => Some((activity.id.as_str(), &activity.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        activity,
+        [(card.tool_call.as_str(), &Some(card.finished.clone()))],
+        "{events:?}"
+    );
     a.conn.shutdown(t()).await;
 }
 

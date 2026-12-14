@@ -1,0 +1,116 @@
+{
+  "owner": "local-owner",
+  "tools": {
+    "pi": {
+      "read": {
+        "route": "file",
+        "effect": "read",
+        "path": "path"
+      },
+      "write": {
+        "route": "file",
+        "effect": "create",
+        "path": "path"
+      },
+      "edit": {
+        "route": "file",
+        "effect": "edit",
+        "path": "path"
+      },
+      "bash": {
+        "route": "shell",
+        "command": "command"
+      },
+      "browser_open": {
+        "route": "browser",
+        "local": false
+      },
+      "browser_navigate": {
+        "route": "browser",
+        "local": false
+      },
+      "browser_click": {
+        "route": "browser",
+        "local": false
+      },
+      "browser_fill": {
+        "route": "browser",
+        "local": true
+      },
+      "browser_close": {
+        "route": "browser",
+        "local": true
+      }
+    },
+    "hermes": {
+      "read_file": {
+        "route": "file",
+        "effect": "read",
+        "path": "path"
+      },
+      "search_files": {
+        "route": "file",
+        "effect": "read",
+        "path": "path",
+        "default_path": "."
+      },
+      "write_file": {
+        "route": "file",
+        "effect": "create",
+        "path": "path"
+      },
+      "patch": {
+        "route": "file",
+        "effect": "edit",
+        "path": "path"
+      },
+      "terminal": {
+        "route": "shell",
+        "command": "command",
+        "workdir": "workdir"
+      }
+    }
+  },
+  "files": {
+    "nature": "workspace",
+    "target": "evy_target",
+    "exists": "exists",
+    "version": "sha256"
+  },
+  "shell": {
+    "nature": "workspace",
+    "read_only": [
+      "pwd",
+      "ls",
+      "cat",
+      "head",
+      "tail",
+      "wc",
+      "grep",
+      "echo",
+      "date"
+    ],
+    "special_characters": ";|&<>`$(){}[]*?~!#'\"\\\n\r\t=",
+    "option_prefix": "-"
+  },
+  "browser": {
+    "schemes": [
+      "http",
+      "https"
+    ],
+    "public_nature": "browsing",
+    "signed_in_nature": "profile",
+    "protected_origins": {}
+  },
+  "reasons": {
+    "declined": "declined",
+    "expired": "expired",
+    "cancelled": "cancelled",
+    "withdrawn": "withdrawn",
+    "too_many_questions": "too_many_questions",
+    "unknown_operation": "unknown_operation",
+    "wrong_permit": "wrong_permit",
+    "store_unavailable": "store_unavailable",
+    "no_active_turn": "no_active_turn"
+  }
+}

@@ -46,10 +46,20 @@
 //! | `fail` | answers the prompt with a JSON-RPC error ("scripted failure") |
 //! | `unknown-update` | echo, with a `sessionUpdate: "_evy_mystery"` update in the middle |
 //! | `unknown-stop` | echo chunks, then `stopReason: "_evy_mystery_stop"` |
-//! | `permission` / `permission-str` | sends `session/request_permission` (numeric / string id), waits, replies `permission outcome: <outcome>` |
+//! | `permission` / `permission-str` | sends `session/request_permission` (numeric / string id) for a command, waits, replies `permission outcome: <outcome>; responses: <n>`, where `<outcome>` is `cancelled` or `selected <option id>` and `<n>` counts every response that arrived for that request id |
+//! | `permission-two` | two requests at once (two ids, two tool calls), waits for both, replies both reports joined by ` \| ` |
+//! | `permission-withdraw` | one request, then finishes the prompt without waiting for the answer |
+//! | `permission-empty-option` / `permission-duplicate-option` | a request whose first option has an empty id / whose options share one id |
+//! | `permission-replay` | the same request twice under one wire id, then waits |
+//! | `permission-disconnect` | one request, then exits with code 3 |
+//! | `permission-clarify` | a question whose options are all answers (none refuses), then waits |
+//! | `permission-card` | one request, a `tool_call` for the request's own tool call (the card), a `tool_call` for another tool that runs meanwhile; waits, then completes the other tool |
 //! | `noise` | writes a non-JSON line to stdout, then echoes |
 //! | `trailing` | echoes, then sends one more `agent_message_chunk` ("late") after the response |
 //! | anything else | `echo: <prompt>` |
+//!
+//! Every answered permission request is also reported on stderr (`permission_report`), so a
+//! test can read the outcome and the response count of a prompt that was cancelled meanwhile.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -65,8 +75,8 @@ use agent_client_protocol_schema::v1::{
     ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest,
     NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
     RequestPermissionRequest, SessionCapabilities, SessionCloseCapabilities, SessionInfo,
-    SessionListCapabilities, SessionNotification, SessionUpdate, StopReason, TextContent,
-    ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
+    SessionListCapabilities, SessionNotification, SessionUpdate, StopReason, TextContent, ToolCall,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
 };
 use clap::Parser;
 use evy_host::contracts::{ACP, RPC, fill};
@@ -98,6 +108,9 @@ struct Args {
     /// Keep running after stdin closes.
     #[arg(long, env = FAKE.agent.env.ignore_eof.as_str())]
     ignore_eof: bool,
+    /// After `session/cancel`, finish the prompt with `end_turn`. Tests only.
+    #[arg(long)]
+    end_turn_after_cancel: bool,
 }
 
 /// The session file format shared with `evy_host::runtime::fake`.
@@ -123,7 +136,15 @@ struct Agent {
     sessions: Mutex<HashMap<String, Session>>,
     /// Our requests to the client (permission asks), by id as JSON text.
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    /// Responses received per request id (as JSON text), also after the first one.
+    responses: Mutex<HashMap<String, u64>>,
     next_request: AtomicU64,
+}
+
+/// A permission request that was sent and may still be answered.
+struct Ask {
+    id: Value,
+    answer: oneshot::Receiver<Value>,
 }
 
 type RpcResult = Result<Value, (i64, String)>;
@@ -145,6 +166,7 @@ async fn main() {
         args,
         sessions: Mutex::new(HashMap::new()),
         waiting: Mutex::new(HashMap::new()),
+        responses: Mutex::new(HashMap::new()),
         next_request: AtomicU64::new(FAKE.agent.first_request),
     });
 
@@ -190,6 +212,15 @@ fn notify_update(session_id: &str, update: SessionUpdate) {
     );
 }
 
+fn send_permission(id: &Value, request: &RequestPermissionRequest) {
+    send(&json!({
+        "jsonrpc": RPC.jsonrpc,
+        "id": id,
+        "method": ACP.methods.request_permission,
+        "params": to_value(request),
+    }));
+}
+
 fn text_chunk(text: &str) -> ContentChunk {
     ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
 }
@@ -224,8 +255,15 @@ impl Agent {
         let id = message.get("id").filter(|id| !id.is_null()).cloned();
         match (method, id) {
             (None, Some(id)) => {
-                // A response to one of our requests.
-                if let Some(tx) = self.waiting.lock().unwrap().remove(&id.to_string()) {
+                // A response to one of our requests; counted even if nobody waits for it.
+                let key = id.to_string();
+                *self
+                    .responses
+                    .lock()
+                    .unwrap()
+                    .entry(key.clone())
+                    .or_default() += 1;
+                if let Some(tx) = self.waiting.lock().unwrap().remove(&key) {
                     let _ = tx.send(message);
                 }
             }
@@ -411,6 +449,11 @@ impl Agent {
         let keyword = words.next().unwrap_or_default().to_ascii_lowercase();
         let rest: Vec<&str> = words.collect();
 
+        if self.args.end_turn_after_cancel {
+            self.end_turn_after_cancel(&id, &session_id, &cancel).await;
+            return;
+        }
+
         let (keywords, replies) = (&FAKE.keywords, &FAKE.replies);
         let reply = if keyword == keywords.slow {
             let mut i = 1u64;
@@ -447,11 +490,8 @@ impl Agent {
             let _ = writeln!(out, "{}", replies.noise);
             let _ = out.flush();
             replies.echo(trimmed)
-        } else if keyword == keywords.permission || keyword == keywords.permission_string_id {
-            let outcome = self
-                .ask_permission(&session_id, keyword == keywords.permission_string_id)
-                .await;
-            replies.permission(&outcome)
+        } else if let Some(reply) = self.permission_scenario(&keyword, &session_id).await {
+            reply
         } else if keyword == keywords.recall {
             let key = rest.join(" ");
             self.recall(&session_id, &key)
@@ -549,49 +589,181 @@ impl Agent {
         }
     }
 
-    /// Asks the client for permission and returns the outcome it chose.
-    async fn ask_permission(&self, session_id: &str, string_id: bool) -> String {
+    /// One chunk so the turn is streaming, then a normal `end_turn` once cancel arrives.
+    async fn end_turn_after_cancel(&self, id: &Value, session_id: &str, cancel: &AtomicBool) {
+        notify_update(
+            session_id,
+            SessionUpdate::AgentMessageChunk(text_chunk(&FAKE.replies.thought)),
+        );
+        let pause = self
+            .delay()
+            .max(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms));
+        while !cancel.load(Ordering::SeqCst) {
+            tokio::time::sleep(pause).await;
+        }
+        respond(id, Ok(to_value(&PromptResponse::new(StopReason::EndTurn))));
+    }
+
+    /// Runs the permission scenario `keyword` selects and returns the reply text, or `None` if
+    /// the keyword is not one of them.
+    async fn permission_scenario(&self, keyword: &str, session_id: &str) -> Option<String> {
+        let (k, p, replies) = (&FAKE.keywords, &FAKE.permission, &FAKE.replies);
+        let approval = |tool_call: &str, allow: &str, reject: &str| {
+            RequestPermissionRequest::new(
+                session_id.to_owned(),
+                ToolCallUpdate::new(
+                    tool_call.to_owned(),
+                    ToolCallUpdateFields::new()
+                        .title(p.title.as_str())
+                        .kind(ToolKind::Execute)
+                        .raw_input(json!({"command": p.command})),
+                ),
+                vec![
+                    PermissionOption::new(
+                        allow.to_owned(),
+                        p.allow.name.as_str(),
+                        PermissionOptionKind::AllowOnce,
+                    ),
+                    PermissionOption::new(
+                        reject.to_owned(),
+                        p.reject.name.as_str(),
+                        PermissionOptionKind::RejectOnce,
+                    ),
+                ],
+            )
+        };
+        let usual = |tool_call: &str| approval(tool_call, &p.allow.id, &p.reject.id);
+        let reply = if keyword == k.permission || keyword == k.permission_string_id {
+            let id = self.permission_id(keyword == k.permission_string_id);
+            self.settle(self.ask(id, &usual(&p.tool_call))).await
+        } else if keyword == k.permission_two {
+            let first = self.ask(self.permission_id(false), &usual(&p.tool_call));
+            let second = self.ask(self.permission_id(false), &usual(&p.second_tool_call));
+            let first = self.settle(first).await;
+            let second = self.settle(second).await;
+            format!("{first}{}{second}", replies.permission_separator)
+        } else if keyword == k.permission_withdraw {
+            // Not awaited: the prompt finishes while the request is still open.
+            self.ask(self.permission_id(false), &usual(&p.tool_call));
+            replies.permission_withdrawn.clone()
+        } else if keyword == k.permission_empty_option {
+            let request = approval(&p.tool_call, "", &p.reject.id);
+            self.settle(self.ask(self.permission_id(false), &request))
+                .await
+        } else if keyword == k.permission_duplicate_option {
+            let request = approval(&p.tool_call, &p.allow.id, &p.allow.id);
+            self.settle(self.ask(self.permission_id(false), &request))
+                .await
+        } else if keyword == k.permission_replay {
+            let (id, request) = (self.permission_id(false), usual(&p.tool_call));
+            let ask = self.ask(id.clone(), &request);
+            send_permission(&id, &request);
+            self.settle(ask).await
+        } else if keyword == k.permission_disconnect {
+            self.ask(self.permission_id(false), &usual(&p.tool_call));
+            eprintln!("evy-fake-agent: exiting with a permission request open");
+            std::process::exit(FAKE.agent.exit_codes.crash);
+        } else if keyword == k.permission_clarify {
+            let choices = p
+                .clarify
+                .choices
+                .iter()
+                .map(|choice| {
+                    PermissionOption::new(
+                        choice.id.as_str(),
+                        choice.name.as_str(),
+                        PermissionOptionKind::AllowOnce,
+                    )
+                })
+                .collect();
+            let request = RequestPermissionRequest::new(
+                session_id.to_owned(),
+                ToolCallUpdate::new(
+                    p.clarify.tool_call.as_str(),
+                    ToolCallUpdateFields::new().title(p.clarify.title.as_str()),
+                ),
+                choices,
+            );
+            self.settle(self.ask(self.permission_id(false), &request))
+                .await
+        } else if keyword == k.permission_card {
+            let status = |name: &str| -> ToolCallStatus {
+                serde_json::from_value(json!(name)).expect("fixture names a tool call status")
+            };
+            let ask = self.ask(self.permission_id(false), &usual(&p.tool_call));
+            // The card: an update for the very tool call the request is about.
+            notify_update(
+                session_id,
+                SessionUpdate::ToolCall(ToolCall::new(p.tool_call.as_str(), p.title.as_str())),
+            );
+            // A different tool that runs while the request waits.
+            notify_update(
+                session_id,
+                SessionUpdate::ToolCall(
+                    ToolCall::new(p.card.tool_call.as_str(), p.card.title.as_str())
+                        .status(status(&p.card.started)),
+                ),
+            );
+            let reply = self.settle(ask).await;
+            notify_update(
+                session_id,
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    p.card.tool_call.as_str(),
+                    ToolCallUpdateFields::new().status(status(&p.card.finished)),
+                )),
+            );
+            reply
+        } else {
+            return None;
+        };
+        Some(reply)
+    }
+
+    /// A fresh id for a request to the client: a number, or a string built from one.
+    fn permission_id(&self, string_id: bool) -> Value {
         let n = self.next_request.fetch_add(1, Ordering::SeqCst);
         let permission = &FAKE.permission;
-        let id = if string_id {
+        if string_id {
             json!(fill(&permission.string_id, &[("n", &n.to_string())]))
         } else {
             json!(permission.numeric_offset + n)
-        };
-        let (tx, rx) = oneshot::channel();
-        self.waiting.lock().unwrap().insert(id.to_string(), tx);
-        let request = RequestPermissionRequest::new(
-            session_id.to_owned(),
-            ToolCallUpdate::new(
-                permission.tool_call.as_str(),
-                ToolCallUpdateFields::new().title(permission.title.as_str()),
-            ),
-            vec![
-                PermissionOption::new(
-                    permission.allow.id.as_str(),
-                    permission.allow.name.as_str(),
-                    PermissionOptionKind::AllowOnce,
-                ),
-                PermissionOption::new(
-                    permission.reject.id.as_str(),
-                    permission.reject.name.as_str(),
-                    PermissionOptionKind::RejectOnce,
-                ),
-            ],
-        );
-        send(&json!({
-            "jsonrpc": RPC.jsonrpc,
-            "id": id,
-            "method": ACP.methods.request_permission,
-            "params": to_value(&request),
-        }));
-        match rx.await {
-            Ok(response) => response["result"]["outcome"]["outcome"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("unexpected answer {response}")),
-            Err(_) => FAKE.replies.permission_unanswered.clone(),
         }
+    }
+
+    /// Sends `request` under `id` and registers for its answer.
+    fn ask(&self, id: Value, request: &RequestPermissionRequest) -> Ask {
+        let (tx, answer) = oneshot::channel();
+        self.waiting.lock().unwrap().insert(id.to_string(), tx);
+        send_permission(&id, request);
+        Ask { id, answer }
+    }
+
+    /// Waits for the answer, keeps counting responses for a moment, reports on stderr and
+    /// returns the reply text: the exact outcome and how many responses arrived.
+    async fn settle(&self, ask: Ask) -> String {
+        let replies = &FAKE.replies;
+        let outcome = match ask.answer.await {
+            Ok(response) => {
+                let outcome = &response["result"]["outcome"];
+                match (outcome["outcome"].as_str(), outcome["optionId"].as_str()) {
+                    (Some(_), Some(option)) => replies.permission_selected(option),
+                    (Some(name), None) => name.to_owned(),
+                    (None, _) => format!("unexpected answer {response}"),
+                }
+            }
+            Err(_) => replies.permission_unanswered.clone(),
+        };
+        tokio::time::sleep(Duration::from_millis(FAKE.permission.count_window_ms)).await;
+        let key = ask.id.to_string();
+        let responses = self
+            .responses
+            .lock()
+            .unwrap()
+            .get(&key)
+            .copied()
+            .unwrap_or_default();
+        eprintln!("{}", replies.permission_report(&key, &outcome, responses));
+        replies.permission(&outcome, responses)
     }
 
     /// `Your <key> is <value>.` from the newest message containing `<key> is <value>`.

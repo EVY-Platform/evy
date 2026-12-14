@@ -21,7 +21,7 @@ use serde::Deserialize;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ADAPTERS, LIVE, RECALL, fixture};
+use support::live::{ADAPTERS, LIVE, RECALL, fixture, refuse_approval};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_hermes.json`.
@@ -237,7 +237,7 @@ async fn run_prompt(
                     reply.push_str(&t);
                 }
                 TurnEvent::Done(outcome) => return outcome,
-                _ => {}
+                other => refuse_approval(&other),
             }
         }
         TurnOutcome::Failed("stream ended without Done".into())
@@ -375,7 +375,7 @@ async fn cancel_then_prompt_a_fresh_import() {
                     }
                     return outcome;
                 }
-                _ => {}
+                other => refuse_approval(&other),
             }
         }
         TurnOutcome::Failed("stream ended without Done".into())
