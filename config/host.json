@@ -70,7 +70,8 @@
         "source": "default_route",
         "routes": "/proc/net/route",
         "interfaces": "/sys/class/net",
-        "up_flag": 1
+        "up_flag": 1,
+        "reject_flag": 512
       }
     }
   },

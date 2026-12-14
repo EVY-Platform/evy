@@ -137,6 +137,7 @@
     {
       "name": "ethernet",
       "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\neth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+      "interfaces": ["eth0"],
       "wireless": [],
       "connectivity": "ethernet",
       "interface": "Ethernet"
@@ -144,6 +145,7 @@
     {
       "name": "wifi",
       "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\nwlan0\t0000A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n",
+      "interfaces": ["wlan0"],
       "wireless": ["wlan0"],
       "connectivity": "wifi",
       "interface": "Wifi"
@@ -151,6 +153,7 @@
     {
       "name": "lowest_metric",
       "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\neth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\neth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n",
+      "interfaces": ["eth0", "wlan0"],
       "wireless": ["wlan0"],
       "connectivity": "ethernet",
       "interface": "Ethernet"
@@ -158,6 +161,7 @@
     {
       "name": "no_default",
       "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n",
+      "interfaces": ["eth0"],
       "wireless": [],
       "connectivity": "unknown",
       "interface": null
@@ -165,6 +169,7 @@
     {
       "name": "vpn_half_routes_are_not_default",
       "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\ntun0\t00000000\t0100080A\t0003\t0\t0\t0\t00000080\t0\t0\t0\ntun0\t00000080\t0100080A\t0003\t0\t0\t0\t00000080\t0\t0\t0\n",
+      "interfaces": ["tun0", "wlan0"],
       "wireless": [
         "wlan0"
       ],
@@ -174,11 +179,36 @@
     {
       "name": "down_route_is_not_default",
       "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t00000000\t0101A8C0\t0002\t0\t0\t100\t00000000\t0\t0\t0\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n",
+      "interfaces": ["eth0", "wlan0"],
       "wireless": [
         "wlan0"
       ],
       "connectivity": "wifi",
       "interface": "Wifi"
+    },
+    {
+      "name": "reject_route_is_not_default",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t00000000\t00000000\t0201\t0\t0\t0\t00000000\t0\t0\t0\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n",
+      "interfaces": ["eth0", "wlan0"],
+      "wireless": ["wlan0"],
+      "connectivity": "wifi",
+      "interface": "Wifi"
+    },
+    {
+      "name": "unreachable_default_alone_is_unknown",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n*\t00000000\t00000000\t0201\t0\t0\t0\t00000000\t0\t0\t0\n",
+      "interfaces": [],
+      "wireless": [],
+      "connectivity": "unknown",
+      "interface": null
+    },
+    {
+      "name": "missing_interface_is_unknown",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth1\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+      "interfaces": ["eth0"],
+      "wireless": [],
+      "connectivity": "unknown",
+      "interface": null
     }
   ]
 }

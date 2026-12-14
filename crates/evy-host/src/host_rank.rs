@@ -92,7 +92,13 @@ impl Connectivity {
                 routes,
                 interfaces,
                 up_flag,
-            } => read_default_route(Path::new(routes), Path::new(interfaces), *up_flag),
+                reject_flag,
+            } => read_default_route(
+                Path::new(routes),
+                Path::new(interfaces),
+                *up_flag,
+                *reject_flag,
+            ),
         }
     }
 
@@ -356,31 +362,38 @@ fn sysfs_line(path: &Path) -> Option<String> {
         .map(|text| text.trim().to_owned())
 }
 
-/// Interface of the default route: the up route with a `00000000` destination and mask and the
-/// lowest metric. A VPN's `0.0.0.0/1` half shares the destination but is not a default route.
+/// Interface of the default route: the up, non-reject route with a `00000000` destination and
+/// mask and the lowest metric. A VPN's `0.0.0.0/1` half shares the destination but is not a
+/// default route, and an unreachable or prohibit default is no connection at all.
 ///
 /// A `wireless` directory under that interface is Wi-Fi; any other interface is Ethernet. No
-/// default route, or a table that cannot be read, is [`Connectivity::Unknown`]. The table has no
-/// expensive or constrained flag, so this reading is never [`Connectivity::Metered`].
+/// default route, an interface missing from `interfaces`, or a table that cannot be read is
+/// [`Connectivity::Unknown`]. The table has no expensive or constrained flag, so this reading is
+/// never [`Connectivity::Metered`].
 fn read_default_route(
     routes: &Path,
     interfaces: &Path,
     up_flag: u32,
+    reject_flag: u32,
 ) -> (Connectivity, Option<NetworkInterface>) {
     let Ok(table) = std::fs::read_to_string(routes) else {
         return (Connectivity::Unknown, None);
     };
-    let Some(iface) = default_interface(&table, up_flag) else {
+    let Some(iface) = default_interface(&table, up_flag, reject_flag) else {
         return (Connectivity::Unknown, None);
     };
-    if interfaces.join(&iface).join("wireless").is_dir() {
+    let interface = interfaces.join(&iface);
+    if !interface.is_dir() {
+        return (Connectivity::Unknown, None);
+    }
+    if interface.join("wireless").is_dir() {
         (Connectivity::Wifi, Some(NetworkInterface::Wifi))
     } else {
         (Connectivity::Ethernet, Some(NetworkInterface::Ethernet))
     }
 }
 
-fn default_interface(table: &str, up_flag: u32) -> Option<String> {
+fn default_interface(table: &str, up_flag: u32, reject_flag: u32) -> Option<String> {
     let mut lines = table.lines().filter(|line| !line.trim().is_empty());
     let columns: Vec<&str> = lines.next()?.split_whitespace().collect();
     let iface_at = columns.iter().position(|column| *column == "Iface")?;
@@ -400,8 +413,9 @@ fn default_interface(table: &str, up_flag: u32) -> Option<String> {
         ) else {
             continue;
         };
-        let up = u32::from_str_radix(flags, 16).is_ok_and(|flags| flags & up_flag != 0);
-        if dest != "00000000" || mask != "00000000" || !up {
+        let usable = u32::from_str_radix(flags, 16)
+            .is_ok_and(|flags| flags & up_flag != 0 && flags & reject_flag == 0);
+        if dest != "00000000" || mask != "00000000" || !usable {
             continue;
         }
         let Ok(metric) = metric_text.parse::<u64>() else {
@@ -463,6 +477,8 @@ mod tests {
         name: String,
         /// A `/proc/net/route` sample: header, then whitespace-separated rows.
         table: String,
+        /// Directories under the interfaces root; `wireless` ones also get a `wireless` directory.
+        interfaces: Vec<String>,
         wireless: Vec<String>,
         connectivity: Connectivity,
         interface: Option<NetworkInterface>,
@@ -642,8 +658,11 @@ mod tests {
     #[test]
     fn linux_default_route_uses_the_lowest_metric_and_the_wireless_directory() {
         let settings = crate::config::Settings::defaults_for(crate::config::Os::Linux);
-        let ConnectivityProbe::DefaultRoute { up_flag, .. } =
-            settings.engine().host_rank.connectivity_probe
+        let ConnectivityProbe::DefaultRoute {
+            up_flag,
+            reject_flag,
+            ..
+        } = settings.engine().host_rank.connectivity_probe
         else {
             panic!("the packaged Linux connectivity probe reads the default route");
         };
@@ -653,10 +672,14 @@ mod tests {
             std::fs::write(&routes, &case.table).unwrap();
             let interfaces = dir.path().join("net");
             std::fs::create_dir(&interfaces).unwrap();
-            for iface in &case.wireless {
-                std::fs::create_dir_all(interfaces.join(iface).join("wireless")).unwrap();
+            for iface in &case.interfaces {
+                std::fs::create_dir(interfaces.join(iface)).unwrap();
             }
-            let (connectivity, interface) = read_default_route(&routes, &interfaces, up_flag);
+            for iface in &case.wireless {
+                std::fs::create_dir(interfaces.join(iface).join("wireless")).unwrap();
+            }
+            let (connectivity, interface) =
+                read_default_route(&routes, &interfaces, up_flag, reject_flag);
             assert_eq!(connectivity, case.connectivity, "{}", case.name);
             assert_eq!(interface, case.interface, "{}", case.name);
         }

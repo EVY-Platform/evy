@@ -126,6 +126,9 @@ pub enum ConnectivityProbe {
         /// `RTF_UP` (`linux/route.h`): the bit of the hexadecimal `Flags` column that marks a
         /// usable route.
         up_flag: u32,
+        /// `RTF_REJECT` (`linux/route.h`): unreachable and prohibit routes, which the kernel also
+        /// marks up.
+        reject_flag: u32,
     },
 }
 
