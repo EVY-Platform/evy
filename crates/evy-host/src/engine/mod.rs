@@ -39,12 +39,12 @@
 //!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
 //!   resolves.
 
-// Parts of the permission engine the loop does not call yet (the local classifier, account
-// disconnection, audit pruning) stay allowed to be unused.
 mod approval;
-#[allow(dead_code)]
-pub(crate) mod classifier;
+// The offline classifier has no caller in the turn loop.
+#[cfg_attr(not(test), allow(dead_code))]
+mod classifier;
 pub(crate) mod facts;
+// Account disconnection and audit pruning are not wired into the loop yet.
 #[allow(dead_code)]
 pub(crate) mod grants;
 mod history;

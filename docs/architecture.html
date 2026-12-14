@@ -313,7 +313,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/engine/operations.rs"><code>engine/operations.rs</code></a></td><td>Operation records, claim, outcomes, restart recovery and history.</td><td class="n">1,657</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent.rs"><code>engine/intent.rs</code></a></td><td>Owner intent candidates and their checks.</td><td class="n">449</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/intent/ollama.rs"><code>engine/intent/ollama.rs</code></a></td><td>The local Ollama intent extractor.</td><td class="n">823</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/classifier.rs"><code>engine/classifier.rs</code></a></td><td>The optional CatBoost classifier worker. Not called by turns yet.</td><td class="n">964</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/classifier.rs"><code>engine/classifier.rs</code></a></td><td>The optional CatBoost classifier worker. Not called by turns yet.</td><td class="n">1,000</td></tr>
         <tr><td><a href="../crates/evy-host/src/store.rs"><code>store.rs</code></a></td><td>SQLite transactions, commit feed, settings, cached sessions and the history reads the UI gets.</td><td class="n">848</td></tr>
         <tr><td><a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Schedule revisions, claims and visibility of competing results.</td><td class="n">879</td></tr>
         <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>schedule.rs</code></a></td><td>Local recurrence rules, UTC occurrences and run states.</td><td class="n">401</td></tr>
@@ -327,7 +327,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="3">crates/evy-host/src/ · Configuration and contracts</th></tr>
-        <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings and defines <code>HostConfig</code>, data paths, the lock and host key.</td><td class="n">1,370</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings and defines <code>HostConfig</code>, data paths, the lock and host key.</td><td class="n">1,362</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/defaults.rs"><code>config/defaults.rs</code></a></td><td>Packaged settings, validation and environment targets.</td><td class="n">539</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/environment.rs"><code>config/environment.rs</code></a></td><td>Captures permitted variables, parses values and renders <code>.env.example</code>.</td><td class="n">240</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/endpoints.rs"><code>config/endpoints.rs</code></a></td><td>Validates Ollama origins and gateways and derives container URLs.</td><td class="n">293</td></tr>
@@ -1027,7 +1027,8 @@ stateDiagram-v2
   </div>
   <p>The extractor missed positive controls in the <a href="#intent-benchmark">intent benchmark</a>. Enforcement remains opt-in.</p>
   <h3 id="classifier">Permission classifier</h3>
-  <p>Turns use the permission rules and never call CatBoost. The optional classifier predicts the same four labels from verified facts. Bundle verification and feature extraction compile by default. The <code>permission-catboost</code> Cargo feature enables the native bindings. The worker loads <code>libcatboostmodel</code> at runtime, refuses it unless its SHA-256 matches <a href="../config/contracts/permission-classifier.json"><code>permission-classifier.json</code></a>, and scores the bundle's golden vectors before accepting work. Any drift beyond the contract's tolerance, or a decision that differs from Python's, blocks activation. <code>classifier.mode</code> in <code>config/host.json</code> is <code>off</code> by default. See <a href="../training/permissions/README.md"><code>training/permissions</code></a>.</p>
+  <p>Turns use the permission rules and never call CatBoost. <code>classifier.mode</code> defaults to <code>off</code>. Bundle verification and feature extraction compile by default. The <code>permission-catboost</code> feature enables the native bindings. The worker checks the library's SHA-256 against the <a href="../config/contracts/permission-classifier.json">pinned digest</a> before loading it.</p>
+  <p>For each golden vector, the worker compares native probabilities with the Python export. It rejects excessive drift or a change in the label or decision when Rust evaluates both sets of scores. For a shadow-only head, Rust can retain a label for comparison while abstaining. See <a href="../training/permissions/README.md#rust-parity">Rust parity</a> for the independent label checks.</p>
 </section>
 
 <section id="tasks">

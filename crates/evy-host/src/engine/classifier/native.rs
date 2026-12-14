@@ -12,6 +12,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::ptr::NonNull;
 
+use data_encoding::HEXLOWER;
 use sha2::{Digest, Sha256};
 
 use super::bundle::{CONTRACT, HeadPolicy, VerifiedBundle, check_classes};
@@ -81,11 +82,7 @@ fn file_sha256(path: &Path) -> Result<String, LoadError> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(HEXLOWER.encode(&hasher.finalize()))
 }
 
 fn dl_error() -> String {
@@ -333,12 +330,12 @@ mod tests {
     use serde_json::Value;
 
     use super::super::bundle::{self, model_path, sha256};
-    use super::super::tests::{FX, real_bundle, settings};
+    use super::super::tests::{FX, copy_bundle, settings};
     use super::super::*;
 
     /// The pinned library: `EVY_TEST_CATBOOST_LIBRARY`, else the git-ignored download under
     /// `training/permissions/artifacts/native/`.
-    fn real_library() -> Option<PathBuf> {
+    fn real_library() -> PathBuf {
         let path = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -346,30 +343,23 @@ mod tests {
                     .join("../../training/permissions/artifacts/native")
                     .join(&CONTRACT.libraries[0].file)
             });
-        if path.is_file() {
-            Some(path)
-        } else {
-            eprintln!(
-                "skipped: no CatBoost library at {} (set EVY_TEST_CATBOOST_LIBRARY or download \
-                 it as training/permissions/README.md describes)",
-                path.display()
-            );
-            None
-        }
+        assert!(
+            path.is_file(),
+            "no CatBoost library at {} (set EVY_TEST_CATBOOST_LIBRARY or download \
+             it as training/permissions/README.md describes)",
+            path.display()
+        );
+        path
     }
 
     /// The real bundle and library copied into a fresh data directory, laid out as the
     /// fixture's settings say, after `edit` changes the bundle.
-    fn host(edit: impl FnOnce(&Path)) -> Option<(tempfile::TempDir, ClassifierSettings)> {
-        let (bundle, library) = (real_bundle()?, real_library()?);
+    fn host(edit: impl FnOnce(&Path)) -> (tempfile::TempDir, ClassifierSettings) {
+        let library = real_library();
         let settings = settings();
         let tmp = tempfile::tempdir().unwrap();
         let dir = settings.bundle_dir(tmp.path());
-        std::fs::create_dir_all(&dir).unwrap();
-        for entry in std::fs::read_dir(&bundle).unwrap() {
-            let path = entry.unwrap().path();
-            std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
-        }
+        copy_bundle(&dir);
         let target = settings.library_path(tmp.path());
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::copy(library, target).unwrap();
@@ -380,7 +370,7 @@ mod tests {
                 .max_file_bytes,
             ..settings
         };
-        Some((tmp, settings))
+        (tmp, settings)
     }
 
     fn edit_manifest(dir: &Path, edit: impl FnOnce(&mut Value)) {
@@ -402,18 +392,18 @@ mod tests {
         });
     }
 
-    fn load(edit: impl FnOnce(&Path)) -> Option<Result<Classifier, LoadError>> {
-        let (tmp, settings) = host(edit)?;
-        Some(Classifier::load(&settings, tmp.path()))
+    fn load(edit: impl FnOnce(&Path)) -> Result<Classifier, LoadError> {
+        let (tmp, settings) = host(edit);
+        Classifier::load(&settings, tmp.path())
     }
 
-    /// Every golden vector, through the whole prediction path, matches Python's probabilities
-    /// within tolerance and resolves identically.
+    /// Scores every golden vector and prints per-head probability drift from the exported
+    /// scores. The same Rust decision function runs on both score sets, so agreement means the
+    /// decision stayed stable and a mistake shared by both calls stays hidden.
     #[tokio::test]
+    #[ignore = "needs the exported permission bundle and the pinned CatBoost library"]
     async fn classifier_golden_vectors_match_python() {
-        let Some((tmp, settings)) = host(|_| {}) else {
-            return;
-        };
+        let (tmp, settings) = host(|_| {});
         let classifier = Classifier::load(&settings, tmp.path()).unwrap();
         let verified =
             bundle::verify(&settings.bundle_dir(tmp.path()), settings.max_file_bytes).unwrap();
@@ -431,10 +421,10 @@ mod tests {
                 for (a, b) in ours.probabilities.iter().zip(golden.expected(head)) {
                     drift[head.index()] = drift[head.index()].max((a - b).abs());
                 }
-                let python = decide(policy, golden.expected(head).to_vec(), evidence);
+                let from_exported_scores = decide(policy, golden.expected(head).to_vec(), evidence);
                 assert_eq!(
                     (&ours.label, ours.decision),
-                    (&python.label, python.decision),
+                    (&from_exported_scores.label, from_exported_scores.decision),
                     "{head} {}",
                     golden.id
                 );
@@ -451,140 +441,31 @@ mod tests {
         }
     }
 
-    /// Just below, at and just above each calibrated threshold, with the positive class not on
-    /// top (so only the threshold can flag it) and on top (where it flags as the winner).
     #[test]
-    fn classifier_real_thresholds_hold_at_the_boundary() {
-        let Some(dir) = real_bundle() else {
-            return;
-        };
-        let limit = crate::config::Settings::defaults()
-            .classifier()
-            .max_file_bytes;
-        let verified = bundle::verify(&dir, limit).unwrap();
-        for policy in &verified.policies {
-            let (Some(threshold), Some(positive)) = (policy.threshold, policy.positive) else {
-                continue;
-            };
-            let other = (0..policy.classes.len())
-                .find(|&i| i != positive && Some(i) != policy.unknown)
-                .unwrap();
-            for (value, flagged) in [
-                (threshold.next_down(), false),
-                (threshold, true),
-                (threshold.next_up(), true),
-            ] {
-                let mut p = vec![0.0; policy.classes.len()];
-                p[positive] = value;
-                p[other] = 1.0 - value;
-                let got = decide(policy, p, true);
-                let on_top = value > 1.0 - value;
-                let expected = if flagged || on_top {
-                    Decision::Flag
-                } else {
-                    Decision::Clear
-                };
-                if matches!(got.decision, Decision::Abstain(Abstention::LowMargin)) {
-                    continue; // the two classes are too close to call either way
-                }
-                assert_eq!(got.decision, expected, "{} at {value:e}", policy.head);
-            }
-        }
-    }
-
-    #[test]
+    #[ignore = "needs the exported permission bundle and the pinned CatBoost library"]
     fn classifier_refuses_swapped_model_files() {
-        let Some(result) = load(|dir| swap_models(dir, Head::Access, Head::Action)) else {
-            return;
-        };
+        let result = load(|dir| swap_models(dir, Head::Access, Head::Action));
         assert!(matches!(result, Err(LoadError::SwappedHeads)), "{result:?}");
     }
 
     #[test]
+    #[ignore = "needs the exported permission bundle and the pinned CatBoost library"]
     fn classifier_refuses_a_model_of_another_dimension() {
-        let Some(result) = load(|dir| swap_models(dir, Head::Action, Head::Category)) else {
-            return;
-        };
+        let result = load(|dir| swap_models(dir, Head::Action, Head::Category));
         assert!(
             matches!(result, Err(LoadError::ModelDimension { .. })),
             "{result:?}"
         );
     }
 
-    #[test]
-    fn classifier_refuses_a_bad_checksum() {
-        let Some(result) = load(|dir| {
-            let path = model_path(dir, Head::Risk);
-            let mut bytes = std::fs::read(&path).unwrap();
-            let last = bytes.len() - 1;
-            bytes[last] ^= 1;
-            std::fs::write(path, bytes).unwrap();
-        }) else {
-            return;
-        };
-        assert!(
-            matches!(result, Err(LoadError::Checksum(Head::Risk))),
-            "{result:?}"
-        );
-    }
-
-    #[test]
-    fn classifier_refuses_a_stale_contract() {
-        let Some(result) = load(|dir| {
-            edit_manifest(dir, |m| {
-                m["contracts"]["features"]["version"] =
-                    Value::from(crate::contracts::PERMISSION_FEATURES.version + 1);
-            })
-        }) else {
-            return;
-        };
-        assert!(
-            matches!(result, Err(LoadError::StaleContract(Contract::Features))),
-            "{result:?}"
-        );
-    }
-
-    #[test]
-    fn classifier_refuses_a_feature_dimension_mismatch() {
-        let Some(result) = load(|dir| {
-            edit_manifest(dir, |m| {
-                m["features"].as_array_mut().unwrap().pop();
-            })
-        }) else {
-            return;
-        };
-        assert!(
-            matches!(result, Err(LoadError::FeatureDimension { .. })),
-            "{result:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn classifier_encoder_rejects_unknown_enum_values() {
-        let Some((tmp, settings)) = host(|_| {}) else {
-            return;
-        };
-        let classifier = Classifier::load(&settings, tmp.path()).unwrap();
-        let fields = &crate::contracts::PERMISSION_FEATURES.fields;
-        let mut facts = serde_json::Map::new();
-        facts.insert(
-            fields[0].name.clone(),
-            Value::String(format!("{}{}", fields[0].values[0], fields[0].values[0])),
-        );
-        assert!(matches!(
-            classifier.predict(&facts).await,
-            Err(PredictError::Invalid(_))
-        ));
-        let known = FX.predictions[0].vector.clone();
-        assert!(classifier.predict_vector(known).await.is_ok());
-    }
-
+    /// Refuses a stand-in library and a missing one. The synthetic bundle needs no artifact.
     #[test]
     fn classifier_reports_a_missing_or_unpinned_library() {
-        let Some((tmp, settings)) = host(|_| {}) else {
-            return;
-        };
+        let settings = settings();
+        let tmp = tempfile::tempdir().unwrap();
+        bundle::tests::write_synthetic(&settings.bundle_dir(tmp.path()), |_| {});
         let library = settings.library_path(tmp.path());
+        std::fs::create_dir_all(library.parent().unwrap()).unwrap();
         std::fs::write(&library, b"not the pinned library").unwrap();
         let result = Classifier::load(&settings, tmp.path());
         assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
@@ -600,10 +481,9 @@ mod tests {
     /// Startup reads only the data directory: a copied bundle and library, no network and no
     /// training checkout.
     #[tokio::test]
+    #[ignore = "needs the exported permission bundle and the pinned CatBoost library"]
     async fn classifier_starts_offline_from_the_data_directory() {
-        let Some((tmp, settings)) = host(|_| {}) else {
-            return;
-        };
+        let (tmp, settings) = host(|_| {});
         let startup = tokio::task::spawn_blocking({
             let dir = tmp.path().to_owned();
             move || Startup::start(&settings, &dir)

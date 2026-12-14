@@ -135,8 +135,7 @@ pub struct Settings {
     warnings: Vec<String>,
 }
 
-/// Whether the local permission classifier runs. It never decides anything on its own: in
-/// `shadow` it only scores operations beside the unchanged rules.
+/// Configured classifier mode. Turns currently use only the permission rules in either mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClassifierMode {
@@ -646,13 +645,6 @@ impl Settings {
         &self.classifier
     }
 
-    /// These settings with another classifier section, validated.
-    pub fn with_classifier(mut self, classifier: ClassifierSettings) -> Result<Settings> {
-        self.classifier = classifier;
-        self.validate()?;
-        Ok(self)
-    }
-
     /// The shared timing every view is derived from.
     pub fn timing(&self) -> &Timing {
         &self.timing
@@ -1138,7 +1130,9 @@ mod tests {
         assert_eq!(defaults.classifier().mode, ClassifierMode::Off);
 
         let valid: ClassifierSettings = serde_json::from_value(cases.valid.clone()).unwrap();
-        let accepted = defaults.clone().with_classifier(valid.clone()).unwrap();
+        let mut accepted = defaults.clone();
+        accepted.classifier = valid.clone();
+        accepted.validate().unwrap();
         assert_eq!(accepted.classifier(), &valid);
         let data_dir = Path::new(&FX.layout.data_dir);
         assert_eq!(valid.bundle_dir(data_dir), data_dir.join(&valid.bundle));
@@ -1148,11 +1142,9 @@ mod tests {
             let settings: ClassifierSettings =
                 serde_json::from_value(cases.merged(case)).expect(&case.why);
             assert!(settings.validate().is_err(), "{}", case.why);
-            assert!(
-                defaults.clone().with_classifier(settings).is_err(),
-                "{}",
-                case.why
-            );
+            let mut replaced = defaults.clone();
+            replaced.classifier = settings;
+            assert!(replaced.validate().is_err(), "{}", case.why);
         }
         for case in &cases.malformed {
             let parsed = serde_json::from_value::<ClassifierSettings>(cases.merged(case));

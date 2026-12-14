@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
+use data_encoding::HEXLOWER;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -22,7 +23,7 @@ use super::{Contract, Head, LoadError, features};
 use crate::contracts::{FeatureKind, PERMISSION_FEATURES, PERMISSIONS, wire_name};
 
 /// `config/contracts/permission-classifier.json`.
-pub(crate) static CONTRACT: LazyLock<ClassifierContract> = LazyLock::new(|| {
+pub(super) static CONTRACT: LazyLock<ClassifierContract> = LazyLock::new(|| {
     let name = "config/contracts/permission-classifier.json";
     let contract: ClassifierContract = crate::config::defaults::embedded(
         name,
@@ -50,7 +51,7 @@ static POLICY_SHA256: LazyLock<String> = LazyLock::new(|| {
 /// one flags, and the tolerances shared with `training/permissions/calibrate.py`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ClassifierContract {
+pub(super) struct ClassifierContract {
     /// The CatBoost release the bundle and the library come from.
     #[allow(dead_code)] // provenance, recorded beside the library digests
     pub catboost_version: String,
@@ -66,7 +67,9 @@ pub(crate) struct ClassifierContract {
     pub unknown_class: String,
     pub evidence: EvidenceContract,
     /// The CatBoost prediction type requested: raw scores, turned into probabilities here.
+    #[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
     pub prediction_type: String,
+    #[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
     pub class_info: ClassInfoContract,
     /// Largest absolute probability difference from Python accepted for a golden vector.
     pub parity_tolerance: f64,
@@ -78,7 +81,7 @@ pub(crate) struct ClassifierContract {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PinnedLibrary {
+pub(super) struct PinnedLibrary {
     pub file: String,
     /// Where the file was obtained.
     #[allow(dead_code)] // provenance
@@ -88,7 +91,7 @@ pub(crate) struct PinnedLibrary {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HeadContract {
+pub(super) struct HeadContract {
     pub name: Head,
     /// The class a threshold flags.
     pub positive: Option<String>,
@@ -97,7 +100,7 @@ pub(crate) struct HeadContract {
 /// The fact whose value says whether the adapter verified the operation's effects.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EvidenceContract {
+pub(super) struct EvidenceContract {
     pub field: String,
     pub verified: String,
 }
@@ -105,7 +108,8 @@ pub(crate) struct EvidenceContract {
 /// Where a model records its class names.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ClassInfoContract {
+#[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
+pub(super) struct ClassInfoContract {
     /// Model info key holding a JSON object.
     pub key: String,
     /// The array of class names inside it.
@@ -115,7 +119,7 @@ pub(crate) struct ClassInfoContract {
 /// Python's `math.isclose` tolerances.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct MarginTolerance {
+pub(super) struct MarginTolerance {
     pub relative: f64,
     pub absolute: f64,
 }
@@ -167,12 +171,12 @@ impl ClassifierContract {
     }
 
     /// The contract entry of `head`.
-    pub(crate) fn head(&self, head: Head) -> &HeadContract {
+    pub(super) fn head(&self, head: Head) -> &HeadContract {
         &self.heads[head.index()]
     }
 
     /// Position of the evidence fact in the feature vector.
-    pub(crate) fn evidence_index(&self) -> usize {
+    pub(super) fn evidence_index(&self) -> usize {
         features::columns()
             .position(|name| name == self.evidence.field)
             .unwrap_or_default()
@@ -182,7 +186,7 @@ impl ClassifierContract {
 /// How a head's decisions are used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Mode {
+pub(super) enum Mode {
     /// Calibrated: its decisions may be compared with the rules.
     Threshold,
     /// Probabilities only: every decision abstains.
@@ -237,10 +241,10 @@ struct ManifestHead {
     threshold: Option<serde_json::Number>,
 }
 
-/// A vector Python scored, with its probabilities per head in recorded class order.
+/// An exported vector and the probabilities recorded for each head, in class order.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Golden {
+pub(super) struct Golden {
     pub id: String,
     pub probabilities: BTreeMap<String, Vec<f64>>,
     #[allow(dead_code)] // which development split or fixture it came from
@@ -249,8 +253,8 @@ pub(crate) struct Golden {
 }
 
 impl Golden {
-    /// Python's probabilities for `head`.
-    pub(crate) fn expected(&self, head: Head) -> &[f64] {
+    /// Exported probabilities for `head`, in recorded class order.
+    pub(super) fn expected(&self, head: Head) -> &[f64] {
         self.probabilities
             .get(head.as_str())
             .map(Vec::as_slice)
@@ -260,7 +264,7 @@ impl Golden {
 
 /// One head's calibrated policy, checked against the contracts.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HeadPolicy {
+pub(super) struct HeadPolicy {
     pub head: Head,
     /// The order the model scores classes in (CatBoost's `classes_`).
     pub classes: Vec<String>,
@@ -279,27 +283,20 @@ pub(crate) struct HeadPolicy {
 
 /// A bundle whose every record agrees with this build.
 #[derive(Debug)]
-pub(crate) struct VerifiedBundle {
+pub(super) struct VerifiedBundle {
     /// One per head, in [`Head::ALL`] order.
     pub policies: Vec<HeadPolicy>,
     pub golden: Vec<Golden>,
     /// Checked model bytes, one per head. Taken by the worker once loaded.
     pub models: Vec<Vec<u8>>,
-    /// Digest of `manifest.json`, for the release record.
-    #[allow(dead_code)]
-    pub manifest_sha256: String,
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for byte in Sha256::digest(bytes) {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+pub(super) fn sha256(bytes: &[u8]) -> String {
+    HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
 /// Read a whole file of at most `limit` bytes.
-pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -318,7 +315,7 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError
 }
 
 /// A projected vector of the right width whose every value is in its field's vocabulary.
-pub(crate) fn check_vector(vector: &[String]) -> Result<(), LoadError> {
+pub(super) fn check_vector(vector: &[String]) -> Result<(), LoadError> {
     let fields = &PERMISSION_FEATURES.fields;
     if vector.len() != fields.len() {
         return Err(LoadError::FeatureDimension {
@@ -335,7 +332,7 @@ pub(crate) fn check_vector(vector: &[String]) -> Result<(), LoadError> {
 }
 
 /// Verify the bundle in `dir`, reading no file larger than `max_file_bytes`.
-pub(crate) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, LoadError> {
+pub(super) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, LoadError> {
     let contract = &*CONTRACT;
     let text = read_bounded(&dir.join(&contract.manifest), max_file_bytes)?;
     let manifest: Manifest =
@@ -418,19 +415,18 @@ pub(crate) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, 
         policies,
         golden: manifest.golden,
         models,
-        manifest_sha256: sha256(&text),
     })
 }
 
 /// `<dir>/<head>.<extension>`.
-pub(crate) fn model_path(dir: &Path, head: Head) -> PathBuf {
+pub(super) fn model_path(dir: &Path, head: Head) -> PathBuf {
     dir.join(head.as_str())
         .with_extension(&CONTRACT.model_extension)
 }
 
 /// The recorded classes of `head` are its contract classes, each once, in any order. Another
 /// head's classes mean the heads were swapped.
-pub(crate) fn check_classes(head: Head, classes: &[String]) -> Result<(), LoadError> {
+pub(super) fn check_classes(head: Head, classes: &[String]) -> Result<(), LoadError> {
     let set = |classes: &[String]| classes.iter().cloned().collect::<BTreeSet<_>>();
     let recorded = set(classes);
     let contract = |h: Head| set(features::classes(h.as_str()).unwrap_or_default());
@@ -586,14 +582,15 @@ fn python_float(value: f64) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub(super) mod tests {
     use serde_json::Value;
 
+    use super::super::{Abstention, Decision, decide};
     use super::*;
-    use crate::engine::classifier::tests::FX;
+    use crate::engine::classifier::tests::{FX, copy_bundle, real_bundle};
 
     /// Write the synthetic bundle of the fixture into `dir`, after `edit` changes its manifest.
-    pub(crate) fn write_synthetic(dir: &Path, edit: impl FnOnce(&mut Value)) {
+    pub(in super::super) fn write_synthetic(dir: &Path, edit: impl FnOnce(&mut Value)) {
         let mut manifest = FX.manifest.clone();
         manifest["contracts"] = serde_json::json!({
             "features": {"version": PERMISSION_FEATURES.version, "sha256": *FEATURES_SHA256},
@@ -628,10 +625,11 @@ pub(crate) mod tests {
     /// The error a fixture mutation expects.
     #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
     #[serde(rename_all = "snake_case")]
-    pub(crate) enum Kind {
+    pub(in super::super) enum Kind {
         Malformed,
         SwappedHeads,
-        StaleContract,
+        StaleFeatures,
+        StalePolicy,
         FeatureDimension,
         FeatureOrder,
         ClassOrder,
@@ -645,7 +643,8 @@ pub(crate) mod tests {
         Some(match error {
             LoadError::Malformed(_) => Kind::Malformed,
             LoadError::SwappedHeads => Kind::SwappedHeads,
-            LoadError::StaleContract(_) => Kind::StaleContract,
+            LoadError::StaleContract(Contract::Features) => Kind::StaleFeatures,
+            LoadError::StaleContract(Contract::Policy) => Kind::StalePolicy,
             LoadError::FeatureDimension { .. } => Kind::FeatureDimension,
             LoadError::FeatureOrder(_) => Kind::FeatureOrder,
             LoadError::ClassOrder(_) => Kind::ClassOrder,
@@ -711,6 +710,10 @@ pub(crate) mod tests {
                 "{}: {error}",
                 mutation.why
             );
+            if let LoadError::FeatureDimension { expected, found } = error {
+                let width = PERMISSION_FEATURES.fields.len();
+                assert_eq!((expected, found), (width, width - 1), "{}", mutation.why);
+            }
         }
     }
 
@@ -733,14 +736,59 @@ pub(crate) mod tests {
         ));
     }
 
-    /// The exported candidate, when present, verifies in every build (with or without the
-    /// native library), including its policy digest.
+    /// Just below, at and just above each calibrated threshold, with the positive class not on
+    /// top (so only the threshold can flag it) and on top (where it flags as the winner).
     #[test]
-    fn exported_bundle_verifies_when_present() {
-        let Some(dir) = crate::engine::classifier::tests::real_bundle() else {
-            return;
-        };
-        let bundle = verify(&dir, limit()).unwrap();
-        assert!(!bundle.golden.is_empty());
+    #[ignore = "needs the exported permission bundle"]
+    fn exported_bundle_verifies_and_thresholds_hold_at_the_boundary() {
+        let dir = real_bundle();
+        let verified = verify(&dir, limit()).unwrap();
+        assert!(!verified.golden.is_empty());
+        for policy in &verified.policies {
+            let (Some(threshold), Some(positive)) = (policy.threshold, policy.positive) else {
+                continue;
+            };
+            let other = (0..policy.classes.len())
+                .find(|&i| i != positive && Some(i) != policy.unknown)
+                .unwrap();
+            for (value, flagged) in [
+                (threshold.next_down(), false),
+                (threshold, true),
+                (threshold.next_up(), true),
+            ] {
+                let mut p = vec![0.0; policy.classes.len()];
+                p[positive] = value;
+                p[other] = 1.0 - value;
+                let got = decide(policy, p, true);
+                let on_top = value > 1.0 - value;
+                let expected = if flagged || on_top {
+                    Decision::Flag
+                } else {
+                    Decision::Clear
+                };
+                if matches!(got.decision, Decision::Abstain(Abstention::LowMargin)) {
+                    continue; // the two classes are too close to call either way
+                }
+                assert_eq!(got.decision, expected, "{} at {value:e}", policy.head);
+            }
+        }
+    }
+
+    /// A flipped model byte fails its digest check. The native library is not opened.
+    #[test]
+    #[ignore = "needs the exported permission bundle"]
+    fn classifier_refuses_a_bad_checksum() {
+        let tmp = tempfile::tempdir().unwrap();
+        copy_bundle(tmp.path());
+        let path = model_path(tmp.path(), Head::Risk);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        let result = verify(tmp.path(), limit());
+        assert!(
+            matches!(result, Err(LoadError::Checksum(Head::Risk))),
+            "{result:?}"
+        );
     }
 }

@@ -312,7 +312,7 @@
     },
     {
       "why": "an older feature contract",
-      "error": "stale_contract",
+      "error": "stale_features",
       "edits": [
         {
           "op": "set",
@@ -323,7 +323,7 @@
     },
     {
       "why": "a changed policy contract",
-      "error": "stale_contract",
+      "error": "stale_policy",
       "edits": [
         {
           "op": "set",

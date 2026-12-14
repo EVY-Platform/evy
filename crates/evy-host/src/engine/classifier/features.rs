@@ -12,12 +12,12 @@ use serde_json::{Map, Value};
 use crate::contracts::PERMISSION_FEATURES;
 
 /// Feature names in model order.
-pub(crate) fn columns() -> impl Iterator<Item = &'static str> {
+pub(super) fn columns() -> impl Iterator<Item = &'static str> {
     PERMISSION_FEATURES.fields.iter().map(|f| f.name.as_str())
 }
 
 /// Class order of one head (`access`, `action`, `risk` or `category`).
-pub(crate) fn classes(target: &str) -> Option<&'static [String]> {
+pub(super) fn classes(target: &str) -> Option<&'static [String]> {
     PERMISSION_FEATURES
         .targets
         .iter()
@@ -26,7 +26,7 @@ pub(crate) fn classes(target: &str) -> Option<&'static [String]> {
 }
 
 /// Project verified facts onto the ordered categorical vector.
-pub(crate) fn encode(facts: &Map<String, Value>) -> Result<Vec<String>> {
+pub(super) fn encode(facts: &Map<String, Value>) -> Result<Vec<String>> {
     let fields = &PERMISSION_FEATURES.fields;
     if let Some(extra) = facts
         .keys()
@@ -98,23 +98,6 @@ mod tests {
                 example.name
             );
         }
-    }
-
-    #[test]
-    fn grants_never_change_the_vector() {
-        assert_eq!(example("grant_none").vector, example("grant_exact").vector);
-    }
-
-    #[test]
-    fn verified_effects_differ_and_withheld_ones_do_not() {
-        assert_ne!(
-            example("continue_departures").vector,
-            example("continue_booking").vector
-        );
-        assert_eq!(
-            example("continue_departures_withheld").vector,
-            example("continue_booking_withheld").vector
-        );
     }
 
     #[test]
