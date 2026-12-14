@@ -37,7 +37,7 @@ sudo apt install clang cmake pkg-config gcc libc6-dev make git curl ca-certifica
 Arch:
 
 ```sh
-sudo pacman -S clang cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon wayland libxcb libx11 fontconfig freetype2 alsa-lib openssl vulkan-icd-loader vulkan-headers vulkan-swrast ttf-dejavu
+sudo pacman -S clang cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig freetype2 alsa-lib openssl vulkan-icd-loader vulkan-headers vulkan-swrast ttf-dejavu
 ```
 
 EVY starts Ollama, downloads the model for this computer and builds the runtime images as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.

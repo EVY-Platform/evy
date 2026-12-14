@@ -1,6 +1,7 @@
 # Arch image for scripts/linux-test.sh. Official Arch publishes no arm64 image;
 # the outer script passes --platform when the config sets one (linux/amd64).
-# Package names are the distro's. libxkbcommon here includes the X11 library.
+# Package names are the distro's. The X11 half of xkbcommon, which GPUI links,
+# is its own package (libxkbcommon-x11).
 # Xvfb is shipped as xorg-server-xvfb. RUSTUP_HOME and this CARGO_HOME are the
 # toolchain; the test user's CARGO_HOME is a volume.
 
@@ -31,6 +32,7 @@ RUN sed -i 's/^#DisableSandbox/DisableSandbox/' /etc/pacman.conf \
         ca-certificates \
         zstd \
         libxkbcommon \
+        libxkbcommon-x11 \
         wayland \
         libxcb \
         libx11 \
