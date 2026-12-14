@@ -1,0 +1,46 @@
+{
+  "image_repository": "evy-linux-test",
+  "context": "docker/linux",
+  "inside_script": "scripts/linux-test-inside.sh",
+  "host_out": "target/linux-test",
+  "ollama_install_url": "https://ollama.com/install.sh",
+  "ollama_version": "0.40.21",
+  "live_model": "qwen3.5:2b",
+  "test_user": "evy",
+  "test_uid": 4242,
+  "volume_prefix": "evy-linux-test",
+  "window_title": "EVY",
+  "evy_bin": "debug/evy",
+  "screenshots_dir": "screenshots",
+  "live_screenshots_dir": "live",
+  "window_data_dir": "tmp/window-data",
+  "wait": {
+    "dockerd_seconds": 60,
+    "window_seconds": 120,
+    "shutdown_seconds": 30,
+    "poll_seconds": 1
+  },
+  "paths": {
+    "src": "/src",
+    "out": "/out",
+    "cargo_home": "/cargo",
+    "target": "/target",
+    "docker_data": "/var/lib/docker",
+    "ollama_models": "/var/lib/ollama/models"
+  },
+  "distros": {
+    "ubuntu": {
+      "image": "ubuntu:26.04",
+      "dockerfile": "ubuntu.Dockerfile"
+    },
+    "arch": {
+      "image": "archlinux:latest",
+      "platform": "linux/amd64",
+      "dockerfile": "arch.Dockerfile"
+    }
+  },
+  "cargo_environment": {
+    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+    "CARGO_INCREMENTAL": "0"
+  }
+}

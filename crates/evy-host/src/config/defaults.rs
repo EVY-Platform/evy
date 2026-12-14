@@ -45,7 +45,7 @@ pub(crate) struct HostResource {
     pub install_dirs: InstallDirs,
     pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
-    /// How host rank measures this host's power and memory.
+    /// How host rank measures this host's power, memory and connectivity, one probe set per OS.
     pub host_rank: ProbesResource,
     /// How sync binds a fixed port and finds peers.
     pub sync: DiscoveryResource,
@@ -54,8 +54,9 @@ pub(crate) struct HostResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProbesResource {
-    pub power_probe: super::operational::PowerProbe,
-    pub memory_probe: super::operational::MemoryProbe,
+    pub power_probe: super::os::PerOs<super::operational::PowerProbe>,
+    pub memory_probe: super::os::PerOs<super::operational::MemoryProbe>,
+    pub connectivity_probe: super::os::PerOs<super::operational::ConnectivityProbe>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,7 +73,11 @@ pub(crate) struct DiscoveryResource {
 pub(crate) struct DataDirResource {
     /// Used in place of `HOME` when it is unset.
     pub home_fallback: String,
-    pub relative_to_home: String,
+    /// Under `$HOME`. Each OS keeps its own conventional location.
+    pub relative_to_home: super::os::PerOs<String>,
+    /// Under an absolute `$XDG_DATA_HOME` on Linux: that variable is the base directory, not the
+    /// EVY directory.
+    pub relative_to_data_home: String,
 }
 
 /// File and directory names inside a host data directory.
@@ -145,7 +150,8 @@ pub(crate) struct ModelResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelIdentityResource {
-    pub id: String,
+    /// One model per OS: an MLX build does not run on Linux.
+    pub ids: super::os::PerOs<String>,
     /// Written into both runtime profiles (Pi's sampling parameters, Hermes' agent settings).
     /// Qwen3.5 thinks by default (1–6k thought tokens per reply); `none` disables it via Ollama.
     pub reasoning_effort: String,
@@ -182,7 +188,11 @@ pub(crate) struct OllamaBinaryResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DockerResource {
+    /// Address a bridge-network container uses to reach this machine. Host networking uses
+    /// [`HostResource::loopback`] instead, and runs the container as this process.
     pub gateway: String,
+    /// `bridge` keeps Docker's network (macOS). `host` shares this machine's network (Linux).
+    pub network: super::os::PerOs<super::DockerNetwork>,
     /// Container paths every runtime image shares.
     pub container: SharedContainerResource,
     pub image_template: ImageTemplateResource,
@@ -317,6 +327,8 @@ impl DevResource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnvResource {
+    /// How `.env.example` names each OS when a default differs (`macOS`, `Linux`).
+    pub os_labels: super::os::PerOs<String>,
     pub variables: Vec<EnvVariable>,
 }
 
@@ -340,6 +352,7 @@ pub(crate) enum EnvTarget {
     OllamaContextLength,
     PiContextLength,
     DataDir,
+    DataHome,
     DockerBinary,
     OllamaBinary,
     Home,
@@ -391,7 +404,7 @@ mod tests {
         overflowing_base_port: u16,
         unsafe_labels: Vec<String>,
         unsafe_root: String,
-        /// The shell the launcher runs under on macOS, and the `PATH` that finds `plutil`.
+        /// The shell the launcher runs under, and the `PATH` that finds `jq`.
         shell: String,
         shell_path: String,
     }
