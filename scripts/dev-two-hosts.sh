@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch two EVY hosts on this Mac, wired as mutual peers. Labels, the data root, base port and
+# Launch two EVY hosts on this machine, wired as mutual peers. Labels, the data root, base port and
 # runtimes come from config/dev.json and the loopback address from config/host.json. Host i
 # syncs on base_port + i; EVY_<LABEL>_SYNC_PORT (EVY_A_SYNC_PORT, EVY_B_SYNC_PORT, see
 # .env.example) overrides one host's port.
@@ -14,9 +14,21 @@ EVY_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DEV_CONFIG=$EVY_ROOT/config/dev.json
 HOST_CONFIG=$EVY_ROOT/config/host.json
 
-# One value from a config file, read by macOS's JSON parser. Nothing read here is ever evaluated.
+# jq is on PATH (`/usr/bin/jq` here, a package on Linux). Nothing read here is evaluated.
+# Callers must `|| fail` outside the substitution: it runs in a subshell, and bash 3.2 does not
+# exit on a failing assignment even with `set -e`.
+require_jq() {
+    command -v jq >/dev/null || fail "jq is required on PATH"
+}
+
+# One JSON value. TYPE is string, number, boolean or array (an array yields its length).
+# A missing key is null and fails the type check. "" is a string, so an empty runtime is kept.
+# `error` fails the command without `-e`, which would also reject a legitimate `false`.
 config() {
-    plutil -extract "$2" raw -o - "$1"
+    local file=$1 path=$2 type=$3
+    jq -r --arg t "$type" \
+        "$path | if type != \$t then error(\"expected \" + \$t) elif \$t == \"array\" then length else . end" \
+        "$file"
 }
 
 fail() {
@@ -38,14 +50,20 @@ port() {
 # the empty field): label, data directory, runtime (empty: the saved one) and sync port. Fails
 # when two hosts would sync on the same port.
 resolve_hosts() {
+    # `main` also checks, but tests source this file and call `load_hosts` directly.
+    require_jq
     local count base root i label runtime variable sync_port seen=" "
-    count=$(config "$DEV_CONFIG" hosts)
-    base=$(config "$DEV_CONFIG" base_port) && port base_port "$base"
-    root=$(config "$DEV_CONFIG" data_root) && plain data_root "$root"
+    count=$(config "$DEV_CONFIG" '.hosts' array) || fail "config/dev.json has no hosts array"
+    base=$(config "$DEV_CONFIG" '.base_port' number) || fail "config/dev.json has no base_port"
+    port base_port "$base"
+    root=$(config "$DEV_CONFIG" '.data_root' string) || fail "config/dev.json has no data_root"
+    plain data_root "$root"
     for ((i = 0; i < count; i++)); do
-        label=$(config "$DEV_CONFIG" "hosts.$i.label")
+        label=$(config "$DEV_CONFIG" ".hosts[$i].label" string) ||
+            fail "host $i has no label in config/dev.json"
         [[ "$label" =~ ^[A-Za-z0-9_-]+$ ]] || fail "host label must be a single plain name, not '$label'"
-        runtime=$(config "$DEV_CONFIG" "hosts.$i.runtime")
+        runtime=$(config "$DEV_CONFIG" ".hosts[$i].runtime" string) ||
+            fail "host $i has no runtime in config/dev.json"
         [ -z "$runtime" ] || plain "host $label runtime" "$runtime"
         variable="EVY_${label}_SYNC_PORT"
         if [ -n "${!variable-}" ]; then
@@ -76,17 +94,21 @@ load_hosts() {
 main() {
     set -euo pipefail
     cd "$EVY_ROOT"
+    require_jq
 
-    local package bin loopback
-    package=$(config "$DEV_CONFIG" package) && plain package "$package"
-    bin=$(config "$DEV_CONFIG" binary) && plain binary "$bin"
-    loopback=$(config "$HOST_CONFIG" loopback)
+    local package bin loopback relay
+    package=$(config "$DEV_CONFIG" '.package' string) || fail "config/dev.json has no package"
+    plain package "$package"
+    bin=$(config "$DEV_CONFIG" '.binary' string) || fail "config/dev.json has no binary"
+    plain binary "$bin"
+    loopback=$(config "$HOST_CONFIG" '.loopback' string) || fail "config/host.json has no loopback"
     [[ "$loopback" =~ ^[0-9.]+$|^[0-9a-fA-F:]+$ ]] || fail "loopback must be an IP address, not '$loopback'"
     local relay_flags=()
-    [ "$(config "$DEV_CONFIG" relay)" = true ] || relay_flags=(--no-relay)
-    [ "$(config "$DEV_CONFIG" hosts)" = 2 ] || fail "$DEV_CONFIG must describe exactly two hosts"
+    relay=$(config "$DEV_CONFIG" '.relay' boolean) || fail "config/dev.json relay must be a boolean"
+    [ "$relay" = true ] || relay_flags=(--no-relay)
     local names dirs runtimes ports
     load_hosts || exit 1
+    [ "${#names[@]}" -eq 2 ] || fail "$DEV_CONFIG must describe exactly two hosts"
 
     cargo build -p "$package"
 

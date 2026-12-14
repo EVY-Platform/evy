@@ -1,4 +1,4 @@
-//! Debug panel, cmd-D or the header button, on the right (the layout's debug panel width until I
+//! Debug panel, its shortcut or the header button, on the right (the layout's debug panel width until I
 //! drag its divider): Host, Host rank, Runtime, Model, Peers ("Copy my host ID", "Add peer"), Store
 //! (counts, per-origin cursors), Switch, a "Restart runtime" button, and the Log (the last lines up
 //! to the log cap) as the last section of the same scroll. Renders every `HostSnapshot` field.

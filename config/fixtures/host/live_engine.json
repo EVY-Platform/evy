@@ -11,7 +11,10 @@
   "records_limit": 10,
   "shutdown_mid_turn_max_ms": 30000,
   "recall_max_ms": 60000,
-  "runner": "mlx",
+  "runner": {
+    "macos": "mlx",
+    "linux": "llamacpp"
+  },
   "hermes_gateway": "gateway run",
   "scripts": {
     "processes": "for p in /proc/[0-9]*; do echo \"${p#/proc/}: $(tr '\\0' ' ' < \"$p/cmdline\")\"; done",
