@@ -208,7 +208,8 @@ window_capture() {
     "$bin" --data-dir "$data" >"${OUT}/evy.log" 2>&1 &
     EVY_PID=$!
     while [ "$elapsed" -lt "$WINDOW_WAIT" ]; do
-        if xwininfo -root -tree 2>/dev/null | grep -F -q -- "$WINDOW_TITLE"; then
+        # The title holds an em dash; in the C locale xwininfo prints a conversion error instead.
+        if LC_ALL=C.UTF-8 xwininfo -root -tree 2>/dev/null | grep -F -q -- "$WINDOW_TITLE"; then
             seen=1
             break
         fi
