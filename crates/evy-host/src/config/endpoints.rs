@@ -175,13 +175,7 @@ pub fn parse_gateway(
     if is_unspecified(&borrowed) {
         bail!("{name} must not be a wildcard address ({shape})");
     }
-    if loopback_matches_network(
-        name,
-        &borrowed,
-        network,
-        &shape,
-        "must be a loopback address or localhost, because on this system containers share the machine's network",
-    )? {
+    if loopback_matches_network(name, &borrowed, network, &shape)? {
         return Ok((host, None));
     }
     if allowed_by_policy(&borrowed, &default_gateway) {
@@ -214,11 +208,12 @@ fn loopback_matches_network(
     host: &Host<&str>,
     network: DockerNetwork,
     shape: &str,
-    host_rejection: &str,
 ) -> Result<bool> {
     match (network, is_loopback(host)) {
         (DockerNetwork::Host, true) => Ok(true),
-        (DockerNetwork::Host, false) => bail!("{name} {host_rejection} ({shape})"),
+        (DockerNetwork::Host, false) => bail!(
+            "{name} must name a loopback host, because on this system containers share the machine's network ({shape})"
+        ),
         (DockerNetwork::Bridge, true) => bail!(
             "{name} must not be a loopback address: inside a container that is the container itself ({shape})"
         ),
@@ -280,13 +275,7 @@ pub fn parse_container_base(
     }
     url.set_path(api_path);
     let host = url.host().expect("checked");
-    if loopback_matches_network(
-        name,
-        &host,
-        network,
-        &shape,
-        "must name a loopback host: on this system containers share the machine's network",
-    )? {
+    if loopback_matches_network(name, &host, network, &shape)? {
         return Ok(url);
     }
     if url.scheme() == "http" && !allowed_by_policy(&host, &default_gateway) && !allow_custom {

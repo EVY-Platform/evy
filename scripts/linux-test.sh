@@ -26,16 +26,11 @@ require_tools() {
     docker info >/dev/null 2>&1 || fail "docker is not running"
 }
 
-# A required JSON value. Empty strings fail `jq -e`.
-config() {
-    jq -er "$1" "$CONFIG"
-}
-
 # Assign a required value. The error names the path. Do not fold this into `local`:
-# bash 3.2 does not exit on a failing assignment.
+# bash 3.2 does not exit on a failing assignment. Empty strings fail `jq -e`.
 need() {
     local var=$1 path=$2 value
-    value=$(config "$path") || fail "linux-test.json needs ${path#.}"
+    value=$(jq -er "$path" "$CONFIG") || fail "linux-test.json needs ${path#.}"
     printf -v "$var" '%s' "$value"
 }
 

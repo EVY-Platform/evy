@@ -307,14 +307,13 @@ fn available_memory(
 }
 
 /// Available bytes from the monitor's [`System`], refreshed in place.
-///
-/// Zero stays unknown: a `System` starts empty, and a failed refresh leaves that zero.
-/// Available bytes from the monitor's [`System`], refreshed in place.
-///
-/// Zero stays unknown: a `System` starts empty, and a failed refresh leaves that zero.
 fn system_memory(system: &mut System) -> Option<u64> {
     system.refresh_memory();
-    let bytes = system.available_memory();
+    known_memory(system.available_memory())
+}
+
+/// Zero stays unknown: a [`System`] starts empty, and a failed refresh leaves that zero.
+fn known_memory(bytes: u64) -> Option<u64> {
     (bytes > 0).then_some(bytes)
 }
 
@@ -651,6 +650,7 @@ mod tests {
     /// refresh that same `System` instead of allocating another.
     #[test]
     fn system_memory_treats_zero_as_unknown_and_reuses_one_system() {
+        assert_eq!(known_memory(FX.memory.unknown_bytes), None);
         let mut system = System::new().unwrap();
         assert_eq!(system.available_memory(), FX.memory.unknown_bytes);
         let first = system_memory(&mut system).unwrap();

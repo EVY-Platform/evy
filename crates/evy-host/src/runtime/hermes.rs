@@ -758,10 +758,10 @@ mod tests {
         let seen = tmp.path().join(&f.seen_file);
         let staged = staging(&f.ok_session_id).display().to_string();
         let seen_path = seen.display().to_string();
-        let (_dir, ok) = fake_docker(
-            &fill(&f.ok_script, &[("staging", &staged), ("seen", &seen_path)]),
-            crate::config::Os::current().unwrap(),
-        );
+        let (_dir, ok) = fake_docker(&fill(
+            &f.ok_script,
+            &[("staging", &staged), ("seen", &seen_path)],
+        ));
         a.import_with(&ok, &f.ok_session_id, &turns).await.unwrap();
         assert!(
             std::fs::read_to_string(&seen)
@@ -770,7 +770,7 @@ mod tests {
         );
         assert!(!staging(&f.ok_session_id).exists());
 
-        let (_dir, fails) = fake_docker(&f.fail_script, crate::config::Os::current().unwrap());
+        let (_dir, fails) = fake_docker(&f.fail_script);
         let err = a
             .import_with(&fails, &f.fail_session_id, &turns)
             .await
@@ -778,7 +778,7 @@ mod tests {
         assert!(err.to_string().contains(&f.fail_stderr), "{err:#}");
         assert!(!staging(&f.fail_session_id).exists());
 
-        let (_dir, stalled) = fake_docker(&f.slow_script, crate::config::Os::current().unwrap());
+        let (_dir, stalled) = fake_docker(&f.slow_script);
         let mut import = Box::pin(a.import_with(&stalled, &f.slow_session_id, &turns));
         let path = staging(&f.slow_session_id);
         tokio::select! {
@@ -809,7 +809,7 @@ mod tests {
         let os = crate::config::Os::Macos;
         let a = adapter_for(tmp.path(), os);
 
-        let (dir, docker) = fake_docker(&g.run_fails, os);
+        let (dir, docker) = fake_docker(&g.run_fails);
         let err = a
             .run_gateway(&docker, &LogSink::discard())
             .await
@@ -822,7 +822,7 @@ mod tests {
         );
         assert_eq!(argv[1..], cleanup);
 
-        let (dir, docker) = fake_docker(&g.run_and_stop_fail, os);
+        let (dir, docker) = fake_docker(&g.run_and_stop_fail);
         let (log, mut lines) = LogSink::channel();
         let err = a.run_gateway(&docker, &log).await.unwrap_err();
         assert!(err.to_string().contains(&g.run_error), "{err:#}");
@@ -847,7 +847,7 @@ mod tests {
                 ("end", &r.end),
             ],
         );
-        let (dir, docker) = fake_docker(&script, crate::config::Os::current().unwrap());
+        let (dir, docker) = fake_docker(&script);
         let env = crate::config::Environment::from_pairs([(
             r.docker_variable.as_str(),
             docker.binary().as_os_str(),

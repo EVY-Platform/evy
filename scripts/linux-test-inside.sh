@@ -124,7 +124,10 @@ clippy_all() {
     run_as_user cargo clippy --workspace --all-targets --locked -- -D warnings
 }
 
-# README.md "Run tests", with the live model from config.
+# The README's macOS command is `cargo test -p evy-host` with no `--locked`. The same
+# ignored binaries run here under `--workspace --locked`, like every other cargo command
+# in this harness, and `--no-fail-fast` so one failure does not hide the rest. The model
+# is the small one from config.
 live_tests() {
     run_as_user env "EVY_MODEL=${LIVE_MODEL}" \
         cargo test --workspace --locked --no-fail-fast --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
@@ -135,9 +138,7 @@ live_screenshots() {
 }
 
 # Screenshots land in $CARGO_TARGET_DIR/screenshots (live scenes under live/).
-# CARGO_TARGET_TMPDIR is <target>/tmp and the test joins its parent with
-# "screenshots". A piped while-loop would be a subshell and could not report
-# that nothing was copied.
+# CARGO_TARGET_TMPDIR is <target>/tmp and the test joins its parent with "screenshots".
 copy_screenshots() {
     local src="${TARGET}/${SCREENSHOTS_DIR}"
     if [ ! -d "$src" ]; then
