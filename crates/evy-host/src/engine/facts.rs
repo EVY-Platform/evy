@@ -7,7 +7,7 @@
 //!
 //! | Route | Facts |
 //! | --- | --- |
-//! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path resolved against the call's directory. Inside the runtime's workspace it is an ordinary EVY workspace file; anywhere else nothing is established, so the operation pauses. |
+//! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path resolved against the call's directory. Inside the runtime's workspace it is an ordinary EVY workspace file; anywhere else nothing is established, so the operation pauses. A change records the target version the gate put on the arguments: the digest of an existing file, which makes a write an edit, or a report that the file is new. Any other shape establishes nothing. |
 //! | Shell (`bash`, `terminal`) | A read-only command from the contract's list, with every path inside the workspace and no shell syntax, runs quietly. Any other command is a run operation: the engine asks about that exact command and directory every time and never remembers the answer. |
 //! | Browser | Only what the gate observed counts. A public page is routine; a signed-in page, or a redirect or pop-up to a protected origin, is private; a form submission is an action whose recipients and charge are effect facts. Without observations the step pauses, except the steps the contract marks local (closing a tab, filling a field). |
 //! | Any other tool | Nothing is established: the operation pauses. |
@@ -71,6 +71,12 @@ pub(crate) enum ToolRule {
 pub(crate) struct FileRules {
     /// What a file inside the runtime's workspace is, as a decision table resource.
     pub nature: String,
+    /// The argument the gate sets to the target file's version.
+    pub target: String,
+    /// Whether that file exists.
+    pub exists: String,
+    /// The existing file's digest, or null when it does not exist.
+    pub version: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,7 +196,15 @@ pub(crate) fn derive_with(
             let Some(path) = text(path).or(default_path.as_deref()) else {
                 return unresolved(Route::File, Shown::Unknown);
             };
-            file(table, *effect, path, request.cwd.as_deref(), workspace)
+            file(
+                table,
+                runtime,
+                *effect,
+                path,
+                request.cwd.as_deref(),
+                workspace,
+                &request.arguments,
+            )
         }
         Some(ToolRule::Shell { command, workdir }) => {
             let Some(command) = text(command) else {
@@ -261,12 +275,48 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
     }
 }
 
+/// What the gate reported about the file a change would write.
+enum TargetReport {
+    /// The gate reported that the file does not exist.
+    New,
+    /// The digest of the existing file.
+    Existing(String),
+    /// A target version that is not the gate's shape, so nothing is established.
+    Invalid,
+}
+
+/// The gate's target version, and only that object. A version named somewhere else in the
+/// arguments is not it.
+fn target_report(table: &ToolFacts, arguments: &Value) -> TargetReport {
+    let files = &table.files;
+    let Some(value) = arguments.get(&files.target) else {
+        return TargetReport::Invalid;
+    };
+    let Some(object) = value.as_object() else {
+        return TargetReport::Invalid;
+    };
+    if object.len() != 2 {
+        return TargetReport::Invalid;
+    }
+    let exists = object.get(&files.exists).and_then(Value::as_bool);
+    let version = object.get(&files.version);
+    match (exists, version) {
+        (Some(false), Some(Value::Null)) => TargetReport::New,
+        (Some(true), Some(Value::String(sha))) if !sha.is_empty() => {
+            TargetReport::Existing(sha.clone())
+        }
+        _ => TargetReport::Invalid,
+    }
+}
+
 fn file(
     table: &ToolFacts,
+    runtime: RuntimeKind,
     effect: EffectKind,
     path: &str,
     cwd: Option<&str>,
     workspace: &str,
+    arguments: &Value,
 ) -> Derived {
     let resolved = resolve(path, cwd, workspace);
     let shown = Shown::File {
@@ -276,10 +326,23 @@ fn file(
         // Outside the workspace nothing is known about it.
         return unresolved(Route::File, shown);
     };
-    Derived {
-        facts: local(&table.files.nature, Route::File, Some(resolved), effect),
-        shown,
+    let mut facts = local(&table.files.nature, Route::File, Some(resolved), effect);
+    if effect != EffectKind::Read {
+        match target_report(table, arguments) {
+            TargetReport::Existing(version) => {
+                facts.target_version = Some(version);
+                if effect == EffectKind::Create {
+                    facts.effect = Effect::new(EffectKind::Edit, None).expect("not a payment");
+                }
+            }
+            TargetReport::New if runtime == RuntimeKind::Pi && effect == EffectKind::Edit => {
+                return unresolved(Route::File, shown);
+            }
+            TargetReport::New => {}
+            TargetReport::Invalid => return unresolved(Route::File, shown),
+        }
     }
+    Derived { facts, shown }
 }
 
 fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str) -> Derived {
@@ -340,7 +403,7 @@ fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
     else {
         return unresolved(Route::Browser, Shown::Unknown);
     };
-    let site = host.clone();
+    let site = page.origin().ascii_serialization();
     let url = page.as_str().to_owned();
     let protected = (rules.protected_origins.iter())
         .filter(|(origin, _)| host == **origin || host.ends_with(&format!(".{origin}")))
@@ -360,13 +423,19 @@ fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
         Visibility::Private => rules.signed_in_nature.clone(),
         _ => rules.public_nature.clone(),
     });
-    let account = (visibility == Visibility::Private).then(|| host.clone());
+    // A domain identifies a site, not the signed-in principal. Legacy grants keyed
+    // to the host alone must not cover either a new account or an unidentified one.
+    let account = observed
+        .account_id
+        .as_deref()
+        .filter(|id| observed.authenticated == Some(true) && !id.trim().is_empty())
+        .map(|id| format!("{site}/{id}"));
     let resource = Resource {
         nature: Some(nature),
         container: None,
         visibility,
         document: Some(format!("{host}{}", page.path())),
-        domain: Some(host.clone()),
+        domain: Some(site.clone()),
         form_receiver: None,
         scope: Scope::Single,
         names: Vec::new(),
@@ -389,7 +458,8 @@ fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
     };
     let receiver = url::Url::parse(&form.action)
         .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+        .filter(|u| u.host_str().is_some() && rules.schemes.iter().any(|s| s == u.scheme()))
+        .map(|u| u.origin().ascii_serialization());
     let Some(receiver) = receiver else {
         return unresolved(Route::Browser, Shown::Unknown);
     };

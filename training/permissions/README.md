@@ -1,5 +1,7 @@
 # Permission classifiers
 
+The frozen [labeling rubric](rubric.md) records the rules used to collect the original judgments. Policy version 2 requires fresh confirmation for every high-risk operation, including when the request matches. The current replay tests and validation report use version 2. Export the bundle again after updating the policy.
+
 Python 3.12 and CatBoost 1.2.8. From the repository root:
 
 ```sh

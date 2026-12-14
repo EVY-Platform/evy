@@ -74,8 +74,8 @@
     },
     "focus_attempts": 40,
     "grants": [
-      { "id": "g-mail", "kind": "action", "category": "email", "account": "alice@example.com", "scope": null, "granted_at_ms": 1797224825000 },
-      { "id": "g-docs", "kind": "access", "category": "documents", "account": null, "scope": "Trip planning folder", "granted_at_ms": 1797138425000 }
+      { "id": "g-mail", "kind": "action", "category": "email", "account": "alice@example.com", "scope": null, "granted_at_ms": 1797224825000, "expires_at_ms": 1799816825000 },
+      { "id": "g-docs", "kind": "access", "category": "documents", "account": null, "scope": "Trip planning folder", "granted_at_ms": 1797138425000, "expires_at_ms": 1799730425000 }
     ],
     "history": [
       { "ts_ms": 1797224825000, "kind": "action", "category": "email", "outcome": "denied", "summary": "I declined an email action." },

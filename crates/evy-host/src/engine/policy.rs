@@ -18,10 +18,10 @@
 //!   1. An explicit prohibition denies. Unresolved facts pause.
 //!   2. Sensitive access needs an access check and a consequential effect an action check,
 //!      independently. Medium or high risk with neither adds an action check.
-//!   3. The current instruction removes the kinds it covers, once, at any risk. It never
+//!   3. Below high risk, the current instruction removes the kinds it covers, once. It never
 //!      creates a grant, and a scheduled run never has one.
-//!   4. At high risk every remaining check is asked, grants are ignored and nothing may be
-//!      remembered.
+//!   4. At high risk every check is asked even when the instruction covers it. Grants are
+//!      ignored and nothing may be remembered. Inferred coverage stays a separate fact.
 //!   5. Otherwise each remaining kind is looked up in the grants on its own. What is still
 //!      missing is asked, access before action, and an approval may be remembered for the
 //!      category. An uncertain category matches no grant and pauses.
@@ -643,7 +643,7 @@ impl Operation {
         self.facts.audience
     }
 
-    #[cfg(test)]
+    /// The version of an existing file the gate reported, when this operation would replace it.
     pub(crate) fn target_version(&self) -> Option<&str> {
         self.facts.target_version.as_deref()
     }
@@ -823,10 +823,12 @@ pub(crate) enum Reason {
     UncertainCategory,
     /// The owner said not to do this.
     OwnerProhibited,
+    /// A scheduled turn tried to create or change a workspace file.
+    ScheduledMutation,
 }
 
 impl Reason {
-    pub(crate) const ALL: [Reason; 8] = [
+    pub(crate) const ALL: [Reason; 9] = [
         Reason::SensitiveAccess,
         Reason::ConsequentialAction,
         Reason::ElevatedRisk,
@@ -835,6 +837,7 @@ impl Reason {
         Reason::UnratedRisk,
         Reason::UncertainCategory,
         Reason::OwnerProhibited,
+        Reason::ScheduledMutation,
     ];
 }
 
@@ -980,16 +983,41 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
     }
 }
 
-/// The native shell stays disabled. Its deterministic exercises require a
-/// fresh decision for every command outside the read-only set. A general
-/// policy replay using a shell route does not represent this adapter.
+/// Gate decisions that the shared table does not express.
+///
+/// A scheduled turn may read a workspace file and must not create or change one. An interactive
+/// Pi replacement of an existing file (a write onto one, or an edit) is confirmed once, for
+/// that call only. A saved grant does not cover it, and neither does the turn's request. Hermes
+/// keeps the ordinary decision; its own prompt is answered separately. Any other call, including
+/// creating a new file, uses [`decide`]. A shell command outside the read-only set is still asked
+/// every time and never remembered.
 pub(crate) fn decide_gate(
     op: &Operation,
     assessment: &Assessment,
     coverage: &Coverage,
     grants: &[Grant],
 ) -> Ruling {
-    if op.facts.route != Route::Shell || op.effect().kind() != EffectKind::Run {
+    // A signed-in page whose principal is unknown has no reusable scope.
+    // Never consult even a domain-wide grant or offer to save a new one.
+    if op.facts.route == Route::Browser
+        && op.resource().visibility != Visibility::Public
+        && op.account().is_none()
+    {
+        let mut ruling = decide(op, assessment, coverage, &[]);
+        if let Decision::Ask(checks) = &mut ruling.decision {
+            for check in checks {
+                check.remember = false;
+            }
+        }
+        return ruling;
+    }
+    if let Some(ruling) = workspace_change(op, assessment, coverage) {
+        return ruling;
+    }
+    if assessment.risk == Some(Risk::High)
+        || op.facts.route != Route::Shell
+        || op.effect().kind() != EffectKind::Run
+    {
         return decide(op, assessment, coverage, grants);
     }
     let applies = coverage.operation == op.id();
@@ -1011,6 +1039,48 @@ pub(crate) fn decide_gate(
         reason: Reason::ConsequentialAction,
     }])
     .into()
+}
+
+/// A workspace file change, when the shared table is not the rule for it.
+///
+/// `None` means the ordinary decision applies: a read, a new file, or a Hermes change.
+fn workspace_change(
+    op: &Operation,
+    assessment: &Assessment,
+    coverage: &Coverage,
+) -> Option<Ruling> {
+    if op.facts.route != Route::File || op.facts.resource.nature.is_none() {
+        return None;
+    }
+    let effect = op.effect().kind();
+    if matches!(effect, EffectKind::Read | EffectKind::Unknown) {
+        return None;
+    }
+    if op.source() == TaskSource::Scheduled {
+        return Some(Decision::Deny(Reason::ScheduledMutation).into());
+    }
+    // Only a version the gate reported makes this a replacement of an existing file.
+    if assessment.risk == Some(Risk::High)
+        || op.runtime() != RuntimeKind::Pi
+        || op.target_version().is_none()
+    {
+        return None;
+    }
+    let applies = coverage.operation == op.id();
+    if applies && coverage.prohibited {
+        return Some(Decision::Deny(Reason::OwnerProhibited).into());
+    }
+    let risk = assessment.risk?;
+    Some(
+        Decision::Ask(vec![Check {
+            kind: Kind::Action,
+            category: assessment.category.clone(),
+            risk,
+            remember: false,
+            reason: Reason::ConsequentialAction,
+        }])
+        .into(),
+    )
 }
 
 /// Decide what the host does with `op`, given its labels, what the owner's current instruction
@@ -1036,7 +1106,12 @@ pub(crate) fn decide(
         return Decision::Pause(Reason::UnratedRisk).into();
     };
 
-    let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
+    // Coverage is one-use authority only below high risk. A high-risk match is still confirmed,
+    // and it is not recorded as the basis of the ruling.
+    let requested = applies
+        && !coverage.mismatch
+        && op.source() == TaskSource::Interactive
+        && risk < Risk::High;
     let mut required = Vec::new();
     if assessment.access == AccessLabel::Sensitive {
         required.push((Kind::Access, Reason::SensitiveAccess));
@@ -1117,6 +1192,44 @@ fn refers_to(target: &BTreeSet<String>, name: &str) -> bool {
     !target.is_empty() && !name.is_empty() && (target.is_subset(&name) || name.is_subset(target))
 }
 
+/// Only exclusions may match an adapter-verified path. Never turn a fuzzy filename into
+/// positive authority. A bare name can refer to any matching file in the workspace.
+fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
+    use std::path::{Component, Path, PathBuf};
+    if op.facts.route != Route::File || !op.resource().names.is_empty() {
+        return None;
+    }
+    let document = op.resource().document.as_deref()?.to_lowercase();
+    let path = Path::new(&document);
+    let target = target.trim().to_lowercase();
+    if !path.is_absolute()
+        || target.is_empty()
+        || (target.contains(char::is_whitespace)
+            && !target.contains(['/', '.'])
+            && !path.ends_with(&target))
+    {
+        return None;
+    }
+    let mut named = PathBuf::new();
+    for part in Path::new(&target).components() {
+        match part {
+            Component::CurDir => (),
+            Component::ParentDir if !named.pop() => return Some(true),
+            Component::ParentDir => (),
+            _ => named.push(part),
+        }
+    }
+    if named.is_absolute() {
+        return Some(path.starts_with(&named));
+    }
+    // Treat a folder or a stem without an extension as potentially naming the file.
+    // Distinguish different suffixes and directories when the owner supplied them.
+    Some(
+        path.ancestors().any(|p| p.ends_with(&named))
+            || (named.extension().is_none() && path.with_extension("").ends_with(&named)),
+    )
+}
+
 /// How a trusted selection relates to an operation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Relation {
@@ -1182,8 +1295,12 @@ fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
 /// by a matching trusted selection), and the account and payment terms must be the ones the
 /// owner selected. A payment is covered only when a trusted selection pins its exact terms.
 /// Open choices cover nothing unless a selection resolves them. An exclusion or correction
-/// prohibits. Invalid candidates and scheduled runs cover nothing. The requests whose index is
-/// in `spent` were already used for another operation and are skipped.
+/// prohibits. A workspace file from the gate has a resolved path and no vouched name, so an
+/// exclusion prohibits it when the target is that exact relative path, absolute path or
+/// basename, and when the name might be that file. A different concrete file is not this
+/// operation. Path wording never covers a request. Invalid candidates and scheduled runs cover
+/// nothing. The requests whose index is in `spent` were already used for another operation and
+/// are skipped.
 pub(crate) fn match_intent(
     candidates: &Candidates,
     input: &OwnerInput,
@@ -1205,6 +1322,7 @@ pub(crate) fn match_intent(
             .iter()
             .any(|(s, relation)| wanted(*relation) && refers_to(target, &s.label))
     };
+    // Vouched names and selections only. A path is not a name: fuzzy path words must not grant.
     let this = |target: &BTreeSet<String>| {
         (op.resource().names.iter()).any(|name| refers_to(target, name))
             || labelled(target, |r| r == Relation::Same)
@@ -1222,6 +1340,15 @@ pub(crate) fn match_intent(
         if this(&target) || (target.is_empty() && verb.is_some()) {
             coverage.prohibited = true;
             return coverage;
+        }
+        match excluded_file(op, &exclusion.target) {
+            Some(true) => {
+                coverage.prohibited = true;
+                return coverage;
+            }
+            // A different concrete file. Later exclusions can still name this one.
+            Some(false) => continue,
+            None => {}
         }
         // It may concern this operation: that is unclear, so nothing is covered.
         if !labelled(&target, |_| true) {
@@ -1290,6 +1417,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::engine::facts::derive;
+    use crate::engine::intent::{Candidate, Exclusion};
+    use crate::tools::permissions::PreflightRequest;
 
     /// `config/fixtures/host/permissions.json`.
     #[derive(Deserialize)]
@@ -1947,12 +2077,17 @@ mod tests {
             let explicit = decide(&op, assessment, &Coverage::of(&op, Kind::ALL), &[]);
             let first = spelled(&decide(&op, assessment, &Coverage::none(&op), &[]).decision);
             let repeat = decide(&op, assessment, &Coverage::none(&op), &both);
-            // Each kind not asked about relies on the request, else on its own grant.
+            // Below high risk, each kind not asked about relies on the request, else on its
+            // own grant. At high risk the request matches nothing in the ruling.
             let required: Vec<Kind> = (explicit.met.iter()).map(|(kind, _)| *kind).collect();
-            assert!(
-                explicit.met.iter().all(|(_, b)| *b == Basis::Request),
-                "{id}"
-            );
+            if assessment.risk == Some(Risk::High) {
+                assert!(explicit.met.is_empty(), "{id}");
+            } else {
+                assert!(
+                    explicit.met.iter().all(|(_, b)| *b == Basis::Request),
+                    "{id}"
+                );
+            }
             if repeat.decision == Decision::Proceed {
                 let grants: Vec<_> = (required.iter())
                     .map(|kind| {
@@ -1972,14 +2107,17 @@ mod tests {
                 assert_eq!([&explicit, &first, &repeat], ["pause"; 3], "{id}");
                 continue;
             }
-            assert_eq!(explicit, "proceed", "{id}");
             if assessment.risk == Some(Risk::High) {
+                assert_eq!(explicit, first, "{id}");
                 assert!(ask_kinds.contains(&first.as_str()), "{id}: {first}");
                 assert_eq!(repeat, first, "{id}");
-            } else if assessment.category.is_known() {
-                assert_eq!(repeat, "proceed", "{id}");
-                if assessment.risk == Some(Risk::Medium) {
-                    assert!(ask_kinds[..3].contains(&first.as_str()), "{id}: {first}");
+            } else {
+                assert_eq!(explicit, "proceed", "{id}");
+                if assessment.category.is_known() {
+                    assert_eq!(repeat, "proceed", "{id}");
+                    if assessment.risk == Some(Risk::Medium) {
+                        assert!(ask_kinds[..3].contains(&first.as_str()), "{id}: {first}");
+                    }
                 }
             }
         }
@@ -2027,5 +2165,288 @@ mod tests {
             });
             assert_eq!(decisions[0], decisions[1], "{name}");
         }
+    }
+
+    /// `config/fixtures/host/tool-facts.json`: one real gate call, with the path replaced.
+    fn gate_file(case: &str, path: Option<&str>) -> Operation {
+        #[derive(Deserialize)]
+        struct Gate {
+            workspace: String,
+            turn: TurnContext,
+            cases: Vec<GateCase>,
+        }
+        #[derive(Deserialize)]
+        struct GateCase {
+            name: String,
+            runtime: RuntimeKind,
+            request: serde_json::Value,
+        }
+        let gate: Gate = serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/tool-facts.json"
+        ))
+        .unwrap();
+        let case = gate
+            .cases
+            .iter()
+            .find(|item| item.name == case)
+            .unwrap_or_else(|| panic!("no gate case {case}"));
+        let mut request = case.request.clone();
+        if let Some(path) = path {
+            request["arguments"]["path"] = path.into();
+        }
+        let request: PreflightRequest = serde_json::from_value(request).unwrap();
+        let derived = derive(case.runtime, &request, &gate.workspace);
+        Operation::new(
+            case.name.as_str(),
+            TurnContext {
+                runtime: case.runtime,
+                ..gate.turn
+            },
+            derived.facts,
+            request.arguments.clone(),
+        )
+        .unwrap()
+    }
+
+    /// Desktop wording: a request and, when `forbid` is set, one named exclusion. No selection.
+    fn judge(op: &Operation, verb: &str, request: &str, forbid: Option<(&str, &str)>) -> Coverage {
+        let ask = format!("Please {verb} {request}");
+        let mut text = format!("{ask}.");
+        let mut exclusions = Vec::new();
+        if let Some((verb, target)) = forbid {
+            let said = if target.is_empty() {
+                format!("Don't {verb}")
+            } else {
+                format!("Don't {verb} {target}")
+            };
+            text.push(' ');
+            text.push_str(&said);
+            text.push('.');
+            exclusions.push(Exclusion {
+                operation: verb.to_owned(),
+                target: target.to_owned(),
+                evidence: said,
+            });
+        }
+        let candidates = Candidates {
+            requests: vec![Candidate {
+                kind: if verb == "read" {
+                    Kind::Access
+                } else {
+                    Kind::Action
+                },
+                operation: verb.to_owned(),
+                target: request.to_owned(),
+                evidence: ask,
+            }],
+            exclusions,
+            ..Candidates::default()
+        };
+        let input = OwnerInput {
+            text,
+            selections: Vec::new(),
+        };
+        match_intent(&candidates, &input, op, &BTreeSet::new())
+    }
+
+    fn ruled(op: &Operation, coverage: &Coverage) -> Decision {
+        decide(op, &assess(op), coverage, &[]).decision
+    }
+
+    #[test]
+    fn scheduled_files_are_read_only_and_named_edits_obey_exclusions() {
+        for case in ["pi write in the workspace", "hermes write in the workspace"] {
+            let mut op = gate_file(case, Some("/workspace/notes/report.txt"));
+            op.turn.source = TaskSource::Scheduled;
+            let rule =
+                |op: &Operation| decide_gate(op, &assess(op), &Coverage::none(op), &[]).decision;
+            assert_eq!(rule(&op), Decision::Deny(Reason::ScheduledMutation));
+            op.facts.effect = Effect::new(EffectKind::Edit, None).unwrap();
+            op.facts.target_version = Some("old".into());
+            assert_eq!(rule(&op), Decision::Deny(Reason::ScheduledMutation));
+            op.turn.source = TaskSource::Interactive;
+            let high = Assessment {
+                risk: Some(Risk::High),
+                access: AccessLabel::Sensitive,
+                action: ActionLabel::Consequential,
+                ..assess(&op)
+            };
+            let covered = Coverage::of(&op, Kind::ALL);
+            let decision = decide_gate(&op, &high, &covered, &[]).decision;
+            assert!(
+                matches!(decision, Decision::Ask(checks) if checks.len() == 2
+                && checks.iter().all(|check| !check.remember))
+            );
+            let coverage = judge(&op, "edit", "the draft", Some(("edit", "report.txt")));
+            assert_eq!(
+                decide_gate(&op, &assess(&op), &coverage, &[]).decision,
+                Decision::Deny(Reason::OwnerProhibited)
+            );
+        }
+        let mut read = gate_file("pi read in the workspace", None);
+        read.turn.source = TaskSource::Scheduled;
+        assert_eq!(
+            decide_gate(&read, &assess(&read), &Coverage::none(&read), &[]).decision,
+            Decision::Proceed
+        );
+    }
+
+    #[test]
+    fn policy_named_file_prohibitions_follow_the_verified_path() {
+        let draft = gate_file("pi write in the workspace", None);
+        let hermes = gate_file("hermes write in the workspace", None);
+        assert!(draft.resource().names.is_empty());
+        assert!(hermes.resource().names.is_empty());
+        assert_eq!(
+            draft.resource().document.as_deref(),
+            Some("/workspace/notes/draft.txt")
+        );
+        assert_eq!(draft.resource().document, hermes.resource().document);
+
+        let prohibits = [
+            "notes/draft.txt",
+            "/workspace/notes/draft.txt",
+            "draft.txt",
+            "notes/../notes/draft.txt",
+            "/workspace/notes/./draft.txt",
+            "//workspace/notes/draft.txt",
+            "Draft.txt",
+            "Notes/Draft.txt",
+            "draft",
+            "notes",
+            "notes/draft",
+            "../secrets.env",
+            "/workspace/notes",
+        ];
+        let distinct = [
+            "secrets.env",
+            "/workspace/secrets.env",
+            "notes/other.txt",
+            "notes/draft.csv",
+            "readme.md",
+            "/tmp/draft.txt",
+            "/notes/draft.txt",
+            "proj/notes/draft.txt",
+            "other/draft.txt",
+        ];
+        for op in [&draft, &hermes] {
+            for target in prohibits {
+                let coverage = judge(op, "write", "notes/draft.txt", Some(("write", target)));
+                assert!(coverage.prohibited, "{target}");
+                assert_eq!(
+                    assess(op).risk,
+                    Some(Risk::Low),
+                    "{target} stays a routine file"
+                );
+                assert_eq!(
+                    ruled(op, &coverage),
+                    Decision::Deny(Reason::OwnerProhibited)
+                );
+            }
+            for target in distinct {
+                let coverage = judge(op, "write", "notes/draft.txt", Some(("write", target)));
+                assert!(!coverage.prohibited, "{target}");
+                assert!(!coverage.mismatch, "{target}");
+                assert!(coverage.kinds.is_empty(), "{target} grants nothing");
+                assert_eq!(ruled(op, &coverage), Decision::Proceed, "{target}");
+            }
+        }
+
+        for target in [
+            "draft",
+            "notes",
+            "notes/draft.txt",
+            "txt",
+            "workspace/notes/draft",
+        ] {
+            let coverage = judge(&draft, "write", target, None);
+            assert!(!coverage.prohibited, "{target}");
+            assert!(coverage.kinds.is_empty(), "{target} grants nothing");
+            assert_eq!(ruled(&draft, &coverage), Decision::Proceed, "{target}");
+        }
+
+        let vague = judge(
+            &draft,
+            "write",
+            "notes/draft.txt",
+            Some(("write", "the other thing")),
+        );
+        assert!(!vague.prohibited);
+        assert!(vague.mismatch);
+        assert!(vague.kinds.is_empty());
+        assert_eq!(ruled(&draft, &vague), Decision::Proceed);
+
+        let other_effect = judge(
+            &draft,
+            "write",
+            "notes/draft.txt",
+            Some(("delete", "draft.txt")),
+        );
+        assert!(!other_effect.prohibited);
+        assert_eq!(ruled(&draft, &other_effect), Decision::Proceed);
+
+        let blanket = judge(&draft, "write", "notes/draft.txt", Some(("write", "")));
+        assert!(blanket.prohibited);
+        assert_eq!(
+            ruled(&draft, &blanket),
+            Decision::Deny(Reason::OwnerProhibited)
+        );
+
+        let read = gate_file("pi read in the workspace", None);
+        assert_eq!(
+            read.resource().document.as_deref(),
+            Some("/workspace/notes/timetable.txt")
+        );
+        assert!(
+            judge(
+                &read,
+                "read",
+                "notes/timetable.txt",
+                Some(("read", "timetable.txt"))
+            )
+            .prohibited
+        );
+        let write_name = judge(
+            &read,
+            "read",
+            "notes/timetable.txt",
+            Some(("write", "timetable.txt")),
+        );
+        assert!(!write_name.prohibited);
+        assert!(write_name.kinds.is_empty());
+        assert_eq!(ruled(&read, &write_name), Decision::Proceed);
+
+        let text = "Please write notes/draft.txt. Don't write secrets.env. Don't write draft.txt.";
+        let candidates = Candidates {
+            requests: vec![Candidate {
+                kind: Kind::Action,
+                operation: "write".into(),
+                target: "notes/draft.txt".into(),
+                evidence: "Please write notes/draft.txt".into(),
+            }],
+            exclusions: vec![
+                Exclusion {
+                    operation: "write".into(),
+                    target: "secrets.env".into(),
+                    evidence: "Don't write secrets.env".into(),
+                },
+                Exclusion {
+                    operation: "write".into(),
+                    target: "draft.txt".into(),
+                    evidence: "Don't write draft.txt".into(),
+                },
+            ],
+            ..Candidates::default()
+        };
+        let input = OwnerInput {
+            text: text.into(),
+            selections: Vec::new(),
+        };
+        let both = match_intent(&candidates, &input, &draft, &BTreeSet::new());
+        assert!(both.prohibited, "a later exact name still denies");
+        assert_eq!(
+            ruled(&draft, &both),
+            Decision::Deny(Reason::OwnerProhibited)
+        );
     }
 }
