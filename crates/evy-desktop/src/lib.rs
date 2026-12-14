@@ -66,11 +66,13 @@ pub fn init_with(settings: &'static settings::DesktopSettings, cx: &mut App) {
     cx.set_global(settings::Installed(settings));
     gpui_kit::init(cx);
     theme::apply(&settings.theme, cx);
+    // GPUI keeps binding sources as `&'static str`; this runs once per app.
     cx.bind_keys(
         settings
-            .keybindings
-            .iter()
-            .map(|b| key_binding(&b.keys, b.action)),
+            .installed_keybindings()
+            .expect("validated settings parse their key bindings")
+            .into_iter()
+            .map(|(keys, action)| key_binding(keys.leak(), action)),
     );
     cx.set_menus(settings.menus.iter().map(|menu| {
         Menu::new(menu.title.clone()).items(

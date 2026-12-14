@@ -57,6 +57,10 @@ struct RemappedKeys {
     toggle_debug_panel: String,
     /// What the failed-runtime notice prints for `toggle_debug_panel`.
     debug_hint: String,
+    /// A `new_chat` binding spelled with `secondary-`, which GPUI cannot install as written.
+    secondary_new_chat: String,
+    /// The keys `secondary_new_chat` means on this OS.
+    secondary_new_chat_pressed: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -2047,7 +2051,8 @@ fn a_theme_override_restyles_every_view(
 }
 
 /// Remapped bindings drive both the shortcut and the hint the views print for it, including a
-/// multi-key chord. Each OS is parsed on its own: the chords are that OS's bindings.
+/// multi-key chord. Each OS is parsed on its own: the chords are that OS's bindings, and a
+/// `secondary-` binding installs as that OS's modifier.
 #[gpui::test]
 fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(
     macos: &mut TestAppContext,
@@ -2061,6 +2066,10 @@ fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
     let keys = FX.remapped_keys.get(os);
     let settings = settings_with(os, |doc| {
         let bindings = doc["keybindings"][os.as_str()].as_array_mut().unwrap();
+        bindings.insert(
+            0,
+            serde_json::json!({ "keys": &keys.secondary_new_chat, "action": "new_chat" }),
+        );
         bindings.insert(
             0,
             serde_json::json!({ "keys": &keys.new_chat, "action": "new_chat" }),
@@ -2093,6 +2102,11 @@ fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
     assert_eq!(open_conversation(&app, cx).as_deref(), Some("c1"));
     cx.simulate_keystrokes(&keys.new_chat);
     assert_eq!(open_conversation(&app, cx), None);
+
+    click(cx, "conversation-c1");
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("c1"));
+    cx.simulate_keystrokes(&keys.secondary_new_chat_pressed);
+    assert_eq!(open_conversation(&app, cx), None, "{os:?}");
 }
 
 // ---- history ordering (held replies) ------------------------------------------------------------

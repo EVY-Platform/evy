@@ -617,18 +617,25 @@ impl DesktopSettings {
         )
     }
 
+    /// Each binding's keys in the canonical spelling for the OS these settings were parsed for,
+    /// with its action. GPUI installs a binding by parsing its keys without an OS, which refuses
+    /// `secondary-`; the canonical spelling never contains it. Fails on keys that do not parse
+    /// ([`Self::validate`] refuses them).
+    pub fn installed_keybindings(&self) -> Result<Vec<(String, AppAction)>> {
+        let os = self.host_os();
+        self.keybindings
+            .iter()
+            .map(|binding| Ok((canonical_keys(&binding.keys, os)?, binding.action)))
+            .collect()
+    }
+
     fn validate_bindings_and_menus(&self) -> Result<()> {
         ensure!(!self.keybindings.is_empty(), "the key bindings are empty");
         let mut bound = HashMap::new();
         let os = self.host_os();
         for binding in &self.keybindings {
-            let chords = parse_keys(&binding.keys, os)?;
             // The canonical spelling, so `shift-cmd-k` and `cmd-shift-k` are the same chord.
-            let canonical = chords
-                .iter()
-                .map(|k| k.unparse(os))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let canonical = canonical_keys(&binding.keys, os)?;
             if let Some(other) = bound.insert(canonical, binding.action) {
                 bail!(
                     "the key binding {:?} is bound to both {other:?} and {:?}",
@@ -843,6 +850,15 @@ fn parse_keys(keys: &str, os: OperatingSystem) -> Result<Vec<Keystroke>> {
         .with_context(|| format!("the key binding {keys:?} is invalid"))?;
     ensure!(!chords.is_empty(), "a key binding has no keys");
     Ok(chords)
+}
+
+/// A binding's chords as GPUI spells them for `os`, separated by a space.
+fn canonical_keys(keys: &str, os: OperatingSystem) -> Result<String> {
+    Ok(parse_keys(keys, os)?
+        .iter()
+        .map(|k| k.unparse(os))
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 /// Replace a `{ "macos", "linux" }` value with the side for `os`. An unknown key or a missing
