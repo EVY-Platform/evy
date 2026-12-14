@@ -855,14 +855,31 @@ pub(crate) mod tests {
         assert_eq!(host, detached);
         let user = process_user();
 
-        let interactive = RunSpec {
+        let default_user = RunSpec {
             name: "evy-1a2b3c4d-pi".into(),
             image: "evy-runtime-pi:1.8.0-69377cb5".into(),
             ..RunSpec::default()
         };
         assert_eq!(
             strings(&run_args(
-                &interactive,
+                &default_user,
+                RunMode::Detached,
+                DockerNetwork::Host,
+            )),
+            v(&[
+                "run",
+                "-d",
+                "--network=host",
+                "-u",
+                &user,
+                "--name",
+                "evy-1a2b3c4d-pi",
+                "evy-runtime-pi:1.8.0-69377cb5",
+            ])
+        );
+        assert_eq!(
+            strings(&run_args(
+                &default_user,
                 RunMode::Interactive,
                 DockerNetwork::Host,
             )),
@@ -888,7 +905,7 @@ pub(crate) mod tests {
         );
         let (_, args) = command_argv(
             &docker_at("/opt/bin/docker", crate::config::Os::Linux)
-                .run_interactive_command(&interactive),
+                .run_interactive_command(&default_user),
         );
         assert_eq!(
             args,
@@ -1343,15 +1360,8 @@ esac"#,
             .await
             .unwrap_err()
             .to_string();
-        let command = match docker.network {
-            DockerNetwork::Bridge => "docker run -d --name evy-a img:1".to_owned(),
-            DockerNetwork::Host => format!(
-                "docker run -d --network=host -u {} --name evy-a img:1",
-                process_user()
-            ),
-        };
         assert!(
-            err.contains(&command) && err.contains("timed out after"),
+            err.contains("docker run -d --name evy-a img:1") && err.contains("timed out after"),
             "{err}"
         );
         assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);
