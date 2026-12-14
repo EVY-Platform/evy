@@ -82,6 +82,12 @@ pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock
 /// `config/contracts/permissions.sql`: the permission store's versioned migrations.
 pub(crate) const PERMISSIONS_SQL: &str = resource!("permissions.sql").1;
 
+pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = LazyLock::new(|| {
+    load(
+        resource!("permission-features.json"),
+        PermissionFeaturesContract::validate,
+    )
+});
 pub(crate) static INTENT: LazyLock<IntentContract> =
     LazyLock::new(|| load(resource!("intent.json"), IntentContract::validate));
 
@@ -1163,6 +1169,78 @@ impl HermesSessionContract {
     }
 }
 
+/// `config/contracts/permission-features.json`: the ordered classifier inputs and the class order
+/// of each of the four heads, shared with `training/permissions/features.py`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionFeaturesContract {
+    /// Must equal the version recorded in an exported model bundle.
+    #[allow(dead_code)] // read when a bundle is loaded
+    pub version: u32,
+    pub fields: Vec<FeatureField>,
+    pub targets: Vec<FeatureTarget>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FeatureField {
+    pub name: String,
+    /// Only categorical inputs exist today; deserialising rejects any other type.
+    #[serde(rename = "type")]
+    #[allow(dead_code)]
+    pub kind: FeatureKind,
+    /// Which trusted component supplies the fact.
+    #[allow(dead_code)] // provenance, audited by the training pipeline
+    pub producer: String,
+    pub values: Vec<String>,
+    /// The value an absent fact takes. Absent evidence is never the same as verified absence.
+    pub missing: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FeatureKind {
+    Categorical,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FeatureTarget {
+    pub name: String,
+    pub classes: Vec<String>,
+}
+
+impl PermissionFeaturesContract {
+    fn validate(&self) -> Result<()> {
+        let mut names = BTreeSet::new();
+        for field in &self.fields {
+            ensure!(names.insert(&field.name), "{} is repeated", field.name);
+            let values: BTreeSet<_> = field.values.iter().collect();
+            ensure!(
+                values.len() == field.values.len(),
+                "{} repeats a value",
+                field.name
+            );
+            ensure!(
+                values.contains(&field.missing),
+                "{} cannot represent a missing fact",
+                field.name
+            );
+        }
+        let mut targets = BTreeSet::new();
+        for target in &self.targets {
+            ensure!(targets.insert(&target.name), "{} is repeated", target.name);
+            let classes: BTreeSet<_> = target.classes.iter().collect();
+            ensure!(
+                !classes.is_empty() && classes.len() == target.classes.len(),
+                "{} has no classes or repeats one",
+                target.name
+            );
+        }
+        Ok(())
+    }
+}
+
 /// `config/contracts/intent.json`: the versioned prompt and response schema of local intent
 /// extraction. The schema is sent to Ollama as is, so it must name exactly the kinds, verbs and
 /// terms the host understands.
@@ -1300,6 +1378,7 @@ mod tests {
         LazyLock::force(&SCHEDULE_QUERIES);
         LazyLock::force(&FILES);
         LazyLock::force(&PERMISSIONS);
+        LazyLock::force(&PERMISSION_FEATURES);
         LazyLock::force(&INTENT);
         LazyLock::force(&PERMISSION_STORE);
     }
