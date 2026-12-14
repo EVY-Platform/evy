@@ -345,9 +345,14 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[test]
 fn every_resource_and_fixture_has_a_reader() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Read the Python modules at the top level without descending into training artifacts or venvs.
+    let training = std::fs::read_dir(root.join("training/permissions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
     let readers: String = ["crates", "scripts", "training/permissions/tests"]
         .iter()
         .flat_map(|dir| files(&root.join(dir)))
+        .chain(training)
         .filter(|p| {
             matches!(
                 p.extension().and_then(|e| e.to_str()),

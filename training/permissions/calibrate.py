@@ -11,7 +11,7 @@ import io_util
 import train
 
 _CLASSIFIER = io_util.read_json(
-    features.REPO / "config" / "contracts" / "permission-classifier.json"
+    features.REPO / "config/contracts/permission-classifier.json"
 )
 POSITIVE = {
     head["name"]: head["positive"]
