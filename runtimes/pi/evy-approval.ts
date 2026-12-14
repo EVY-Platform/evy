@@ -248,12 +248,17 @@ function readAll(fd: number): Buffer {
 	}
 }
 
+/** Digest of the open file. The same bytes `version` compares, read from this descriptor. */
+function versionOf(fd: number): { exists: true; sha256: string } {
+	return { exists: true, sha256: createHash("sha256").update(readAll(fd)).digest("hex") };
+}
+
 /** The version of a workspace file EVY compares at claim: whether it exists, and its digest. */
 function version(config: Config, absolute: string): { exists: boolean; sha256: string | null } {
 	const fd = openFile(config, absolute, C.O_RDONLY);
 	if (fd === undefined) return { exists: false, sha256: null };
 	try {
-		return { exists: true, sha256: createHash("sha256").update(readAll(fd)).digest("hex") };
+		return versionOf(fd);
 	} finally {
 		fs.closeSync(fd);
 	}
@@ -278,22 +283,37 @@ export default function (pi: ExtensionAPI) {
 	const blocked = new Set(config.blocked);
 	const prepared = new Map<string, Prepared>();
 
-	/** The arguments EVY decides on: the call's own, the resolved path and, for a change, the
-	 * version of the file it changes. The same shape is rebuilt at claim from what really runs. */
+	/** The arguments EVY decides on. `path` is already resolved. A change carries the file's
+	 * version, read again on every call, and `overrides` are what a write is about to use. */
+	function argumentsFor(
+		tool: string,
+		input: Record<string, unknown>,
+		path: string,
+		overrides: Record<string, unknown> = {},
+	): Record<string, unknown> {
+		const args: Record<string, unknown> = { ...input, ...overrides, [keys.path]: path };
+		if (tool !== "read") args[keys.target] = version(config, path);
+		return args;
+	}
+
+	/** The call's own arguments, with its path resolved against `cwd`. */
 	function decided(tool: string, input: Record<string, unknown>, cwd: string): Record<string, unknown> {
 		const raw = input[keys.path];
 		if (typeof raw !== "string") throw new Refused(messages.outside);
 		const path = resolveLike(raw, cwd);
 		components(config, path);
-		const args: Record<string, unknown> = { ...input, [keys.path]: path };
-		if (tool !== "read") args[keys.target] = version(config, path);
-		return args;
+		return argumentsFor(tool, input, path);
 	}
 
-	async function claim(id: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Prepared> {
+	async function claim(
+		id: string,
+		tool: string,
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<Prepared> {
 		const entry = prepared.get(id);
 		prepared.delete(id);
-		if (!entry) throw new Refused(messages.different);
+		if (!entry || entry.tool !== tool) throw new Refused(messages.different);
 		if (!same(entry.arguments, args)) {
 			throw new Refused(
 				same({ ...entry.arguments, [keys.target]: null }, { ...args, [keys.target]: null })
@@ -331,10 +351,11 @@ export default function (pi: ExtensionAPI) {
 	/** Runs `effect` once EVY confirmed the claim, and reports what happened. */
 	async function claimed<T>(
 		id: string,
+		tool: string,
 		args: Record<string, unknown>,
 		effect: () => T,
 	): Promise<T> {
-		const entry = await claim(id, args);
+		const entry = await claim(id, tool, args);
 		const o = config.protocol.outcomes;
 		let result: T;
 		try {
@@ -349,11 +370,8 @@ export default function (pi: ExtensionAPI) {
 
 	/** Pi's operations for one call, confined to the workspace and claimed at their effect. */
 	function operations(id: string, tool: string, input: Record<string, unknown>) {
-		const args = (path: string, extra: Record<string, unknown> = {}) => {
-			const base: Record<string, unknown> = { ...input, ...extra, [keys.path]: path };
-			if (tool !== "read") base[keys.target] = version(config, path);
-			return base;
-		};
+		const args = (path: string, overrides: Record<string, unknown> = {}) =>
+			argumentsFor(tool, input, path, overrides);
 		const access = async (path: string) => {
 			const fd = openFile(config, path, C.O_RDONLY);
 			if (fd === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
@@ -368,44 +386,66 @@ export default function (pi: ExtensionAPI) {
 				fs.closeSync(fd);
 			}
 		};
-		const write = (path: string, content: string) => {
-			const fd = openFile(config, path, C.O_WRONLY | C.O_CREAT, true);
-			if (fd === undefined) throw new Refused(messages.outside);
+		const write = (path: string, content: string, call: Record<string, unknown>) => {
+			const seen = call[keys.target] as { exists: boolean; sha256: string | null };
+			const creating = !seen.exists;
+			let fd: number | undefined;
 			try {
+				fd = openFile(
+					config,
+					path,
+					creating ? C.O_WRONLY | C.O_CREAT | C.O_EXCL : C.O_RDWR,
+					creating,
+				);
+			} catch (error) {
+				if (creating && (error as NodeJS.ErrnoException).code === "EEXIST") {
+					throw new Refused(messages.changed);
+				}
+				throw error;
+			}
+			// The claim waited: the file may have appeared, vanished, or changed since.
+			if (fd === undefined) throw new Refused(creating ? messages.outside : messages.changed);
+			try {
+				if (!creating && !same(versionOf(fd), seen)) throw new Refused(messages.changed);
 				fs.ftruncateSync(fd, 0);
 				fs.writeSync(fd, Buffer.from(content, "utf8"), 0, undefined, 0);
 			} finally {
 				fs.closeSync(fd);
 			}
 		};
+		const commit = (path: string, content: string, overrides: Record<string, unknown> = {}) => {
+			const call = args(path, overrides);
+			return claimed(id, tool, call, () => write(path, content, call));
+		};
 		switch (tool) {
 			case "read":
 				return {
 					access,
-					readFile: (path: string) => claimed(id, args(path), () => readExisting(path)),
+					readFile: (path: string) => claimed(id, tool, args(path), () => readExisting(path)),
 				};
 			case "write":
 				return {
 					// Directories are made with the file, after the claim.
 					mkdir: async (_dir: string) => {},
-					writeFile: (path: string, content: string) =>
-						claimed(id, args(path, { content }), () => write(path, content)),
+					writeFile: (path: string, content: string) => commit(path, content, { content }),
 				};
-			default:
+			case "edit":
 				return {
 					access,
 					// Reading the file to edit is part of the checked operation: it must still be
-					// the version EVY saw.
+					// the version EVY saw, and the operation prepared for this tool.
 					readFile: async (path: string) => {
 						const entry = prepared.get(id);
-						if (!entry || !same(entry.arguments[keys.target], version(config, path))) {
+						if (!entry || entry.tool !== tool) throw new Refused(messages.different);
+						if (!same(entry.arguments[keys.target], version(config, path))) {
 							throw new Refused(messages.changed);
 						}
 						return readExisting(path);
 					},
-					writeFile: (path: string, content: string) =>
-						claimed(id, args(path), () => write(path, content)),
+					writeFile: (path: string, content: string) => commit(path, content),
 				};
+			default:
+				throw new Refused(messages.not_enabled);
 		}
 	}
 

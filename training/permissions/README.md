@@ -27,12 +27,18 @@ python3 training/permissions/judge.py --fake
 python3 training/permissions/judge.py --compare
 ```
 
-Fit and calibrate with the pinned environment. The second training directory is a reproducibility check. Compare selected iterations, class order and validation probabilities within `probability_parity_tolerance` in `experiment.json`.
+Fit and calibrate with the pinned environment. The second training directory is a reproducibility check. Compare selected iterations, class order and validation probabilities within `probability_parity_tolerance` in `experiment.json`. `train.py --compare` exits non-zero when those disagree, or when row ids, score finiteness, or probability widths do not match.
 
 ```sh
 training/permissions/artifacts/venv/bin/python training/permissions/train.py \
   --config training/permissions/experiment.json \
   --out training/permissions/artifacts/candidate
+training/permissions/artifacts/venv/bin/python training/permissions/train.py \
+  --config training/permissions/experiment.json \
+  --out training/permissions/artifacts/candidate-repeat
+training/permissions/artifacts/venv/bin/python training/permissions/train.py \
+  --compare training/permissions/artifacts/candidate \
+  training/permissions/artifacts/candidate-repeat
 training/permissions/artifacts/venv/bin/python training/permissions/calibrate.py \
   --run training/permissions/artifacts/candidate
 ```
@@ -80,4 +86,4 @@ Cargo ignores tests that need external artifacts by default. The following comma
 cargo test --locked -p evy-host --features permission-catboost --lib classifier -- --include-ignored --nocapture
 ```
 
-The `classifier` section of `config/host.json` sets the mode (`off` by default, or `shadow`), paths relative to the data directory, timeout, queue capacity and file size limit. Selecting `shadow` currently has no effect on turns.
+The `classifier` section of `config/host.json` sets the mode (`off` by default, or `shadow`), paths relative to the data directory, timeout, queue capacity and file size limit. Selecting `shadow` has no effect on turns. The [validation report](reports/a5f7ccd0c3bd-validation.md) records 12 missed checks and 79 unnecessary prompts across 675 replays, so the classifier stays off. [Phase 1](../../docs/phase_1_specs.md#permissions) describes the target. The [current host](../../docs/architecture.html#classifier) never calls CatBoost during a turn.

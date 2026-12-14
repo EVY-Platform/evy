@@ -165,12 +165,14 @@ pub struct ClassifierSettings {
 
 impl ClassifierSettings {
     /// The bundle directory for a host whose data directory is `data_dir`.
-    pub fn bundle_dir(&self, data_dir: &Path) -> PathBuf {
+    #[cfg(any(test, feature = "permission-catboost"))]
+    pub(crate) fn bundle_dir(&self, data_dir: &Path) -> PathBuf {
         data_dir.join(&self.bundle)
     }
 
     /// The native library for a host whose data directory is `data_dir`.
-    pub fn library_path(&self, data_dir: &Path) -> PathBuf {
+    #[cfg(any(test, feature = "permission-catboost"))]
+    pub(crate) fn library_path(&self, data_dir: &Path) -> PathBuf {
         data_dir.join(&self.library)
     }
 
@@ -203,7 +205,7 @@ pub struct ToolSettings {
     pub tool_wait: Duration,
     /// How long a gate's `prepare` may stay open for the decision. The owner may be answering a
     /// question, so it is the approval timeout plus the grace: the engine's own expiry always
-    /// answers first.
+    /// answers first, and each question is capped at the time left after that grace.
     pub prepare_wait: Duration,
 }
 

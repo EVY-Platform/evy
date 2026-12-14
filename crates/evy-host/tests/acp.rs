@@ -677,79 +677,43 @@ fn assert_logs_are_sanitized(lines: &[LogLine]) {
     }
 }
 
-/// The exact option chosen reaches the agent once, for a numeric and for a string request id,
-/// and the id keeps its type.
+/// Every choice reaches the fake agent once, preserving the request id's wire type.
 #[tokio::test]
-async fn permission_allow_selects_the_exact_option() {
+async fn permission_replies_reach_the_agent_exactly_once() {
     let dir = tempfile::tempdir().unwrap();
-    let mut a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
+    let mut agent = spawn(dir.path(), &[]).await;
+    let sid = agent.conn.new_session(&FX.cwd).await.unwrap();
     let p = &FAKE.permission;
-    for (keyword, text_id) in [
-        (&FAKE.keywords.permission, false),
-        (&FAKE.keywords.permission_string_id, true),
+    let usual = &FAKE.keywords.permission;
+    let text = &FAKE.keywords.permission_string_id;
+    for (keyword, option) in [
+        (usual, Some(&p.allow.id)),
+        (text, Some(&p.allow.id)),
+        (usual, Some(&p.reject.id)),
+        (usual, None),
     ] {
-        let mut rx = a.conn.prompt(&sid, keyword);
+        let mut rx = agent.conn.prompt(&sid, keyword);
         let (_, request) = next_request(&mut rx).await;
-        assert_usual_request(&request, &a.conn, &sid);
+        assert_usual_request(&request, &agent.conn, &sid);
         assert_eq!(
             matches!(request.key.wire_id(), WireId::Text(_)),
-            text_id,
-            "{:?}",
-            request.key
+            keyword == text
         );
-        a.conn
-            .resolve_permission(&request.key, PermissionReply::Selected(p.allow.id.clone()))
-            .unwrap();
+        let (reply, expected) = match option {
+            Some(id) => (
+                PermissionReply::Selected(id.clone()),
+                FAKE.replies.permission_selected(id),
+            ),
+            None => (PermissionReply::Cancelled, FX.permission.cancelled.clone()),
+        };
+        agent.conn.resolve_permission(&request.key, reply).unwrap();
         let (events, outcome) = collect(rx).await;
         assert_eq!(outcome, TurnOutcome::EndTurn);
-        assert_eq!(
-            message_text(&events),
-            answered_once(&FAKE.replies.permission_selected(&p.allow.id))
-        );
+        assert_eq!(message_text(&events), answered_once(&expected));
         assert!(withdrawn(&events).is_empty(), "{events:?}");
     }
-    assert_logs_are_sanitized(&drain(&mut a.logs));
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
-async fn permission_reject_selects_the_exact_option() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let reject = &FAKE.permission.reject.id;
-    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission);
-    let (_, request) = next_request(&mut rx).await;
-    a.conn
-        .resolve_permission(&request.key, PermissionReply::Selected(reject.clone()))
-        .unwrap();
-    let (events, outcome) = collect(rx).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(
-        message_text(&events),
-        answered_once(&FAKE.replies.permission_selected(reject))
-    );
-    a.conn.shutdown(t()).await;
-}
-
-#[tokio::test]
-async fn permission_cancelled_reply_grants_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = spawn(dir.path(), &[]).await;
-    let sid = a.conn.new_session(&FX.cwd).await.unwrap();
-    let mut rx = a.conn.prompt(&sid, &FAKE.keywords.permission);
-    let (_, request) = next_request(&mut rx).await;
-    a.conn
-        .resolve_permission(&request.key, PermissionReply::Cancelled)
-        .unwrap();
-    let (events, outcome) = collect(rx).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert_eq!(
-        message_text(&events),
-        answered_once(&FX.permission.cancelled)
-    );
-    a.conn.shutdown(t()).await;
+    assert_logs_are_sanitized(&drain(&mut agent.logs));
+    agent.conn.shutdown(t()).await;
 }
 
 /// An option the request does not offer is refused and the request keeps waiting; once it is
@@ -959,7 +923,6 @@ async fn permission_decision_races_the_final_response() {
         assert!(seen.insert(request.key.clone()), "key reused: {seen:?}");
         tokio::time::sleep(FX.permission.race_step * round).await;
         let decided = a.conn.resolve_permission(&request.key, allow.clone());
-        eprintln!("round {round}: {decided:?}");
         // `collect` checks the one `Done`, last.
         let (events, outcome) = collect(rx).await;
         assert_eq!(outcome, TurnOutcome::EndTurn);

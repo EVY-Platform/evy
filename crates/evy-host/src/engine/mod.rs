@@ -44,15 +44,10 @@ mod approval;
 #[cfg_attr(not(test), allow(dead_code))]
 mod classifier;
 pub(crate) mod facts;
-// Account disconnection and audit pruning are not wired into the loop yet.
-#[allow(dead_code)]
 pub(crate) mod grants;
 mod history;
-#[allow(dead_code)]
 pub(crate) mod intent;
-#[allow(dead_code)]
 pub(crate) mod operations;
-#[allow(dead_code)]
 pub(crate) mod policy;
 mod scheduler;
 mod switch;
@@ -109,7 +104,7 @@ pub struct EngineHandle {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// Published on every change.
     pub snapshot: watch::Receiver<HostSnapshot>,
-    /// Saved chats, read by the engine's history worker off the UI thread. Dropping every sender
+    /// Saved chats and local permission history, read by the engine's history worker off the UI thread. Dropping every sender
     /// ends only that worker.
     pub history: mpsc::UnboundedSender<HistoryRequest>,
     /// Resolves when shutdown has fully finished (also if the engine loop ends for any reason).
@@ -157,7 +152,8 @@ impl EngineParts {
 }
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
-pub type IntentScript = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub type IntentScript =
+    Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// Test-only knobs. The defaults change nothing.
 #[derive(Clone, Debug, Default)]
@@ -334,10 +330,17 @@ fn start_inner(
     let (events, events_rx) = mpsc::unbounded_channel();
     let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
+    let permissions = approval::open_permissions(&config, &log);
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
     let gate = parts.hooks.history_gate.clone();
-    let history = HistoryWorker::start(store.clone(), gate, history_rx, log.clone());
+    let history = HistoryWorker::start(
+        store.clone(),
+        permissions.as_ref(),
+        gate,
+        history_rx,
+        log.clone(),
+    );
     let host_log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -395,7 +398,7 @@ fn start_inner(
         tool_server,
         tool_requests,
         permission_requests,
-        permissions: None,
+        permissions,
         intent: parts.intent,
         memory_only: HashSet::new(),
         history,
@@ -487,11 +490,11 @@ enum TaskMsg {
         conn_id: u64,
         result: Result<SessionReady>,
     },
-    /// What the owner asked for in the turn `generation` (`None`: no coverage).
+    /// What the owner asked for in the turn `generation`. Errors provide no coverage.
     Intent {
         generation: u64,
         conn_id: Option<u64>,
-        result: Option<(intent::OwnerInput, intent::Candidates)>,
+        result: Result<(intent::OwnerInput, intent::Candidates), &'static str>,
     },
 }
 
@@ -690,7 +693,7 @@ impl Core {
             }
         }
 
-        self.open_permissions();
+        self.refresh_grants();
 
         self.model.start(self.log.clone());
         let mut model = self.model.status();
@@ -793,7 +796,6 @@ impl Core {
                 self.resolve_permission(request, decision)
             }
             Command::RevokeGrant { grant } => self.revoke_grant(grant),
-            Command::ShowPermissionHistory => self.show_permission_history(),
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(Component::Engine, "shutdown requested");
@@ -1015,7 +1017,7 @@ impl Core {
         &mut self,
         work: impl Future<Output = TaskMsg> + Send + 'static,
         on_panic: impl FnOnce(String) -> TaskMsg + Send + 'static,
-    ) {
+    ) -> tokio::task::AbortHandle {
         let tx = self.tasks_tx.clone();
         self.tasks.spawn(async move {
             let msg = match AssertUnwindSafe(work).catch_unwind().await {
@@ -1023,7 +1025,7 @@ impl Core {
                 Err(panic) => on_panic(panic_message(panic.as_ref())),
             };
             let _ = tx.send(msg);
-        });
+        })
     }
 
     fn on_started(&mut self, op: u64, result: Result<StartedRuntime>) {

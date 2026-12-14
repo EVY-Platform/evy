@@ -576,15 +576,41 @@ def load_manifest(path):
     return manifest, rows
 
 
+def _validation(run, target):
+    data = json.loads((Path(run) / target / "validation.json").read_text(encoding="utf-8"))
+    classes = data.get("classes")
+    rows = data.get("probabilities")
+    if not isinstance(classes, list) or not classes:
+        raise ValueError(f"{target} missing classes")
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError(f"{target} missing validation rows")
+    for scores in rows.values():
+        if not isinstance(scores, list) or len(scores) != len(classes):
+            raise ValueError(f"{target} probability width")
+        if any(type(score) not in (int, float) for score in scores):
+            raise ValueError(f"{target} invalid scores")
+    assert_finite(rows.values())
+    return data
+
+
 def compare_runs(left, right, tolerance):
+    if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("invalid probability tolerance")
     report = {}
     for target in corpus.TARGETS:
-        first = json.loads((Path(left) / target / "validation.json").read_text(encoding="utf-8"))
-        second = json.loads((Path(right) / target / "validation.json").read_text(encoding="utf-8"))
-        delta = 0.0
-        for row_id, scores in first["probabilities"].items():
-            for score, other in zip(scores, second["probabilities"][row_id]):
-                delta = max(delta, abs(score - other))
+        first = _validation(left, target)
+        second = _validation(right, target)
+        left_rows = first["probabilities"]
+        right_rows = second["probabilities"]
+        if left_rows.keys() != right_rows.keys():
+            raise ValueError(f"{target} row ids differ")
+        if len(first["classes"]) != len(second["classes"]):
+            raise ValueError(f"{target} probability width")
+        delta = max(
+            abs(score - other)
+            for row_id, scores in left_rows.items()
+            for score, other in zip(scores, right_rows[row_id], strict=True)
+        )
         report[target] = {
             "iterations_match": first["best_iteration"] == second["best_iteration"],
             "classes_match": first["classes"] == second["classes"],
@@ -599,13 +625,33 @@ def compare_runs(left, right, tolerance):
     return report
 
 
+def _comparison_failed(report):
+    return any(
+        not item["iterations_match"] or not item["classes_match"] or not item["within_tolerance"]
+        for item in report.values()
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--target", choices=corpus.TARGETS.keys())
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("LEFT", "RIGHT"))
+    parser.add_argument("--tolerance", type=float)
     args = parser.parse_args(argv)
+    if args.compare is not None:
+        tolerance = args.tolerance
+        if tolerance is None:
+            document = json.loads((args.config or ROOT / "experiment.json").read_text(encoding="utf-8"))
+            tolerance = document["probability_parity_tolerance"]
+        report = compare_runs(args.compare[0], args.compare[1], tolerance)
+        if _comparison_failed(report):
+            raise SystemExit(1)
+        return report
+    if args.config is None or args.out is None:
+        parser.error("--config and --out are required")
     config = json.loads(args.config.read_text(encoding="utf-8"))
     manifest, rows = load_manifest(args.manifest)
     args.out.mkdir(parents=True, exist_ok=True)

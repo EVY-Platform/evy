@@ -66,7 +66,7 @@ def _link(parent, key_owner, key, row_id):
         key_owner[key] = row_id
 
 
-def components(rows):
+def components(rows, pairs=None):
     parent = {row["id"]: row["id"] for row in rows}
     owners = {}
     for row in rows:
@@ -80,7 +80,9 @@ def components(rows):
         if "features" in row:
             vector = tuple(features.project(row["features"]))
             _link(parent, owners, ("vector", vector), row["id"])
-    for left, right, _ratio in _scenario_pairs(rows, NEAR_DUPLICATE_RATIO):
+    if pairs is None:
+        pairs = _scenario_pairs(rows, NEAR_DUPLICATE_RATIO)
+    for left, right, _ratio in pairs:
         _union(parent, left["id"], right["id"])
     grouped = defaultdict(list)
     for row in rows:
@@ -123,19 +125,29 @@ def check_proportions(rows, proportions):
             raise ValueError(f"{workflow} proportions are {dict(actual)}")
 
 
-def verify(rows, proportions):
+def verify(rows, proportions, pairs=None):
     _reject_key(rows, lambda row: row["service"], "service overlap")
     _reject_key(rows, lambda row: row["family"], "shared template")
     _reject_key(rows, lambda row: row.get("template"), "shared template")
     _reject_key(rows, lambda row: row.get("pair"), "paired variant")
-    for left, right, _ratio in _scenario_pairs(rows, NEAR_DUPLICATE_RATIO):
+    if pairs is None:
+        pairs = _scenario_pairs(rows, NEAR_DUPLICATE_RATIO)
+    else:
+        pairs = [
+            (left, right, ratio)
+            for left, right, ratio in pairs
+            if ratio >= NEAR_DUPLICATE_RATIO
+        ]
+    for left, right, _ratio in pairs:
         if left["split"] != right["split"]:
             raise ValueError("near-duplicate across partitions")
     _reject_vectors(rows)
-    for members in components(rows).values():
+    grouped = components(rows, pairs)
+    for members in grouped.values():
         if len({row["split"] for row in members}) > 1:
             raise ValueError("connected cases cross partitions")
     check_proportions(rows, proportions)
+    return grouped
 
 
 def allocate(rows, proportions, seed):
@@ -203,7 +215,7 @@ def _unsupported(rows):
     return unsupported
 
 
-def _audit(rows):
+def _audit(rows, pairs):
     by_split = {part: [] for part in corpus.SPLITS}
     for row in rows:
         by_split[row["split"]].append(row)
@@ -235,7 +247,7 @@ def _audit(rows):
             if extra:
                 unseen.setdefault(name, {})[part] = extra
     duplicates = []
-    for left, right, ratio in _scenario_pairs(rows, AUDIT_NEAR_DUPLICATE_RATIO):
+    for left, right, ratio in pairs:
         if left["split"] == right["split"]:
             continue
         duplicates.append({
@@ -268,9 +280,9 @@ def freeze(config_path=None, manifest_path=None):
     config = load_config(config_path)
     proportions = config["families_per_workflow"]
     rows = list(corpus.load())
-    verify(rows, proportions)
+    pairs = _scenario_pairs(rows, AUDIT_NEAR_DUPLICATE_RATIO)
     labels = {}
-    for members in components(rows).values():
+    for members in verify(rows, proportions, pairs).values():
         names = {row["group"] for row in members}
         label = names.pop() if len(names) == 1 else min(names)
         for row in members:
@@ -295,7 +307,7 @@ def freeze(config_path=None, manifest_path=None):
             for row in rows
         },
         "unsupported": _unsupported(rows),
-        "audit": _audit(rows),
+        "audit": _audit(rows, pairs),
     }
     path = MANIFEST if manifest_path is None else Path(manifest_path)
     path.parent.mkdir(parents=True, exist_ok=True)

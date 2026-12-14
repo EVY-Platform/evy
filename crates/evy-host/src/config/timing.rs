@@ -72,8 +72,9 @@ pub struct Timing {
     /// How often the host's own rank is measured again.
     #[serde(rename = "rank_refresh_ms", deserialize_with = "millis")]
     pub rank_refresh: Duration,
-    /// How long one approval question waits for the owner, from its receipt. Anything that holds
-    /// an operation open for the answer must wait at least this long.
+    /// How long one approval question waits for the owner, from its receipt. A question asked
+    /// after part of the prepare wait has already passed expires with what remains, less the
+    /// grace. Anything that holds an operation open for the answer must wait at least this long.
     #[serde(rename = "approval_timeout_ms", deserialize_with = "millis")]
     pub approval_timeout: Duration,
     /// How long local intent extraction may take for one owner turn. Shorter than the approval

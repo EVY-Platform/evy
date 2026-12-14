@@ -490,9 +490,11 @@ mod tests {
         })
         .await
         .unwrap();
-        let classifier = startup
-            .classifier()
-            .unwrap_or_else(|| panic!("{}", startup.log_line()));
+        let classifier = match &startup {
+            Startup::Shadow(classifier) => classifier,
+            Startup::Unavailable(error) => panic!("{error}"),
+            Startup::Off => panic!("permission classifier off"),
+        };
         let vector = FX.predictions[0].vector.clone();
         let got = classifier.predict_vector(vector).await.unwrap();
         for head in Head::ALL {

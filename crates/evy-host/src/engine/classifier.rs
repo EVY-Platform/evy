@@ -593,8 +593,8 @@ enum Startup {
 }
 
 impl Startup {
-    /// Start the configured mode. Never fails: an unavailable classifier is reported for the
-    /// log and leaves the rules alone. Blocking, like [`Classifier::load`].
+    /// Start the configured mode. Never fails: an unavailable classifier leaves the rules
+    /// alone. Blocking, like [`Classifier::load`].
     fn start(settings: &ClassifierSettings, data_dir: &Path) -> Self {
         match settings.mode {
             ClassifierMode::Off => Startup::Off,
@@ -609,20 +609,6 @@ impl Startup {
         match self {
             Startup::Shadow(classifier) => Some(classifier),
             Startup::Off | Startup::Unavailable(_) => None,
-        }
-    }
-
-    /// One line for the host log.
-    fn log_line(&self) -> String {
-        match self {
-            Startup::Off => String::from("permission classifier off"),
-            Startup::Shadow(c) => format!(
-                "permission classifier in shadow mode ({} golden vectors, max drift {:?})",
-                c.parity.vectors, c.parity.max_drift
-            ),
-            Startup::Unavailable(e) => {
-                format!("permission classifier unavailable, behaving as off: {e}")
-            }
         }
     }
 }
@@ -982,9 +968,17 @@ mod tests {
     fn shadow_without_a_bundle_behaves_as_off() {
         let tmp = tempfile::tempdir().unwrap();
         let startup = Startup::start(&settings(), tmp.path());
-        assert!(matches!(startup, Startup::Unavailable(_)));
+        #[cfg(feature = "permission-catboost")]
+        assert!(matches!(
+            startup,
+            Startup::Unavailable(LoadError::Missing(_))
+        ));
+        #[cfg(not(feature = "permission-catboost"))]
+        assert!(matches!(
+            startup,
+            Startup::Unavailable(LoadError::Unavailable)
+        ));
         assert!(startup.classifier().is_none());
-        assert!(!startup.log_line().is_empty());
     }
 
     #[cfg(not(feature = "permission-catboost"))]

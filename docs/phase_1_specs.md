@@ -451,6 +451,8 @@ Test a free local turn, a multi-call paid task, fallback after a failed call, a 
 
 Before Pi or Hermes executes a tool, the Rust host compares two sources of information. [Local intent extraction](#local-intent-extraction) identifies what the owner asked for. Four independent CatBoost classifiers assess the **proposed operation** using verified facts from the tool adapter. They predict access requirements, action confirmation requirements, risk (low, medium or high) and subject category. The host checks those answers against the actual operation, the current instruction and saved grants.
 
+That comparison is the Phase 1 target. The [current host](architecture.html#classifier) keeps classification off and never calls CatBoost during a turn. The [validation report](../training/permissions/reports/a5f7ccd0c3bd-validation.md) records 12 missed checks and 79 unnecessary prompts across 675 replays, so assistance stays disabled.
+
 - **Specific request.** A verified instruction covers the exact access, action or both that the owner requested, once, at any risk level. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
 - **High risk.** Ask every time for any uncovered checks. Even if neither flag is set, require confirmation unless the owner specifically requested the operation. Ignore saved permissions.
 - **Medium risk.** Ask once for each missing permission kind and remember approved kinds by subject. If neither flag is set, use the category’s action permission. Email access and email actions are separate grants.

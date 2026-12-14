@@ -41,13 +41,13 @@ EVY stores data in `~/Library/Application Support/EVY/default`. The `--data-dir`
 
 Pi and Hermes start with EVY's time and schedule tools. To enable [native file tools](docs/architecture.html#native-tools), set `native_tools.pi` or `native_tools.hermes` to `["files"]` in [config/host.json](config/host.json). Restart with `cargo run -p evy-desktop` to pick up the change.
 
-EVY allows routine reads and edits inside the workspace without prompting. Hermes asks its own question before an edit reaches EVY's gate. A file path in the question can match an earlier read and cause EVY to answer automatically. The gate still checks the edit separately. See [how questions are matched](docs/architecture.html#permission-limits).
+EVY allows routine reads and edits inside the workspace without prompting. Hermes asks the owner first, before an edit reaches EVY's gate. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
 
-By default, EVY can ask local Ollama to interpret chat messages even with file tools off. In `shadow` mode, neither inferred requests nor prohibitions affect permissions. Only [`enforce` mode](docs/architecture.html#intent) uses matched instructions from the current turn. Scheduled runs have no such instructions.
+Intent extraction is off by default. In `shadow` mode, neither inferred requests nor prohibitions affect permissions, and cancelling the turn cancels the extraction. Only [`enforce` mode](docs/architecture.html#intent) uses matched instructions from the current turn. Scheduled runs have no such instructions. The [permission classifier](docs/architecture.html#classifier) stays off and is never called during a turn.
 
-**When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, but the [gate can time out sooner](docs/architecture.html#permission-protocols). **Stop** declines the question and cancels approvals that haven't been claimed. EVY can offer **Allow and remember** below high risk. Hermes' own questions never offer it.
+**When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the gate's prepare budget](docs/architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](docs/architecture.html#questions). **Stop** declines the question, cancels approvals that haven't been claimed and cancels in-flight intent extraction. EVY can offer **Allow and remember** below high risk. Hermes' own questions never offer it.
 
-**Permissions** in the chat header lists grants saved on this Mac and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the button stays on **Revoking…**, the grant may still be active. See [questions and their lifetime](docs/architecture.html#questions).
+**Permissions** in the chat header lists grants saved on this Mac and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
 
 **To turn file tools off**, quit EVY, set both lists to `[]` and restart with the same command. [Disabling file tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
 
@@ -79,10 +79,10 @@ cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_en
 The tool and approval tests use a scripted model and need only Docker.
 
 ```sh
-cargo test --locked -p evy-host --test live_tools --test live_approvals -- --ignored --test-threads=1
+cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1
 ```
 
-The intent benchmark uses a separate Ollama model. Install it with `ollama pull qwen3.5:9b`. The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`.
+The intent benchmark uses a separate Ollama model. Install it with `ollama pull qwen3.5:9b`. The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`. It fails if that model is missing, if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.
 
 ```sh
 cargo test --locked -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture
