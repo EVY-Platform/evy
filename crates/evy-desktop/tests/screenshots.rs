@@ -1,5 +1,5 @@
 //! Offscreen PNGs (`harness = false`): renders the real views with `HeadlessAppContext` +
-//! `capture_screenshot` (GPUI's offscreen Metal renderer; no window server capture, so no Screen
+//! `capture_screenshot` (GPUI's offscreen renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
 //! PNGs in `target/screenshots/`, including the scheduling scene.
 //!

@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 
 use evy_host::config::endpoints::{OllamaManagement, mcp_url};
-use evy_host::config::{Environment, HostConfig, Settings};
+use evy_host::config::{Environment, HostConfig, Os, PerOs, Settings};
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::model::NoopModelManager;
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
@@ -23,7 +23,7 @@ const ENV_EXAMPLE: &str = include_str!("../../../.env.example");
 #[derive(Deserialize)]
 struct Fixture {
     mcp_port: u16,
-    defaults: Expect,
+    defaults: PerOs<Expect>,
     accepted: Vec<Accepted>,
     rejected: Vec<Rejected>,
     non_unicode: NonUnicode,
@@ -71,17 +71,33 @@ struct Expect {
 #[derive(Deserialize)]
 struct Accepted {
     why: String,
+    /// Set when the outcome depends on the OS. Absent means the case holds for every OS.
+    #[serde(default)]
+    os: Option<Os>,
     env: BTreeMap<String, String>,
     expect: Expect,
 }
 
 #[derive(Deserialize)]
 struct Rejected {
+    /// Set when the refusal depends on the OS. Absent means the case is refused on every OS.
+    #[serde(default)]
+    os: Option<Os>,
     env: BTreeMap<String, String>,
     /// The variable the error must name.
     names: String,
     /// A part of the value that must not be echoed.
     secret: Option<String>,
+    /// Further text the error must contain, such as the host-network refusal.
+    #[serde(default)]
+    says: Option<String>,
+}
+
+fn operating_systems(os: Option<Os>) -> Vec<Os> {
+    match os {
+        Some(os) => vec![os],
+        None => Os::ALL.to_vec(),
+    }
 }
 
 fn fixture() -> Fixture {
@@ -159,31 +175,53 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
 #[test]
 fn packaged_defaults_match_the_independent_expectations() {
     let f = fixture();
-    let settings = Settings::defaults();
-    check(&settings, &f.defaults, f.mcp_port, "defaults");
-    assert_eq!(settings, Settings::resolve(&Environment::empty()).unwrap());
+    for os in Os::ALL {
+        let settings = Settings::defaults_for(os);
+        check(
+            &settings,
+            f.defaults.get(os),
+            f.mcp_port,
+            &format!("defaults for {os:?}"),
+        );
+        assert_eq!(
+            settings,
+            Settings::resolve_for(os, &Environment::empty()).unwrap()
+        );
+    }
 }
 
 #[test]
 fn accepted_overrides_resolve_as_documented() {
     let f = fixture();
     for case in &f.accepted {
-        let settings =
-            Settings::resolve(&env(&case.env)).unwrap_or_else(|e| panic!("{}: {e:#}", case.why));
-        check(&settings, &case.expect, f.mcp_port, &case.why);
+        for os in operating_systems(case.os) {
+            let why = format!("{} ({os:?})", case.why);
+            let settings = Settings::resolve_for(os, &env(&case.env))
+                .unwrap_or_else(|e| panic!("{why}: {e:#}"));
+            check(&settings, &case.expect, f.mcp_port, &why);
+        }
     }
 }
 
 #[test]
 fn invalid_overrides_name_the_variable_without_echoing_secrets() {
     for case in fixture().rejected {
-        let err = match Settings::resolve(&env(&case.env)) {
-            Ok(_) => panic!("{:?} was accepted", case.env),
-            Err(e) => format!("{e:#}"),
-        };
-        assert!(err.contains(&case.names), "{:?}: {err}", case.env);
-        if let Some(secret) = case.secret {
-            assert!(!err.contains(&secret), "{:?} echoed: {err}", case.env);
+        for os in operating_systems(case.os) {
+            let err = match Settings::resolve_for(os, &env(&case.env)) {
+                Ok(_) => panic!("{:?} ({os:?}) was accepted", case.env),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(err.contains(&case.names), "{:?} ({os:?}): {err}", case.env);
+            if let Some(secret) = &case.secret {
+                assert!(
+                    !err.contains(secret),
+                    "{:?} ({os:?}) echoed: {err}",
+                    case.env
+                );
+            }
+            if let Some(says) = &case.says {
+                assert!(err.contains(says), "{:?} ({os:?}): {err}", case.env);
+            }
         }
     }
 }
@@ -212,15 +250,29 @@ fn non_unicode_values() {
 #[test]
 fn hosts_resolve_independently() {
     let f = fixture();
-    let a = Settings::resolve(&env(&f.accepted[0].env)).unwrap();
-    let b = Settings::defaults();
-    assert_ne!(a, b);
-    check(&b, &f.defaults, f.mcp_port, "defaults after an override");
     let [host_a, host_b] = &f.hosts;
-    let config_a = HostConfig::new(&host_a.name, &host_a.data_dir).with_settings(a.clone());
+    for os in Os::ALL {
+        let shared = f
+            .accepted
+            .iter()
+            .find(|case| case.os.is_none())
+            .expect("an override that holds on every OS");
+        let a = Settings::resolve_for(os, &env(&shared.env)).unwrap();
+        let b = Settings::defaults_for(os);
+        assert_ne!(a, b);
+        check(
+            &b,
+            f.defaults.get(os),
+            f.mcp_port,
+            "defaults after an override",
+        );
+        let config_a = HostConfig::new(&host_a.name, &host_a.data_dir).with_settings(a.clone());
+        assert_eq!(*config_a.settings, a);
+    }
+    // `HostConfig::new` uses the OS this build runs on.
+    let current = Settings::defaults();
     let config_b = HostConfig::new(&host_b.name, &host_b.data_dir);
-    assert_eq!(*config_a.settings, a);
-    assert_eq!(*config_b.settings, b);
+    assert_eq!(*config_b.settings, current);
 }
 
 /// The checked-in `.env.example` is generated from `config/env.json` and the defaults.

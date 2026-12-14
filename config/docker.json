@@ -1,5 +1,9 @@
 {
   "gateway": "host.docker.internal",
+  "network": {
+    "macos": "bridge",
+    "linux": "host"
+  },
   "container": {
     "workspace": "/workspace"
   },

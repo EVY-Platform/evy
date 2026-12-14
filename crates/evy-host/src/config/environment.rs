@@ -216,8 +216,12 @@ pub(crate) fn model(env: &Environment, target: EnvTarget) -> Result<Option<Strin
 
 /// `.env.example`: one commented line per variable with its packaged default, generated from
 /// `config/env.json` and the resolved defaults (a test keeps the checked-in copy in step).
+///
+/// A default that is the same on every OS stays one line. A default that differs is one line per
+/// OS, each after its own `os_labels` comment line, so the file can show both without naming an OS
+/// in code and every assignment is valid shell once uncommented.
 pub fn env_example() -> String {
-    let defaults = super::Settings::defaults();
+    let resolved = super::Os::ALL.map(|os| (os, super::Settings::defaults_for(os)));
     let mut out = String::new();
     out.push_str(
         "# EVY environment overrides. Generated from config/env.json: do not edit by hand.\n\
@@ -227,13 +231,21 @@ pub fn env_example() -> String {
     for v in &ENV.variables {
         out.push('\n');
         let _ = writeln!(out, "# {}", v.summary);
-        match defaults.example_default(v.target) {
-            Some(value) => {
-                let _ = writeln!(out, "# {}={value}", v.name);
+        let values: Vec<_> = resolved
+            .iter()
+            .map(|(os, settings)| (*os, settings.example_default(v.target)))
+            .collect();
+        let same = values.iter().all(|(_, value)| value == &values[0].1);
+        let rows = if same {
+            &values[..1]
+        } else {
+            values.as_slice()
+        };
+        for (os, value) in rows {
+            if !same {
+                let _ = writeln!(out, "# {}:", ENV.os_labels.get(*os));
             }
-            None => {
-                let _ = writeln!(out, "# {}=", v.name);
-            }
+            let _ = writeln!(out, "# {}={}", v.name, value.as_deref().unwrap_or(""));
         }
     }
     out
