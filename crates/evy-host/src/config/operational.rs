@@ -123,6 +123,9 @@ pub enum ConnectivityProbe {
     DefaultRoute {
         routes: String,
         interfaces: String,
+        /// `RTF_UP` (`linux/route.h`): the bit of the hexadecimal `Flags` column that marks a
+        /// usable route.
+        up_flag: u32,
     },
 }
 

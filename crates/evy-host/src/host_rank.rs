@@ -88,9 +88,11 @@ impl Connectivity {
     fn read(probe: &ConnectivityProbe) -> (Self, Option<NetworkInterface>) {
         match probe {
             ConnectivityProbe::System {} => Self::current(),
-            ConnectivityProbe::DefaultRoute { routes, interfaces } => {
-                read_default_route(Path::new(routes), Path::new(interfaces))
-            }
+            ConnectivityProbe::DefaultRoute {
+                routes,
+                interfaces,
+                up_flag,
+            } => read_default_route(Path::new(routes), Path::new(interfaces), *up_flag),
         }
     }
 
@@ -319,7 +321,8 @@ fn known_memory(bytes: u64) -> Option<u64> {
 
 /// Mains state from a sysfs `power_supply` class. `None` is an unreadable root.
 ///
-/// Plugged in when any supply other than a battery is online, or when no supply is a system
+/// Plugged in when any supply other than a battery is online (`1`, or `2` for programmable
+/// power such as USB-C PD), or when no supply is a system
 /// battery. A battery whose `scope` is `Device` is a peripheral (a mouse, a keyboard). A class
 /// with no supplies is a desktop: plugged in, and known.
 fn read_power_supply(root: &Path) -> Option<bool> {
@@ -340,7 +343,7 @@ fn read_power_supply(root: &Path) -> Option<bool> {
             if sysfs_line(&path.join("scope")).as_deref() != Some("Device") {
                 system_battery = true;
             }
-        } else if sysfs_line(&path.join("online")).as_deref() == Some("1") {
+        } else if matches!(sysfs_line(&path.join("online")).as_deref(), Some("1" | "2")) {
             external_online = true;
         }
     }
@@ -353,7 +356,8 @@ fn sysfs_line(path: &Path) -> Option<String> {
         .map(|text| text.trim().to_owned())
 }
 
-/// Interface of the default route, the `00000000` destination with the lowest metric.
+/// Interface of the default route: the up route with a `00000000` destination and mask and the
+/// lowest metric. A VPN's `0.0.0.0/1` half shares the destination but is not a default route.
 ///
 /// A `wireless` directory under that interface is Wi-Fi; any other interface is Ethernet. No
 /// default route, or a table that cannot be read, is [`Connectivity::Unknown`]. The table has no
@@ -361,11 +365,12 @@ fn sysfs_line(path: &Path) -> Option<String> {
 fn read_default_route(
     routes: &Path,
     interfaces: &Path,
+    up_flag: u32,
 ) -> (Connectivity, Option<NetworkInterface>) {
     let Ok(table) = std::fs::read_to_string(routes) else {
         return (Connectivity::Unknown, None);
     };
-    let Some(iface) = default_interface(&table) else {
+    let Some(iface) = default_interface(&table, up_flag) else {
         return (Connectivity::Unknown, None);
     };
     if interfaces.join(&iface).join("wireless").is_dir() {
@@ -375,23 +380,28 @@ fn read_default_route(
     }
 }
 
-fn default_interface(table: &str) -> Option<String> {
+fn default_interface(table: &str, up_flag: u32) -> Option<String> {
     let mut lines = table.lines().filter(|line| !line.trim().is_empty());
     let columns: Vec<&str> = lines.next()?.split_whitespace().collect();
     let iface_at = columns.iter().position(|column| *column == "Iface")?;
     let dest_at = columns.iter().position(|column| *column == "Destination")?;
     let metric_at = columns.iter().position(|column| *column == "Metric")?;
+    let mask_at = columns.iter().position(|column| *column == "Mask")?;
+    let flags_at = columns.iter().position(|column| *column == "Flags")?;
     let mut best: Option<(u64, String)> = None;
     for line in lines {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        let (Some(dest), Some(metric_text), Some(iface)) = (
+        let (Some(dest), Some(mask), Some(flags), Some(metric_text), Some(iface)) = (
             fields.get(dest_at).copied(),
+            fields.get(mask_at).copied(),
+            fields.get(flags_at).copied(),
             fields.get(metric_at).copied(),
             fields.get(iface_at).copied(),
         ) else {
             continue;
         };
-        if dest != "00000000" {
+        let up = u32::from_str_radix(flags, 16).is_ok_and(|flags| flags & up_flag != 0);
+        if dest != "00000000" || mask != "00000000" || !up {
             continue;
         }
         let Ok(metric) = metric_text.parse::<u64>() else {
@@ -631,6 +641,12 @@ mod tests {
 
     #[test]
     fn linux_default_route_uses_the_lowest_metric_and_the_wireless_directory() {
+        let settings = crate::config::Settings::defaults_for(crate::config::Os::Linux);
+        let ConnectivityProbe::DefaultRoute { up_flag, .. } =
+            settings.engine().host_rank.connectivity_probe
+        else {
+            panic!("the packaged Linux connectivity probe reads the default route");
+        };
         for case in &FX.routes {
             let dir = tempfile::tempdir().unwrap();
             let routes = dir.path().join("route");
@@ -640,7 +656,7 @@ mod tests {
             for iface in &case.wireless {
                 std::fs::create_dir_all(interfaces.join(iface).join("wireless")).unwrap();
             }
-            let (connectivity, interface) = read_default_route(&routes, &interfaces);
+            let (connectivity, interface) = read_default_route(&routes, &interfaces, up_flag);
             assert_eq!(connectivity, case.connectivity, "{}", case.name);
             assert_eq!(interface, case.interface, "{}", case.name);
         }

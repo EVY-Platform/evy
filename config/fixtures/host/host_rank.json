@@ -105,6 +105,27 @@
       "power_known": true
     },
     {
+      "name": "usb_c_programmable",
+      "unreadable": false,
+      "supplies": [
+        {
+          "name": "ucsi-source-psy-USBC000:001",
+          "files": {
+            "type": "USB\n",
+            "online": "2\n"
+          }
+        },
+        {
+          "name": "BAT0",
+          "files": {
+            "type": "Battery\n"
+          }
+        }
+      ],
+      "plugged_in": true,
+      "power_known": true
+    },
+    {
       "name": "unreadable",
       "unreadable": true,
       "supplies": [],
@@ -140,6 +161,24 @@
       "wireless": [],
       "connectivity": "unknown",
       "interface": null
+    },
+    {
+      "name": "vpn_half_routes_are_not_default",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\ntun0\t00000000\t0100080A\t0003\t0\t0\t0\t00000080\t0\t0\t0\ntun0\t00000080\t0100080A\t0003\t0\t0\t0\t00000080\t0\t0\t0\n",
+      "wireless": [
+        "wlan0"
+      ],
+      "connectivity": "wifi",
+      "interface": "Wifi"
+    },
+    {
+      "name": "down_route_is_not_default",
+      "table": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t00000000\t0101A8C0\t0002\t0\t0\t100\t00000000\t0\t0\t0\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n",
+      "wireless": [
+        "wlan0"
+      ],
+      "connectivity": "wifi",
+      "interface": "Wifi"
     }
   ]
 }

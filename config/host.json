@@ -69,7 +69,8 @@
       "linux": {
         "source": "default_route",
         "routes": "/proc/net/route",
-        "interfaces": "/sys/class/net"
+        "interfaces": "/sys/class/net",
+        "up_flag": 1
       }
     }
   },
