@@ -3528,18 +3528,41 @@ async fn approval_sensitive_read_asks_once_and_the_answer_decides_it() {
     assert!(denied(&reply, reason("declined")), "{reply}");
     assert!(host.snap().grants.is_empty());
 
-    host.send(Command::ShowPermissionHistory);
-    let history = host
-        .wait_event(|e| matches!(e, Event::PermissionHistory(_)))
-        .await;
-    assert!(matches!(history, Event::PermissionHistory(rows) if !rows.is_empty()));
+    let (reply, history) = oneshot::channel();
+    host.ask(HistoryRequest::Permissions { reply });
+    let rows = answered("permission history", history)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!rows.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 
 #[tokio::test]
+async fn approval_a_slow_history_read_does_not_block_stop() {
+    let held = HistoryGate::new();
+    let (_fixture, mut host) = approval_host(Opts {
+        hooks: held.hooks(),
+        ..Opts::default()
+    })
+    .await;
+    let (chat, _) = host.streaming(&FX.approvals.prompt).await;
+    let (reply, history) = oneshot::channel();
+    host.ask(HistoryRequest::Permissions { reply });
+    held.wait_held().await;
+    assert!(host.stop(&chat).await.cancelled);
+    held.release_one();
+    answered("permission history", history)
+        .await
+        .unwrap()
+        .unwrap();
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
     let form = call("form_send");
 
@@ -3569,10 +3592,57 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(proceeds(&covered), "{covered}");
     assert!(host.snap().pending_approvals.is_empty());
 
-    // Withdrawing the grants stops the step that relied on them before it runs.
-    for grant in host.snap().grants {
-        host.send(Command::RevokeGrant { grant: grant.id });
+    use evy_host::api::RevokeOutcome;
+    async fn revoke(host: &mut Host, id: &str) -> RevokeOutcome {
+        host.send(Command::RevokeGrant {
+            grant: id.to_owned(),
+        });
+        let Event::GrantRevoked { grant, outcome } = host
+            .wait_event(|e| matches!(e, Event::GrantRevoked { .. }))
+            .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(grant, id);
+        outcome
     }
+    let grants = host.snap().grants;
+    let (first, second) = (&grants[0].id, &grants[1].id);
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER block_revoke BEFORE UPDATE OF revoked_at_ms ON grants
+                      BEGIN SELECT RAISE(ABORT, 'write failed'); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        revoke(&mut host, first).await,
+        RevokeOutcome::Failed {
+            message: TEXT["revoke_failed"].as_str().unwrap().to_owned(),
+        }
+    );
+    assert_eq!(host.snap().grants, grants);
+    db.execute_batch("DROP TRIGGER block_revoke").unwrap();
+
+    // The write succeeds, but the other row cannot be decoded on refresh.
+    db.execute(
+        "UPDATE grants SET account_label=CAST(x'80' AS TEXT) WHERE id=?1",
+        [second],
+    )
+    .unwrap();
+    assert_eq!(
+        revoke(&mut host, first).await,
+        RevokeOutcome::RefreshFailed {
+            message: TEXT["refresh_failed"].as_str().unwrap().to_owned(),
+        }
+    );
+    host.wait_snap("only the confirmed withdrawal disappears", |s| {
+        s.grants == grants[1..]
+    })
+    .await;
+    db.execute("UPDATE grants SET account_label=NULL WHERE id=?1", [second])
+        .unwrap();
+    assert_eq!(revoke(&mut host, first).await, RevokeOutcome::Absent);
+    assert_eq!(revoke(&mut host, second).await, RevokeOutcome::Revoked);
     host.wait_snap("no saved grants", |s| s.grants.is_empty())
         .await;
     let refused = gate.claim(&covered, &form["arguments"]).await;
@@ -3584,6 +3654,50 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(host.stop(&chat).await.cancelled);
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(denied(&reply, reason("cancelled")), "{reply}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_remembering_one_public_form_does_not_authorize_another_site() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let mut form = call("form_send").clone();
+    let browser = &mut form["observed"]["browser"];
+    browser["authenticated"] = json!(false);
+    let waiting = gate.ask("form", &form);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Remember);
+    assert!(proceeds(&waiting.await.unwrap().unwrap()));
+    assert!(proceeds(&gate.prepare("again", &form).await));
+
+    let other = &call("figma_purchase")["observed"]["browser"];
+    let mut redirected = form.clone();
+    redirected["observed"]["browser"]["form"]["action"] = other["form"]["action"].clone();
+    let waiting = gate.ask("redirected", &redirected);
+    let question = host.questions(1).await;
+    assert!(question.remembers.is_none());
+    host.answer(&question, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+
+    form["observed"]["browser"]["final_url"] = other["final_url"].clone();
+    let waiting = gate.ask("other", &form);
+    let question = host.questions(1).await;
+    let target = url::Url::parse(
+        form["observed"]["browser"]["form"]["action"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        question.question.contains(target.host_str().unwrap()),
+        "{question:?}"
+    );
+    let origin = url::Url::parse(other["final_url"].as_str().unwrap()).unwrap();
+    assert_eq!(question.effect[0].value, origin.host_str().unwrap());
+    assert_eq!(question.effect[1].value, target.host_str().unwrap());
+    host.answer(&question, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 
@@ -3761,6 +3875,97 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
 }
 
 #[tokio::test]
+async fn approval_two_questions_share_the_original_prepare_deadline() {
+    let opts = Opts {
+        settings: Some(short_approvals()),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = gate.ask("form", call("form_send"));
+    let access = host.questions(1).await;
+    let budget = FX.approvals.short.approval_timeout_ms;
+    tokio::time::sleep(budget / 2).await;
+    host.answer(&access, OwnerDecision::Approve);
+    let action = host.next_question(&access).await;
+    assert_eq!(action.kind, ApprovalKind::Action);
+    assert_eq!(action.expires_at_ms, access.expires_at_ms);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(denied(&reply, reason("expired")), "{reply}");
+    host.answer(&action, OwnerDecision::Remember);
+    let result = host.finish(&chat).await;
+    assert_eq!(
+        result.error.as_deref(),
+        TEXT["turn_errors"]["expired"].as_str()
+    );
+    assert!(host.snap().grants.is_empty());
+    host.shutdown().await;
+}
+
+async fn claim_original_once(gate: &Gate, permit: &Value, call: &Value) {
+    let changed = gate.claim(permit, &FX.approvals.changed_arguments).await;
+    assert_eq!(changed["ok"], GATE["replies"]["refused"]["ok"]);
+    assert!(claimed(&gate.claim(permit, &call["arguments"]).await));
+    let repeated = gate.claim(permit, &call["arguments"]).await;
+    assert_eq!(repeated["ok"], GATE["replies"]["refused"]["ok"]);
+}
+
+#[tokio::test]
+async fn approval_failed_recovery_pauses_protected_work_until_restart() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
+    let (_, gate) = host.streaming(&FX.approvals.prompt).await;
+    let write = call("workspace_write");
+    let pending = gate.prepare("pending", write).await;
+    let in_flight = gate.prepare("in-flight", write).await;
+    assert!(proceeds(&pending) && proceeds(&in_flight));
+    claim_original_once(&gate, &in_flight, write).await;
+    host.kill().await;
+    drop(host);
+
+    // Opening succeeds. Only the recovery transaction fails.
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER block_recovery BEFORE UPDATE OF state ON operations
+                      BEGIN SELECT RAISE(ABORT, 'recovery failed'); END;",
+    )
+    .unwrap();
+    let mut host = fixture.ready().await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    assert!(pauses(&gate.prepare("page", call("signed_in_page")).await));
+    let routine = gate.prepare("routine", write).await;
+    assert!(proceeds(&routine));
+    claim_original_once(&gate, &routine, write).await;
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+
+    db.execute_batch("DROP TRIGGER block_recovery").unwrap();
+    let state = |op: &Value| {
+        db.query_row(
+            "SELECT state FROM operations WHERE id = ?1",
+            [op["operation"].as_str().unwrap()],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(state(&pending), "pending");
+    assert_eq!(state(&in_flight), "dispatching");
+    for _ in 0..2 {
+        let mut host = fixture.ready().await;
+        assert_eq!(state(&pending), "expired");
+        assert_eq!(state(&in_flight), "unknown");
+        let recovered: i64 = db
+            .query_row(
+                "SELECT count(*) FROM audit WHERE source = 'recovery'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recovered, 2);
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn approval_an_unclaimed_permit_expires() {
     let opts = Opts {
         settings: Some(short_approvals()),
@@ -3925,7 +4130,7 @@ async fn approval_a_restart_forgets_the_pending_question() {
 }
 
 #[tokio::test]
-async fn approval_a_native_request_and_the_gate_share_one_question() {
+async fn approval_an_unverified_gate_cannot_share_a_native_question_even_with_the_same_id() {
     let fixture = HostFixture::new();
     fixture
         .fakes
@@ -3943,22 +4148,27 @@ async fn approval_a_native_request_and_the_gate_share_one_question() {
     let gate = host.gate(session);
     let command = &FX.approvals.native_command;
     let waiting = gate.ask(&FAKE.permission.tool_call, command);
-    host.wait_logged(&format!(
-        "{} asks to use {}",
-        RuntimeKind::Pi,
-        command["tool"].as_str().unwrap()
-    ))
-    .await;
-    // Still one question for one effect.
-    assert_eq!(host.snap().pending_approvals.len(), 1);
-    host.answer(&question, OwnerDecision::Approve);
-    assert!(proceeds(&waiting.await.unwrap().unwrap()));
+    // The second question exceeds the configured limit. Neither may proceed.
     let reply = host.finish(&chat).await;
-    let allowed = FAKE.replies.permission(
-        &FAKE.replies.permission_selected(&FAKE.permission.allow.id),
-        1,
+    assert_eq!(
+        reply.error.as_deref(),
+        TEXT["turn_errors"]["too_many_questions"].as_str()
     );
-    assert_eq!(reply.ok(), allowed);
+    assert!(denied(
+        &waiting.await.unwrap().unwrap(),
+        reason("too_many_questions")
+    ));
+    assert!(host.snap().grants.is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_a_withdrawn_native_question_cannot_commit_the_turn() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let reply = host.prompt(None, &FAKE.keywords.permission_withdraw).await;
+    assert!(reply.cancelled && reply.turn_id.is_none(), "{reply:?}");
+    assert!(host.snap().pending_approvals.is_empty());
     host.shutdown().await;
 }
 
@@ -4010,6 +4220,12 @@ async fn history_lists_saved_chats_before_the_runtime_is_ready() {
     let (prepares, starts) = (pi.prepares(), pi.starts());
     let prepare = pi.hold_next_prepare();
     let mut host = Host::start(&fixture.dir, &fixture.fakes, Opts::default());
+    let (reply, history) = oneshot::channel();
+    host.ask(HistoryRequest::Permissions { reply });
+    answered("permission history during startup", history)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(host.list().await, saved);
     // Asked again while startup is known to be stuck in prepare.
     wait_until("startup reaches prepare", || pi.prepares() == prepares + 1).await;

@@ -79,6 +79,7 @@
   "clipped_explanation": "This step is too long to show in full, so it cannot be approved here.",
   "labels": {
     "site": "Site",
+    "receiver": "Receiver",
     "page": "Page",
     "recipients": "Recipients",
     "amount": "Amount",
@@ -117,6 +118,8 @@
     "travel": "my travel plans",
     "unknown": "something EVY could not identify"
   },
+  "revoke_failed": "EVY couldn't withdraw this permission.",
+  "refresh_failed": "EVY withdrew this permission, but couldn't refresh the list.",
   "turn_errors": {
     "expired": "A permission question was not answered in time, so EVY stopped this reply.",
     "too_many_questions": "EVY needed too many permission answers at once, so it stopped this reply."

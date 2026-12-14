@@ -109,13 +109,14 @@ impl Candidates {
     /// Every piece of evidence must be the owner's own words: present in the authenticated
     /// text, and not only inside something the owner quoted.
     pub(crate) fn validate(&self, input: &OwnerInput) -> Result<()> {
+        let quoted = quoted_spans(&input.text);
         let evidence = (self.requests.iter().map(|r| &r.evidence))
             .chain(self.constraints.iter().map(|c| &c.evidence))
             .chain(self.exclusions.iter().map(|e| &e.evidence));
         for quote in evidence {
             let quote = quote.trim();
             ensure!(!quote.is_empty(), "a candidate has no evidence");
-            if !said_by_owner(&input.text, quote) {
+            if !said_by_owner(&input.text, quote, &quoted) {
                 // The evidence itself is turn-local owner text: never echo it.
                 bail!("a candidate's evidence is not in the owner's own words");
             }
@@ -124,18 +125,21 @@ impl Candidates {
     }
 }
 
-/// Whether `quote` occurs in `text` outside every quoted span.
-fn said_by_owner(text: &str, quote: &str) -> bool {
-    let quoted = quoted_spans(text);
+/// Whether `quote` occurs in `text` outside every quoted span. Every occurrence counts, so a
+/// phrase that is only quoted once can still be the owner's own words later in the text.
+fn said_by_owner(text: &str, quote: &str, quoted: &[(usize, usize)]) -> bool {
     text.match_indices(quote).any(|(start, found)| {
-        let end = start + found.len();
-        !quoted
-            .iter()
-            .any(|&(open, close)| open < start && end <= close)
+        // Quotation delimiters, whitespace and punctuation cannot establish authorship.
+        found.char_indices().any(|(offset, c)| {
+            c.is_alphanumeric()
+                && !quoted
+                    .iter()
+                    .any(|&(open, close)| (open..close).contains(&(start + offset)))
+        })
     })
 }
 
-/// Byte ranges from each opening quotation mark to its closing one (or to the end of the text
+/// Byte ranges inside the quotation marks (or to the end of the text
 /// when it is never closed), for the quotation marks in the contract.
 fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
     let pairs = &PERMISSIONS.intent.quotes;
@@ -152,7 +156,7 @@ fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
                 open = pairs
                     .iter()
                     .find(|(opening, _)| *opening == c)
-                    .map(|(_, close)| (index, *close));
+                    .map(|(_, close)| (index + c.len_utf8(), *close));
             }
         }
     }

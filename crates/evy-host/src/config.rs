@@ -145,7 +145,7 @@ pub struct ToolSettings {
     pub tool_wait: Duration,
     /// How long a gate's `prepare` may stay open for the decision. The owner may be answering a
     /// question, so it is the approval timeout plus the grace: the engine's own expiry always
-    /// answers first.
+    /// answers first, and each question is capped at the time left after that grace.
     pub prepare_wait: Duration,
 }
 
