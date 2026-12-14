@@ -353,7 +353,7 @@ pub(crate) fn render_hermes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Environment, Settings};
+    use crate::config::{Environment, Os, Settings};
 
     #[derive(serde::Deserialize)]
     struct Case {
@@ -402,8 +402,9 @@ mod tests {
         .unwrap()
     }
 
+    /// Recorded profiles name the macOS model, so render them for that OS on either platform.
     fn settings(env: &std::collections::BTreeMap<String, String>) -> Settings {
-        Settings::resolve(&Environment::from_pairs(env)).unwrap()
+        Settings::resolve_for(Os::Macos, &Environment::from_pairs(env)).unwrap()
     }
 
     fn parse_yaml(text: &str) -> Value {
@@ -548,10 +549,11 @@ mod tests {
     }
 
     /// Stored identity digests never drift, or every cached session would be discarded.
+    /// The recorded digests are the macOS model.
     #[test]
     fn identity_digests_match_the_recorded_values() {
         let want = fixture().identity_digests;
-        let defaults = Settings::defaults();
+        let defaults = Settings::defaults_for(Os::Macos);
         for kind in RuntimeKind::ALL {
             let digest = identity(kind, defaults.model()).digest(kind);
             assert_eq!(digest, want[kind.as_str()], "{kind}");
@@ -567,7 +569,7 @@ mod tests {
             let changed = settings(env);
             assert_ne!(
                 render_pi(changed.model(), None, None).unwrap(),
-                render_pi(Settings::defaults().model(), None, None).unwrap(),
+                render_pi(Settings::defaults_for(Os::Macos).model(), None, None).unwrap(),
                 "{env:?} should change the rendered profile"
             );
             for kind in RuntimeKind::ALL {

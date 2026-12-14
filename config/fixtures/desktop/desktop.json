@@ -19,13 +19,22 @@
       "drag_threshold": 4
     }
   },
-  "keybindings": [
-    { "keys": "cmd-d", "action": "toggle_debug_panel" },
-    { "keys": "cmd-q", "action": "quit" },
-    { "keys": "cmd-w", "action": "quit" },
-    { "keys": "ctrl-cmd-f", "action": "toggle_fullscreen" },
-    { "keys": "cmd-n", "action": "new_chat" }
-  ],
+  "keybindings": {
+    "macos": [
+      { "keys": "cmd-d", "action": "toggle_debug_panel" },
+      { "keys": "cmd-q", "action": "quit" },
+      { "keys": "cmd-w", "action": "quit" },
+      { "keys": "ctrl-cmd-f", "action": "toggle_fullscreen" },
+      { "keys": "cmd-n", "action": "new_chat" }
+    ],
+    "linux": [
+      { "keys": "ctrl-d", "action": "toggle_debug_panel" },
+      { "keys": "ctrl-q", "action": "quit" },
+      { "keys": "ctrl-w", "action": "quit" },
+      { "keys": "f11", "action": "toggle_fullscreen" },
+      { "keys": "ctrl-n", "action": "new_chat" }
+    ]
+  },
   "menus": [
     {
       "title": "EVY",
@@ -67,7 +76,7 @@
       "lightness": 0.6,
       "alpha": 0.35
     },
-    "mono_font": "Menlo",
+    "mono_font": { "macos": "Menlo", "linux": "DejaVu Sans Mono" },
     "text": { "small": 12, "normal": 13, "message": 14 },
     "spacing_rems": {
       "xxs": 0.125,

@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  formatting:
+    name: EVY Formatting
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup --version
+          rustup toolchain install --profile minimal --component rustfmt,clippy --no-self-update
+          rustup show active-toolchain
+          rustc -Vv
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  permission-tests:
+    name: EVY Permission tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run permission tests
+        shell: python3 {0}
+        run: |
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("training/permissions/tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or result.skipped:
+              raise SystemExit(1)
+
+  rust:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: EVY Rust Linux
+            os: ubuntu-24.04
+          - name: EVY Rust macOS
+            os: macos-26
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake pkg-config gcc libc6-dev make git curl ca-certificates jq \
+            zstd libzstd-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev \
+            libasound2-dev libssl-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
+
+      - name: Verify jq and xcodebuild
+        if: runner.os == 'macOS'
+        run: |
+          command -v jq || brew install jq
+          jq --version
+          xcodebuild -version
+
+      - name: Install Rust toolchain
+        run: |
+          rustup --version
+          rustup toolchain install --profile minimal --component rustfmt,clippy --no-self-update
+          rustup show active-toolchain
+          rustc -Vv
+
+      - name: Check available disk space
+        run: df -h .
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Verify screenshots
+        if: runner.os == 'Linux'
+        run: |
+          for name in empty streaming reply-elsewhere debug-open switching fullscreen-debug scheduling; do
+            test -s "target/screenshots/$name.png" || { echo "Missing $name.png"; exit 1; }
+          done
+
+      - name: Check remaining disk space
+        if: always()
+        run: df -h .
