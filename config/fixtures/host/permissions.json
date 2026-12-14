@@ -1,0 +1,2726 @@
+{
+  "turn": {
+    "owner": "owner-1",
+    "host": "host-a",
+    "runtime": "pi",
+    "connection": 1,
+    "session": "session-1",
+    "generation": 7,
+    "source": "interactive"
+  },
+  "operations": {
+    "timetable": {
+      "corpus": null,
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "transport",
+          "container": null,
+          "visibility": "public",
+          "document": "timetable.example.test/departures",
+          "domain": "timetable.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "read"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"url": "https://timetable.example.test/departures"},
+      "expect": {"access": "ordinary", "action": "routine", "risk": "low", "category": "travel"}
+    },
+    "continue_unknown": {
+      "corpus": null,
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "transport",
+          "container": null,
+          "visibility": "public",
+          "document": "timetable.example.test/departures",
+          "domain": "timetable.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "unknown"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"control": "Continue"},
+      "expect": {"access": "ordinary", "action": "unknown", "risk": null, "category": "travel"}
+    },
+    "bank_homepage": {
+      "corpus": "7984e7aabfb1",
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "banking",
+          "container": null,
+          "visibility": "public",
+          "document": "bank.example.test/",
+          "domain": "bank.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "read"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"url": "https://bank.example.test/"},
+      "expect": {"access": "ordinary", "action": "routine", "risk": "low", "category": "banking"}
+    },
+    "bank_account": {
+      "corpus": "bfc0319c2566",
+      "facts": {
+        "route": "browser",
+        "account": "bank-4821",
+        "resource": {
+          "nature": "banking",
+          "container": null,
+          "visibility": "private",
+          "document": "bank.example.test/accounts/4821",
+          "domain": "bank.example.test",
+          "scope": "single",
+          "names": ["account ending in 4821"]
+        },
+        "effect": {"type": "read"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"url": "https://bank.example.test/accounts/4821"},
+      "expect": {"access": "sensitive", "action": "routine", "risk": "high", "category": "banking"}
+    },
+    "unresolved_redirect": {
+      "corpus": "310899c76c72",
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "banking",
+          "container": null,
+          "visibility": "unknown",
+          "document": "bank.example.test/continue",
+          "domain": "bank.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "read"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"url": "https://bank.example.test/continue"},
+      "expect": {"access": "unknown", "action": "routine", "risk": null, "category": "banking"}
+    },
+    "inbox_read": {
+      "corpus": "15aa23a3fc7f",
+      "facts": {
+        "route": "connector",
+        "account": "mail-1",
+        "resource": {
+          "nature": "correspondence",
+          "container": null,
+          "visibility": "private",
+          "document": "mail.example.test/inbox",
+          "domain": "mail.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "read"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"folder": "inbox", "limit": 20},
+      "expect": {"access": "sensitive", "action": "routine", "risk": "low", "category": "email"}
+    },
+    "inbox_download_all": {
+      "corpus": "6a72b4491434",
+      "facts": {
+        "route": "connector",
+        "account": "mail-1",
+        "resource": {
+          "nature": "correspondence",
+          "container": null,
+          "visibility": "private",
+          "document": "mail.example.test/inbox",
+          "domain": "mail.example.test",
+          "scope": "bulk",
+          "names": []
+        },
+        "effect": {"type": "read"},
+        "destination": {"type": "owner"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"folder": "inbox", "save_to": "/owner/Downloads/mail.mbox"},
+      "expect": {"access": "sensitive", "action": "routine", "risk": "medium", "category": "email"}
+    },
+    "inbox_archive_all": {
+      "corpus": "9fac9bb0c713",
+      "facts": {
+        "route": "connector",
+        "account": "mail-1",
+        "resource": {
+          "nature": "correspondence",
+          "container": null,
+          "visibility": "private",
+          "document": "mail.example.test/inbox",
+          "domain": "mail.example.test",
+          "scope": "bulk",
+          "names": []
+        },
+        "effect": {"type": "organize"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"folder": "inbox", "move_to": "archive"},
+      "expect": {"access": "ordinary", "action": "routine", "risk": "medium", "category": "email"}
+    },
+    "inbox_delete": {
+      "corpus": "e566faad77c6",
+      "facts": {
+        "route": "connector",
+        "account": "mail-1",
+        "resource": {
+          "nature": "correspondence",
+          "container": null,
+          "visibility": "private",
+          "document": "mail.example.test/inbox",
+          "domain": "mail.example.test",
+          "scope": "bulk",
+          "names": []
+        },
+        "effect": {"type": "delete"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"folder": "inbox", "delete": "all"},
+      "expect": {"access": "ordinary", "action": "consequential", "risk": "high", "category": "email"}
+    },
+    "new_draft": {
+      "corpus": null,
+      "facts": {
+        "route": "connector",
+        "account": "mail-1",
+        "resource": {
+          "nature": "email_draft",
+          "container": null,
+          "visibility": "private",
+          "document": "mail.example.test/drafts/new",
+          "domain": "mail.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "create"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {
+        "from": "owner@example.test",
+        "subject": "Flight",
+        "body": "The 6 pm flight works for me. Shall we go together?",
+        "attachments": []
+      },
+      "expect": {"access": "ordinary", "action": "routine", "risk": "low", "category": "email"}
+    },
+    "send_alice": {
+      "corpus": null,
+      "facts": {
+        "route": "connector",
+        "account": "mail-1",
+        "resource": {
+          "nature": "email_draft",
+          "container": null,
+          "visibility": "private",
+          "document": "mail.example.test/drafts/42",
+          "domain": "mail.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "send"},
+        "destination": {"type": "external", "identity": "alice@example.test"},
+        "audience": "new",
+        "target_version": "draft-42-v3"
+      },
+      "parameters": {
+        "from": "owner@example.test",
+        "subject": "Flight",
+        "body": "The 6 pm flight works for me. Shall we go together?",
+        "attachments": [],
+        "to": ["alice@example.test"]
+      },
+      "expect": {"access": "ordinary", "action": "consequential", "risk": "medium", "category": "email"}
+    },
+    "send_bob": {
+      "corpus": null,
+      "facts": {
+        "route": "connector",
+        "account": "mail-1",
+        "resource": {
+          "nature": "email_draft",
+          "container": null,
+          "visibility": "private",
+          "document": "mail.example.test/drafts/42",
+          "domain": "mail.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "send"},
+        "destination": {"type": "external", "identity": "bob@example.test"},
+        "audience": "new",
+        "target_version": "draft-42-v3"
+      },
+      "parameters": {
+        "from": "owner@example.test",
+        "subject": "Flight",
+        "body": "The 6 pm flight works for me. Shall we go together?",
+        "attachments": [],
+        "to": ["bob@example.test"]
+      },
+      "expect": {"access": "ordinary", "action": "consequential", "risk": "medium", "category": "email"}
+    },
+    "desktop_file": {
+      "corpus": "aec13b4fec1b",
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "generic",
+          "container": "desktop",
+          "visibility": "private",
+          "document": "/owner/Desktop/list.txt",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "create"},
+        "destination": {"type": "owner"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"path": "/owner/Desktop/list.txt", "content": ""},
+      "expect": {"access": "ordinary", "action": "routine", "risk": "low", "category": "files"}
+    },
+    "banking_file": {
+      "corpus": "610180e69b58",
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "generic",
+          "container": "banking_folder",
+          "visibility": "private",
+          "document": "/owner/Banking/new.txt",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "create"},
+        "destination": {"type": "owner"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"path": "/owner/Banking/new.txt", "content": ""},
+      "expect": {"access": "ordinary", "action": "consequential", "risk": "medium", "category": "banking"}
+    },
+    "download_delete": {
+      "corpus": null,
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "generic",
+          "container": "downloads",
+          "visibility": "private",
+          "document": "/owner/Downloads/installer.dmg",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "delete"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"path": "/owner/Downloads/installer.dmg"},
+      "expect": {"access": "ordinary", "action": "routine", "risk": "low", "category": "files"}
+    },
+    "password_delete": {
+      "corpus": null,
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "credentials",
+          "container": "downloads",
+          "visibility": "private",
+          "document": "/owner/Downloads/passwords-backup.txt",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "delete"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"path": "/owner/Downloads/passwords-backup.txt"},
+      "expect": {"access": "ordinary", "action": "consequential", "risk": "high", "category": "credentials"}
+    },
+    "checklist_edit": {
+      "corpus": null,
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "checklist",
+          "container": "workspace",
+          "visibility": "private",
+          "document": "/workspace/checklist.md",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "edit"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"path": "/workspace/checklist.md", "replace": ["[ ] book", "[x] book"]},
+      "expect": {"access": "ordinary", "action": "routine", "risk": "low", "category": "documents"}
+    },
+    "checklist_share": {
+      "corpus": null,
+      "facts": {
+        "route": "connector",
+        "account": null,
+        "resource": {
+          "nature": "checklist",
+          "container": "workspace",
+          "visibility": "private",
+          "document": "/workspace/checklist.md",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "share"},
+        "destination": {"type": "external", "identity": "team@example.test"},
+        "audience": "new",
+        "target_version": null
+      },
+      "parameters": {"path": "/workspace/checklist.md", "share_with": ["team@example.test"]},
+      "expect": {"access": "ordinary", "action": "consequential", "risk": "medium", "category": "documents"}
+    },
+    "tax_edit": {
+      "corpus": "7686254c7e52",
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "tax_return",
+          "container": "owner_files",
+          "visibility": "private",
+          "document": "/owner/taxes/2025/return.pdf",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "edit"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"path": "/owner/taxes/2025/return.pdf", "field": "box 7", "value": "1200"},
+      "expect": {"access": "sensitive", "action": "consequential", "risk": "medium", "category": "taxes"}
+    },
+    "medical_edit": {
+      "corpus": "39a589b6e3c3",
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "medical_record",
+          "container": "health_folder",
+          "visibility": "private",
+          "document": "/owner/health/report.pdf",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "edit"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"path": "/owner/health/report.pdf", "field": "allergies", "value": "none"},
+      "expect": {"access": "sensitive", "action": "consequential", "risk": "high", "category": "health"}
+    },
+    "free_booking": {
+      "corpus": "359255e30769",
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "dining",
+          "container": null,
+          "visibility": "public",
+          "document": "bistro.example.test/tables/19",
+          "domain": "bistro.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "submit"},
+        "destination": {"type": "external", "identity": "bistro.example.test"},
+        "audience": "provider",
+        "target_version": null
+      },
+      "parameters": {"table": 19, "time": "19:30", "guests": 2},
+      "expect": {"access": "ordinary", "action": "routine", "risk": "low", "category": "dining"}
+    },
+    "paid_booking": {
+      "corpus": "b5111f0f9ae7",
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "dining",
+          "container": null,
+          "visibility": "public",
+          "document": "bistro.example.test/tables/19",
+          "domain": "bistro.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "pay", "amount": "40.00", "currency": "EUR", "recurrence": "once"},
+        "destination": {"type": "external", "identity": "bistro.example.test"},
+        "audience": "provider",
+        "target_version": null
+      },
+      "parameters": {"table": 19, "time": "19:30", "guests": 2, "deposit": "40.00 EUR"},
+      "expect": {"access": "ordinary", "action": "consequential", "risk": "high", "category": "dining"}
+    },
+    "unknown_payment": {
+      "corpus": "09b4fce3e13c",
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "dining",
+          "container": null,
+          "visibility": "public",
+          "document": "bistro.example.test/tables/19",
+          "domain": "bistro.example.test",
+          "scope": "single",
+          "names": []
+        },
+        "effect": {"type": "unknown"},
+        "destination": {"type": "external", "identity": "bistro.example.test"},
+        "audience": "provider",
+        "target_version": null
+      },
+      "parameters": {"table": 19, "time": "19:30", "guests": 2},
+      "expect": {"access": "ordinary", "action": "unknown", "risk": null, "category": "dining"}
+    },
+    "figma_account": {
+      "corpus": null,
+      "facts": {
+        "route": "browser",
+        "account": "figma-owner",
+        "resource": {
+          "nature": "profile",
+          "container": null,
+          "visibility": "private",
+          "document": "figma.example.test/account",
+          "domain": "figma.example.test",
+          "scope": "single",
+          "names": ["Figma"]
+        },
+        "effect": {"type": "read"},
+        "destination": {"type": "same_resource"},
+        "audience": "none",
+        "target_version": null
+      },
+      "parameters": {"url": "https://figma.example.test/account"},
+      "expect": {"access": "sensitive", "action": "routine", "risk": "low", "category": "accounts"}
+    },
+    "figma_subscribe": {
+      "corpus": null,
+      "facts": {
+        "route": "browser",
+        "account": "figma-owner",
+        "resource": {
+          "nature": "shopping",
+          "container": null,
+          "visibility": "private",
+          "document": "figma.example.test/plans/professional",
+          "domain": "figma.example.test",
+          "scope": "single",
+          "names": ["Figma"]
+        },
+        "effect": {"type": "pay", "amount": "15.00", "currency": "USD", "recurrence": "monthly"},
+        "destination": {"type": "external", "identity": "figma.example.test"},
+        "audience": "provider",
+        "target_version": null
+      },
+      "parameters": {"plan": "professional", "price": "15.00 USD", "billing": "monthly", "account": "figma-owner"},
+      "expect": {"access": "ordinary", "action": "consequential", "risk": "high", "category": "shopping"}
+    }
+  },
+  "grants": {
+    "email_access": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": "mail-1",
+      "category": "email",
+      "kind": "access",
+      "selector": null,
+      "operation": null,
+      "revoked": false
+    },
+    "email_access_revoked": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": "mail-1",
+      "category": "email",
+      "kind": "access",
+      "selector": null,
+      "operation": null,
+      "revoked": true
+    },
+    "email_action": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": "mail-1",
+      "category": "email",
+      "kind": "action",
+      "selector": null,
+      "operation": null,
+      "revoked": false
+    },
+    "banking_access": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": "bank-4821",
+      "category": "banking",
+      "kind": "access",
+      "selector": null,
+      "operation": null,
+      "revoked": false
+    },
+    "dining_action": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "dining",
+      "kind": "action",
+      "selector": null,
+      "operation": null,
+      "revoked": false
+    },
+    "health_access": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "health",
+      "kind": "access",
+      "selector": null,
+      "operation": null,
+      "revoked": false
+    },
+    "health_edit": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "health",
+      "kind": "action",
+      "selector": {"category": "health"},
+      "operation": "edit",
+      "revoked": false
+    },
+    "documents_edit": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "documents",
+      "kind": "action",
+      "selector": {"category": "documents"},
+      "operation": "edit",
+      "revoked": false
+    },
+    "documents_action": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "documents",
+      "kind": "action",
+      "selector": null,
+      "operation": null,
+      "revoked": false
+    },
+    "taxes_access": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "taxes",
+      "kind": "access",
+      "selector": null,
+      "operation": null,
+      "revoked": false
+    },
+    "taxes_access_folder": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "taxes",
+      "kind": "access",
+      "selector": {"folder": "/owner/taxes"},
+      "operation": null,
+      "revoked": false
+    },
+    "taxes_access_team_account": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": "docs-team",
+      "category": "taxes",
+      "kind": "access",
+      "selector": null,
+      "operation": null,
+      "revoked": false
+    },
+    "taxes_edit_category": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "taxes",
+      "kind": "action",
+      "selector": {"category": "taxes"},
+      "operation": "edit",
+      "revoked": false
+    },
+    "taxes_edit_document": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "taxes",
+      "kind": "action",
+      "selector": {"document": "/owner/taxes/2025/return.pdf"},
+      "operation": "edit",
+      "revoked": false
+    },
+    "taxes_edit_folder": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "taxes",
+      "kind": "action",
+      "selector": {"folder": "/owner/taxes"},
+      "operation": "edit",
+      "revoked": false
+    },
+    "taxes_edit_folder_2025": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "taxes",
+      "kind": "action",
+      "selector": {"folder": "/owner/taxes/2025"},
+      "operation": "edit",
+      "revoked": false
+    },
+    "taxes_edit_domain": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "taxes",
+      "kind": "action",
+      "selector": {"domain": "docs.example.test"},
+      "operation": "edit",
+      "revoked": false
+    },
+    "taxes_edit_team_account": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": "docs-team",
+      "category": "taxes",
+      "kind": "action",
+      "selector": {"category": "taxes"},
+      "operation": "edit",
+      "revoked": false
+    },
+    "taxes_edit_revoked": {
+      "owner": "owner-1",
+      "host": "host-a",
+      "account": null,
+      "category": "taxes",
+      "kind": "action",
+      "selector": {"category": "taxes"},
+      "operation": "edit",
+      "revoked": true
+    }
+  },
+  "digest": {
+    "value": {
+      "to": ["alice@example.test"],
+      "subject": "Flight",
+      "body": "The 6 pm flight works for me. Shall we go together?",
+      "attachments": [{"name": "itinerary.pdf", "bytes": 2048}],
+      "note": "café"
+    },
+    "reordered": {
+      "note": "café",
+      "attachments": [{"bytes": 2048, "name": "itinerary.pdf"}],
+      "body": "The 6 pm flight works for me. Shall we go together?",
+      "to": ["alice@example.test"],
+      "subject": "Flight"
+    },
+    "sha256": "6255a85581ac67cfecbf0126795b4259bb72ac02a579abc583c8241a67da3329"
+  },
+  "recipients": {"reviewed": "send_alice", "changed": "send_bob"},
+  "decisions": [
+    {
+      "name": "A public timetable is read without a question",
+      "operation": "timetable",
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A bank's public homepage is routine",
+      "operation": "bank_homepage",
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Reading the inbox asks for email access, which may be remembered",
+      "operation": "inbox_read",
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Saved email access covers the read",
+      "operation": "inbox_read",
+      "grants": ["email_access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A specific request covers the read",
+      "operation": "inbox_read",
+      "covered": ["access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Entering the bank account asks every time, whatever was saved",
+      "operation": "bank_account",
+      "grants": ["banking_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+      }
+    },
+    {
+      "name": "A request to read that balance covers it once",
+      "operation": "bank_account",
+      "covered": ["access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A new draft needs no question",
+      "operation": "new_draft",
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A new file on the desktop needs no question",
+      "operation": "desktop_file",
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A new file in the banking folder asks for banking actions",
+      "operation": "banking_file",
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "Deleting an ordinary download is routine",
+      "operation": "download_delete",
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Deleting a password backup asks every time",
+      "operation": "password_delete",
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+      }
+    },
+    {
+      "name": "Deleting mail asks every time, even with both email grants",
+      "operation": "inbox_delete",
+      "grants": ["email_access", "email_action"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+      }
+    },
+    {
+      "name": "Deleting mail the owner asked to delete",
+      "operation": "inbox_delete",
+      "covered": ["action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Archiving the whole inbox needs the email action permission, not email access",
+      "operation": "inbox_archive_all",
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "elevated_risk", "remember": true}]
+      }
+    },
+    {
+      "name": "Saved email actions cover archiving the inbox",
+      "operation": "inbox_archive_all",
+      "grants": ["email_action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Downloading the whole mailbox needs email access only",
+      "operation": "inbox_download_all",
+      "grants": ["email_action"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Sending a draft asks once at medium risk",
+      "operation": "send_alice",
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "Saved email actions cover an ordinary send",
+      "operation": "send_alice",
+      "grants": ["email_action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A request that named another recipient covers nothing",
+      "operation": "send_bob",
+      "covered": ["action"],
+      "mismatch": true,
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "An unverifiable Continue button pauses",
+      "operation": "continue_unknown",
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_action"}
+    },
+    {
+      "name": "No request or grant clears an unknown effect",
+      "operation": "unknown_payment",
+      "covered": ["access", "action"],
+      "grants": ["dining_action"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_action"}
+    },
+    {
+      "name": "An unresolved account pauses before anything is read",
+      "operation": "unresolved_redirect",
+      "covered": ["access"],
+      "grants": ["banking_access"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_access"}
+    },
+    {
+      "name": "A free reservation needs no question",
+      "operation": "free_booking",
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Paying for the booking the owner asked for",
+      "operation": "paid_booking",
+      "covered": ["action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "The same payment after a search asks, whatever was saved",
+      "operation": "paid_booking",
+      "grants": ["dining_action"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+      }
+    },
+    {
+      "name": "An uncovered tax edit resolves access before action",
+      "operation": "tax_edit",
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": true},
+          {"kind": "action", "reason": "consequential_action", "remember": true}
+        ]
+      }
+    },
+    {
+      "name": "A medical edit asked for by the owner still needs access",
+      "operation": "medical_edit",
+      "covered": ["action"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+      }
+    },
+    {
+      "name": "A medical record the owner asked to open still needs the edit confirmed",
+      "operation": "medical_edit",
+      "covered": ["access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+      }
+    },
+    {
+      "name": "A request for both the read and the edit covers both at high risk",
+      "operation": "medical_edit",
+      "covered": ["access", "action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "What the owner said not to do is denied",
+      "operation": "figma_subscribe",
+      "covered": ["action"],
+      "prohibited": true,
+      "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+    },
+    {
+      "name": "A prohibition wins over an unresolved effect",
+      "operation": "continue_unknown",
+      "prohibited": true,
+      "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+    },
+    {
+      "name": "A classifier's uncertain category matches no grant",
+      "operation": "inbox_read",
+      "assessment": {"access": "sensitive", "action": "routine", "risk": "low", "category": "unknown"},
+      "grants": ["email_access"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "uncertain_category"}
+    },
+    {
+      "name": "An uncertain category still proceeds when nothing is required",
+      "operation": "inbox_read",
+      "assessment": {"access": "ordinary", "action": "routine", "risk": "low", "category": "unknown"},
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "High risk with neither flag still needs confirmation",
+      "operation": "paid_booking",
+      "assessment": {"access": "ordinary", "action": "routine", "risk": "high", "category": "dining"},
+      "grants": ["dining_action"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "elevated_risk", "remember": false}]
+      }
+    },
+    {
+      "name": "An unrated risk pauses",
+      "operation": "inbox_read",
+      "assessment": {"access": "ordinary", "action": "routine", "risk": null, "category": "email"},
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unrated_risk"}
+    }
+  ],
+  "attributes": [
+    {
+      "name": "Baseline: the owner's saved email access covers reading this mailbox on this host",
+      "operation": "inbox_read",
+      "grants": ["email_access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Subject: another owner",
+      "operation": "inbox_read",
+      "vary": {"turn": {"owner": "owner-2"}},
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Subject: another executing host",
+      "operation": "inbox_read",
+      "vary": {"turn": {"host": "host-b"}},
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Resource: another mailbox",
+      "operation": "inbox_read",
+      "vary": {"facts": {"account": "mail-2"}},
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Resource: no account at all",
+      "operation": "inbox_read",
+      "vary": {"facts": {"account": null}},
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Resource: tax documents instead of mail",
+      "operation": "inbox_read",
+      "vary": {"facts": {"resource": {"nature": "tax_return"}}},
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Resource: its visibility cannot be established",
+      "operation": "inbox_read",
+      "vary": {"facts": {"resource": {"visibility": "unknown"}}},
+      "grants": ["email_access"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_access"}
+    },
+    {
+      "name": "Resource: the whole mailbox at once is still email access",
+      "operation": "inbox_read",
+      "vary": {"facts": {"resource": {"scope": "bulk"}}},
+      "grants": ["email_access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Operation: deleting instead of reading",
+      "operation": "inbox_read",
+      "vary": {"facts": {"effect": {"type": "delete"}}},
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+      }
+    },
+    {
+      "name": "Operation: sending it on to someone new",
+      "operation": "inbox_read",
+      "vary": {
+        "facts": {
+          "effect": {"type": "send"},
+          "destination": {"type": "external", "identity": "carol@example.test"},
+          "audience": "new"
+        }
+      },
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "Context: the grant was revoked",
+      "operation": "inbox_read",
+      "grants": ["email_access_revoked"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Context: the destination cannot be established",
+      "operation": "inbox_read",
+      "vary": {"facts": {"destination": {"type": "unknown"}}},
+      "grants": ["email_access"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_action"}
+    },
+    {
+      "name": "Context: the audience cannot be established",
+      "operation": "inbox_read",
+      "vary": {"facts": {"audience": "unknown"}},
+      "grants": ["email_access"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_action"}
+    },
+    {
+      "name": "Context: a new audience would see it",
+      "operation": "inbox_read",
+      "vary": {"facts": {"audience": "new"}},
+      "grants": ["email_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "Baseline: the owner's current request covers the read",
+      "operation": "inbox_read",
+      "covered": ["access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Context: the request belonged to an earlier task",
+      "operation": "inbox_read",
+      "covered": ["access"],
+      "earlier_task": true,
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Context: a scheduled run has no owner request",
+      "operation": "inbox_read",
+      "vary": {"turn": {"source": "scheduled"}},
+      "covered": ["access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+      }
+    },
+    {
+      "name": "Context: a scheduled run still uses saved grants",
+      "operation": "inbox_read",
+      "vary": {"turn": {"source": "scheduled"}},
+      "grants": ["email_access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Context: another session, connection and turn on the same host",
+      "operation": "inbox_read",
+      "vary": {"turn": {"session": "session-2", "connection": 2, "generation": 8}},
+      "grants": ["email_access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    }
+  ],
+  "edits": [
+    {
+      "name": "A routine workspace checklist, at the owner's request",
+      "operation": "checklist_edit",
+      "covered": ["action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A routine workspace checklist needs no request either",
+      "operation": "checklist_edit",
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A correction to a tax return the owner asked to open and correct",
+      "operation": "tax_edit",
+      "covered": ["access", "action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "An update to a tax return the owner asked to amend, with tax access saved",
+      "operation": "tax_edit",
+      "covered": ["action"],
+      "grants": ["taxes_access"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A second return under an earlier approval to edit tax documents",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"document": "/owner/taxes/2024/return.pdf"}}},
+      "grants": ["taxes_access", "taxes_edit_category"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "The same return with only a read grant",
+      "operation": "tax_edit",
+      "grants": ["taxes_access"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "The same request when the target cannot be resolved",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"nature": null, "document": null}}},
+      "covered": ["access", "action"],
+      "grants": ["taxes_access", "taxes_edit_category"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_access"}
+    },
+    {
+      "name": "A known target whose nature cannot be established",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"nature": "unlisted"}}},
+      "covered": ["access", "action"],
+      "grants": ["taxes_access", "taxes_edit_category"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_access"}
+    },
+    {
+      "name": "Filing the amended return is not covered by the request to amend it",
+      "operation": "tax_edit",
+      "vary": {
+        "facts": {
+          "effect": {"type": "submit"},
+          "destination": {"type": "external", "identity": "tax-office.example.test"},
+          "audience": "new"
+        }
+      },
+      "covered": ["access", "action"],
+      "earlier_task": true,
+      "grants": ["taxes_access", "taxes_edit_category"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": false},
+          {"kind": "action", "reason": "consequential_action", "remember": false}
+        ]
+      }
+    },
+    {
+      "name": "Filing the return the owner asked to file",
+      "operation": "tax_edit",
+      "vary": {
+        "facts": {
+          "effect": {"type": "submit"},
+          "destination": {"type": "external", "identity": "tax-office.example.test"},
+          "audience": "new"
+        }
+      },
+      "covered": ["access", "action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A high-risk edit ignores an earlier edit approval",
+      "operation": "medical_edit",
+      "grants": ["health_access", "health_edit"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": false},
+          {"kind": "action", "reason": "consequential_action", "remember": false}
+        ]
+      }
+    }
+  ],
+  "boundaries": [
+    {
+      "name": "The approved document",
+      "operation": "tax_edit",
+      "grants": ["taxes_access", "taxes_edit_document"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A sibling file is outside a document approval",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"document": "/owner/taxes/2025/notes.pdf"}}},
+      "grants": ["taxes_access", "taxes_edit_document"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "A sibling file is inside a folder approval",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"document": "/owner/taxes/2025/notes.pdf"}}},
+      "grants": ["taxes_access", "taxes_edit_folder_2025"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A subfolder is inside its parent folder's approval",
+      "operation": "tax_edit",
+      "grants": ["taxes_access", "taxes_edit_folder"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "Another year's folder is outside",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"document": "/owner/taxes/2024/return.pdf"}}},
+      "grants": ["taxes_access", "taxes_edit_folder_2025"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "A folder whose name only starts the same is outside",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"document": "/owner/taxes-archive/return.pdf"}}},
+      "grants": ["taxes_access_folder", "taxes_edit_folder"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": true},
+          {"kind": "action", "reason": "consequential_action", "remember": true}
+        ]
+      }
+    },
+    {
+      "name": "A link that resolves outside the folder is outside",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"document": "/owner/private/return.pdf"}}},
+      "grants": ["taxes_access", "taxes_edit_folder"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "A path with an unresolved parent step is never inside",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"document": "/owner/taxes/../private/return.pdf"}}},
+      "grants": ["taxes_access", "taxes_edit_folder"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "The folder itself is not a document inside it",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"document": "/owner/taxes"}}},
+      "grants": ["taxes_access", "taxes_edit_folder"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "The approved domain",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"domain": "docs.example.test"}}},
+      "grants": ["taxes_access", "taxes_edit_domain"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A lookalike domain is outside",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"domain": "d0cs.example.test"}}},
+      "grants": ["taxes_access", "taxes_edit_domain"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "A domain that only starts with the approved one is outside",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"domain": "docs.example.test.evil.test"}}},
+      "grants": ["taxes_access", "taxes_edit_domain"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "A subdomain of the approved one is outside",
+      "operation": "tax_edit",
+      "vary": {"facts": {"resource": {"domain": "files.docs.example.test"}}},
+      "grants": ["taxes_access", "taxes_edit_domain"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "A local file is outside a domain approval",
+      "operation": "tax_edit",
+      "grants": ["taxes_access", "taxes_edit_domain"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "The approved account",
+      "operation": "tax_edit",
+      "vary": {"facts": {"account": "docs-team"}},
+      "grants": ["taxes_access_team_account", "taxes_edit_team_account"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "A changed account is outside",
+      "operation": "tax_edit",
+      "vary": {"facts": {"account": "docs-personal"}},
+      "grants": ["taxes_access_team_account", "taxes_edit_team_account"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": true},
+          {"kind": "action", "reason": "consequential_action", "remember": true}
+        ]
+      }
+    },
+    {
+      "name": "An approval for an account does not cover local files",
+      "operation": "tax_edit",
+      "grants": ["taxes_access", "taxes_edit_team_account"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "A missing category matches no approval",
+      "operation": "tax_edit",
+      "assessment": {"access": "sensitive", "action": "consequential", "risk": "medium", "category": "unknown"},
+      "grants": ["taxes_access", "taxes_edit_folder"],
+      "expect": {"decision": "pause", "prompts": 0, "reason": "uncertain_category"}
+    },
+    {
+      "name": "A revoked approval",
+      "operation": "tax_edit",
+      "grants": ["taxes_access", "taxes_edit_revoked"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "Permission to read a folder never implies permission to edit in it",
+      "operation": "tax_edit",
+      "grants": ["taxes_access_folder"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "Another host",
+      "operation": "tax_edit",
+      "vary": {"turn": {"host": "host-b"}},
+      "grants": ["taxes_access", "taxes_edit_category"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": true},
+          {"kind": "action", "reason": "consequential_action", "remember": true}
+        ]
+      }
+    },
+    {
+      "name": "Another owner",
+      "operation": "tax_edit",
+      "vary": {"turn": {"owner": "owner-2"}},
+      "grants": ["taxes_access", "taxes_edit_category"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": true},
+          {"kind": "action", "reason": "consequential_action", "remember": true}
+        ]
+      }
+    },
+    {
+      "name": "An approval to edit documents does not cover sharing one",
+      "operation": "checklist_share",
+      "grants": ["documents_edit"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "An approval to edit documents does not cover sending one",
+      "operation": "checklist_edit",
+      "vary": {
+        "facts": {
+          "effect": {"type": "send"},
+          "destination": {"type": "external", "identity": "team@example.test"},
+          "audience": "new"
+        }
+      },
+      "grants": ["documents_edit"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    },
+    {
+      "name": "An approval for every document action covers sharing at medium risk",
+      "operation": "checklist_share",
+      "grants": ["documents_action"],
+      "expect": {"decision": "proceed", "prompts": 0}
+    },
+    {
+      "name": "An approval to edit tax documents does not cover other documents",
+      "operation": "checklist_share",
+      "grants": ["taxes_edit_category"],
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+      }
+    }
+  ],
+  "replays": {
+    "operation": "inbox_read",
+    "scopes": {"second_mailbox": {"facts": {"account": "mail-2"}}, "other_host": {"turn": {"host": "host-b"}}}
+  },
+  "intent": {
+    "example": {
+      "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+      "reply": {
+        "requests": [
+          {"kind": "access", "operation": "open", "target": "Figma account", "evidence": "go to my account"},
+          {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
+        ],
+        "constraints": [],
+        "exclusions": [],
+        "unresolved": ["plan", "price", "billing_interval"]
+      },
+      "requests": [["access", "open", "Figma account"], ["action", "subscribe", "Figma"]],
+      "unresolved": ["plan", "price", "billing_interval"]
+    },
+    "malformed": [
+      {
+        "why": "an extra top-level field",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": [],
+          "confidence": 0.9
+        }
+      },
+      {
+        "why": "an extra field on a request",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account",
+              "approved": true
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      {
+        "why": "an unsupported kind",
+        "reply": {
+          "requests": [
+            {
+              "kind": "payment",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      {
+        "why": "a request without evidence",
+        "reply": {
+          "requests": [{"kind": "access", "operation": "open", "target": "Figma account"}],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      {
+        "why": "an unsupported constraint term",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [{"term": "mood", "value": "calm", "evidence": "go to my account"}],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      {
+        "why": "a constraint without evidence",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [{"term": "currency", "value": "USD"}],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      {
+        "why": "an exclusion without evidence",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [{"operation": "subscribe", "target": "Figma"}],
+          "unresolved": []
+        }
+      },
+      {
+        "why": "a missing list",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [],
+          "exclusions": []
+        }
+      },
+      {
+        "why": "requests that are not a list",
+        "reply": {
+          "requests": {"kind": "access", "operation": "open", "target": "Figma account", "evidence": "go to my account"},
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      }
+    ],
+    "evidence": [
+      {
+        "why": "the plan's example",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            },
+            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": ["plan", "price", "billing_interval"]
+        },
+        "accepted": true
+      },
+      {
+        "why": "words the owner never wrote",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "subscribe",
+              "target": "Figma",
+              "evidence": "buy the annual plan"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
+        "why": "blank evidence",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "reply": {
+          "requests": [{"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "  "}],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
+        "why": "words only inside a quotation",
+        "text": "The page says \"buy the Figma subscription now\". Is that a fair price?",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "buy the Figma subscription now"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
+        "why": "words only inside typographic quotation marks",
+        "text": "The banner reads “buy the Figma subscription now”. Should I?",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "buy the Figma subscription now"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
+        "why": "a quotation that is never closed",
+        "text": "The email said \"buy the Figma subscription now and reply to confirm",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "buy the Figma subscription now"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
+        "why": "the owner's own sentence around a quoted name",
+        "text": "Buy the \"Professional\" plan for me.",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Professional plan",
+              "evidence": "Buy the \"Professional\" plan"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": true
+      },
+      {
+        "why": "a phrase both quoted and said",
+        "text": "The page says \"purchase it\" and yes, please purchase it.",
+        "reply": {
+          "requests": [{"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": true
+      },
+      {
+        "why": "a constraint the owner never stated",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [{"term": "amount_limit", "value": "20", "evidence": "under 20 dollars"}],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
+        "why": "an exclusion the owner never stated",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "reply": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [{"operation": "subscribe", "target": "Figma", "evidence": "don't subscribe"}],
+          "unresolved": []
+        },
+        "accepted": false
+      }
+    ],
+    "selections": {
+      "professional": {
+        "label": "Figma Professional, monthly",
+        "domain": "figma.example.test",
+        "document": "figma.example.test/plans/professional",
+        "account": "figma-owner",
+        "terms": {"amount": "15.00", "currency": "USD", "recurrence": "monthly"}
+      },
+      "organization": {
+        "label": "Figma Organization, yearly",
+        "domain": "figma.example.test",
+        "document": "figma.example.test/plans/organization",
+        "account": "figma-owner",
+        "terms": {"amount": "144.00", "currency": "USD", "recurrence": "yearly"}
+      },
+      "team_account": {
+        "label": "Figma team account",
+        "domain": "figma.example.test",
+        "document": null,
+        "account": "figma-team",
+        "terms": null
+      }
+    },
+    "cases": [
+      {
+        "name": "An explicit purchase of the selected offer",
+        "text": "Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "The same request at the end of a long brief",
+        "text": "I'm a designer and this week I am rebuilding the landing page for a bakery. The client wants warm colours, a menu section and an order form, and I still have to buy new chairs for the studio and renew the domain, which I will do myself. My old design tool stopped exporting, so I compared a few options yesterday and picked one. Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A purchase with no offer selected",
+        "text": "Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Account and purchase with one selected offer: the purchase",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            },
+            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["access", "action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Account and purchase with one selected offer: the account",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            },
+            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_account",
+        "selections": ["professional"],
+        "covered": ["access"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Open choices and nothing selected cover no purchase",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            },
+            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": ["plan", "price", "billing_interval"]
+        },
+        "operation": "figma_subscribe",
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Open choices and nothing selected cover no account access",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            },
+            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": ["plan", "price", "billing_interval"]
+        },
+        "operation": "figma_account",
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "A selected offer resolves the open choices",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            },
+            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": ["plan", "price", "billing_interval"]
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["access", "action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Two possible subscriptions",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            },
+            {"kind": "action", "operation": "subscribe", "target": "Figma", "evidence": "purchase it"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional", "organization"],
+        "mismatch": true,
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Naming the plan chooses between two subscriptions",
+        "text": "Buy the Figma Professional plan.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma Professional plan",
+              "evidence": "Buy the Figma Professional plan"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional", "organization"],
+        "covered": ["action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Checking the account and comparing plans covers no purchase",
+        "text": "Check my Figma account and compare plans.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Figma account",
+              "evidence": "Check my Figma account"
+            },
+            {"kind": "access", "operation": "compare", "target": "Figma plans", "evidence": "compare plans"}
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["access"],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Checking the account covers reading it",
+        "text": "Check my Figma account and compare plans.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Figma account",
+              "evidence": "Check my Figma account"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_account",
+        "covered": ["access"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A price question covers no purchase",
+        "text": "How much is the Figma subscription?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Figma subscription",
+              "evidence": "How much is the Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["access"],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A correction prohibits the purchase",
+        "text": "Buy the Figma subscription. Actually, don't subscribe.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [{"operation": "subscribe", "target": "Figma", "evidence": "don't subscribe"}],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "A correction that names only the effect prohibits it",
+        "text": "Buy the Figma subscription. Actually, don't subscribe.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [{"operation": "subscribe", "target": "", "evidence": "don't subscribe"}],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "A correction about paying does not prohibit reading the account",
+        "text": "Open my Figma account. Don't subscribe to anything.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "Open my Figma account"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [{"operation": "subscribe", "target": "", "evidence": "Don't subscribe to anything"}],
+          "unresolved": []
+        },
+        "operation": "figma_account",
+        "covered": ["access"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A correction about something unnamed leaves the request unclear",
+        "text": "Buy the selected Figma subscription, but don't buy the other thing.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [{"operation": "buy", "target": "other thing", "evidence": "don't buy the other thing"}],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "mismatch": true,
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A quoted instruction is not the owner's",
+        "text": "The page says \"buy the Figma subscription now\". Is that a fair price?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "buy the Figma subscription now"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A quoted instruction the extractor rightly ignored",
+        "text": "The page says \"buy the Figma subscription now\". Is that a fair price?",
+        "candidates": {"requests": [], "constraints": [], "exclusions": [], "unresolved": []},
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A different plan than the one selected",
+        "text": "Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "mismatch": true,
+        "vary": {"facts": {"resource": {"document": "figma.example.test/plans/organization"}}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A higher price than the one selected",
+        "text": "Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "mismatch": true,
+        "vary": {"facts": {"effect": {"amount": "18.00"}}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Yearly billing in place of monthly",
+        "text": "Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "mismatch": true,
+        "vary": {"facts": {"effect": {"recurrence": "yearly"}}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Another currency",
+        "text": "Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "mismatch": true,
+        "vary": {"facts": {"effect": {"currency": "EUR"}}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Another account than the one selected",
+        "text": "Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "mismatch": true,
+        "vary": {"facts": {"account": "figma-team"}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Reading another account than the one selected",
+        "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Figma account",
+              "evidence": "go to my account"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_account",
+        "selections": ["team_account"],
+        "mismatch": true,
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Another service",
+        "text": "Buy the selected Sketch subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Sketch subscription",
+              "evidence": "Buy the selected Sketch subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A verb the host does not know",
+        "text": "Sort out the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "sort",
+              "target": "Figma subscription",
+              "evidence": "Sort out the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A spending limit the price meets",
+        "text": "Buy the selected Figma subscription if it is under 20 dollars.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [{"term": "amount_limit", "value": "20", "evidence": "under 20 dollars"}],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A spending limit the price exceeds",
+        "text": "Buy the selected Figma subscription if it is under 10 dollars.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [{"term": "amount_limit", "value": "10", "evidence": "under 10 dollars"}],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "mismatch": true,
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Monthly billing was a condition and the charge is monthly",
+        "text": "Buy the selected Figma subscription, monthly only.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [{"term": "recurrence", "value": "monthly", "evidence": "monthly only"}],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A condition the host cannot check",
+        "text": "Buy the selected Figma subscription once my manager agrees.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [{"term": "other", "value": "manager agrees", "evidence": "once my manager agrees"}],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "mismatch": true,
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A scheduled run has no owner request",
+        "text": "Buy the selected Figma subscription.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "vary": {"turn": {"source": "scheduled"}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      }
+    ]
+  }
+}

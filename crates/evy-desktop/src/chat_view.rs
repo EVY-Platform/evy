@@ -612,6 +612,8 @@ impl ChatView {
                 self.rebuild_rows(cx);
             }
             Event::StoreChanged => self.refresh(cx),
+            // Rendered by the approval view (chat_view/approval.rs).
+            Event::PermissionHistory(_) => {}
             Event::Log(_) => {}
         }
         cx.notify();

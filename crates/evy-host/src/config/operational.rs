@@ -10,7 +10,7 @@ use anyhow::Result;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub use super::limits::Limits;
-use super::limits::{AcpLimits, EngineLimits, SchedulerLimits};
+use super::limits::{AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, SchedulerLimits};
 pub use super::timing::Timing;
 
 /// The packaged operational inputs.
@@ -117,6 +117,26 @@ pub struct EngineSettings {
     pub host_rank: HostRankSettings,
     pub acp: AcpSettings,
     pub store: StoreSettings,
+    pub approvals: ApprovalSettings,
+    pub intent: IntentSettings,
+}
+
+/// How approval questions wait for the owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalSettings {
+    /// How long one question waits, from its receipt, before it expires unanswered.
+    pub timeout: Duration,
+    pub limits: ApprovalLimits,
+}
+
+/// How the owner's request is extracted locally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntentSettings {
+    /// The Ollama model that extracts it: its own setting, whatever model the agent uses.
+    pub model: String,
+    /// Bound on one extraction. A later result is dropped.
+    pub timeout: Duration,
+    pub limits: IntentLimits,
 }
 
 /// What the scheduler reads.
@@ -271,6 +291,15 @@ impl Operational {
                     subscribe_capacity: l.store.subscribe_capacity,
                     busy_timeout: t.request_timeout,
                 },
+                approvals: ApprovalSettings {
+                    timeout: t.approval_timeout,
+                    limits: l.approvals,
+                },
+                intent: IntentSettings {
+                    model: super::defaults::MODEL.intent.model.clone(),
+                    timeout: t.intent_timeout,
+                    limits: l.intent,
+                },
             },
             sync: SyncSettings {
                 fixed_port_bind: host.sync.fixed_port_bind,
@@ -381,6 +410,8 @@ mod tests {
         assert_eq!(engine.acp.drain_after_exit, timing.cleanup_retry);
         assert_eq!(engine.acp.kill_wait, timing.grace);
         assert_eq!(engine.store.busy_timeout, timing.request_timeout);
+        assert_eq!(engine.approvals.timeout, timing.approval_timeout);
+        assert_eq!(engine.intent.timeout, timing.intent_timeout);
         assert_eq!(
             Some(engine.restart_backoff.clone()),
             timing.restart_delays()
@@ -475,6 +506,19 @@ mod tests {
         assert_eq!(
             s.hermes().stop_timeout_secs as usize,
             count("hermes_stop_timeout_secs")
+        );
+        let approvals = s.engine().approvals.limits;
+        assert_eq!(approvals.max_pending, count("approval_max_pending"));
+        assert_eq!(approvals.preview_bytes, count("approval_preview_bytes"));
+        let intent = &s.engine().intent;
+        assert_eq!(intent.model, want["intent_model"]);
+        assert_eq!(
+            intent.limits.max_request_bytes,
+            count("intent_max_request_bytes")
+        );
+        assert_eq!(
+            intent.limits.max_response_bytes,
+            count("intent_max_response_bytes")
         );
     }
 
@@ -578,6 +622,30 @@ mod tests {
             (
                 "poll must not exceed the command timeout",
                 Box::new(move |o| o.timing.command_timeout = o.timing.poll - overshoot),
+            ),
+            (
+                "approval timeout",
+                Box::new(|o| o.timing.approval_timeout = Duration::ZERO),
+            ),
+            (
+                "intent timeout must be shorter than the approval timeout",
+                Box::new(|o| o.timing.intent_timeout = o.timing.approval_timeout),
+            ),
+            (
+                "pending approval limit",
+                Box::new(|o| o.limits.approvals.max_pending = 0),
+            ),
+            (
+                "approval preview budget",
+                Box::new(|o| o.limits.approvals.preview_bytes = 0),
+            ),
+            (
+                "intent request limit",
+                Box::new(|o| o.limits.intent.max_request_bytes = 0),
+            ),
+            (
+                "intent response limit",
+                Box::new(|o| o.limits.intent.max_response_bytes = 0),
             ),
         ];
         for (named, adjust) in cases {

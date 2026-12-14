@@ -40,6 +40,12 @@
 //!   resolves.
 
 mod history;
+// The permission engine is complete on its own and not yet called from the loop: the engine
+// integration connects it.
+#[allow(dead_code)]
+pub(crate) mod intent;
+#[allow(dead_code)]
+pub(crate) mod policy;
 mod scheduler;
 mod switch;
 mod turn;
@@ -692,6 +698,10 @@ impl Core {
             Command::AddPeer(id) => self.add_peer(&id),
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
+            // Wired by the approval state (engine/approval.rs).
+            Command::ResolvePermission { .. }
+            | Command::RevokeGrant { .. }
+            | Command::ShowPermissionHistory => {}
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(Component::Engine, "shutdown requested");

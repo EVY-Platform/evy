@@ -16,6 +16,8 @@
 //! runtimes/pi/workspace/        → /workspace
 //! runtimes/hermes/data/         → /data   (profile at profiles/evy/)
 //! runtimes/hermes/workspace/    → /workspace
+//! permissions/                  owner-only (0700), never mounted into a runtime
+//! permissions/permissions.sqlite3   grants, operation records and audit history
 //! ```
 //!
 //! The names above come from `config/host.json`.
@@ -47,8 +49,8 @@ pub use environment::Environment;
 pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
-    AcpSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings, Operational,
-    PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
+    AcpSettings, ApprovalSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings,
+    IntentSettings, Operational, PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use timing::Timing;
 
@@ -482,11 +484,15 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Check the tool bind address and model context budgets.
+    /// Check the tool bind address, the intent model name and the model context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
+        }
+        let intent = &self.views.engine.intent.model;
+        if intent.is_empty() || intent.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            bail!("the intent model must be an Ollama model name such as name:tag, without spaces");
         }
         if m.ollama_context < m.hermes_minimum {
             bail!(
@@ -708,19 +714,36 @@ impl DataLayout {
             .join(&HOST.layout.workspace)
     }
 
-    /// Create the root, `logs/` and every runtime mount directory.
-    pub fn create_dirs(&self) -> Result<()> {
-        for dir in [
-            self.root.clone(),
-            self.logs_dir(),
+    /// The directories mounted into a runtime container. Nothing private to the host may live
+    /// in or above one of them.
+    pub fn runtime_mounts(&self) -> [PathBuf; 4] {
+        [
             self.pi_home(),
             self.pi_workspace(),
             self.hermes_data(),
             self.hermes_workspace(),
-        ] {
-            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        ]
+    }
+
+    /// `permissions/`: the permission store with SQLite's side files. Only the owner may enter
+    /// it, and it is outside every runtime mount, chat storage and sync.
+    pub fn permissions_dir(&self) -> PathBuf {
+        self.root.join(&HOST.layout.permissions)
+    }
+
+    /// `permissions/permissions.sqlite3`: grants, operation records and audit history.
+    pub fn permissions_db(&self) -> PathBuf {
+        self.permissions_dir().join(&HOST.layout.permissions_db)
+    }
+
+    /// Create the root, `logs/`, every runtime mount directory and the owner-only permission
+    /// directory.
+    pub fn create_dirs(&self) -> Result<()> {
+        let mounts = self.runtime_mounts();
+        for dir in [self.root.clone(), self.logs_dir()].iter().chain(&mounts) {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        Ok(())
+        create_private_dir(&self.permissions_dir())
     }
 
     /// Take the single-process lock (`host.lock`). See [`HostLock::acquire`].
@@ -732,6 +755,25 @@ impl DataLayout {
     pub fn load_or_create_secret_key(&self) -> Result<SecretKey> {
         load_or_create_secret_key(&self.secret_key())
     }
+}
+
+/// Create a directory only the owner may enter, or tighten one that already exists.
+fn create_private_dir(dir: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, crate::contracts::FILES.private_dir_mode);
+    builder
+        .create(dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::Permissions::from_mode(crate::contracts::FILES.private_dir_mode);
+        std::fs::set_permissions(dir, mode)
+            .with_context(|| format!("restricting {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 /// One process per data dir: an OS advisory lock on `host.lock` (`File::try_lock`), released when
@@ -872,6 +914,10 @@ mod tests {
         paths: LayoutPaths,
         /// Directory under a temporary dir that `create_dirs` builds.
         created_root: String,
+        /// Octal permission bits of the permission directory, and of one left too open by an
+        /// earlier run.
+        private_dir_mode: String,
+        loose_dir_mode: String,
     }
 
     /// Expected paths for `data_dir`.
@@ -888,6 +934,8 @@ mod tests {
         pi_workspace: PathBuf,
         hermes_data: PathBuf,
         hermes_workspace: PathBuf,
+        permissions_dir: PathBuf,
+        permissions_db: PathBuf,
     }
 
     #[derive(Deserialize)]
@@ -948,6 +996,8 @@ mod tests {
         assert_eq!(l.pi_workspace(), want.pi_workspace);
         assert_eq!(l.hermes_data(), want.hermes_data);
         assert_eq!(l.hermes_workspace(), want.hermes_workspace);
+        assert_eq!(l.permissions_dir(), want.permissions_dir);
+        assert_eq!(l.permissions_db(), want.permissions_db);
         assert_eq!(
             HostConfig::new(case.host_name.as_str(), &case.data_dir).layout(),
             l
@@ -969,6 +1019,44 @@ mod tests {
             assert!(d.is_dir(), "{} missing", d.display());
         }
         l.create_dirs().unwrap(); // idempotent
+    }
+
+    /// The permission store's directory is the owner's alone, stays that way when an earlier
+    /// run left it open, and no runtime container can see it.
+    #[test]
+    fn create_dirs_keeps_the_permission_store_private() {
+        let case = &FX.layout;
+        let tmp = tempfile::tempdir().unwrap();
+        let l = DataLayout::new(tmp.path().join(&case.created_root));
+        l.create_dirs().unwrap();
+        let dir = l.permissions_dir();
+        assert!(dir.is_dir());
+        assert_eq!(l.permissions_db().parent(), Some(dir.as_path()));
+        assert!(
+            !l.permissions_db().exists(),
+            "the store creates its own file"
+        );
+        for mount in l.runtime_mounts() {
+            assert!(!dir.starts_with(&mount), "{} is mounted", dir.display());
+            assert!(!mount.starts_with(&dir), "{} holds a mount", dir.display());
+        }
+        for kind in RuntimeKind::ALL {
+            assert!(!dir.starts_with(l.runtime_dir(kind)));
+        }
+        assert_ne!(l.permissions_db(), l.db());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let bits = |text: &str| u32::from_str_radix(text, 8).unwrap();
+            let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(), bits(&case.private_dir_mode));
+            let loose = std::fs::Permissions::from_mode(bits(&case.loose_dir_mode));
+            std::fs::set_permissions(&dir, loose).unwrap();
+            assert_eq!(mode(), bits(&case.loose_dir_mode));
+            l.create_dirs().unwrap();
+            assert_eq!(mode(), bits(&case.private_dir_mode));
+        }
     }
 
     #[test]

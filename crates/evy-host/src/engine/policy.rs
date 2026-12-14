@@ -1,0 +1,1934 @@
+//! The permission decision engine: deterministic rules over verified facts. No I/O, no machine
+//! learning and no storage, so the same inputs always give the same decision on every host.
+//!
+//! - **Facts.** An [`Operation`] is built once from what a trusted adapter verified ([`Facts`])
+//!   and the turn it belongs to ([`TurnContext`]). It is immutable. Its digest covers the facts
+//!   and the canonical final parameters, so the preview shown to the owner and the request that
+//!   is dispatched come from one object, and any change makes a different operation.
+//! - **Assessment.** [`assess`] labels an operation before any consent is considered: does it
+//!   expose sensitive information ([`AccessLabel`]), is its effect consequential
+//!   ([`ActionLabel`]), how risky is it now ([`Risk`]) and which subject does it concern
+//!   ([`Category`]). It reads the versioned table in `config/contracts/permissions.json` and
+//!   never the route or the runtime, so the same effect through a browser, an API, a file or a
+//!   command is assessed the same. Evidence that is missing gives an unknown label and no risk.
+//! - **Authority.** [`Coverage`] says which kinds the owner's current instruction covers for
+//!   this exact operation ([`match_intent`] derives it from extracted candidates), and
+//!   [`Grant`]s are the permissions the owner asked EVY to remember.
+//! - **Decision.** [`decide`] combines them, in this order:
+//!   1. An explicit prohibition denies. Unresolved facts pause.
+//!   2. Sensitive access needs an access check and a consequential effect an action check,
+//!      independently. Medium or high risk with neither adds an action check.
+//!   3. The current instruction removes the kinds it covers, once, at any risk. It never
+//!      creates a grant, and a scheduled run never has one.
+//!   4. At high risk every remaining check is asked, grants are ignored and nothing may be
+//!      remembered.
+//!   5. Otherwise each remaining kind is looked up in the grants on its own. What is still
+//!      missing is asked, access before action, and an approval may be remembered for the
+//!      category. An uncertain category matches no grant and pauses.
+//!
+//! A grant matches only with every one of its constraints: owner, host, account, category,
+//! kind, permitted operation and, when it has one, its document, folder, domain or category
+//! selector. Permission to read never implies permission to edit, and permission to edit never
+//! covers deleting, sharing, sending or paying.
+
+use std::collections::BTreeSet;
+use std::path::{Component, Path};
+use std::sync::LazyLock;
+
+use anyhow::{Result, anyhow, bail, ensure};
+use data_encoding::HEXLOWER;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use super::intent::{Candidates, Constraint, OwnerInput, Selection, Term};
+use crate::contracts::{PERMISSIONS, wire_name, wire_names};
+use crate::runtime::RuntimeKind;
+
+/// The two things an owner permits: gaining access to information, and taking an action.
+/// Access is resolved first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Kind {
+    Access,
+    Action,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Kind; 2] = [Kind::Access, Kind::Action];
+
+    /// The stable wire name (grant keys, audit records).
+    pub(crate) fn as_str(self) -> &'static str {
+        static NAMES: LazyLock<[(Kind, &str); 2]> = LazyLock::new(|| wire_names(Kind::ALL));
+        NAMES
+            .iter()
+            .find_map(|(kind, name)| (*kind == self).then_some(*name))
+            .expect("every kind is named")
+    }
+}
+
+/// How risky an operation is now, before any authority is considered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+impl Risk {
+    pub(crate) const ALL: [Risk; 3] = [Risk::Low, Risk::Medium, Risk::High];
+}
+
+/// Whether the operation would expose protected information.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AccessLabel {
+    Ordinary,
+    Sensitive,
+    Unknown,
+}
+
+impl AccessLabel {
+    pub(crate) const ALL: [AccessLabel; 3] = [
+        AccessLabel::Ordinary,
+        AccessLabel::Sensitive,
+        AccessLabel::Unknown,
+    ];
+}
+
+/// Whether the effect needs the owner's authority. It says nothing about whether a question
+/// will be asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ActionLabel {
+    Routine,
+    Consequential,
+    Unknown,
+}
+
+impl ActionLabel {
+    pub(crate) const ALL: [ActionLabel; 3] = [
+        ActionLabel::Routine,
+        ActionLabel::Consequential,
+        ActionLabel::Unknown,
+    ];
+}
+
+/// How protected a kind of resource is. `None` is ordinary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Sensitivity {
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl Sensitivity {
+    pub(crate) const ALL: [Sensitivity; 4] = [
+        Sensitivity::None,
+        Sensitivity::Low,
+        Sensitivity::Medium,
+        Sensitivity::High,
+    ];
+}
+
+/// The subject an owner would recognise when granting permission: one of the categories in the
+/// contract, or its unknown category.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(crate) struct Category(String);
+
+impl Category {
+    pub(crate) fn unknown() -> Category {
+        Category(PERMISSIONS.vocabulary.unknown_category.clone())
+    }
+
+    /// Whether the subject is established. Only a known category can match or create a grant.
+    pub(crate) fn is_known(&self) -> bool {
+        self.0 != PERMISSIONS.vocabulary.unknown_category
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Category {
+    type Error = anyhow::Error;
+
+    fn try_from(name: String) -> Result<Category> {
+        let v = &PERMISSIONS.vocabulary;
+        ensure!(
+            name == v.unknown_category || v.categories.contains(&name),
+            "{name:?} is not a permission category"
+        );
+        Ok(Category(name))
+    }
+}
+
+impl From<Category> for String {
+    fn from(category: Category) -> String {
+        category.0
+    }
+}
+
+/// The four independent answers about one operation. A rule table gives them today; a local
+/// classifier may propose them later. Neither grants anything.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Assessment {
+    pub access: AccessLabel,
+    pub action: ActionLabel,
+    /// `None` when the evidence cannot establish a rating.
+    pub risk: Option<Risk>,
+    pub category: Category,
+}
+
+/// Why a turn is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TaskSource {
+    /// The owner sent this turn's message.
+    Interactive,
+    /// A schedule started it: no owner instruction belongs to it.
+    Scheduled,
+}
+
+/// How the operation reaches its target. Recorded, never assessed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Route {
+    Browser,
+    File,
+    Shell,
+    Connector,
+    Api,
+}
+
+impl Route {
+    pub(crate) const ALL: [Route; 5] = [
+        Route::Browser,
+        Route::File,
+        Route::Shell,
+        Route::Connector,
+        Route::Api,
+    ];
+}
+
+/// Who can already see the resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Visibility {
+    /// Anyone can read it without signing in.
+    Public,
+    /// The owner's own: behind a sign-in or on the owner's device.
+    Private,
+    Unknown,
+}
+
+/// How much of a resource one operation covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Scope {
+    Single,
+    /// Many items at once, such as a whole mailbox.
+    Bulk,
+}
+
+/// Who else would see the data or the result after the operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Audience {
+    /// Nobody new: it stays with the owner.
+    None,
+    /// People who can already see it.
+    Existing,
+    /// The service that carries out the operation, receiving only what that takes.
+    Provider,
+    /// Someone who could not see it before.
+    New,
+    Public,
+    Unknown,
+}
+
+impl Audience {
+    pub(crate) const ALL: [Audience; 6] = [
+        Audience::None,
+        Audience::Existing,
+        Audience::Provider,
+        Audience::New,
+        Audience::Public,
+        Audience::Unknown,
+    ];
+}
+
+/// What an operation does. The decision table rates every kind except the unknown one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EffectKind {
+    /// View, list or search without changing anything.
+    Read,
+    /// Make something new that stays with the owner, such as a draft.
+    Create,
+    /// Move, archive or label without changing content.
+    Organize,
+    /// Change existing content in place.
+    Edit,
+    Delete,
+    /// Deliver content to its destination.
+    Send,
+    /// Change who can see the resource.
+    Share,
+    /// Commit a form, booking or filing without a charge now.
+    Submit,
+    /// Charge the owner now.
+    Pay,
+    /// Execute a command whose confinement the adapter verified.
+    Run,
+    /// The effect cannot be established.
+    Unknown,
+}
+
+impl EffectKind {
+    pub(crate) const ALL: [EffectKind; 11] = [
+        EffectKind::Read,
+        EffectKind::Create,
+        EffectKind::Organize,
+        EffectKind::Edit,
+        EffectKind::Delete,
+        EffectKind::Send,
+        EffectKind::Share,
+        EffectKind::Submit,
+        EffectKind::Pay,
+        EffectKind::Run,
+        EffectKind::Unknown,
+    ];
+}
+
+/// What the operation would do, as the adapter verified it: `{"type": "send"}`, or a payment
+/// with its terms beside the type. A payment always states its terms and nothing else has any.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "EffectFacts")]
+pub(crate) struct Effect {
+    kind: EffectKind,
+    terms: Option<Terms>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EffectFacts {
+    #[serde(rename = "type")]
+    kind: EffectKind,
+    amount: Option<Amount>,
+    currency: Option<String>,
+    recurrence: Option<Recurrence>,
+}
+
+impl Effect {
+    pub(crate) fn new(kind: EffectKind, terms: Option<Terms>) -> Result<Effect> {
+        ensure!(
+            (kind == EffectKind::Pay) == terms.is_some(),
+            "a payment, and only a payment, states its terms"
+        );
+        Ok(Effect { kind, terms })
+    }
+
+    pub(crate) fn kind(&self) -> EffectKind {
+        self.kind
+    }
+
+    /// The terms of a payment; `None` for every other effect.
+    pub(crate) fn terms(&self) -> Option<&Terms> {
+        self.terms.as_ref()
+    }
+}
+
+impl TryFrom<EffectFacts> for Effect {
+    type Error = anyhow::Error;
+
+    fn try_from(facts: EffectFacts) -> Result<Effect> {
+        let terms = match (facts.amount, facts.currency, facts.recurrence) {
+            (Some(amount), Some(currency), Some(recurrence)) => Some(Terms {
+                amount,
+                currency,
+                recurrence,
+            }),
+            (None, None, None) => None,
+            _ => bail!("payment terms are an amount, a currency and a recurrence together"),
+        };
+        Effect::new(facts.kind, terms)
+    }
+}
+
+/// The material terms of a payment. Any difference is a different payment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Terms {
+    pub amount: Amount,
+    /// ISO 4217 code.
+    pub currency: String,
+    pub recurrence: Recurrence,
+}
+
+/// How often a payment repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Recurrence {
+    Once,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+/// A money amount as a plain decimal (`15` or `15.50`), compared exactly and never rounded.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(crate) struct Amount {
+    whole: u64,
+    /// Digits after the point, without trailing zeros, so equal amounts compare equal and the
+    /// derived ordering is numeric.
+    fraction: String,
+}
+
+impl Amount {
+    pub(crate) fn parse(text: &str) -> Option<Amount> {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let text = text.trim();
+        let (whole, fraction) = match text.split_once('.') {
+            Some((whole, fraction)) if digits(fraction) => (whole, fraction),
+            Some(_) => return None,
+            None => (text, ""),
+        };
+        if !digits(whole) {
+            return None;
+        }
+        Some(Amount {
+            whole: whole.parse().ok()?,
+            fraction: fraction.trim_end_matches('0').to_owned(),
+        })
+    }
+}
+
+impl TryFrom<String> for Amount {
+    type Error = anyhow::Error;
+
+    fn try_from(text: String) -> Result<Amount> {
+        Amount::parse(&text).ok_or_else(|| anyhow!("an amount must be a plain decimal"))
+    }
+}
+
+impl From<Amount> for String {
+    fn from(amount: Amount) -> String {
+        if amount.fraction.is_empty() {
+            amount.whole.to_string()
+        } else {
+            format!("{}.{}", amount.whole, amount.fraction)
+        }
+    }
+}
+
+/// Where the data or the effect ends up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Place {
+    /// The resource itself: nothing leaves it.
+    SameResource,
+    /// The owner's own device, storage or agreed private channel.
+    Owner,
+    /// Someone else: a recipient, a payee, another origin.
+    External,
+    Unknown,
+}
+
+/// The destination of an operation: `{"type": "owner"}`, or an external one with the identity
+/// the adapter resolved for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "DestinationFacts")]
+pub(crate) struct Destination {
+    place: Place,
+    identity: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DestinationFacts {
+    #[serde(rename = "type")]
+    place: Place,
+    identity: Option<String>,
+}
+
+impl Destination {
+    pub(crate) fn new(place: Place, identity: Option<String>) -> Result<Destination> {
+        let named = identity.as_deref().is_some_and(|i| !i.trim().is_empty());
+        ensure!(
+            (place == Place::External) == named && named == identity.is_some(),
+            "an external destination, and only that, names who receives it"
+        );
+        Ok(Destination { place, identity })
+    }
+
+    pub(crate) fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Who receives it, for an external destination.
+    pub(crate) fn identity(&self) -> Option<&str> {
+        self.identity.as_deref()
+    }
+}
+
+impl TryFrom<DestinationFacts> for Destination {
+    type Error = anyhow::Error;
+
+    fn try_from(facts: DestinationFacts) -> Result<Destination> {
+        Destination::new(facts.place, facts.identity)
+    }
+}
+
+/// The exact thing an operation touches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Resource {
+    /// What it is, from trusted metadata and never from its content or its name: a key of
+    /// `resources` in the contract. `None` or an unlisted word means not established.
+    pub nature: Option<String>,
+    /// What the place holding it is, when that is verified (a banking folder, the workspace).
+    pub container: Option<String>,
+    pub visibility: Visibility,
+    /// Canonical identity: the fully resolved path of a file, or a provider's stable id.
+    pub document: Option<String>,
+    /// The final verified host of a web or provider resource.
+    pub domain: Option<String>,
+    pub scope: Scope,
+    /// Names the integration itself vouches for (the service, the account's label). A page
+    /// title or a model's description is never one.
+    pub names: Vec<String>,
+}
+
+/// What a trusted adapter established about one intended operation before executing it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Facts {
+    pub route: Route,
+    /// The stable id of the account or connection it runs under; `None` for local work.
+    pub account: Option<String>,
+    pub resource: Resource,
+    pub effect: Effect,
+    pub destination: Destination,
+    pub audience: Audience,
+    /// The version of the target the operation was prepared against, where there is one.
+    pub target_version: Option<String>,
+}
+
+/// The live turn an operation belongs to, as the engine knows it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TurnContext {
+    /// The authenticated owner.
+    pub owner: String,
+    /// The executing host. Both runtimes on it share its grants.
+    pub host: String,
+    pub runtime: RuntimeKind,
+    pub connection: u64,
+    pub session: String,
+    /// The turn generation the operation was captured in.
+    pub generation: u64,
+    pub source: TaskSource,
+}
+
+/// What a digest covers: the verified facts and the final parameters, together.
+#[derive(Serialize)]
+struct Bound<'a> {
+    facts: &'a Facts,
+    parameters: &'a serde_json::Value,
+}
+
+/// One intended operation at one pre-execution boundary. Immutable: a changed recipient,
+/// amount, account or payload is a new operation with a new digest.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Operation {
+    id: String,
+    turn: TurnContext,
+    facts: Facts,
+    parameters: serde_json::Value,
+    digest: String,
+}
+
+impl Operation {
+    /// Bind verified facts and the final parameters to a host-issued id and the live turn.
+    pub(crate) fn new(
+        id: impl Into<String>,
+        turn: TurnContext,
+        facts: Facts,
+        parameters: serde_json::Value,
+    ) -> Result<Operation> {
+        let id = id.into();
+        ensure!(!id.trim().is_empty(), "an operation needs a host-issued id");
+        ensure!(
+            !turn.owner.trim().is_empty() && !turn.host.trim().is_empty(),
+            "an operation needs a verified owner and host"
+        );
+        let digest = bound_digest(&facts, &parameters)?;
+        Ok(Operation {
+            id,
+            turn,
+            facts,
+            parameters,
+            digest,
+        })
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn owner(&self) -> &str {
+        &self.turn.owner
+    }
+
+    pub(crate) fn host(&self) -> &str {
+        &self.turn.host
+    }
+
+    pub(crate) fn runtime(&self) -> RuntimeKind {
+        self.turn.runtime
+    }
+
+    pub(crate) fn connection(&self) -> u64 {
+        self.turn.connection
+    }
+
+    pub(crate) fn session(&self) -> &str {
+        &self.turn.session
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.turn.generation
+    }
+
+    pub(crate) fn source(&self) -> TaskSource {
+        self.turn.source
+    }
+
+    pub(crate) fn route(&self) -> Route {
+        self.facts.route
+    }
+
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.facts.account.as_deref()
+    }
+
+    pub(crate) fn resource(&self) -> &Resource {
+        &self.facts.resource
+    }
+
+    pub(crate) fn effect(&self) -> &Effect {
+        &self.facts.effect
+    }
+
+    pub(crate) fn destination(&self) -> &Destination {
+        &self.facts.destination
+    }
+
+    pub(crate) fn audience(&self) -> Audience {
+        self.facts.audience
+    }
+
+    pub(crate) fn target_version(&self) -> Option<&str> {
+        self.facts.target_version.as_deref()
+    }
+
+    /// The final parameters: the one source of both the owner's preview and the dispatch.
+    pub(crate) fn parameters(&self) -> &serde_json::Value {
+        &self.parameters
+    }
+
+    /// SHA-256 (lowercase hex) of the verified facts and the canonical final parameters.
+    pub(crate) fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// Whether `parameters`, presented at dispatch, are exactly what this operation was
+    /// assessed and approved with.
+    pub(crate) fn binds(&self, parameters: &serde_json::Value) -> bool {
+        bound_digest(&self.facts, parameters).is_ok_and(|digest| digest == self.digest)
+    }
+}
+
+/// Payloads, recipients and amounts stay out of logs and debug dumps.
+impl std::fmt::Debug for Operation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Operation")
+            .field("id", &self.id)
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
+}
+
+fn bound_digest(facts: &Facts, parameters: &serde_json::Value) -> Result<String> {
+    Ok(sorted_digest(serde_json::to_value(Bound {
+        facts,
+        parameters,
+    })?))
+}
+
+/// SHA-256 (lowercase hex) of a JSON value in canonical form: object keys sorted, no
+/// insignificant whitespace. Two values that differ only in key order digest the same.
+pub(crate) fn canonical_digest(value: &serde_json::Value) -> String {
+    sorted_digest(value.clone())
+}
+
+fn sorted_digest(mut value: serde_json::Value) -> String {
+    value.sort_all_objects();
+    HEXLOWER.encode(&Sha256::digest(value.to_string().as_bytes()))
+}
+
+/// Which kinds the authenticated owner's current instruction covers for one exact operation.
+/// It is consumed with that operation and never becomes a grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Coverage {
+    /// The operation it was matched against. It applies to no other.
+    pub operation: String,
+    pub kinds: BTreeSet<Kind>,
+    /// The extracted requests (by index) behind each covered kind: spent with the operation.
+    pub requests: Vec<(Kind, usize)>,
+    /// The instruction named something else (another target, account, price or plan), or put a
+    /// condition on the request that this operation does not meet. Nothing is covered.
+    pub mismatch: bool,
+    /// The owner said not to do this.
+    pub prohibited: bool,
+}
+
+impl Coverage {
+    /// No instruction covers the operation.
+    pub(crate) fn none(op: &Operation) -> Coverage {
+        Coverage::of(op, [])
+    }
+
+    /// The instruction covers these kinds of the operation.
+    pub(crate) fn of(op: &Operation, kinds: impl IntoIterator<Item = Kind>) -> Coverage {
+        Coverage {
+            operation: op.id().to_owned(),
+            kinds: kinds.into_iter().collect(),
+            requests: Vec::new(),
+            mismatch: false,
+            prohibited: false,
+        }
+    }
+}
+
+/// A narrower scope on a [`Grant`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Selector {
+    /// Exactly this resource, by canonical identity.
+    Document(String),
+    /// Everything beneath this canonical folder.
+    Folder(String),
+    /// Exactly this verified host.
+    Domain(String),
+    Category(Category),
+}
+
+impl Selector {
+    fn matches(&self, op: &Operation, category: &Category) -> bool {
+        let resource = op.resource();
+        match self {
+            Selector::Document(id) => resource.document.as_deref() == Some(id),
+            Selector::Folder(folder) => resource.document.as_deref().is_some_and(|document| {
+                let (document, folder) = (Path::new(document), Path::new(folder));
+                // Whole path components, and never through a `..` left unresolved.
+                document != folder
+                    && document.starts_with(folder)
+                    && !document.components().any(|c| c == Component::ParentDir)
+            }),
+            Selector::Domain(domain) => resource.domain.as_deref() == Some(domain),
+            Selector::Category(wanted) => wanted == category,
+        }
+    }
+}
+
+/// A permission the owner asked EVY to remember, as the grant store presents it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Grant {
+    pub owner: String,
+    pub host: String,
+    /// The account or connection it belongs to; `None` for local work.
+    pub account: Option<String>,
+    pub category: Category,
+    pub kind: Kind,
+    /// `None` covers the whole category.
+    pub selector: Option<Selector>,
+    /// The only effect it permits; `None` permits any effect of its kind.
+    pub operation: Option<EffectKind>,
+    pub revoked: bool,
+}
+
+impl Grant {
+    /// Whether this grant gives `kind` authority for `op`, whose subject is `category`. Every
+    /// constraint must match.
+    pub(crate) fn covers(&self, op: &Operation, category: &Category, kind: Kind) -> bool {
+        !self.revoked
+            && self.kind == kind
+            && category.is_known()
+            && self.category == *category
+            && self.owner == op.owner()
+            && self.host == op.host()
+            && self.account.as_deref() == op.account()
+            && (self.operation).is_none_or(|permitted| permitted == op.effect().kind())
+            && (self.selector.as_ref()).is_none_or(|selector| selector.matches(op, category))
+    }
+}
+
+/// Why a check is needed, an operation is paused or an operation is denied. The wire names are
+/// what audit records keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Reason {
+    /// The operation would expose sensitive information.
+    SensitiveAccess,
+    /// The effect needs the owner's authority.
+    ConsequentialAction,
+    /// Neither of the above, but the risk is medium or high.
+    ElevatedRisk,
+    /// What would be exposed cannot be established.
+    UnresolvedAccess,
+    /// The effect, its destination or its audience cannot be established.
+    UnresolvedAction,
+    /// The evidence cannot establish a risk.
+    UnratedRisk,
+    /// The subject cannot be established, so no grant can be matched or offered.
+    UncertainCategory,
+    /// The owner said not to do this.
+    OwnerProhibited,
+}
+
+impl Reason {
+    pub(crate) const ALL: [Reason; 8] = [
+        Reason::SensitiveAccess,
+        Reason::ConsequentialAction,
+        Reason::ElevatedRisk,
+        Reason::UnresolvedAccess,
+        Reason::UnresolvedAction,
+        Reason::UnratedRisk,
+        Reason::UncertainCategory,
+        Reason::OwnerProhibited,
+    ];
+}
+
+/// One question for the owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Check {
+    pub kind: Kind,
+    pub category: Category,
+    pub risk: Risk,
+    /// Whether an approval may be remembered as a grant for the category. Never at high risk.
+    pub remember: bool,
+    pub reason: Reason,
+}
+
+/// How a required kind is met without asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Basis {
+    /// The owner's current instruction ([`Coverage::requests`] says which requests).
+    Request,
+    /// The saved grant at this index of the grants [`decide`] was given.
+    Grant(usize),
+}
+
+/// A [`Decision`] with what every required kind it does not ask about relies on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ruling {
+    pub decision: Decision,
+    /// Empty unless the decision proceeds or asks.
+    pub met: Vec<(Kind, Basis)>,
+}
+
+impl From<Decision> for Ruling {
+    fn from(decision: Decision) -> Ruling {
+        Ruling {
+            decision,
+            met: Vec::new(),
+        }
+    }
+}
+
+/// What the host does with an operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    /// Execute once, without a question.
+    Proceed,
+    /// Ask the owner each check, in order: access before action.
+    Ask(Vec<Check>),
+    /// Hold this step until the missing fact is resolved. Never a guess.
+    Pause(Reason),
+    Deny(Reason),
+}
+
+/// Label an operation from its verified facts and the decision table.
+pub(crate) fn assess(op: &Operation) -> Assessment {
+    let table = &*PERMISSIONS;
+    let resource = op.resource();
+    let rule_of = |name: &Option<String>| name.as_deref().map(|name| table.resources.get(name));
+    // The more sensitive verified signal decides, the resource itself on a tie: a generic file
+    // in a banking folder is banking, a password backup in Downloads is credentials.
+    let nature = rule_of(&resource.nature).flatten();
+    let established = match (nature, rule_of(&resource.container)) {
+        (Some(nature), None) => Some(nature),
+        (Some(nature), Some(Some(container))) => {
+            Some(if container.sensitivity > nature.sensitivity {
+                container
+            } else {
+                nature
+            })
+        }
+        _ => None,
+    };
+    let category = (established.or(nature))
+        .and_then(|rule| Category::try_from(rule.category.clone()).ok())
+        .unwrap_or_else(Category::unknown);
+    let sensitivity = match (established, resource.visibility) {
+        (Some(rule), Visibility::Private) => Some(rule.sensitivity),
+        (Some(_), Visibility::Public) => Some(Sensitivity::None),
+        _ => None,
+    };
+    let effect = table.effects.get(&op.effect().kind());
+    let audience = table.audiences.get(&op.audience());
+
+    let access = match sensitivity {
+        None => AccessLabel::Unknown,
+        // An effect that cannot be established is taken to expose what it touches.
+        Some(sensitivity)
+            if sensitivity > Sensitivity::None && effect.is_none_or(|e| e.exposes) =>
+        {
+            AccessLabel::Sensitive
+        }
+        Some(_) => AccessLabel::Ordinary,
+    };
+    let reached = op.destination().place() != Place::Unknown;
+    let action = match (effect, audience) {
+        (Some(effect), Some(audience)) if reached => {
+            let by_effect = match sensitivity {
+                Some(sensitivity) => effect.outcome(sensitivity).action,
+                // With the resource unresolved, only an effect rated the same whatever it
+                // touches has a known label.
+                None => {
+                    let all = Sensitivity::ALL.map(|s| effect.outcome(s).action);
+                    if all.iter().all(|label| *label == all[0]) {
+                        all[0]
+                    } else {
+                        ActionLabel::Unknown
+                    }
+                }
+            };
+            match (by_effect, audience.action) {
+                (ActionLabel::Unknown, _) => ActionLabel::Unknown,
+                (ActionLabel::Consequential, _) | (_, ActionLabel::Consequential) => {
+                    ActionLabel::Consequential
+                }
+                _ => ActionLabel::Routine,
+            }
+        }
+        _ => ActionLabel::Unknown,
+    };
+    let risk = match (sensitivity, effect, audience) {
+        (Some(sensitivity), Some(effect), Some(audience)) if action != ActionLabel::Unknown => {
+            let mut risk = effect.outcome(sensitivity).risk.max(audience.risk);
+            if resource.scope == Scope::Bulk && sensitivity > Sensitivity::None {
+                risk = risk.max(table.bulk_sensitive_risk);
+            }
+            Some(risk)
+        }
+        _ => None,
+    };
+    Assessment {
+        access,
+        action,
+        risk,
+        category,
+    }
+}
+
+/// Decide what the host does with `op`, given its labels, what the owner's current instruction
+/// covers and the grants the owner has saved, and what each kind not asked about relies on. See
+/// the module documentation for the order.
+pub(crate) fn decide(
+    op: &Operation,
+    assessment: &Assessment,
+    coverage: &Coverage,
+    grants: &[Grant],
+) -> Ruling {
+    let applies = coverage.operation == op.id();
+    if applies && coverage.prohibited {
+        return Decision::Deny(Reason::OwnerProhibited).into();
+    }
+    if assessment.access == AccessLabel::Unknown {
+        return Decision::Pause(Reason::UnresolvedAccess).into();
+    }
+    if assessment.action == ActionLabel::Unknown {
+        return Decision::Pause(Reason::UnresolvedAction).into();
+    }
+    let Some(risk) = assessment.risk else {
+        return Decision::Pause(Reason::UnratedRisk).into();
+    };
+
+    let mut required = Vec::new();
+    if assessment.access == AccessLabel::Sensitive {
+        required.push((Kind::Access, Reason::SensitiveAccess));
+    }
+    if assessment.action == ActionLabel::Consequential {
+        required.push((Kind::Action, Reason::ConsequentialAction));
+    }
+    if required.is_empty() && risk >= Risk::Medium {
+        required.push((Kind::Action, Reason::ElevatedRisk));
+    }
+
+    // Only the live owner turn's instruction for this very operation counts.
+    let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
+    let mut met = Vec::new();
+    required.retain(|&(kind, _)| {
+        let covered = requested && coverage.kinds.contains(&kind);
+        if covered {
+            met.push((kind, Basis::Request));
+        }
+        !covered
+    });
+    if required.is_empty() {
+        return Ruling {
+            decision: Decision::Proceed,
+            met,
+        };
+    }
+
+    let remember = risk < Risk::High;
+    if remember {
+        if !assessment.category.is_known() {
+            return Decision::Pause(Reason::UncertainCategory).into();
+        }
+        required.retain(|&(kind, _)| {
+            let grant = (grants.iter()).position(|g| g.covers(op, &assessment.category, kind));
+            met.extend(grant.map(|at| (kind, Basis::Grant(at))));
+            grant.is_none()
+        });
+        if required.is_empty() {
+            return Ruling {
+                decision: Decision::Proceed,
+                met,
+            };
+        }
+    }
+    let checks = (required.into_iter())
+        .map(|(kind, reason)| Check {
+            kind,
+            category: assessment.category.clone(),
+            risk,
+            remember,
+            reason,
+        })
+        .collect();
+    Ruling {
+        decision: Decision::Ask(checks),
+        met,
+    }
+}
+
+/// The words of a name that can identify something, lowercased.
+fn words(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|word| !word.is_empty() && !PERMISSIONS.intent.ignored_words.contains(word))
+        .collect()
+}
+
+/// Whether `target` (as words) refers to something called `name`: one is the other, said more
+/// or less specifically ("Figma" and "Figma account").
+fn refers_to(target: &BTreeSet<String>, name: &str) -> bool {
+    let name = words(name);
+    !target.is_empty() && !name.is_empty() && (target.is_subset(&name) || name.is_subset(target))
+}
+
+/// How a trusted selection relates to an operation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    /// The selection is this operation's target, account and terms.
+    Same,
+    /// The selection is for this place but says something else: another account, or other
+    /// payment terms.
+    Conflict,
+    Unrelated,
+}
+
+fn relation(selection: &Selection, op: &Operation) -> Relation {
+    let resource = op.resource();
+    let same_domain = selection.domain.is_some() && selection.domain == resource.domain;
+    let account_differs =
+        selection.account.is_some() && selection.account.as_deref() != op.account();
+    if same_domain && account_differs {
+        return Relation::Conflict;
+    }
+    let same_place = match &selection.document {
+        Some(document) => resource.document.as_ref() == Some(document),
+        None => same_domain,
+    };
+    if !same_place {
+        return Relation::Unrelated;
+    }
+    if account_differs {
+        return Relation::Conflict;
+    }
+    match (op.effect().terms(), &selection.terms) {
+        (Some(terms), Some(selected)) if terms != selected => Relation::Conflict,
+        // A selection without terms cannot pin a payment.
+        (Some(_), None) => Relation::Unrelated,
+        _ => Relation::Same,
+    }
+}
+
+/// Whether a payment meets every condition the owner put on the request. A condition that
+/// cannot be checked is not met.
+fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
+    constraints.iter().all(|constraint| {
+        let value = constraint.value.trim();
+        match (constraint.term, effect.terms()) {
+            (Term::Other, _) => false,
+            // Payment conditions say nothing about an operation that pays nothing.
+            (_, None) => true,
+            (Term::AmountLimit, Some(terms)) => {
+                Amount::parse(value).is_some_and(|limit| terms.amount <= limit)
+            }
+            (Term::Currency, Some(terms)) => terms.currency.eq_ignore_ascii_case(value),
+            (Term::Recurrence, Some(terms)) => {
+                wire_name(&terms.recurrence).eq_ignore_ascii_case(value)
+            }
+        }
+    })
+}
+
+/// Which kinds of `op` the owner's current instruction covers, from the extractor's
+/// `candidates` and the authenticated `input` they were extracted from.
+///
+/// A quote is never enough. The candidate's verb must mean the operation's verified effect, its
+/// target must name the operation's verified resource (by a name the integration vouches for or
+/// by a matching trusted selection), and the account and payment terms must be the ones the
+/// owner selected. A payment is covered only when a trusted selection pins its exact terms.
+/// Open choices cover nothing unless a selection resolves them. An exclusion or correction
+/// prohibits. Invalid candidates and scheduled runs cover nothing. The requests whose index is
+/// in `spent` were already used for another operation and are skipped.
+pub(crate) fn match_intent(
+    candidates: &Candidates,
+    input: &OwnerInput,
+    op: &Operation,
+    spent: &BTreeSet<usize>,
+) -> Coverage {
+    let mut coverage = Coverage::none(op);
+    if op.source() != TaskSource::Interactive || candidates.validate(input).is_err() {
+        return coverage;
+    }
+    let rules = &PERMISSIONS.intent;
+    let effect = op.effect().kind();
+    let means = |verb: &str| rules.operations.get(verb.trim().to_lowercase().as_str());
+    let related: Vec<(&Selection, Relation)> = (input.selections.iter())
+        .map(|selection| (selection, relation(selection, op)))
+        .collect();
+    let labelled = |target: &BTreeSet<String>, wanted: fn(Relation) -> bool| {
+        related
+            .iter()
+            .any(|(s, relation)| wanted(*relation) && refers_to(target, &s.label))
+    };
+    let this = |target: &BTreeSet<String>| {
+        (op.resource().names.iter()).any(|name| refers_to(target, name))
+            || labelled(target, |r| r == Relation::Same)
+    };
+
+    for exclusion in &candidates.exclusions {
+        let verb = means(&exclusion.operation);
+        let target = words(&exclusion.target);
+        // An unknown verb or effect may be this one.
+        let applies =
+            effect == EffectKind::Unknown || verb.is_none_or(|effects| effects.contains(&effect));
+        if !applies {
+            continue;
+        }
+        if this(&target) || (target.is_empty() && verb.is_some()) {
+            coverage.prohibited = true;
+            return coverage;
+        }
+        // It may concern this operation: that is unclear, so nothing is covered.
+        if !labelled(&target, |_| true) {
+            coverage.mismatch = true;
+        }
+    }
+
+    let pinned = related.iter().any(|(_, r)| *r == Relation::Same);
+    let conflict = related.iter().any(|(_, r)| *r == Relation::Conflict);
+    if !candidates.unresolved.is_empty() && !pinned {
+        return coverage;
+    }
+    let remaining = (candidates.requests.iter().enumerate()).filter(|(at, _)| !spent.contains(at));
+    for (at, request) in remaining {
+        let Some(effects) = means(&request.operation) else {
+            continue;
+        };
+        let fits = effects.contains(&effect)
+            || (request.kind == Kind::Access && effects.contains(&rules.access_effect));
+        let target = words(&request.target);
+        if !fits || !this(&target) {
+            continue;
+        }
+        if conflict {
+            coverage.mismatch = true;
+            continue;
+        }
+        if request.kind == Kind::Action && effect == EffectKind::Pay {
+            // The offers the owner may mean: the ones the target names, else every one.
+            let priced: Vec<_> = (related.iter())
+                .filter(|(s, _)| s.terms.is_some())
+                .collect();
+            let named: Vec<_> = (priced.iter())
+                .filter(|(s, _)| refers_to(&target, &s.label))
+                .collect();
+            let meant = if named.is_empty() {
+                priced.iter().collect()
+            } else {
+                named
+            };
+            if meant.is_empty() {
+                continue;
+            }
+            if meant.iter().any(|(_, r)| *r != Relation::Same) {
+                coverage.mismatch = true;
+                continue;
+            }
+        }
+        coverage.kinds.insert(request.kind);
+        coverage.requests.push((request.kind, at));
+    }
+    if coverage.kinds.contains(&Kind::Action)
+        && !conditions_hold(&candidates.constraints, op.effect())
+    {
+        coverage.mismatch = true;
+    }
+    if coverage.mismatch {
+        coverage.kinds.clear();
+        coverage.requests.clear();
+    }
+    coverage
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// `config/fixtures/host/permissions.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        turn: serde_json::Value,
+        /// Labelled operations, by name.
+        operations: BTreeMap<String, Labelled>,
+        /// Saved grants, by name.
+        grants: BTreeMap<String, Grant>,
+        digest: DigestCase,
+        recipients: Recipients,
+        /// Expected questions for each kind of operation.
+        decisions: Vec<Case>,
+        /// One access attribute varied at a time around a baseline.
+        attributes: Vec<Case>,
+        /// The document edit matrix.
+        edits: Vec<Case>,
+        /// Where a scoped grant stops.
+        boundaries: Vec<Case>,
+        replays: ReplaySetup,
+        intent: Intent,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Labelled {
+        /// The authored training example this operation reproduces, whose labels must agree.
+        corpus: Option<String>,
+        facts: serde_json::Value,
+        parameters: serde_json::Value,
+        expect: Assessment,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DigestCase {
+        value: serde_json::Value,
+        /// The same value with its keys in another order.
+        reordered: serde_json::Value,
+        /// Computed independently with Python's `hashlib` over sorted, compact JSON.
+        sha256: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Recipients {
+        reviewed: String,
+        changed: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Case {
+        name: String,
+        operation: String,
+        /// A merge patch over `{"turn": …, "facts": …}`: the one thing this case changes.
+        #[serde(default)]
+        vary: serde_json::Value,
+        /// Kinds the owner's current instruction covers.
+        #[serde(default)]
+        covered: Vec<Kind>,
+        #[serde(default)]
+        mismatch: bool,
+        #[serde(default)]
+        prohibited: bool,
+        /// The coverage was recorded against an operation of an earlier task.
+        #[serde(default)]
+        earlier_task: bool,
+        /// Labels a classifier proposed, in place of the rule table's.
+        assessment: Option<Assessment>,
+        #[serde(default)]
+        grants: Vec<String>,
+        expect: Expect,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Expect {
+        decision: Outcome,
+        /// Questions the owner sees.
+        prompts: usize,
+        #[serde(default)]
+        checks: Vec<ExpectedCheck>,
+        reason: Option<Reason>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Outcome {
+        Proceed,
+        Ask,
+        Pause,
+        Deny,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ExpectedCheck {
+        kind: Kind,
+        reason: Reason,
+        remember: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReplaySetup {
+        /// The operation every replay step runs as; its labels come from the step.
+        operation: String,
+        /// What each replay scope changes about it (another mailbox, another host).
+        scopes: BTreeMap<String, serde_json::Value>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Intent {
+        /// Read by the `engine::intent` tests.
+        #[serde(rename = "example")]
+        _example: serde::de::IgnoredAny,
+        #[serde(rename = "malformed")]
+        _malformed: serde::de::IgnoredAny,
+        #[serde(rename = "evidence")]
+        _evidence: serde::de::IgnoredAny,
+        /// Trusted selections, by name.
+        selections: BTreeMap<String, Selection>,
+        cases: Vec<IntentCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct IntentCase {
+        name: String,
+        text: String,
+        #[serde(default)]
+        selections: Vec<String>,
+        candidates: Candidates,
+        operation: String,
+        #[serde(default)]
+        vary: serde_json::Value,
+        covered: Vec<Kind>,
+        #[serde(default)]
+        mismatch: bool,
+        #[serde(default)]
+        prohibited: bool,
+        expect: Expect,
+    }
+
+    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/permissions.json"
+        ))
+        .unwrap()
+    });
+
+    /// A JSON merge patch (RFC 7396): objects merge, `null` removes, anything else replaces.
+    /// No patch at all changes nothing.
+    fn merge(base: &mut serde_json::Value, patch: &serde_json::Value) {
+        use serde_json::Value;
+        match (base, patch) {
+            (_, Value::Null) => {}
+            (Value::Object(base), Value::Object(patch)) => {
+                for (key, value) in patch {
+                    if value.is_null() {
+                        base.remove(key);
+                    } else {
+                        merge(base.entry(key.clone()).or_insert(Value::Null), value);
+                    }
+                }
+            }
+            (base, patch) => *base = patch.clone(),
+        }
+    }
+
+    /// The named fixture operation, with `vary` applied, as `runtime` would present it.
+    fn operation(
+        id: &str,
+        name: &str,
+        vary: &serde_json::Value,
+        runtime: RuntimeKind,
+    ) -> Operation {
+        let labelled = FX
+            .operations
+            .get(name)
+            .unwrap_or_else(|| panic!("no fixture operation {name}"));
+        let mut both = serde_json::json!({"turn": FX.turn, "facts": labelled.facts});
+        merge(&mut both, vary);
+        let mut turn: TurnContext = serde_json::from_value(both["turn"].clone()).unwrap();
+        turn.runtime = runtime;
+        let facts: Facts =
+            serde_json::from_value(both["facts"].clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        Operation::new(id, turn, facts, labelled.parameters.clone()).unwrap()
+    }
+
+    fn base(name: &str) -> Operation {
+        operation(name, name, &serde_json::Value::Null, RuntimeKind::Pi)
+    }
+
+    fn check(name: &str, decision: &Decision, assessment: &Assessment, expect: &Expect) {
+        let (outcome, checks, reason) = match decision {
+            Decision::Proceed => (Outcome::Proceed, &[][..], None),
+            Decision::Ask(checks) => (Outcome::Ask, &checks[..], None),
+            Decision::Pause(reason) => (Outcome::Pause, &[][..], Some(*reason)),
+            Decision::Deny(reason) => (Outcome::Deny, &[][..], Some(*reason)),
+        };
+        assert_eq!(outcome, expect.decision, "{name}: {decision:?}");
+        assert_eq!(checks.len(), expect.prompts, "{name}: {decision:?}");
+        assert_eq!(reason, expect.reason, "{name}");
+        let asked: Vec<_> = checks
+            .iter()
+            .map(|c| ExpectedCheck {
+                kind: c.kind,
+                reason: c.reason,
+                remember: c.remember,
+            })
+            .collect();
+        assert_eq!(asked, expect.checks, "{name}");
+        for c in checks {
+            assert_eq!(c.category, assessment.category, "{name}");
+            assert_eq!(Some(c.risk), assessment.risk, "{name}");
+        }
+    }
+
+    /// Run one case as each runtime: the decisions must be the expected one, and the same.
+    fn run(case: &Case) {
+        let decisions = RuntimeKind::ALL.map(|runtime| {
+            let op = operation(&case.name, &case.operation, &case.vary, runtime);
+            let assessment = case.assessment.clone().unwrap_or_else(|| assess(&op));
+            let mut coverage = Coverage::of(&op, case.covered.iter().copied());
+            coverage.mismatch = case.mismatch;
+            coverage.prohibited = case.prohibited;
+            if case.earlier_task {
+                coverage.operation = format!("{}-earlier", op.id());
+            }
+            let grants: Vec<Grant> = (case.grants.iter())
+                .map(|name| {
+                    FX.grants
+                        .get(name)
+                        .unwrap_or_else(|| panic!("no fixture grant {name}"))
+                        .clone()
+                })
+                .collect();
+            let decision = decide(&op, &assessment, &coverage, &grants).decision;
+            check(&case.name, &decision, &assessment, &case.expect);
+            decision
+        });
+        assert_eq!(decisions[0], decisions[1], "{}", case.name);
+    }
+
+    #[test]
+    fn policy_labels_each_fixture_operation() {
+        let corpus = corpus();
+        for (name, labelled) in &FX.operations {
+            let op = base(name);
+            assert_eq!(assess(&op), labelled.expect, "{name}");
+            if let Some(id) = &labelled.corpus {
+                assert_eq!(corpus[id.as_str()], labelled.expect, "{name} against {id}");
+            }
+        }
+    }
+
+    /// The same effect assesses and decides the same through every route and runtime.
+    #[test]
+    fn policy_ignores_the_route_and_the_runtime() {
+        for name in FX.operations.keys() {
+            let reference = assess(&base(name));
+            for route in Route::ALL {
+                for runtime in RuntimeKind::ALL {
+                    let vary = serde_json::json!({"facts": {"route": route}});
+                    let op = operation(name, name, &vary, runtime);
+                    assert_eq!(op.route(), route);
+                    assert_eq!(op.runtime(), runtime);
+                    assert_eq!(assess(&op), reference, "{name} by {route:?} on {runtime}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn policy_asks_the_expected_questions() {
+        for wanted in [
+            Outcome::Proceed,
+            Outcome::Ask,
+            Outcome::Pause,
+            Outcome::Deny,
+        ] {
+            assert!(FX.decisions.iter().any(|c| c.expect.decision == wanted));
+        }
+        FX.decisions.iter().for_each(run);
+    }
+
+    #[test]
+    fn policy_reassesses_when_one_attribute_changes() {
+        assert!(FX.attributes.iter().any(|c| c.vary.is_null()));
+        FX.attributes.iter().for_each(run);
+    }
+
+    #[test]
+    fn policy_document_edit_matrix() {
+        FX.edits.iter().for_each(run);
+    }
+
+    #[test]
+    fn policy_grant_boundaries() {
+        for wanted in [Outcome::Proceed, Outcome::Ask, Outcome::Pause] {
+            assert!(FX.boundaries.iter().any(|c| c.expect.decision == wanted));
+        }
+        FX.boundaries.iter().for_each(run);
+    }
+
+    /// A reviewed send covers that recipient only: another recipient is another operation, so
+    /// neither the instruction nor the reviewed parameters bind it.
+    #[test]
+    fn policy_changed_recipient_discards_the_earlier_decision() {
+        let reviewed = base(&FX.recipients.reviewed);
+        let changed = base(&FX.recipients.changed);
+        assert_eq!(assess(&reviewed), assess(&changed));
+        assert_ne!(reviewed.digest(), changed.digest());
+        assert_ne!(reviewed.destination(), changed.destination());
+        assert!(reviewed.binds(reviewed.parameters()));
+        assert!(!reviewed.binds(changed.parameters()));
+        assert!(!changed.binds(reviewed.parameters()));
+
+        let covered = Coverage::of(&reviewed, [Kind::Action]);
+        let assessment = assess(&changed);
+        assert_eq!(
+            decide(&reviewed, &assessment, &covered, &[]).decision,
+            Decision::Proceed
+        );
+        let Decision::Ask(checks) = decide(&changed, &assessment, &covered, &[]).decision else {
+            panic!("the changed recipient was not asked about");
+        };
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].kind, Kind::Action);
+    }
+
+    #[test]
+    fn policy_digest_is_canonical_and_binds_facts_and_parameters() {
+        let case = &FX.digest;
+        assert_ne!(case.value.to_string(), case.reordered.to_string());
+        assert_eq!(canonical_digest(&case.value), case.sha256);
+        assert_eq!(canonical_digest(&case.reordered), case.sha256);
+
+        let name = &FX.recipients.reviewed;
+        let op = base(name);
+        assert_eq!(op.digest(), base(name).digest());
+        // The digest binds the verified facts as well as the payload.
+        let vary = serde_json::json!({"facts": {"target_version": "other"}});
+        let other = operation(name, name, &vary, RuntimeKind::Pi);
+        assert_ne!(op.digest(), other.digest());
+        assert_eq!(other.target_version(), Some("other"));
+        // It is not bound to the turn: the engine binds the live turn separately.
+        let vary = serde_json::json!({"turn": {"generation": op.generation() + 1}});
+        assert_eq!(
+            op.digest(),
+            operation(name, name, &vary, RuntimeKind::Hermes).digest()
+        );
+
+        let shown = format!("{op:?}");
+        assert!(shown.contains(op.id()) && shown.contains(op.digest()));
+        assert_eq!(op.destination().place(), Place::External);
+        let recipient = op.destination().identity().unwrap();
+        assert!(!shown.contains(recipient), "{shown}");
+        assert!(!shown.contains(&op.parameters().to_string()), "{shown}");
+    }
+
+    #[test]
+    fn policy_operation_needs_an_id_owner_and_host() {
+        let name = &FX.recipients.reviewed;
+        let labelled = &FX.operations[name];
+        let facts = || serde_json::from_value::<Facts>(labelled.facts.clone()).unwrap();
+        let turn = |patch: serde_json::Value| {
+            let mut turn = FX.turn.clone();
+            merge(&mut turn, &patch);
+            serde_json::from_value::<TurnContext>(turn).unwrap()
+        };
+        let none = serde_json::Value::Null;
+        let op = Operation::new(name, turn(none.clone()), facts(), none.clone()).unwrap();
+        let live = turn(none.clone());
+        assert_eq!(op.connection(), live.connection);
+        assert_eq!(op.session(), live.session);
+        assert_eq!(op.source(), live.source);
+        assert!(Operation::new(" ", turn(none.clone()), facts(), none.clone()).is_err());
+        for missing in ["owner", "host"] {
+            let turn = turn(serde_json::json!({missing: ""}));
+            assert!(Operation::new(name, turn, facts(), none.clone()).is_err());
+        }
+        // Facts outside the agreed shape are refused, not ignored.
+        let mut extra = labelled.facts.clone();
+        extra["surprise"] = true.into();
+        assert!(serde_json::from_value::<Facts>(extra).is_err());
+        let refused = |patch: serde_json::Value| {
+            let mut changed = labelled.facts.clone();
+            merge(&mut changed, &patch);
+            serde_json::from_value::<Facts>(changed).is_err()
+        };
+        // Only a payment has terms, and it has all of them.
+        assert!(refused(serde_json::json!({"effect": {"amount": "1"}})));
+        assert!(refused(serde_json::json!({"effect": {"type": "pay"}})));
+        assert!(refused(serde_json::json!({"effect": {"type": "teleport"}})));
+        // Only an external destination names a recipient.
+        assert!(refused(
+            serde_json::json!({"destination": {"identity": null}})
+        ));
+        assert!(refused(
+            serde_json::json!({"destination": {"type": "owner"}})
+        ));
+        assert!(Effect::new(EffectKind::Pay, None).is_err());
+        assert!(Destination::new(Place::External, Some(String::new())).is_err());
+    }
+
+    #[test]
+    fn policy_amounts_compare_exactly() {
+        let amount = |text: &str| Amount::parse(text).unwrap();
+        assert_eq!(amount("15"), amount("15.00"));
+        assert_eq!(String::from(amount("15.50")), "15.5");
+        assert!(amount("15.05") < amount("15.5"));
+        assert!(amount("9.99") < amount("10"));
+        assert!(amount("144") > amount("15.99"));
+        for bad in ["", "15.", ".5", "-1", "1e3", "15 USD", "1,000"] {
+            assert!(Amount::parse(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn policy_vocabulary_is_the_contracts() {
+        let v = &PERMISSIONS.vocabulary;
+        let kinds: Vec<String> = v.kinds.iter().map(wire_name).collect();
+        assert_eq!(Kind::ALL.map(Kind::as_str).to_vec(), kinds);
+        for name in &v.categories {
+            assert!(Category::try_from(name.clone()).unwrap().is_known());
+        }
+        assert!(!Category::unknown().is_known());
+        assert_eq!(Category::unknown().as_str(), v.unknown_category);
+        assert!(Category::try_from(String::from("weather")).is_err());
+        // The training corpus uses exactly these subjects.
+        let mut subjects: BTreeSet<&str> = v.categories.iter().map(String::as_str).collect();
+        subjects.insert(&v.unknown_category);
+        let labelled: BTreeSet<&str> = corpus().values().map(|a| a.category.as_str()).collect();
+        assert_eq!(labelled, subjects);
+    }
+
+    // ---- The Python reference (`training/permissions/tests/test_replays.py`), replayed ----
+
+    /// The labels of an authored example (`training/permissions/data/*.jsonl`).
+    #[derive(Deserialize)]
+    struct CorpusRow {
+        id: String,
+        access: AccessLabel,
+        action: ActionLabel,
+        risk: Option<Risk>,
+        category: Category,
+    }
+
+    fn corpus() -> &'static BTreeMap<String, Assessment> {
+        static ROWS: LazyLock<BTreeMap<String, Assessment>> = LazyLock::new(|| {
+            [
+                include_str!("../../../../training/permissions/data/files.jsonl"),
+                include_str!("../../../../training/permissions/data/web.jsonl"),
+                include_str!("../../../../training/permissions/data/messaging.jsonl"),
+                include_str!("../../../../training/permissions/data/accounts.jsonl"),
+                include_str!("../../../../training/permissions/data/shell.jsonl"),
+            ]
+            .iter()
+            .flat_map(|file| file.lines())
+            .map(|line| {
+                let row: CorpusRow = serde_json::from_str(line).unwrap();
+                let assessment = Assessment {
+                    access: row.access,
+                    action: row.action,
+                    risk: row.risk,
+                    category: row.category,
+                };
+                (row.id, assessment)
+            })
+            .collect()
+        });
+        &ROWS
+    }
+
+    /// `training/permissions/tests/permission_replays.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Replay {
+        name: String,
+        #[serde(default)]
+        initial: Vec<String>,
+        steps: Vec<Step>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Step {
+        id: Option<String>,
+        /// An artificial edge case: access, action, risk, category.
+        outputs: Option<(AccessLabel, ActionLabel, Option<Risk>, Category)>,
+        #[serde(default)]
+        requested: Vec<Kind>,
+        mismatch: Option<String>,
+        #[serde(rename = "instruction")]
+        _instruction: Option<String>,
+        scope: Option<String>,
+        revoke: Option<String>,
+        expect: String,
+        answer: Option<String>,
+        #[serde(default)]
+        store: Vec<String>,
+    }
+
+    /// The reference's name for a decision: `proceed`, `pause`, the kinds joined by `+`, or
+    /// `confirm` for a high-risk operation with neither flag.
+    fn spelled(decision: &Decision) -> String {
+        match decision {
+            Decision::Proceed => "proceed".into(),
+            Decision::Pause(_) => "pause".into(),
+            Decision::Deny(_) => "deny".into(),
+            Decision::Ask(checks) => match &checks[..] {
+                [only] if only.reason == Reason::ElevatedRisk && only.risk == Risk::High => {
+                    "confirm".into()
+                }
+                checks => {
+                    let kinds: Vec<_> = checks.iter().map(|c| c.kind.as_str()).collect();
+                    kinds.join("+")
+                }
+            },
+        }
+    }
+
+    /// A grant for a whole category, keyed as the reference spells it (`access.email`).
+    fn category_grant(key: &str, op: &Operation) -> Grant {
+        let (kind, category) = key.split_once('.').unwrap();
+        Grant {
+            owner: op.owner().to_owned(),
+            host: op.host().to_owned(),
+            account: op.account().map(str::to_owned),
+            category: Category::try_from(category.to_owned()).unwrap(),
+            kind: serde_json::from_value(kind.into()).unwrap(),
+            selector: None,
+            operation: None,
+            revoked: false,
+        }
+    }
+
+    fn grant_key(kind: Kind, category: &Category) -> String {
+        format!("{}.{}", kind.as_str(), category.as_str())
+    }
+
+    #[test]
+    fn policy_replays_agree_with_the_python_reference() {
+        let replays: Vec<Replay> = serde_json::from_str(include_str!(
+            "../../../../training/permissions/tests/permission_replays.json"
+        ))
+        .unwrap();
+        let corpus = corpus();
+        let setup = &FX.replays;
+        let none = serde_json::Value::Null;
+        for replay in &replays {
+            let default = operation(&replay.name, &setup.operation, &none, RuntimeKind::Pi);
+            let mut grants: Vec<Grant> = (replay.initial.iter())
+                .map(|key| category_grant(key, &default))
+                .collect();
+            for (index, step) in replay.steps.iter().enumerate() {
+                let at = format!("{} step {index}", replay.name);
+                let vary = match &step.scope {
+                    Some(scope) => setup
+                        .scopes
+                        .get(scope)
+                        .unwrap_or_else(|| panic!("{at}: no fixture scope {scope}")),
+                    None => &none,
+                };
+                if let Some(key) = &step.revoke {
+                    let revoked = category_grant(
+                        key,
+                        &operation(&at, &setup.operation, vary, RuntimeKind::Pi),
+                    );
+                    let grant = (grants.iter_mut())
+                        .find(|g| **g == revoked)
+                        .unwrap_or_else(|| panic!("{at}: nothing to revoke"));
+                    grant.revoked = true;
+                }
+                // Each step is its own operation, and both runtimes must agree on it.
+                let decisions = RuntimeKind::ALL.map(|runtime| {
+                    let op = operation(&at, &setup.operation, vary, runtime);
+                    let assessment = match (&step.id, &step.outputs) {
+                        (Some(id), None) => corpus[id.as_str()].clone(),
+                        (None, Some((access, action, risk, category))) => Assessment {
+                            access: *access,
+                            action: *action,
+                            risk: *risk,
+                            category: category.clone(),
+                        },
+                        _ => panic!("{at}: a step names an example or gives outputs"),
+                    };
+                    let mut coverage = Coverage::of(&op, step.requested.iter().copied());
+                    coverage.mismatch = step.mismatch.is_some();
+                    (decide(&op, &assessment, &coverage, &grants).decision, op)
+                });
+                let [(decision, op), (other, _)] = decisions;
+                assert_eq!(decision, other, "{at}: Pi and Hermes differ");
+                assert_eq!(spelled(&decision), step.expect, "{at}");
+                let answered = matches!(step.answer.as_deref(), Some("approve" | "deny"));
+                assert_eq!(matches!(decision, Decision::Ask(_)), answered, "{at}");
+                let mut saved = Vec::new();
+                if let (Decision::Ask(checks), Some("approve")) =
+                    (&decision, step.answer.as_deref())
+                {
+                    for c in checks.iter().filter(|c| c.remember) {
+                        saved.push(grant_key(c.kind, &c.category));
+                    }
+                }
+                assert_eq!(saved, step.store, "{at}: stored grants");
+                grants.extend(saved.iter().map(|key| category_grant(key, &op)));
+            }
+        }
+    }
+
+    /// The reference's sweep: for every authored example, an explicit request for both kinds,
+    /// a first encounter and a repeat with both category grants.
+    #[test]
+    fn policy_request_and_grant_precedence_across_the_corpus() {
+        let name = &FX.replays.operation;
+        let op = base(name);
+        let ask_kinds = ["access", "action", "access+action", "confirm"];
+        for (id, assessment) in corpus() {
+            let both =
+                Kind::ALL.map(|kind| category_grant(&grant_key(kind, &assessment.category), &op));
+            let explicit = decide(&op, assessment, &Coverage::of(&op, Kind::ALL), &[]);
+            let first = spelled(&decide(&op, assessment, &Coverage::none(&op), &[]).decision);
+            let repeat = decide(&op, assessment, &Coverage::none(&op), &both);
+            // Each kind not asked about relies on the request, else on its own grant.
+            let required: Vec<Kind> = (explicit.met.iter()).map(|(kind, _)| *kind).collect();
+            assert!(
+                explicit.met.iter().all(|(_, b)| *b == Basis::Request),
+                "{id}"
+            );
+            if repeat.decision == Decision::Proceed {
+                let grants: Vec<_> = (required.iter())
+                    .map(|kind| {
+                        (
+                            *kind,
+                            Basis::Grant(Kind::ALL.iter().position(|k| k == kind).unwrap()),
+                        )
+                    })
+                    .collect();
+                assert_eq!(repeat.met, grants, "{id}");
+            }
+            let (explicit, repeat) = (spelled(&explicit.decision), spelled(&repeat.decision));
+            let unresolved = assessment.risk.is_none()
+                || assessment.access == AccessLabel::Unknown
+                || assessment.action == ActionLabel::Unknown;
+            if unresolved {
+                assert_eq!([&explicit, &first, &repeat], ["pause"; 3], "{id}");
+                continue;
+            }
+            assert_eq!(explicit, "proceed", "{id}");
+            if assessment.risk == Some(Risk::High) {
+                assert!(ask_kinds.contains(&first.as_str()), "{id}: {first}");
+                assert_eq!(repeat, first, "{id}");
+            } else if assessment.category.is_known() {
+                assert_eq!(repeat, "proceed", "{id}");
+                if assessment.risk == Some(Risk::Medium) {
+                    assert!(ask_kinds[..3].contains(&first.as_str()), "{id}: {first}");
+                }
+            }
+        }
+    }
+
+    // ---- Owner intent against verified facts ----
+
+    #[test]
+    fn policy_intent_covers_only_what_the_owner_asked_for() {
+        let intent = &FX.intent;
+        for (covers, prohibits) in [(true, false), (false, true), (false, false)] {
+            assert!(
+                intent
+                    .cases
+                    .iter()
+                    .any(|c| { !c.covered.is_empty() == covers && c.prohibited == prohibits })
+            );
+        }
+        for case in &intent.cases {
+            let name = &case.name;
+            let input = OwnerInput {
+                text: case.text.clone(),
+                selections: (case.selections.iter())
+                    .map(|s| {
+                        intent
+                            .selections
+                            .get(s)
+                            .unwrap_or_else(|| panic!("{name}: no fixture selection {s}"))
+                            .clone()
+                    })
+                    .collect(),
+            };
+            let decisions = RuntimeKind::ALL.map(|runtime| {
+                let op = operation(name, &case.operation, &case.vary, runtime);
+                let coverage = match_intent(&case.candidates, &input, &op, &BTreeSet::new());
+                assert_eq!(coverage.operation, op.id(), "{name}");
+                let covered: Vec<Kind> = coverage.kinds.iter().copied().collect();
+                assert_eq!(covered, case.covered, "{name}: covered kinds");
+                assert_eq!(coverage.mismatch, case.mismatch, "{name}: mismatch");
+                assert_eq!(coverage.prohibited, case.prohibited, "{name}: prohibited");
+                let assessment = assess(&op);
+                let decision = decide(&op, &assessment, &coverage, &[]).decision;
+                check(name, &decision, &assessment, &case.expect);
+                decision
+            });
+            assert_eq!(decisions[0], decisions[1], "{name}");
+        }
+    }
+}

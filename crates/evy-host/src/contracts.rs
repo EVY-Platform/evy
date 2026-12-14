@@ -12,6 +12,9 @@ use data_encoding::HEXLOWER;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::engine::policy::{
+    AccessLabel, ActionLabel, Audience, EffectKind, Kind, Reason, Risk, Sensitivity,
+};
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Frequency, ScheduleStatus};
 
@@ -63,6 +66,8 @@ pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
 });
 
 pub static FILES: LazyLock<FilesContract> = LazyLock::new(|| load(resource!("files.json"), valid));
+pub(crate) static PERMISSIONS: LazyLock<PermissionsContract> =
+    LazyLock::new(|| load(resource!("permissions.json"), PermissionsContract::validate));
 
 /// `config/contracts/store.sql`: the local store schema, applied on every open.
 pub const STORE_SQL: &str = resource!("store.sql").1;
@@ -79,7 +84,7 @@ pub static SCHEDULE_QUERIES: LazyLock<ScheduleQueries> = LazyLock::new(|| {
 });
 
 /// The wire name serde gives a unit variant (`rename_all` on the enum decides it).
-fn wire_name<T: Serialize>(value: &T) -> String {
+pub(crate) fn wire_name<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         other => panic!("not a unit variant: {other:?}"),
@@ -120,6 +125,9 @@ pub struct FilesContract {
     /// Mode of files holding a secret (the host key, runtime credentials).
     #[serde(deserialize_with = "octal")]
     pub private_mode: u32,
+    /// Mode of a directory only the owner may enter (the permission store).
+    #[serde(deserialize_with = "octal")]
+    pub private_dir_mode: u32,
     /// Any of these bits makes a file executable.
     #[serde(deserialize_with = "octal")]
     pub executable_bits: u32,
@@ -128,6 +136,178 @@ pub struct FilesContract {
 fn octal<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     let text = String::deserialize(deserializer)?;
     u32::from_str_radix(&text, 8).map_err(serde::de::Error::custom)
+}
+
+/// `config/contracts/permissions.json`: the permission vocabulary and the versioned decision
+/// table [`crate::engine::policy`] assesses operations with. Shared with the training corpus
+/// (`training/permissions/corpus.py`), whose labels use the same words.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionsContract {
+    /// Recorded with every decision. Bump it with any change to the tables below.
+    pub policy_version: u32,
+    pub vocabulary: PermissionVocabulary,
+    /// What a verified kind of document or location is about and how protected it is.
+    pub resources: BTreeMap<String, ResourceRule>,
+    pub effects: BTreeMap<EffectKind, EffectRule>,
+    /// What reaching each audience adds to an operation. An unknown audience has no entry.
+    pub audiences: BTreeMap<Audience, Outcome>,
+    /// The least risk of an operation over many sensitive items at once.
+    pub bulk_sensitive_risk: Risk,
+    pub intent: IntentRules,
+}
+
+/// The words of a permission decision, in their stable wire spelling.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionVocabulary {
+    pub kinds: Vec<Kind>,
+    pub access: Vec<AccessLabel>,
+    pub action: Vec<ActionLabel>,
+    pub risks: Vec<Risk>,
+    /// The subjects an owner grants permission for.
+    pub categories: Vec<String>,
+    /// The category of an operation whose subject cannot be established.
+    pub unknown_category: String,
+    /// Reason codes, as audit records spell them.
+    pub reasons: Vec<Reason>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ResourceRule {
+    pub category: String,
+    pub sensitivity: Sensitivity,
+}
+
+/// What an effect amounts to, by the sensitivity of what it touches.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EffectRule {
+    /// Whether the effect shows the resource's content to the runtime or sends it on.
+    pub exposes: bool,
+    pub none: Outcome,
+    pub low: Outcome,
+    pub medium: Outcome,
+    pub high: Outcome,
+}
+
+impl EffectRule {
+    pub(crate) fn outcome(&self, sensitivity: Sensitivity) -> Outcome {
+        match sensitivity {
+            Sensitivity::None => self.none,
+            Sensitivity::Low => self.low,
+            Sensitivity::Medium => self.medium,
+            Sensitivity::High => self.high,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Outcome {
+    pub action: ActionLabel,
+    pub risk: Risk,
+}
+
+/// How an owner's words are compared with an operation.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentRules {
+    /// The effects each verb of an owner request can mean. A verb not listed matches nothing.
+    pub operations: BTreeMap<String, Vec<EffectKind>>,
+    /// The effect a request for access asks for, whatever the operation then does.
+    pub access_effect: EffectKind,
+    /// Words that name nothing ("my", "the", "it").
+    pub ignored_words: BTreeSet<String>,
+    /// Opening and closing quotation marks: text between them is quoted, not said.
+    pub quotes: Vec<(char, char)>,
+}
+
+impl PermissionsContract {
+    fn validate(&self) -> Result<()> {
+        let v = &self.vocabulary;
+        ensure!(self.policy_version > 0, "policy_version must be positive");
+        ensure!(v.kinds == Kind::ALL, "kinds must list every kind in order");
+        ensure!(
+            v.access == AccessLabel::ALL && v.action == ActionLabel::ALL,
+            "access and action must list every label in order"
+        );
+        ensure!(v.risks == Risk::ALL, "risks must rise from low to high");
+        ensure!(
+            v.reasons == Reason::ALL,
+            "reasons must list every reason code in order"
+        );
+        let token =
+            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+        let categories: BTreeSet<_> = v.categories.iter().collect();
+        ensure!(
+            categories.len() == v.categories.len() && v.categories.iter().all(|c| token(c)),
+            "categories must be distinct lowercase words"
+        );
+        ensure!(
+            token(&v.unknown_category) && !categories.contains(&v.unknown_category),
+            "the unknown category must not be one of the subjects"
+        );
+        for (name, rule) in &self.resources {
+            ensure!(token(name), "resource {name:?} is not a lowercase word");
+            ensure!(
+                categories.contains(&rule.category),
+                "resource {name} has the unknown category {}",
+                rule.category
+            );
+        }
+        for kind in EffectKind::ALL {
+            let Some(rule) = self.effects.get(&kind) else {
+                ensure!(
+                    kind == EffectKind::Unknown,
+                    "no rule for the {} effect",
+                    wire_name(&kind)
+                );
+                continue;
+            };
+            ensure!(kind != EffectKind::Unknown, "an unknown effect has no rule");
+            let outcomes = Sensitivity::ALL.map(|s| rule.outcome(s));
+            ensure!(
+                outcomes.iter().all(|o| o.action != ActionLabel::Unknown),
+                "the {} effect has an unknown action",
+                wire_name(&kind)
+            );
+            ensure!(
+                outcomes.windows(2).all(|w| w[0].risk <= w[1].risk),
+                "the {} effect's risk must not fall as sensitivity rises",
+                wire_name(&kind)
+            );
+        }
+        for audience in Audience::ALL {
+            let known = audience != Audience::Unknown;
+            ensure!(
+                self.audiences.contains_key(&audience) == known,
+                "audiences must rate every audience except the unknown one"
+            );
+        }
+        ensure!(
+            self.audiences
+                .values()
+                .all(|o| o.action != ActionLabel::Unknown),
+            "an audience has an unknown action"
+        );
+        for (verb, effects) in &self.intent.operations {
+            ensure!(
+                token(verb) && !effects.is_empty() && !effects.contains(&EffectKind::Unknown),
+                "intent operation {verb:?} must be a lowercase word with known effects"
+            );
+        }
+        ensure!(
+            self.intent.access_effect != EffectKind::Unknown,
+            "the access effect must be a known effect"
+        );
+        ensure!(
+            !self.intent.quotes.is_empty(),
+            "no quotation marks are defined"
+        );
+        Ok(())
+    }
 }
 
 /// `config/contracts/rpc.json`: JSON-RPC 2.0 values shared by ACP, MCP and the fake agent.
@@ -762,6 +942,77 @@ mod tests {
         LazyLock::force(&HERMES_SESSION);
         LazyLock::force(&SCHEDULE_QUERIES);
         LazyLock::force(&FILES);
+        LazyLock::force(&PERMISSIONS);
+    }
+
+    fn permissions_json() -> serde_json::Value {
+        serde_json::from_str(resource!("permissions.json").1).unwrap()
+    }
+
+    /// The decision table is complete and strict: a missing effect, a category outside the
+    /// vocabulary, an unknown word and a renamed reason code are all build defects.
+    #[test]
+    fn contracts_permissions_table_is_complete_and_strict() {
+        let edit = |change: &dyn Fn(&mut serde_json::Value)| -> Result<()> {
+            let mut v = permissions_json();
+            change(&mut v);
+            serde_json::from_value::<PermissionsContract>(v)?.validate()
+        };
+        edit(&|_| {}).unwrap();
+        let effect = wire_name(&EffectKind::Delete);
+        let unknown = PERMISSIONS.vocabulary.unknown_category.clone();
+        let resource = PERMISSIONS.resources.keys().next().unwrap().clone();
+        let reason = wire_name(&Reason::OwnerProhibited);
+        type Change<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
+        let cases: Vec<(&str, Change)> = vec![
+            (
+                "missing effect",
+                Box::new(|v| {
+                    v["effects"].as_object_mut().unwrap().remove(&effect);
+                }),
+            ),
+            (
+                "unknown effect",
+                Box::new(|v| v["effects"]["teleport"] = v["effects"][&effect].clone()),
+            ),
+            (
+                "rated unknown effect",
+                Box::new(|v| {
+                    let rated = v["effects"][&effect].clone();
+                    v["effects"][wire_name(&EffectKind::Unknown)] = rated;
+                }),
+            ),
+            (
+                "falling risk",
+                Box::new(|v| v["effects"][&effect]["high"]["risk"] = wire_name(&Risk::Low).into()),
+            ),
+            (
+                "uncategorised resource",
+                Box::new(|v| v["resources"][&resource]["category"] = unknown.clone().into()),
+            ),
+            (
+                "rated unknown audience",
+                Box::new(|v| {
+                    let rated = v["audiences"][wire_name(&Audience::New)].clone();
+                    v["audiences"][wire_name(&Audience::Unknown)] = rated;
+                }),
+            ),
+            (
+                "renamed reason",
+                Box::new(|v| v["vocabulary"]["reasons"][0] = "because".into()),
+            ),
+            (
+                "dropped reason",
+                Box::new(|v| {
+                    let reasons = v["vocabulary"]["reasons"].as_array_mut().unwrap();
+                    reasons.retain(|r| r != &serde_json::Value::from(reason.clone()));
+                }),
+            ),
+            ("extra field", Box::new(|v| v["surprise"] = true.into())),
+        ];
+        for (what, change) in cases {
+            assert!(edit(&*change).is_err(), "{what} was accepted");
+        }
     }
 
     fn mcp_json() -> serde_json::Value {

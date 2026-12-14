@@ -90,6 +90,9 @@ pub(crate) struct LayoutNames {
     pub pi_home: String,
     pub hermes_data: String,
     pub workspace: String,
+    /// Owner-only directory of the permission store, outside every runtime mount.
+    pub permissions: String,
+    pub permissions_db: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +135,7 @@ pub(crate) struct ModelResource {
     pub ollama_url: String,
     pub container_api_path: String,
     pub model: ModelIdentityResource,
+    pub intent: IntentModelResource,
     pub context: ContextResource,
     pub binary: OllamaBinaryResource,
     pub use_proxy: bool,
@@ -145,6 +149,14 @@ pub(crate) struct ModelIdentityResource {
     /// Written into both runtime profiles (Pi's sampling parameters, Hermes' agent settings).
     /// Qwen3.5 thinks by default (1–6k thought tokens per reply); `none` disables it via Ollama.
     pub reasoning_effort: String,
+}
+
+/// The local model that extracts what the owner asked for. Chosen on its own: selecting another
+/// agent model never changes it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentModelResource {
+    pub model: String,
 }
 
 #[derive(Debug, Deserialize)]

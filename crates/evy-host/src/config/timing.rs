@@ -70,6 +70,14 @@ pub struct Timing {
     /// How often the host's own rank is measured again.
     #[serde(rename = "rank_refresh_ms", deserialize_with = "millis")]
     pub rank_refresh: Duration,
+    /// How long one approval question waits for the owner, from its receipt. Anything that holds
+    /// an operation open for the answer must wait at least this long.
+    #[serde(rename = "approval_timeout_ms", deserialize_with = "millis")]
+    pub approval_timeout: Duration,
+    /// How long local intent extraction may take for one owner turn. Shorter than the approval
+    /// timeout, so a question never expires while the request is still being read.
+    #[serde(rename = "intent_timeout_ms", deserialize_with = "millis")]
+    pub intent_timeout: Duration,
     /// Growth factor of the engine's restart delays and of sync's reconnect delays.
     pub backoff_multiplier: u32,
     /// Supervised restarts of a runtime that keeps stopping, before it is marked failed.
@@ -94,8 +102,8 @@ impl Timing {
             .collect()
     }
 
-    /// Positive durations, whole Docker seconds, ordered polling bounds and restart delays
-    /// that fit.
+    /// Positive durations, whole Docker seconds, ordered polling bounds, restart delays that
+    /// fit and an intent timeout inside the approval timeout.
     pub(crate) fn validate(&self) -> Result<()> {
         let durations = [
             ("poll", self.poll),
@@ -113,6 +121,8 @@ impl Timing {
             ("refresh interval", self.refresh_interval),
             ("offline gap", self.offline_gap),
             ("rank refresh", self.rank_refresh),
+            ("approval timeout", self.approval_timeout),
+            ("intent timeout", self.intent_timeout),
         ];
         for (what, value) in durations {
             if value.is_zero() {
@@ -147,6 +157,9 @@ impl Timing {
         }
         if self.tick > self.offline_gap {
             bail!("the tick must not exceed the offline gap");
+        }
+        if self.intent_timeout >= self.approval_timeout {
+            bail!("the intent timeout must be shorter than the approval timeout");
         }
         Ok(())
     }
