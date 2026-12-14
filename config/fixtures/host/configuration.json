@@ -11,6 +11,7 @@
     "model": "qwen3.5:9b-mlx",
     "label": "qwen3.5:9b-mlx",
     "intent_model": "qwen3.5:9b",
+    "classifier_mode": "off",
     "ollama_context": 65536,
     "pi_context": 65536,
     "data_dir_under_home": "Library/Application Support/EVY/default",

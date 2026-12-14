@@ -39,9 +39,11 @@
 //!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
 //!   resolves.
 
-// Parts of the permission engine the loop does not call yet (account
+// Parts of the permission engine the loop does not call yet (the local classifier, account
 // disconnection, audit pruning) stay allowed to be unused.
 mod approval;
+#[allow(dead_code)]
+pub(crate) mod classifier;
 pub(crate) mod facts;
 #[allow(dead_code)]
 pub(crate) mod grants;
