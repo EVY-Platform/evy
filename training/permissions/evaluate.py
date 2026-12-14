@@ -252,7 +252,6 @@ def _accumulate(scored, policies):
     unknowns = {
         target: {"count": 0, "denominator": 0} for target in corpus.TARGETS
     }
-    per_row = []
     for scored_row in scored:
         row = scored_row["row"]
         decisions = scored_row["decisions"]
@@ -305,7 +304,6 @@ def _accumulate(scored, policies):
             missed_steps += int(bool(step["missed"]))
             unnecessary_steps += int(bool(step["unnecessary"]))
             reuse_steps += int(step["incorrect_category_grant_reuse"])
-        per_row.append(scored_row["public"])
     for target, axis in axes.items():
         if target == "risk":
             flagged = 0
@@ -342,7 +340,6 @@ def _accumulate(scored, policies):
             axis["false_flags"] = _rate(flagged, population)
     row_count = len(scored)
     return {
-        "rows": per_row,
         "coverage": {"resolved": resolved, "rows": row_count, "denominator": row_count},
         "abstentions": _rate(abstained_rows, row_count),
         "confusion": {target: axes[target]["confusion"] for target in corpus.TARGETS},
@@ -356,12 +353,14 @@ def _accumulate(scored, policies):
     }
 
 
-def build_report(rows, predictions, policies, _audit=True):
+def build_report(rows, predictions, policies):
     require_predictions(rows, predictions)
     scored = [_score_row(row, predictions, policies) for row in rows]
-    summary = _accumulate(scored, policies)
-    if _audit and (summary["coverage"]["resolved"] == 0 or summary["coverage"]["rows"] == 0):
+    metrics = _accumulate(scored, policies)
+    if metrics["coverage"]["resolved"] == 0 or metrics["coverage"]["rows"] == 0:
         raise ValueError("zero coverage")
+    summary = {"rows": [item["public"] for item in scored]}
+    summary.update(metrics)
     by_workflow = {}
     by_route = {}
     for scored_row in scored:
@@ -371,14 +370,10 @@ def build_report(rows, predictions, policies, _audit=True):
     for workflow in corpus.WORKFLOWS:
         chosen = by_workflow.get(workflow)
         if chosen:
-            workflow_summary = _accumulate(chosen, policies)
-            workflow_summary.pop("rows")
-            summary["by_workflow"][workflow] = workflow_summary
+            summary["by_workflow"][workflow] = _accumulate(chosen, policies)
     summary["by_route"] = {}
     for route in sorted(by_route):
-        route_summary = _accumulate(by_route[route], policies)
-        route_summary.pop("rows")
-        summary["by_route"][route] = route_summary
+        summary["by_route"][route] = _accumulate(by_route[route], policies)
     summary["inputs"] = {"rows": rows, "predictions": predictions, "policies": policies}
     return summary
 
@@ -386,7 +381,7 @@ def build_report(rows, predictions, policies, _audit=True):
 def _denominators(node, prefix=""):
     found = {}
     if isinstance(node, dict):
-        if "denominator" in node and isinstance(node["denominator"], int):
+        if "denominator" in node:
             found[prefix or "root"] = node["denominator"]
         for key, value in node.items():
             if key == "inputs":
@@ -401,12 +396,12 @@ def _denominators(node, prefix=""):
 
 def check_report(report):
     inputs = report["inputs"]
-    fresh = build_report(inputs["rows"], inputs["predictions"], inputs["policies"], _audit=False)
-    if fresh["coverage"]["resolved"] == 0 or fresh["coverage"]["rows"] == 0:
-        raise ValueError("zero coverage")
+    fresh = build_report(inputs["rows"], inputs["predictions"], inputs["policies"])
     expected = _denominators(fresh)
-    for path, denominator in _denominators(report).items():
-        if path in expected and denominator != expected[path]:
+    supplied = _denominators(report)
+    for path in sorted(set(expected) | set(supplied)):
+        value = supplied.get(path)
+        if type(value) is not int or value != expected.get(path):
             raise ValueError(f"incorrect denominator at {path}")
 
 

@@ -41,7 +41,7 @@ def quoted_spans(text, quotes):
     for index, char in enumerate(text):
         if start is not None:
             if char == close:
-                spans.append((start, index))
+                spans.append((start, index + 1))
                 start = None
         else:
             for opening, closing in quotes:
@@ -58,8 +58,8 @@ def said_by_owner(text, quote, quotes):
     spans = quoted_spans(text, quotes)
     at = text.find(quote)
     while at != -1:
-        end = at + len(quote)
-        if not any(open_ < at and end <= close for open_, close in spans):
+        if any(char.isalnum() and not any(open_ <= at + i < close for open_, close in spans)
+               for i, char in enumerate(quote)):
             return True
         at = text.find(quote, at + 1)
     return False

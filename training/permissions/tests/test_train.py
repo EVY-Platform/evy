@@ -309,3 +309,43 @@ class CatBoostFit(unittest.TestCase):
             for score, other in zip(left, right):
                 self.assertLessEqual(abs(score - other), 1e-6)
             self.assertAlmostEqual(sum(left), 1, places=5)
+
+
+class RunComparison(unittest.TestCase):
+    def test_comparison_requires_matching_runs(self):
+        sample = {
+            "classes": ["no", "yes"], "best_iteration": 4,
+            "probabilities": {"row": [0.25, 0.75]},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            left, right = Path(directory) / "left", Path(directory) / "right"
+            for run in (left, right):
+                for target in corpus.TARGETS:
+                    (run / target).mkdir(parents=True)
+                    (run / target / "validation.json").write_text(json.dumps(sample))
+            args = ["--compare", str(left), str(right)]
+            train.main(args)
+            for change, error in [
+                ({"probabilities": {"row": [0.25, 0.75], "extra": [0.5, 0.5]}}, ValueError),
+                ({"probabilities": {"row": [0.25]}}, ValueError),
+                ({"probabilities": {"row": [float("nan"), 0.75]}}, ValueError),
+                ({"probabilities": {"row": [0.5, 0.5]}}, SystemExit),
+                ({"classes": ["yes", "no"]}, SystemExit),
+                ({"best_iteration": 9}, SystemExit),
+            ]:
+                with self.subTest(change=change), self.assertRaises(error):
+                    (right / "access" / "validation.json").write_text(json.dumps(sample | change))
+                    train.main(args)
+
+            config = Path(directory) / "experiment.json"
+            config.write_text(json.dumps({"probability_parity_tolerance": 0}))
+            changed = sample | {"probabilities": {"row": [0.25000001, 0.74999999]}}
+            (right / "access" / "validation.json").write_text(json.dumps(changed))
+            with self.assertRaises(SystemExit):
+                train.main(args + ["--config", str(config)])
+            train.main(args + ["--config", str(config), "--tolerance", "1e-6"])
+            for change in [{"probabilities": {}}, {"classes": [], "probabilities": {"row": []}}]:
+                for run in (left, right):
+                    (run / "access" / "validation.json").write_text(json.dumps(sample | change))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    train.main(args)

@@ -204,12 +204,52 @@ class ReportChecks(unittest.TestCase):
 
     def test_incorrect_denominator_fails(self):
         item = row("aa0000000001")
+
         report = evaluate.build_report([item], probabilities([item], matching_labels), policies())
-        self.assertEqual(report["missed_required_checks"]["denominator"], len(evaluate.variants("files")))
-        self.assertEqual(report["coverage"]["resolved"], 1)
-        report["confusion"]["access"]["denominator"] += 1
+        population = len(evaluate.variants("files"))
+        self.assertEqual(report["missed_required_checks"]["denominator"], population)
+        evaluate.check_report(report)
+        for metric, invalid in [
+            (report["confusion"]["access"], 2),
+            (report["missed_required_checks"], None),
+            (report["missed_required_checks"], str(population)),
+            (report["missed_required_checks"], 0),
+            (report["coverage"], True),
+            (report["axes"]["access"]["recall"]["sensitive"], False),
+        ]:
+            with self.subTest(value=invalid):
+                original = metric.pop("denominator")
+                if invalid is not None:
+                    metric["denominator"] = invalid
+                with self.assertRaisesRegex(ValueError, "incorrect denominator"):
+                    evaluate.check_report(report)
+                metric["denominator"] = original
+        report["planted"] = {"denominator": population}
         with self.assertRaisesRegex(ValueError, "incorrect denominator"):
             evaluate.check_report(report)
+
+    def test_abstaining_subgroup_keeps_zero_resolved_coverage(self):
+        items = [
+            row("aa0000000001", workflow="files"),
+            row(
+                "aa0000000002",
+                workflow="web",
+                features=facts("partial") | {"route": "browser"},
+            ),
+        ]
+        report = evaluate.build_report(items, probabilities(items, matching_labels), policies())
+        self.assertEqual(report["coverage"]["resolved"], 1)
+        self.assertEqual([item["id"] for item in report["rows"]], [item["id"] for item in items])
+        self.assertEqual(list(report["by_workflow"]), ["files", "web"])
+        web = report["by_workflow"]["web"]
+        self.assertEqual(web["coverage"]["resolved"], 0)
+        self.assertEqual(web["coverage"]["rows"], 1)
+        self.assertNotIn("rows", web)
+        self.assertEqual(list(report["by_route"]), ["browser", "file"])
+        browser = report["by_route"]["browser"]
+        self.assertEqual(browser["coverage"]["resolved"], 0)
+        self.assertNotIn("rows", browser)
+        evaluate.check_report(report)
 
     def test_replay_population_is_rows_times_variants(self):
         items = [
@@ -284,8 +324,18 @@ class Render(unittest.TestCase):
         item = row("aa0000000001")
         report = evaluate.build_report([item], probabilities([item], matching_labels), policies())
         text = evaluate.render_markdown(report)
-        self.assertIn("missed required checks", text.lower())
-        self.assertIn("unnecessary prompts", text.lower())
-        self.assertIn("abstention", text.lower())
-        self.assertIn(str(report["missed_required_checks"]["count"]), text)
-        self.assertIn(str(report["missed_required_checks"]["denominator"]), text)
+        missed = report["missed_required_checks"]
+        unnecessary = report["unnecessary_prompts"]
+        abstained = report["abstentions"]
+        coverage = report["coverage"]
+        four = report["four_way"]
+        reuse = report["incorrect_category_grant_reuse"]
+        self.assertIn(f"| Missed required checks | {missed['count']} | {missed['denominator']} |", text)
+        self.assertIn(f"| Unnecessary prompts | {unnecessary['count']} | {unnecessary['denominator']} |", text)
+        self.assertIn(f"| Abstentions | {abstained['count']} | {abstained['denominator']} |", text)
+        self.assertIn(f"| Coverage | {coverage['resolved']} | {coverage['denominator']} |", text)
+        self.assertIn(f"| Four-way exact matches | {four['count']} | {four['denominator']} |", text)
+        self.assertIn(
+            f"| Incorrect category grant reuse | {reuse['count']} | {reuse['denominator']} |",
+            text,
+        )

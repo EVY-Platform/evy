@@ -27,12 +27,18 @@ python3 training/permissions/judge.py --fake
 python3 training/permissions/judge.py --compare
 ```
 
-Fit and calibrate with the pinned environment. The second training directory is a reproducibility check. Compare selected iterations, class order and validation probabilities within `probability_parity_tolerance` in `experiment.json`.
+Fit and calibrate with the pinned environment. The second training directory is a reproducibility check. Compare selected iterations, class order and validation probabilities within `probability_parity_tolerance` in `experiment.json`. `train.py --compare` exits non-zero when those disagree, or when row ids, score finiteness, or probability widths do not match.
 
 ```sh
 training/permissions/artifacts/venv/bin/python training/permissions/train.py \
   --config training/permissions/experiment.json \
   --out training/permissions/artifacts/candidate
+training/permissions/artifacts/venv/bin/python training/permissions/train.py \
+  --config training/permissions/experiment.json \
+  --out training/permissions/artifacts/candidate-repeat
+training/permissions/artifacts/venv/bin/python training/permissions/train.py \
+  --compare training/permissions/artifacts/candidate \
+  training/permissions/artifacts/candidate-repeat
 training/permissions/artifacts/venv/bin/python training/permissions/calibrate.py \
   --run training/permissions/artifacts/candidate
 ```

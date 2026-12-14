@@ -7,7 +7,7 @@
   },
   "intent": {
     "model": "qwen3.5:9b",
-    "mode": "shadow"
+    "mode": "off"
   },
   "context": {
     "ollama_tokens": 65536,

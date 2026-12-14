@@ -2,9 +2,11 @@
 //! with native tools switched on in a disposable profile and the scripted model deciding every
 //! tool call.
 //!
-//! It deliberately bypasses the host's ACP dispatcher, which answers every permission request
-//! with "cancelled": the probe has to see the requests a runtime raises, answer them with a real
-//! allow or deny, and watch what the runtime then does. Nothing here is used by the engine.
+//! The probe answers each `session/request_permission` itself, so a test can see what a runtime
+//! asks, allow or deny it, and watch what the runtime then does. It does not go through the host
+//! dispatcher. A valid request is not cancelled on arrival: the dispatcher answers `cancelled`
+//! only when the ask is malformed, or when the request is retired because the prompt ended, was
+//! cancelled, or the connection closed. Nothing here is used by the engine.
 //!
 //! Three parts:
 //!
@@ -294,6 +296,20 @@ impl Drop for DecisionGate {
     }
 }
 
+/// The first rule in order whose `tool`, when set, is the request's tool and whose `contains`,
+/// when set, occurs in `text`.
+fn ordered_rule<'a>(rules: &'a [Rule], request: &Value, text: &str) -> Option<&'a Rule> {
+    rules.iter().find(|rule| {
+        rule.tool
+            .as_ref()
+            .is_none_or(|tool| request["tool"] == tool.as_str())
+            && rule
+                .contains
+                .as_ref()
+                .is_none_or(|needle| text.contains(needle))
+    })
+}
+
 async fn decide(
     State(state): State<Arc<GateState>>,
     headers: HeaderMap,
@@ -311,17 +327,7 @@ async fn decide(
     }
     let text = request.to_string();
     let rules = state.rules.lock().unwrap();
-    let decision = rules
-        .iter()
-        .find(|rule| {
-            rule.tool
-                .as_ref()
-                .is_none_or(|tool| request["tool"] == tool.as_str())
-                && rule
-                    .contains
-                    .as_ref()
-                    .is_none_or(|needle| text.contains(needle))
-        })
+    let decision = ordered_rule(&rules, &request, &text)
         .map(|rule| rule.decision.clone())
         .unwrap_or_else(|| state.fallback.lock().unwrap().clone());
     Json(json!({"decision": decision})).into_response()
@@ -331,10 +337,11 @@ async fn decide(
 // Permission route
 // ---------------------------------------------------------------------------------------------
 
-/// A host-side file change made while a matching `prepare` waits for its answer.
+/// A host-side file change made while a matching request waits for its answer.
 #[derive(Clone, Debug)]
 pub struct Meddle {
-    /// Text the `prepare` request must contain.
+    pub verb: &'static str,
+    /// Text the request must contain.
     pub contains: String,
     pub path: PathBuf,
     pub contents: String,
@@ -425,7 +432,7 @@ impl PermissionServer {
         *self.state.fallback.lock().unwrap() = fallback.to_owned();
     }
 
-    /// Changes a file the next time a matching `prepare` waits for its answer.
+    /// Changes a file the next time a matching request waits for its answer.
     pub fn meddle(&self, meddle: Meddle) {
         *self.state.meddle.lock().unwrap() = Some(meddle);
     }
@@ -503,33 +510,23 @@ async fn permission(
         .as_str()
         .unwrap_or_default();
     let words = &PROBE.permissions;
+    let meddle = {
+        let mut slot = state.meddle.lock().unwrap();
+        match slot.as_ref() {
+            Some(m) if verb == m.verb && request.to_string().contains(&m.contains) => slot.take(),
+            _ => None,
+        }
+    };
+    if let Some(m) = meddle {
+        std::fs::write(&m.path, &m.contents).unwrap();
+    }
     match PREFLIGHT.verbs.iter().position(|known| known == verb) {
         // prepare
         Some(0) => {
             let text = request.to_string();
-            let meddle = {
-                let mut slot = state.meddle.lock().unwrap();
-                match slot.as_ref() {
-                    Some(m) if text.contains(&m.contains) => slot.take(),
-                    _ => None,
-                }
-            };
-            if let Some(m) = meddle {
-                std::fs::write(&m.path, &m.contents).unwrap();
-            }
             let decision = {
                 let rules = state.rules.lock().unwrap();
-                rules
-                    .iter()
-                    .find(|rule| {
-                        rule.tool
-                            .as_ref()
-                            .is_none_or(|tool| request["tool"] == tool.as_str())
-                            && rule
-                                .contains
-                                .as_ref()
-                                .is_none_or(|needle| text.contains(needle))
-                    })
+                ordered_rule(&rules, &request, &text)
                     .map(|rule| rule.decision.clone())
                     .unwrap_or_else(|| state.fallback.lock().unwrap().clone())
             };

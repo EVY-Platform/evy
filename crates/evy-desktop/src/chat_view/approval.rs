@@ -26,15 +26,19 @@
 //! the engine stopping and the window closing all clear the question.
 //!
 //! **Permissions panel.** The header's "Permissions" button opens a panel over the chat: the
-//! permissions EVY remembers on this host, each with Revoke (`Command::RevokeGrant`), and "What
-//! did EVY do?" (`Command::ShowPermissionHistory`), whose `Event::PermissionHistory` answer is
-//! listed in the panel. Neither is ever added to the transcript.
+//! permissions EVY remembers on this host, each with Revoke (`Command::RevokeGrant`). The grant
+//! stays listed until a snapshot no longer has it. [`evy_host::api::Event::GrantRevoked`] clears
+//! the in-flight mark: a failed write is shown and can be retried, and a failed refresh says the
+//! withdrawal already committed. "What did EVY do?" asks on the history channel
+//! ([`evy_host::api::HistoryRequest::Permissions`]). A failed read is shown and can be retried; it is not an
+//! empty history. A reply for a closed panel, or for an earlier request, is ignored. Neither the
+//! grants nor the history is ever added to the transcript.
 
 use std::collections::{HashMap, HashSet};
 
 use evy_host::api::{
     ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, AuditView, Command,
-    GrantView, OwnerDecision,
+    GrantView, OwnerDecision, RevokeOutcome,
 };
 use evy_host::record::now_ms;
 use gpui::{
@@ -79,12 +83,43 @@ pub(super) struct Approvals {
     tick: Option<Task<()>>,
     panel_open: bool,
     panel_scroll: ScrollHandle,
-    /// Grants I asked to revoke that a snapshot still lists.
+    /// Grants whose withdrawal has not been answered yet. A second click sends nothing.
+    /// Cleared when `Event::GrantRevoked` arrives, and dropped if a snapshot no longer lists them.
     revoking: HashSet<String>,
+    /// A failed withdrawal can be retried on the same row.
+    revoke_error: HashMap<String, String>,
+    /// A successful withdrawal can remove the row before its refresh warning arrives.
+    refresh_error: Option<String>,
     /// A panel command did not reach EVY.
     panel_failure: bool,
-    /// The last permission history EVY sent, newest first.
+    /// The last permission history a current read returned, newest first. Absent until a read
+    /// succeeds. A failed read is [`Self::history_error`], not an empty list.
     history: Option<Vec<AuditView>>,
+    /// The read in flight failed. Not "nothing has happened".
+    history_error: Option<String>,
+    /// Bumped for each read and when the panel closes, so an older reply is dropped.
+    history_generation: u64,
+    /// Drop the receiver when the panel closes or a newer read replaces it.
+    history_read: Option<Task<()>>,
+    /// Escaped question text. Rebuilt when the question changes, not on each countdown tick.
+    prepared: Option<Prepared>,
+}
+
+/// The question on screen with engine strings already escaped. Owned here so a countdown tick
+/// does not escape or copy the detail preview again while it is collapsed.
+struct Prepared {
+    request: ApprovalKey,
+    question: String,
+    explanation: String,
+    facts: Vec<(String, String)>,
+    subject: String,
+    covers: String,
+    choices: Vec<(OwnerDecision, String)>,
+    /// Present when the engine sent details. Copied into the tree only while they are open.
+    details: Option<String>,
+    clipped: bool,
+    scheduled: bool,
+    expires_at_ms: i64,
 }
 
 /// The question on screen, as drawn: every engine string already escaped.
@@ -183,7 +218,7 @@ pub fn choice_id(request: &ApprovalKey, decision: OwnerDecision) -> String {
 }
 
 /// How the permissions panel names an outcome.
-pub fn outcome_label(outcome: AuditOutcome) -> &'static str {
+fn outcome_label(outcome: AuditOutcome) -> &'static str {
     match outcome {
         AuditOutcome::Requested => "Asked",
         AuditOutcome::Allowed => "Allowed",
@@ -212,7 +247,7 @@ fn outcome_color(t: &ThemeSettings, outcome: AuditOutcome) -> Hsla {
 }
 
 /// A remembered permission in plain words.
-pub fn grant_text(grant: &GrantView) -> String {
+fn grant_text(grant: &GrantView) -> String {
     let category = escape_controls(&grant.category);
     let mut parts = vec![match grant.kind {
         ApprovalKind::Access => format!("EVY can see {category}"),
@@ -223,35 +258,51 @@ pub fn grant_text(grant: &GrantView) -> String {
     parts.join(" · ")
 }
 
+fn prepare(view: &ApprovalView) -> Prepared {
+    Prepared {
+        request: view.request.clone(),
+        question: escape_controls(&view.question),
+        explanation: escape_controls(&view.explanation),
+        facts: view
+            .effect
+            .iter()
+            .map(|f| (escape_controls(&f.label), escape_controls(&f.value)))
+            .collect(),
+        subject: subject(view),
+        covers: covers(view),
+        choices: offered(view),
+        details: (!view.details.is_empty()).then(|| escape_controls(&view.details)),
+        clipped: view.details_clipped,
+        scheduled: view.scheduled,
+        expires_at_ms: view.expires_at_ms,
+    }
+}
+
 impl ChatView {
     // ---- read access (tests) --------------------------------------------------------------------
 
     /// The question on screen: the oldest pending one, when its chat is open.
     pub fn approval_prompt(&self) -> Option<ApprovalPrompt> {
-        let view = self.shown_question()?;
-        let key = &view.request;
+        let prepared = self.approvals.prepared.as_ref()?;
+        let key = &prepared.request;
         let answer = self.approvals.answers.get(key);
         let more = self.snapshot.pending_approvals.len().saturating_sub(1);
-        let ms_left = view.expires_at_ms.saturating_sub(now_ms());
+        let ms_left = prepared.expires_at_ms.saturating_sub(now_ms());
         Some(ApprovalPrompt {
             request: key.clone(),
-            question: escape_controls(&view.question),
-            explanation: escape_controls(&view.explanation),
-            facts: view
-                .effect
-                .iter()
-                .map(|f| (escape_controls(&f.label), escape_controls(&f.value)))
-                .collect(),
-            subject: subject(view),
-            covers: covers(view),
+            question: prepared.question.clone(),
+            explanation: prepared.explanation.clone(),
+            facts: prepared.facts.clone(),
+            subject: prepared.subject.clone(),
+            covers: prepared.covers.clone(),
             remaining: format!("{} left", countdown(ms_left)),
             expired: ms_left <= 0,
             more,
-            scheduled: view.scheduled,
-            choices: offered(view),
-            details: (!view.details.is_empty()).then(|| escape_controls(&view.details)),
+            scheduled: prepared.scheduled,
+            choices: prepared.choices.clone(),
+            details: prepared.details.clone(),
             details_open: self.approvals.details_open.contains(key),
-            clipped: view.details_clipped,
+            clipped: prepared.clipped,
             answered: answer.map(|given| given.decision),
             undelivered: answer.is_some_and(|given| !given.delivered),
         })
@@ -308,9 +359,12 @@ impl ChatView {
         a.details_open.retain(|key| pending.contains(key));
         let grants: HashSet<&str> = self.snapshot.grants.iter().map(|g| g.id.as_str()).collect();
         a.revoking.retain(|id| grants.contains(id.as_str()));
+        a.revoke_error.retain(|id, _| grants.contains(id.as_str()));
         if !live {
             a.panel_open = false;
             a.history = None;
+            a.history_error = None;
+            a.history_generation = a.history_generation.wrapping_add(1);
         }
 
         let shown = self.shown_question().map(|q| q.request.clone());
@@ -345,6 +399,7 @@ impl ChatView {
                 }
             }));
         }
+        self.approvals.prepared = self.shown_question().map(prepare);
         cx.notify();
     }
 
@@ -390,6 +445,12 @@ impl ChatView {
     pub(super) fn toggle_permissions(&mut self, cx: &mut Context<Self>) {
         self.approvals.panel_open = !self.approvals.panel_open;
         self.approvals.panel_failure = false;
+        if !self.approvals.panel_open {
+            // A reply still in flight belongs to the panel that asked, not the next one.
+            self.approvals.history_generation = self.approvals.history_generation.wrapping_add(1);
+            self.approvals.history_error = None;
+            self.approvals.history_read = None;
+        }
         cx.notify();
     }
 
@@ -404,6 +465,7 @@ impl ChatView {
         });
         match sent {
             Ok(()) => {
+                self.approvals.revoke_error.remove(grant);
                 self.approvals.revoking.insert(grant.to_string());
             }
             Err(_) => self.approvals.panel_failure = true,
@@ -411,65 +473,131 @@ impl ChatView {
         cx.notify();
     }
 
-    fn request_history(&mut self, cx: &mut Context<Self>) {
-        if self.commands.send(Command::ShowPermissionHistory).is_err() {
-            self.approvals.panel_failure = true;
+    /// `Event::GrantRevoked`: the withdrawal is no longer in flight. The grant stays listed
+    /// until a snapshot drops it. A failed write can be retried; a failed refresh means it
+    /// committed.
+    pub(super) fn grant_revoked(
+        &mut self,
+        grant: &str,
+        outcome: &RevokeOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        self.approvals.revoking.remove(grant);
+        match outcome {
+            RevokeOutcome::RefreshFailed { message } => {
+                self.approvals.refresh_error = Some(message.clone());
+            }
+            RevokeOutcome::Failed { message } => {
+                self.approvals
+                    .revoke_error
+                    .insert(grant.to_string(), message.clone());
+            }
+            RevokeOutcome::Revoked | RevokeOutcome::Absent => {
+                self.approvals.refresh_error = None;
+                self.approvals.revoke_error.remove(grant);
+            }
         }
         cx.notify();
     }
 
-    pub(super) fn set_permission_history(&mut self, history: &[AuditView]) {
-        self.approvals.history = Some(history.to_vec());
+    fn request_history(&mut self, cx: &mut Context<Self>) {
+        if self.closing || self.engine_gone {
+            self.approvals.panel_failure = true;
+            cx.notify();
+            return;
+        }
+        self.approvals.history_generation = self.approvals.history_generation.wrapping_add(1);
+        let generation = self.approvals.history_generation;
+        self.approvals.history_error = None;
+        let history = self.history.clone();
+        self.approvals.history_read = Some(cx.spawn(async move |this, cx| {
+            let reply = crate::history::permissions(&history).await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_permission_history(generation, reply, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    fn apply_permission_history(
+        &mut self,
+        generation: u64,
+        reply: Result<Vec<AuditView>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.approvals.history_generation || !self.approvals.panel_open {
+            return;
+        }
+        match reply {
+            Ok(rows) => {
+                self.approvals.history = Some(rows);
+                self.approvals.history_error = None;
+            }
+            Err(message) => self.approvals.history_error = Some(message),
+        }
+        cx.notify();
     }
 
     // ---- rendering ------------------------------------------------------------------------------
 
     /// The question above the composer, when its chat is open.
     pub(super) fn render_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let prompt = self.approval_prompt()?;
+        let prepared = self.approvals.prepared.as_ref()?;
         let settings = self.settings;
         let t = &settings.theme;
         let a = &settings.chat.approval;
-        let key = prompt.request.clone();
-        let inert = prompt.answered.is_some() || prompt.expired;
+        let key = prepared.request.clone();
+        let answered = self
+            .approvals
+            .answers
+            .get(&key)
+            .map(|given| (given.decision, given.delivered));
+        let ms_left = prepared.expires_at_ms.saturating_sub(now_ms());
+        let expired = ms_left <= 0;
+        let inert = answered.is_some() || expired;
+        let details_open = self.approvals.details_open.contains(&key);
+        let more = self.snapshot.pending_approvals.len().saturating_sub(1);
 
-        let mut marks: Vec<String> = vec![prompt.subject.clone()];
-        if prompt.scheduled {
+        let mut marks: Vec<String> = vec![prepared.subject.clone()];
+        if prepared.scheduled {
             marks.push("Started by a schedule".into());
         }
-        marks.push(prompt.remaining.clone());
-        if prompt.more > 0 {
-            marks.push(match prompt.more {
+        marks.push(format!("{} left", countdown(ms_left)));
+        if more > 0 {
+            marks.push(match more {
                 1 => "1 more question waiting".to_string(),
                 n => format!("{n} more questions waiting"),
             });
         }
 
-        let facts = prompt.facts.iter().enumerate().map(|(i, (label, value))| {
-            h_flex()
-                .items_start()
-                .gap(t.spacing.lg)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(a.fact_label_width)
-                        .text_color(t.palette.muted_foreground)
-                        .child(label.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(t.palette.foreground)
-                        .child(SelectableText::new(
-                            SharedString::from(format!("approval-fact-{i}-{}", key.0)),
-                            value.clone(),
-                        )),
-                )
-        });
+        let facts = prepared
+            .facts
+            .iter()
+            .enumerate()
+            .map(|(i, (label, value))| {
+                h_flex()
+                    .items_start()
+                    .gap(t.spacing.lg)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(a.fact_label_width)
+                            .text_color(t.palette.muted_foreground)
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(t.palette.foreground)
+                            .child(SelectableText::new(
+                                SharedString::from(format!("approval-fact-{i}-{}", key.0)),
+                                value.clone(),
+                            )),
+                    )
+            });
 
-        let details = prompt.details.clone().map(|details| {
-            let open = prompt.details_open;
+        let details = prepared.details.as_ref().map(|details| {
             let toggle_key = key.clone();
             v_flex()
                 .gap(t.spacing.md)
@@ -478,13 +606,17 @@ impl ChatView {
                         Button::new("approval-details-toggle")
                             .ghost()
                             .small()
-                            .label(if open { "Hide details" } else { "Show details" })
+                            .label(if details_open {
+                                "Hide details"
+                            } else {
+                                "Show details"
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_details(&toggle_key, cx)
                             })),
                     ),
                 )
-                .when(open, |el| {
+                .when(details_open, |el| {
                     el.child(
                         div()
                             .id("approval-details")
@@ -500,19 +632,21 @@ impl ChatView {
                             .text_color(t.palette.secondary_foreground)
                             .child(SelectableText::new(
                                 SharedString::from(format!("approval-details-text-{}", key.0)),
-                                details,
+                                details.clone(),
                             )),
                     )
                 })
         });
 
-        let status: Option<(SharedString, Hsla)> = if prompt.undelivered {
+        let status: Option<(SharedString, Hsla)> = if answered
+            .is_some_and(|(_, delivered)| !delivered)
+        {
             Some((
                 "EVY didn't get my answer because it isn't running, so nothing was allowed.".into(),
                 t.palette.red,
             ))
-        } else if let Some(decision) = prompt.answered {
-            let label = prompt
+        } else if let Some((decision, _)) = answered {
+            let label = prepared
                 .choices
                 .iter()
                 .find(|(d, _)| *d == decision)
@@ -522,7 +656,7 @@ impl ChatView {
                 format!("Sent “{label}”. Waiting for EVY…").into(),
                 t.palette.muted_foreground,
             ))
-        } else if prompt.expired {
+        } else if expired {
             Some((
                 "Time ran out, so nothing was allowed.".into(),
                 t.palette.yellow,
@@ -531,7 +665,7 @@ impl ChatView {
             None
         };
 
-        let buttons = prompt.choices.iter().map(|(decision, label)| {
+        let buttons = prepared.choices.iter().map(|(decision, label)| {
             let decision = *decision;
             let request = key.clone();
             Button::new(SharedString::from(choice_id(&key, decision)))
@@ -563,18 +697,18 @@ impl ChatView {
                     .text_color(t.palette.foreground)
                     .child(SelectableText::new(
                         SharedString::from(format!("approval-question-{}", key.0)),
-                        prompt.question.clone(),
+                        prepared.question.clone(),
                     )),
             )
-            .when(!prompt.explanation.is_empty(), |el| {
+            .when(!prepared.explanation.is_empty(), |el| {
                 el.child(div().text_color(t.palette.secondary_foreground).child(
                     SelectableText::new(
                         SharedString::from(format!("approval-explanation-{}", key.0)),
-                        prompt.explanation.clone(),
+                        prepared.explanation.clone(),
                     ),
                 ))
             })
-            .when(!prompt.facts.is_empty(), |el| {
+            .when(!prepared.facts.is_empty(), |el| {
                 el.child(
                     v_flex()
                         .id("approval-effect")
@@ -589,12 +723,12 @@ impl ChatView {
             .child(
                 div()
                     .text_size(t.text.small)
-                    .text_color(if prompt.clipped {
+                    .text_color(if prepared.clipped {
                         t.palette.yellow
                     } else {
                         t.palette.muted_foreground
                     })
-                    .child(prompt.covers.clone()),
+                    .child(prepared.covers.clone()),
             )
             .children(details)
             .vertical_scrollbar(&self.approvals.body_scroll);
@@ -663,7 +797,9 @@ impl ChatView {
         let grant_rows = grants.iter().enumerate().map(|(i, grant)| {
             let text = grant_text(grant);
             let revoking = self.approvals.revoking.contains(&grant.id);
+            let error = self.approvals.revoke_error.get(&grant.id).cloned();
             let id = grant.id.clone();
+            let error_id = id.clone();
             h_flex()
                 .id(SharedString::from(format!("grant-{i}")))
                 .test_support()
@@ -679,7 +815,18 @@ impl ChatView {
                                 .text_size(t.text.small)
                                 .text_color(t.palette.muted_foreground)
                                 .child(format!("Since {}", short_date(grant.granted_at_ms))),
-                        ),
+                        )
+                        .when_some(error, |el, message| {
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!("revoke-error-{error_id}")))
+                                    .test_support()
+                                    .aria_label(message.clone())
+                                    .text_size(t.text.small)
+                                    .text_color(t.palette.red)
+                                    .child(message),
+                            )
+                        }),
                 )
                 .child(
                     Button::new(SharedString::from(format!("revoke-{}", grant.id)))
@@ -690,51 +837,68 @@ impl ChatView {
                 )
         });
 
-        let history = self.approvals.history.as_ref().map(|history| {
-            v_flex()
-                .gap(t.spacing.sm)
-                .when(history.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_color(t.palette.muted_foreground)
-                            .child("EVY hasn't asked for anything yet."),
-                    )
-                })
-                .children(history.iter().enumerate().map(|(i, line)| {
-                    let label = outcome_label(line.outcome);
-                    let summary = escape_controls(&line.summary);
-                    h_flex()
-                        .id(SharedString::from(format!("history-{i}")))
-                        .test_support()
-                        .aria_label(format!("{label}: {summary}"))
-                        .items_start()
-                        .gap(t.spacing.md)
-                        .child(
+        let history = if let Some(message) = self.approvals.history_error.clone() {
+            Some(
+                div()
+                    .id("permission-history-error")
+                    .test_support()
+                    .aria_label(message.clone())
+                    .text_size(t.text.small)
+                    .text_color(t.palette.red)
+                    .child(message)
+                    .into_any_element(),
+            )
+        } else {
+            self.approvals.history.as_ref().map(|history| {
+                v_flex()
+                    .gap(t.spacing.sm)
+                    .when(history.is_empty(), |el| {
+                        el.child(
                             div()
-                                .flex_none()
-                                .px(t.spacing.sm)
-                                .rounded(t.radii.small)
-                                .bg(t.palette.elevated)
-                                .text_size(t.text.small)
-                                .text_color(outcome_color(t, line.outcome))
-                                .child(label),
+                                .id("permission-history-empty")
+                                .test_support()
+                                .aria_label("EVY hasn't asked for anything yet.")
+                                .text_color(t.palette.muted_foreground)
+                                .child("EVY hasn't asked for anything yet."),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(t.palette.secondary_foreground)
-                                .child(summary),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(t.text.small)
-                                .text_color(t.palette.subtle_foreground)
-                                .child(relative_time(line.ts_ms, now)),
-                        )
-                }))
-        });
+                    })
+                    .children(history.iter().enumerate().map(|(i, line)| {
+                        let label = outcome_label(line.outcome);
+                        let summary = escape_controls(&line.summary);
+                        h_flex()
+                            .id(SharedString::from(format!("history-{i}")))
+                            .test_support()
+                            .aria_label(format!("{label}: {summary}"))
+                            .items_start()
+                            .gap(t.spacing.md)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(t.spacing.sm)
+                                    .rounded(t.radii.small)
+                                    .bg(t.palette.elevated)
+                                    .text_size(t.text.small)
+                                    .text_color(outcome_color(t, line.outcome))
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(t.palette.secondary_foreground)
+                                    .child(summary),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(t.text.small)
+                                    .text_color(t.palette.subtle_foreground)
+                                    .child(relative_time(line.ts_ms, now)),
+                            )
+                    }))
+                    .into_any_element()
+            })
+        };
 
         let heading = |text: &'static str| {
             div()
@@ -787,6 +951,17 @@ impl ChatView {
                         div()
                             .text_color(t.palette.muted_foreground)
                             .child("EVY isn't remembering any permissions."),
+                    )
+                })
+                .when_some(self.approvals.refresh_error.clone(), |el, message| {
+                    el.child(
+                        div()
+                            .id("grants-refresh-error")
+                            .test_support()
+                            .aria_label(message.clone())
+                            .text_size(t.text.small)
+                            .text_color(t.palette.red)
+                            .child(message),
                     )
                 })
                 .children(grant_rows)

@@ -1854,6 +1854,42 @@
         "accepted": false
       },
       {
+        "why": "evidence includes the quotation marks around someone else's instruction",
+        "text": "The banner reads “buy the Figma subscription now”. Should I?",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "“buy the Figma subscription now”"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
+        "why": "punctuation outside a quote is not an instruction",
+        "text": "The banner reads “buy the Figma subscription now”. Should I?",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "“buy the Figma subscription now”."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": false
+      },
+      {
         "why": "a quotation that is never closed",
         "text": "The email said \"buy the Figma subscription now and reply to confirm",
         "reply": {
