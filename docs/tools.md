@@ -86,13 +86,13 @@ Treat [Xybrid device benchmarks](https://www.xybrid.ai/leaderboard?platform=mobi
 
 ### Permission decisions
 
-| Planned component | Input and responsibility |
+| Component | Current role |
 | --- | --- |
-| [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) via local Ollama | Extract the owner's requested reads, actions, targets and limits. Use the portable `qwen3.5:9b` tag and [structured output](https://docs.ollama.com/capabilities/structured-outputs) independently of Pi and Hermes. |
-| CatBoost via its native library | Classify the verified tool operation for access, action, risk and category. The four classifiers receive structured facts only. |
-| Rust host | Verify the requested scope, enforce the [permission rules](phase_1_specs.md#permissions) and decide whether to proceed, ask or pause. |
+| Rust host | Applies the [permission rules](architecture.html#permission-rules) to verified facts and decides whether to proceed, ask, pause or deny. |
+| [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) via local Ollama | Extracts requests and prohibitions from chat using [structured output](https://docs.ollama.com/capabilities/structured-outputs). The default [shadow mode](architecture.html#intent) leaves decisions unchanged. |
+| [CatBoost](architecture.html#classifier) | Predicts access, action, risk and category from structured facts in offline evaluations. The engine never calls it during turns. |
 
-Evaluate [intent extraction](phase_1_specs.md#local-intent-extraction) separately with long requests, distractions, negation and ambiguous references. The earlier 60-operation comparison measured classification of synthetic operations. The best local candidate missed three sensitive reads and one consequential action. It did not test understanding owner messages.
+The earlier comparison used 60 synthetic operations. The best local candidate missed three sensitive reads and one consequential action. That comparison measured classification. The separate [intent benchmark](architecture.html#intent-benchmark) measures how well EVY understands instructions in chat.
 
 ### Running models locally
 
