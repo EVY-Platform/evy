@@ -590,7 +590,7 @@ mod tests {
         let env = Environment::empty()
             .with(name(EnvTarget::OllamaUrl), endpoint)
             .with(name(EnvTarget::Model), &FX.fake.agent_model);
-        Settings::resolve_with(&env, |o| {
+        Settings::resolve_with(crate::config::Os::current().unwrap(), &env, |o| {
             if let Some(timeout) = timeout {
                 o.timing.intent_timeout = timeout;
             }

@@ -30,8 +30,8 @@ mod timing;
 use anyhow::Result;
 use evy_host::engine::EngineHandle;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem, Pixels,
-    Point, Task, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    Action, AnyWindowHandle, App, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem,
+    Pixels, Point, Task, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 
 use crate::app_view::AppView;
@@ -44,7 +44,7 @@ gpui::actions!(
         ToggleDebugPanel,
         /// Graceful quit: `Command::Shutdown`, wait for `done` (its key bindings, window close).
         Quit,
-        /// Native macOS full screen.
+        /// Native full screen.
         ToggleFullscreen,
         /// Fill the usable area of the current display or restore the previous frame.
         FitScreen,
@@ -66,12 +66,17 @@ pub fn init_with(settings: &'static settings::DesktopSettings, cx: &mut App) {
     cx.set_global(settings::Installed(settings));
     gpui_kit::init(cx);
     theme::apply(&settings.theme, cx);
-    cx.bind_keys(
-        settings
-            .keybindings
-            .iter()
-            .map(|b| key_binding(&b.keys, b.action)),
-    );
+    // Keys in the settings' OS spelling, so a binding matches the keys its hint prints.
+    let bindings: Vec<KeyBinding> = settings
+        .installed_keybindings()
+        .expect("validated settings parse their key bindings")
+        .into_iter()
+        .map(|(keys, action)| {
+            KeyBinding::load(&keys, boxed_action(action), None, false, None, cx)
+                .expect("canonical key spellings load")
+        })
+        .collect();
+    cx.bind_keys(bindings);
     cx.set_menus(settings.menus.iter().map(|menu| {
         Menu::new(menu.title.clone()).items(
             menu.items
@@ -81,13 +86,13 @@ pub fn init_with(settings: &'static settings::DesktopSettings, cx: &mut App) {
     }));
 }
 
-fn key_binding(keys: &'static str, action: AppAction) -> KeyBinding {
+fn boxed_action(action: AppAction) -> Box<dyn Action> {
     match action {
-        AppAction::ToggleDebugPanel => KeyBinding::new(keys, ToggleDebugPanel, None),
-        AppAction::Quit => KeyBinding::new(keys, Quit, None),
-        AppAction::ToggleFullscreen => KeyBinding::new(keys, ToggleFullscreen, None),
-        AppAction::FitScreen => KeyBinding::new(keys, FitScreen, None),
-        AppAction::NewChat => KeyBinding::new(keys, NewChat, None),
+        AppAction::ToggleDebugPanel => Box::new(ToggleDebugPanel),
+        AppAction::Quit => Box::new(Quit),
+        AppAction::ToggleFullscreen => Box::new(ToggleFullscreen),
+        AppAction::FitScreen => Box::new(FitScreen),
+        AppAction::NewChat => Box::new(NewChat),
     }
 }
 

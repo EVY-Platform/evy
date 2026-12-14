@@ -615,6 +615,12 @@ mod tests {
         HermesAdapter::new(&HostConfig::new(&FX.host.name, root), &FX.host.id)
     }
 
+    fn adapter_for(root: &Path, os: crate::config::Os) -> HermesAdapter {
+        let config = HostConfig::new(&FX.host.name, root)
+            .with_settings(crate::config::Settings::defaults_for(os));
+        HermesAdapter::new(&config, &FX.host.id)
+    }
+
     fn fixture_root() -> &'static Path {
         Path::new(&FX.host.data_dir)
     }
@@ -833,12 +839,17 @@ mod tests {
 
     /// A failed `docker run -d` (a timed-out client may have left the gateway running) stops the
     /// container gracefully and keeps the run's error, even when that cleanup fails too.
+    ///
+    /// Pinned to macOS. Linux `--network=host` and `-u` are
+    /// `host_network_and_user_are_run_flags_only`.
     #[tokio::test]
     async fn a_failed_gateway_run_stops_the_container_and_keeps_its_error() {
         use crate::runtime::docker::tests::{calls, fake_docker};
         let g = &FX.gateway;
         let tmp = tempfile::tempdir().unwrap();
-        let a = adapter(tmp.path());
+        let cleanup: Vec<String> = g.cleanup_calls.iter().map(|c| with_container(c)).collect();
+        let os = crate::config::Os::Macos;
+        let a = adapter_for(tmp.path(), os);
 
         let (dir, docker) = fake_docker(&g.run_fails);
         let err = a
@@ -851,7 +862,6 @@ mod tests {
             argv[0].starts_with(&with_container(&g.run_call)),
             "{argv:?}"
         );
-        let cleanup: Vec<String> = g.cleanup_calls.iter().map(|c| with_container(c)).collect();
         assert_eq!(argv[1..], cleanup);
 
         let (dir, docker) = fake_docker(&g.run_and_stop_fail);
@@ -887,10 +897,14 @@ mod tests {
             r.docker_variable.as_str(),
             docker.binary().as_os_str(),
         )]);
-        let settings = crate::config::Settings::resolve_with(&env, |o| {
-            o.timing.poll = r.poll;
-            o.timing.startup_timeout = r.startup_timeout;
-        })
+        let settings = crate::config::Settings::resolve_with(
+            crate::config::Os::current().unwrap(),
+            &env,
+            |o| {
+                o.timing.poll = r.poll;
+                o.timing.startup_timeout = r.startup_timeout;
+            },
+        )
         .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let a = HermesAdapter::new(

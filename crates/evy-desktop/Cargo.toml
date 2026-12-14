@@ -36,7 +36,7 @@ path = "src/main.rs"
 name = "views"
 path = "tests/views.rs"
 
-# Offscreen Metal render of the real views to PNGs (HeadlessAppContext + capture_screenshot);
+# Offscreen render of the real views to PNGs (HeadlessAppContext + capture_screenshot);
 # no window server capture, so no Screen Recording permission. Run: cargo test -p evy-desktop --test screenshots
 [[test]]
 name = "screenshots"
