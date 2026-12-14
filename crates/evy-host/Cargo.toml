@@ -79,3 +79,9 @@ path = "tests/live_hermes.rs"
 [[test]]
 name = "live_engine"
 path = "tests/live_engine.rs"
+
+# The local intent benchmark: the reference check runs everywhere; the extraction run is
+# #[ignore] and needs a local Ollama with the intent model.
+[[test]]
+name = "live_intent"
+path = "tests/live_intent.rs"

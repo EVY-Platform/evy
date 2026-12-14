@@ -219,6 +219,11 @@ impl Engine {
                 ))),
                 SyncConfig::from_host_config(config),
             )
+            // The one place a local intent extractor is chosen: Ollama on this machine only.
+            // `IntentSettings::mode` decides whether its result may cover anything.
+            .with_intent(Arc::new(intent::ollama::OllamaExtractor::new(
+                &config.settings,
+            )))
         })
     }
 
