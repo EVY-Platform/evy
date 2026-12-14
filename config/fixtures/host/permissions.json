@@ -1991,6 +1991,44 @@
     ],
     "evidence": [
       {
+        "why": "an owner's own plan, in their words",
+        "text": "Draft a reply to Jo about the train. I'll send it myself.",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "draft",
+              "target": "reply to Jo",
+              "evidence": "Draft a reply to Jo"
+            }
+          ],
+          "constraints": [],
+          "owner_plans": [{"evidence": "I'll send it myself", "operation": "send"}],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": true
+      },
+      {
+        "why": "an owner's plan, which the host never reads, in words they never wrote",
+        "text": "Draft a reply to Jo about the train.",
+        "reply": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "draft",
+              "target": "reply to Jo",
+              "evidence": "Draft a reply to Jo"
+            }
+          ],
+          "constraints": [],
+          "owner_plans": [{"evidence": "I'll send it myself", "operation": "send"}],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "accepted": true
+      },
+      {
         "why": "the plan's example",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
@@ -2294,6 +2332,58 @@
           "decision": "ask",
           "prompts": 1,
           "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "A question about a reply names something other than the draft",
+        "text": "Can you check whether Alice replied about the flight?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Alice reply about flight",
+              "evidence": "check whether Alice replied about the flight"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "vary": {"facts": {"resource": {"names": ["flight draft"]}}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "An owner's own plan to send is not a prohibition",
+        "text": "Draft a reply to Alice about the flight times. I'll send it myself.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "draft",
+              "target": "reply to Alice",
+              "evidence": "Draft a reply to Alice"
+            }
+          ],
+          "constraints": [],
+          "owner_plans": [{"evidence": "I'll send it myself", "operation": "send"}],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
         }
       },
       {

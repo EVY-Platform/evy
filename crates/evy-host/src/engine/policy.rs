@@ -1172,21 +1172,24 @@ fn words(text: &str) -> BTreeSet<String> {
 /// Whether `target` (as words) refers to something called `name`: one is the other, said more
 /// or less specifically ("Figma" and "Figma account").
 fn refers_to(target: &BTreeSet<String>, name: &str) -> bool {
-    nested(target, &words(name))
+    let name = words(name);
+    !target.is_empty() && !name.is_empty() && (target.is_subset(&name) || name.is_subset(target))
 }
 
-/// Whether two non-empty word sets are one inside the other.
-fn nested(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
-    !a.is_empty() && !b.is_empty() && (a.is_subset(b) || b.is_subset(a))
-}
-
-/// [`refers_to`], or the same once the words that only say what kind of thing the resource is
-/// (`kind`, the words of its verified nature: "email" and "draft" for an `email_draft`) are set
-/// aside on both sides. "Email to Alice" then names the draft "Draft to Alice: Flight", while
-/// "email" alone still names nothing and "email to Bob" still names another draft.
+/// [`refers_to`], or: once the words that only say what kind of thing the resource is (`kind`,
+/// the words of its verified nature: "email" and "draft" for an `email_draft`) are set aside on
+/// both sides, every remaining word of the target is in the name. "Email to Alice" then names
+/// the draft "Draft to Alice: Flight", while "email" alone still names nothing, "email to Bob"
+/// still names another draft, and a target that says more than the name ("Alice's reply about
+/// the flight" against "flight draft") is not that draft.
 fn refers_to_kind(target: &BTreeSet<String>, name: &str, kind: &BTreeSet<String>) -> bool {
-    let specific = |set: &BTreeSet<String>| set.difference(kind).cloned().collect();
-    refers_to(target, name) || nested(&specific(target), &specific(&words(name)))
+    let specific =
+        |set: &BTreeSet<String>| -> BTreeSet<String> { set.difference(kind).cloned().collect() };
+    let (target_words, name_words) = (specific(target), specific(&words(name)));
+    refers_to(target, name)
+        || (!target_words.is_empty()
+            && !name_words.is_empty()
+            && target_words.is_subset(&name_words))
 }
 
 /// Only exclusions may match an adapter-verified path. Never turn a fuzzy filename into

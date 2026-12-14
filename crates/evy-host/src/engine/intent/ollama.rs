@@ -9,8 +9,9 @@
 //!   no candidates.
 //! - **Fresh and fixed.** Every call is a new conversation: the versioned system prompt of
 //!   `config/contracts/intent.json`, then one user turn holding the owner's message verbatim,
-//!   the text the owner quoted (listed apart, as data) and the labels and terms of the trusted
-//!   selections. `format` is the contract's JSON schema; streaming and thinking are off,
+//!   the text the owner quoted (listed apart, as data) and the labels of the trusted selections.
+//!   An offer's exact terms stay with the host, which checks them; the model is told only that
+//!   the selection settles them. `format` is the contract's JSON schema; streaming and thinking are off,
 //!   temperature is zero and no tools are offered.
 //! - **Bounded.** The request must fit `limits.intent.max_request_bytes` and, with room for the
 //!   reply, the context the model is loaded with (a token is never shorter than a byte, so a
@@ -405,22 +406,16 @@ fn user_turn(input: &OwnerInput) -> String {
     .join(&u.separator)
 }
 
-/// One selection: its label and, for an offer, its exact terms. The label is filled last so a
-/// label cannot supply a placeholder.
+/// One selection: its label and, for an offer, that its terms are settled. The terms stay with
+/// the host, which checks them against the operation; the model never sees an amount it could
+/// mistake for a limit the owner set.
 fn selection_line(selection: &Selection) -> String {
     let u = &INTENT.user;
-    match &selection.terms {
-        Some(terms) => fill(
-            &u.selection_terms,
-            &[
-                ("amount", &String::from(terms.amount.clone())),
-                ("currency", &terms.currency),
-                ("recurrence", &wire_name(&terms.recurrence)),
-                ("label", &selection.label),
-            ],
-        ),
-        None => fill(&u.selection, &[("label", &selection.label)]),
-    }
+    let template = match &selection.terms {
+        Some(_) => &u.selection_terms,
+        None => &u.selection,
+    };
+    fill(template, &[("label", &selection.label)])
 }
 
 /// Whether dotted version `running` is older than `required`. Unparseable versions are not
@@ -695,7 +690,16 @@ mod tests {
             "the quoted text, apart"
         );
         assert!(!sections[1].contains(&FX.input.text));
-        assert!(sections[2].contains(&FX.input.selections[0].label));
+        let selected = &FX.input.selections[0];
+        assert!(sections[2].contains(&selected.label));
+        let terms = selected
+            .terms
+            .as_ref()
+            .expect("the fixture selects an offer");
+        assert!(
+            !sections[2].contains(&String::from(terms.amount.clone())),
+            "an offer's price is never shown to the model"
+        );
     }
 
     #[tokio::test]

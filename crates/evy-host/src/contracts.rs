@@ -1285,6 +1285,8 @@ pub(crate) struct IntentUser {
     pub quoted_item: String,
     pub selections: String,
     pub selection: String,
+    /// A selected offer: its label and that its terms are settled, never the terms themselves.
+    /// Shown an amount, the model copies it into constraints as if the owner had set it.
     pub selection_terms: String,
     /// An empty list.
     pub none: String,
@@ -1326,10 +1328,7 @@ impl IntentContract {
         placeholders(&u.quoted, &["items"])?;
         placeholders(&u.selections, &["items"])?;
         placeholders(&u.selection, &["label"])?;
-        placeholders(
-            &u.selection_terms,
-            &["label", "amount", "currency", "recurrence"],
-        )?;
+        placeholders(&u.selection_terms, &["label"])?;
         let request = "/properties/requests/items/properties";
         let kinds = self.schema_enum(&format!("{request}/kind/enum"))?;
         ensure!(
