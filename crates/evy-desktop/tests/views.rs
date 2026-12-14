@@ -203,13 +203,6 @@ fn open_app(
     open_app_with_fit_probe(cx, snapshot, None)
 }
 
-fn os_name(os: Os) -> &'static str {
-    match os {
-        Os::Macos => "macos",
-        Os::Linux => "linux",
-    }
-}
-
 /// The first binding of `action` in settings parsed for one OS.
 fn binding(settings: &'static DesktopSettings, action: AppAction) -> &'static str {
     settings
@@ -2067,7 +2060,7 @@ fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(
 fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
     let keys = FX.remapped_keys.get(os);
     let settings = settings_with(os, |doc| {
-        let bindings = doc["keybindings"][os_name(os)].as_array_mut().unwrap();
+        let bindings = doc["keybindings"][os.as_str()].as_array_mut().unwrap();
         bindings.insert(
             0,
             serde_json::json!({ "keys": &keys.new_chat, "action": "new_chat" }),

@@ -51,7 +51,8 @@ pub fn current(cx: &App) -> &'static DesktopSettings {
         .map_or_else(desktop, |installed| installed.0)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DesktopSettings {
     pub window: WindowSettings,
     /// In declaration order: a control's shortcut hint shows the first binding of its action.
@@ -67,25 +68,10 @@ pub struct DesktopSettings {
     pub shutdown: ShutdownSettings,
     pub engine_runtime: EngineRuntimeSettings,
     /// The OS `keybindings` and the mono font were resolved for. Hints use its key labels.
+    /// Skipped on read: [`Self::parse_for`] sets it after flattening the dictionaries.
+    /// [`Os::default`] is only the placeholder until then.
+    #[serde(skip)]
     os: Os,
-}
-
-/// The on-disk document once each per-OS dictionary is one value. [`DesktopSettings`] records
-/// which OS that was; the file does not.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DesktopFile {
-    window: WindowSettings,
-    keybindings: Vec<KeyBindingSetting>,
-    menus: Vec<MenuSetting>,
-    theme: ThemeSettings,
-    layout: LayoutSettings,
-    sidebar: SidebarSettings,
-    chat: ChatSettings,
-    debug_panel: DebugPanelSettings,
-    formatting: FormattingSettings,
-    shutdown: ShutdownSettings,
-    engine_runtime: EngineRuntimeSettings,
 }
 
 // ---- window ---------------------------------------------------------------------------------------
@@ -543,21 +529,9 @@ impl DesktopSettings {
         let mut doc: Value = serde_json::from_str(text)?;
         resolve_dictionary(&mut doc, "/keybindings", os)?;
         resolve_dictionary(&mut doc, "/theme/mono_font", os)?;
-        let file: DesktopFile = serde_json::from_value(doc)?;
-        Ok(Self {
-            window: file.window,
-            keybindings: file.keybindings,
-            menus: file.menus,
-            theme: file.theme,
-            layout: file.layout,
-            sidebar: file.sidebar,
-            chat: file.chat,
-            debug_panel: file.debug_panel,
-            formatting: file.formatting,
-            shutdown: file.shutdown,
-            engine_runtime: file.engine_runtime,
-            os,
-        })
+        let mut settings: Self = serde_json::from_value(doc)?;
+        settings.os = os;
+        Ok(settings)
     }
 
     /// The OS these settings were parsed for.

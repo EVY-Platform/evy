@@ -8,9 +8,10 @@ use anyhow::{Result, anyhow};
 use serde::Deserialize;
 
 /// Operating systems EVY resolves settings for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Os {
+    #[default]
     Macos,
     Linux,
 }
@@ -24,6 +25,14 @@ impl Os {
     /// dictionary is never read for an OS it does not have.
     pub fn current() -> Result<Os> {
         parse(std::env::consts::OS)
+    }
+
+    /// Config and fixture key (`macos`, `linux`). Same spelling serde uses for [`Os`].
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Os::Macos => "macos",
+            Os::Linux => "linux",
+        }
     }
 }
 
@@ -58,8 +67,8 @@ mod tests {
 
     #[test]
     fn both_names_parse() {
-        assert_eq!(parse("macos").unwrap(), Os::Macos);
-        assert_eq!(parse("linux").unwrap(), Os::Linux);
+        assert_eq!(parse(Os::Macos.as_str()).unwrap(), Os::Macos);
+        assert_eq!(parse(Os::Linux.as_str()).unwrap(), Os::Linux);
     }
 
     #[test]

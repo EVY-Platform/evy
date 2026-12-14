@@ -143,13 +143,6 @@ mod desktop_settings {
     /// so those cases do not depend on the machine running them.
     const EDITED: Os = Os::Macos;
 
-    fn os_name(os: Os) -> &'static str {
-        match os {
-            Os::Macos => "macos",
-            Os::Linux => "linux",
-        }
-    }
-
     /// Independent expectations: a change to a packaged default must change this fixture too.
     fn expected() -> Value {
         serde_json::from_str(include_str!(
@@ -240,7 +233,7 @@ mod desktop_settings {
     /// declaration order.
     fn with_first_binding(os: Os, keys: &str, action: &Value) -> Value {
         let mut doc = packaged();
-        doc["keybindings"][os_name(os)]
+        doc["keybindings"][os.as_str()]
             .as_array_mut()
             .unwrap()
             .insert(0, json!({ "keys": keys, "action": action }));
@@ -252,7 +245,7 @@ mod desktop_settings {
         let f = super::fixture();
         let action = |v: &Value| serde_json::from_value::<AppAction>(v.clone()).unwrap();
         for os in Os::ALL {
-            let name = os_name(os);
+            let name = os.as_str();
             let hints = &f["shortcut_hints"][name];
             let settings = DesktopSettings::parse_for(DESKTOP_JSON, os).unwrap();
             for (action_name, hint) in hints["packaged"].as_object().unwrap() {
@@ -288,7 +281,7 @@ mod desktop_settings {
                 "{name}"
             );
         }
-        let current = &f["shortcut_hints"][os_name(Os::current().unwrap())];
+        let current = &f["shortcut_hints"][Os::current().unwrap().as_str()];
         for (action_name, hint) in current["packaged"].as_object().unwrap() {
             let action = action(&json!(action_name));
             assert_eq!(desktop().shortcut_hint(action).as_deref(), hint.as_str());
