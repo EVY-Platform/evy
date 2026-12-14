@@ -39,18 +39,12 @@
 //!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
 //!   resolves.
 
-// Parts of the permission engine the loop does not call yet (account
-// disconnection, audit pruning) stay allowed to be unused.
 mod approval;
 pub(crate) mod facts;
-#[allow(dead_code)]
 pub(crate) mod grants;
 mod history;
-#[allow(dead_code)]
 pub(crate) mod intent;
-#[allow(dead_code)]
 pub(crate) mod operations;
-#[allow(dead_code)]
 pub(crate) mod policy;
 mod scheduler;
 mod switch;
@@ -107,7 +101,7 @@ pub struct EngineHandle {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// Published on every change.
     pub snapshot: watch::Receiver<HostSnapshot>,
-    /// Saved chats, read by the engine's history worker off the UI thread. Dropping every sender
+    /// Saved chats and local permission history, read by the engine's history worker off the UI thread. Dropping every sender
     /// ends only that worker.
     pub history: mpsc::UnboundedSender<HistoryRequest>,
     /// Resolves when shutdown has fully finished (also if the engine loop ends for any reason).
@@ -324,10 +318,17 @@ fn start_inner(
     let (events, events_rx) = mpsc::unbounded_channel();
     let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
+    let permissions = approval::open_permissions(&config, &log);
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
     let gate = parts.hooks.history_gate.clone();
-    let history = HistoryWorker::start(store.clone(), gate, history_rx, log.clone());
+    let history = HistoryWorker::start(
+        store.clone(),
+        permissions.as_ref(),
+        gate,
+        history_rx,
+        log.clone(),
+    );
     let host_log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -385,7 +386,7 @@ fn start_inner(
         tool_server,
         tool_requests,
         permission_requests,
-        permissions: None,
+        permissions,
         intent: parts.intent,
         memory_only: HashSet::new(),
         history,
@@ -680,7 +681,7 @@ impl Core {
             }
         }
 
-        self.open_permissions();
+        self.refresh_grants();
 
         self.model.start(self.log.clone());
         let mut model = self.model.status();
@@ -783,7 +784,6 @@ impl Core {
                 self.resolve_permission(request, decision)
             }
             Command::RevokeGrant { grant } => self.revoke_grant(grant),
-            Command::ShowPermissionHistory => self.show_permission_history(),
             Command::Shutdown => {
                 if self.closing.is_none() {
                     self.log.info(Component::Engine, "shutdown requested");

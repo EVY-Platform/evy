@@ -129,6 +129,7 @@ pub struct EngineSettings {
 pub struct ApprovalSettings {
     /// How long one question waits, from its receipt, before it expires unanswered.
     pub timeout: Duration,
+    pub reply_margin: Duration,
     pub limits: ApprovalLimits,
 }
 
@@ -317,6 +318,7 @@ impl Operational {
                 },
                 approvals: ApprovalSettings {
                     timeout: t.approval_timeout,
+                    reply_margin: t.grace,
                     limits: l.approvals,
                 },
                 permissions: PermissionSettings {

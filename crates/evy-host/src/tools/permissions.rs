@@ -38,7 +38,7 @@ use std::fmt;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,7 @@ pub(crate) enum ExecutorRequest {
         runtime: RuntimeKind,
         /// Generation of the turn that was active when the call arrived.
         generation: u64,
+        deadline: tokio::time::Instant,
         request: PreflightRequest,
         reply: oneshot::Sender<PrepareReply>,
     },
@@ -414,15 +415,12 @@ impl Call {
 }
 
 async fn preflight(State(state): State<PermissionState>, request: Request) -> Response {
-    // A gate is a native client: it never sends an Origin. Reject cross-origin browser requests.
-    if request.headers().contains_key(header::ORIGIN) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(runtime) = state
+    let runtime = match state
         .tokens
-        .authenticate(request.headers(), &PREFLIGHT.authorization_scheme)
-    else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        .native_caller(request.headers(), &PREFLIGHT.authorization_scheme)
+    {
+        Ok(runtime) => runtime,
+        Err(status) => return status.into_response(),
     };
     let generation = *state.active_turn.lock().expect("tool turn lock");
     let limit = state.tools.limits.max_permission_bytes;
@@ -438,11 +436,14 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
         Call::Prepare(request) => {
             let answer = match generation {
                 Some(generation) => state
-                    .ask(state.tools.prepare_wait, |reply| ExecutorRequest::Prepare {
-                        runtime,
-                        generation,
-                        request,
-                        reply,
+                    .ask(state.tools.prepare_wait, |reply, deadline| {
+                        ExecutorRequest::Prepare {
+                            deadline,
+                            runtime,
+                            generation,
+                            request,
+                            reply,
+                        }
                     })
                     .await
                     .unwrap_or_else(|reason| PrepareReply::Deny { reason }),
@@ -455,7 +456,7 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
         Call::Claim(request) => {
             let answer = match generation {
                 Some(generation) => state
-                    .ask(state.tools.tool_wait, |reply| ExecutorRequest::Claim {
+                    .ask(state.tools.tool_wait, |reply, _| ExecutorRequest::Claim {
                         runtime,
                         generation,
                         request,
@@ -471,11 +472,13 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
         }
         Call::Complete(request) => {
             let recorded = state
-                .ask(state.tools.tool_wait, |reply| ExecutorRequest::Complete {
-                    runtime,
-                    generation,
-                    request,
-                    reply,
+                .ask(state.tools.tool_wait, |reply, _| {
+                    ExecutorRequest::Complete {
+                        runtime,
+                        generation,
+                        request,
+                        reply,
+                    }
                 })
                 .await;
             match recorded {
@@ -492,15 +495,16 @@ impl PermissionState {
     async fn ask<T>(
         &self,
         wait: Duration,
-        call: impl FnOnce(oneshot::Sender<T>) -> ExecutorRequest,
+        call: impl FnOnce(oneshot::Sender<T>, tokio::time::Instant) -> ExecutorRequest,
     ) -> Result<T, String> {
         let (reply, answer) = oneshot::channel();
-        if self.requests.try_send(call(reply)).is_err() {
+        let deadline = tokio::time::Instant::now() + wait;
+        if self.requests.try_send(call(reply, deadline)).is_err() {
             return Err(PREFLIGHT.reasons.unavailable.clone());
         }
         // Dropping `answer` here, or with this whole future when the gate hangs up, is what
         // closes the engine's reply handle.
-        match tokio::time::timeout(wait, answer).await {
+        match tokio::time::timeout_at(deadline, answer).await {
             Ok(Ok(answer)) => Ok(answer),
             _ => Err(PREFLIGHT.reasons.no_answer.clone()),
         }
@@ -511,6 +515,7 @@ impl PermissionState {
 mod tests {
     use std::sync::LazyLock;
 
+    use axum::http::header;
     use serde::de::IgnoredAny;
 
     use super::*;
@@ -1018,6 +1023,7 @@ mod tests {
                 generation,
                 request,
                 reply,
+                ..
             }) = h.engine.recv().await
             else {
                 panic!("expected the prepare");
@@ -1034,6 +1040,7 @@ mod tests {
                 generation,
                 request,
                 reply,
+                ..
             }) = h.engine.recv().await
             else {
                 panic!("expected the claim");
@@ -1050,6 +1057,7 @@ mod tests {
                 generation,
                 request,
                 reply,
+                ..
             }) = h.engine.recv().await
             else {
                 panic!("expected the outcome");
@@ -1172,6 +1180,7 @@ mod tests {
             generation,
             request: parsed(&fx().prepare),
             reply: prepare,
+            deadline: tokio::time::Instant::now(),
         }
         .refuse();
         ExecutorRequest::Claim {

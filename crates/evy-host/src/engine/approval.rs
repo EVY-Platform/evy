@@ -17,12 +17,8 @@
 //!   about every time and never remembered. Questions are display data ([`ApprovalView`]); the
 //!   reply handles stay here. At most the configured number wait at once: one more stops the
 //!   turn and denies everything still waiting, granting nothing.
-//! - **Native challenges.** A runtime's own `session/request_permission` for an effect the gate
-//!   already had permitted is answered with its narrowest allowing option (allow once, never
-//!   allow always). One for an operation still waiting on the owner is answered with the owner's
-//!   answer. Any other becomes a question of its own: Approve selects allow once and also counts
-//!   as the owner's answer for the gate's `prepare` of the same effect, so one effect is never
-//!   asked about twice. Every native request gets exactly one answer.
+//! - **Native challenges.** ACP and the gate have no shared, verified effect identity.
+//!   Each native request needs its own decision. Approval selects only the allow-once option.
 //! - **Lifetime.** All of this belongs to the turn. Stop, expiry, overflow, a switch's drain
 //!   (questions stay answerable until the turn ends) and shutdown retire it: waiting gates are
 //!   denied, permits not yet claimed are cancelled in the store, native requests are answered
@@ -31,33 +27,28 @@
 //! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
 //!   `Debug` shows ids and states only.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::LazyLock;
+use std::collections::{BTreeSet, VecDeque};
 
 use async_trait::async_trait;
-use serde::Deserialize;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Core;
-use super::facts::{self, Derived, Shell, Shown, TOOL_FACTS};
+use super::facts::{self, Derived, Shown, TOOL_FACTS};
 use super::grants::{GrantId, NewGrant, PermissionStore};
 use super::intent::{Candidates, IntentExtractor, OwnerInput, Selection};
 use super::operations::{
     AuditReason, Authority, Code, Event as Audit, Outcome as Observed, Refusal, Source, Verdict,
 };
 use super::policy::{
-    self, Basis, Category, Check, Coverage, Decision, Kind, Operation, Reason, Recurrence, Risk,
-    Ruling, TaskSource, TurnContext,
+    self, Basis, Check, Coverage, Decision, Kind, Operation, Reason, Recurrence, Ruling,
+    TaskSource, TurnContext,
 };
 use super::turn::TurnPhase;
-use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey, ToolKind};
-use crate::api::{
-    ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView, Event,
-    OwnerDecision, PromptSelection,
-};
+use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
+use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::{Component, IntentMode};
-use crate::contracts::{fill, wire_name};
+use crate::contracts::wire_name;
 use crate::record::{new_id, now_ms};
 use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{
@@ -69,99 +60,8 @@ use crate::tools::permissions::{
 // Owner-facing text
 // ---------------------------------------------------------------------------------------------
 
-/// `config/contracts/approval-text.json`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ApprovalText {
-    pub questions: Questions,
-    pub native: NativeTexts,
-    pub choices: ChoiceLabels,
-    pub remember_explanation: String,
-    pub clipped_explanation: String,
-    pub labels: FactLabels,
-    /// The first line of a question's details: which runtime asked with which tool.
-    pub details: String,
-    pub recurrence: BTreeMap<String, String>,
-    pub list_separator: String,
-    /// What each category is about, as the owner would say it.
-    pub subjects: BTreeMap<String, String>,
-    pub turn_errors: TurnErrors,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Questions {
-    pub page: QuestionText,
-    pub submit: QuestionText,
-    pub send: QuestionText,
-    pub pay: QuestionText,
-    pub command: QuestionText,
-    pub access: QuestionText,
-    pub action: QuestionText,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct QuestionText {
-    pub question: String,
-    pub explanation: String,
-    pub approve: String,
-    pub remembers: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NativeTexts {
-    pub edit: NativeText,
-    pub delete: NativeText,
-    pub execute: NativeText,
-    pub read: NativeText,
-    pub other: NativeText,
-    pub explanation: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NativeText {
-    pub question: String,
-    pub approve: String,
-    pub category: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ChoiceLabels {
-    pub remember: String,
-    pub decline: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FactLabels {
-    pub site: String,
-    pub page: String,
-    pub recipients: String,
-    pub amount: String,
-    pub billing: String,
-    pub command: String,
-    pub folder: String,
-    pub file: String,
-    pub step: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TurnErrors {
-    pub expired: String,
-    pub too_many_questions: String,
-}
-
-pub(crate) static TEXT: LazyLock<ApprovalText> = LazyLock::new(|| {
-    crate::config::defaults::embedded(
-        "config/contracts/approval-text.json",
-        include_str!("../../../../config/contracts/approval-text.json"),
-    )
-});
+mod view;
+use view::TEXT;
 
 // ---------------------------------------------------------------------------------------------
 // Turn-local state
@@ -187,10 +87,6 @@ pub(super) struct Approvals {
     ops: Vec<GateOp>,
     /// Unresolved questions, oldest first.
     questions: Vec<Question>,
-    /// Native requests still waiting for an answer.
-    natives: Vec<Native>,
-    /// Native challenges the owner approved before the gate asked about the same effect.
-    native_grants: Vec<NativeGrant>,
     pub intent: Intent,
     /// Indices of extracted requests already spent on an operation.
     consumed: BTreeSet<usize>,
@@ -206,7 +102,6 @@ impl std::fmt::Debug for Approvals {
         f.debug_struct("Approvals")
             .field("operations", &self.ops.len())
             .field("questions", &self.questions.len())
-            .field("natives", &self.natives.len())
             .field("interrupted", &self.interrupted)
             .finish_non_exhaustive()
     }
@@ -248,10 +143,10 @@ struct GateOp {
     tool: String,
     tool_call_id: String,
     assessment: policy::Assessment,
-    shell: Shell,
     shown: Shown,
-    /// Text a native challenge for the same effect would carry.
-    fingerprints: Vec<String>,
+    /// Latest answer time, shared by extraction and every sequential question.
+    deadline: Instant,
+    expires_at_ms: i64,
     state: OpState,
 }
 
@@ -284,52 +179,18 @@ enum OpState {
 enum Asks {
     /// One check of one gate operation.
     Check { op: String, check: Check },
-    /// A native challenge without an operation (yet).
-    Native { key: RequestKey },
+    /// An independent ACP request. Its option IDs never confer gate authority.
+    Native {
+        key: RequestKey,
+        allow: Option<String>,
+        refusal: PermissionReply,
+    },
 }
 
 struct Question {
-    key: ApprovalKey,
     view: ApprovalView,
     deadline: Instant,
     asks: Asks,
-}
-
-struct Native {
-    request: PermissionRequest,
-    /// The gate operation for the same effect, when there is one. For a native request asked
-    /// about on its own, the gate operation that waits on the owner's answer to it.
-    op: Option<String>,
-}
-
-/// A native challenge the owner approved: it also answers the gate's call for the same effect.
-struct NativeGrant {
-    session: String,
-    tool_call_id: String,
-    shown: Vec<String>,
-    expires_at_ms: i64,
-}
-
-/// Whether a native request concerns the gate operation `op`: the same session, and the same
-/// tool call or text naming the same command, path or address.
-fn concerns(request: &PermissionRequest, op: &GateOp) -> bool {
-    request.session_id == op.op.session()
-        && (request.tool_call_id == op.tool_call_id
-            || names(
-                &[
-                    request.preview.as_str(),
-                    request.title.as_deref().unwrap_or(""),
-                ],
-                &op.fingerprints,
-            ))
-}
-
-fn names(texts: &[&str], fingerprints: &[String]) -> bool {
-    fingerprints
-        .iter()
-        .map(|f| f.trim())
-        .filter(|f| !f.is_empty())
-        .any(|f| texts.iter().any(|text| text.contains(f)))
 }
 
 /// The narrowest option that allows: allow once. A request offering only broader ones gets
@@ -347,33 +208,6 @@ fn refusal(request: &PermissionRequest) -> PermissionReply {
         .map_or(PermissionReply::Cancelled, |o| {
             PermissionReply::Selected(o.id.clone())
         })
-}
-
-fn approval_kind(kind: Kind) -> ApprovalKind {
-    match kind {
-        Kind::Access => ApprovalKind::Access,
-        Kind::Action => ApprovalKind::Action,
-    }
-}
-
-fn approval_risk(risk: Risk) -> ApprovalRisk {
-    match risk {
-        Risk::Low => ApprovalRisk::Low,
-        Risk::Medium => ApprovalRisk::Medium,
-        Risk::High => ApprovalRisk::High,
-    }
-}
-
-/// `text` cut to at most `max` bytes on a character boundary.
-fn clip(text: &str, max: usize) -> (String, bool) {
-    if text.len() <= max {
-        return (text.to_owned(), false);
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_owned(), true)
 }
 
 /// A trusted selection from the desktop, in the extractor's terms. A selection whose terms do
@@ -429,36 +263,43 @@ impl IntentExtractor for Scripted {
     }
 }
 
-impl Core {
-    /// Open the permission store, settle what a previous run left pending, and show the saved
-    /// grants. On failure ordinary work goes on and every protected step pauses.
-    pub(super) fn open_permissions(&mut self) {
-        let settings = &self.config.settings.engine().permissions;
-        match PermissionStore::open(&self.config.layout(), settings) {
-            Ok(store) => {
-                match store.recover(now_ms()) {
-                    Ok(recovered) => self.log.info(
-                        Component::Engine,
-                        format!(
-                            "permission store ready: {} expired and {} left unknown after the \
-                             last run",
-                            recovered.expired, recovered.unknown
-                        ),
-                    ),
-                    Err(e) => self
-                        .log
-                        .warn(Component::Engine, format!("recovering permissions: {e}")),
-                }
-                self.permissions = Some(store);
-            }
-            Err(e) => self.log.error(
+/// Recover before publishing the store to the engine or its history reader.
+/// On failure ordinary work continues and protected steps pause.
+pub(super) fn open_permissions(
+    config: &crate::config::HostConfig,
+    log: &crate::api::LogSink,
+) -> Option<PermissionStore> {
+    let settings = &config.settings.engine().permissions;
+    let store = PermissionStore::open(&config.layout(), settings)
+        .inspect_err(|e| {
+            log.error(
                 Component::Engine,
-                format!("the permission store could not open, so protected steps pause: {e}"),
+                format!("opening permissions failed, protected steps pause: {e}"),
+            )
+        })
+        .ok()?;
+    let recovered = store
+        .recover(now_ms())
+        .inspect_err(|e| {
+            log.error(
+                Component::Engine,
+                format!("recovering permissions failed, protected steps pause: {e}"),
+            )
+        })
+        .ok()?;
+    if recovered.expired != 0 || recovered.unknown != 0 {
+        log.info(
+            Component::Engine,
+            format!(
+                "recovered permissions: {} expired, {} unknown",
+                recovered.expired, recovered.unknown
             ),
-        }
-        self.refresh_grants();
+        );
     }
+    Some(store)
+}
 
+impl Core {
     fn owner(&self) -> String {
         TOOL_FACTS.owner.clone()
     }
@@ -484,14 +325,18 @@ impl Core {
     }
 
     /// The owner's saved grants in plain words, for the snapshot.
-    pub(super) fn refresh_grants(&mut self) {
+    pub(super) fn refresh_grants(&mut self) -> bool {
         let owner = self.owner();
         let views = self.store().map(|store| store.views(&owner, &self.host_id));
         match views {
             Some(Ok(views)) => self.snap.grants = views,
-            Some(Err(e)) => self.log.warn(Component::Engine, format!("{e}")),
+            Some(Err(e)) => {
+                self.log.warn(Component::Engine, format!("{e}"));
+                return false;
+            }
             None => self.snap.grants.clear(),
         }
+        true
     }
 
     // -----------------------------------------------------------------------------------------
@@ -505,7 +350,8 @@ impl Core {
                 generation,
                 request,
                 reply,
-            } => self.on_prepare(runtime, generation, request, reply),
+                deadline,
+            } => self.on_prepare(runtime, generation, request, reply, deadline),
             ExecutorRequest::Claim {
                 runtime,
                 generation,
@@ -562,9 +408,17 @@ impl Core {
         generation: u64,
         request: PreflightRequest,
         reply: oneshot::Sender<PrepareReply>,
+        deadline: Instant,
     ) {
+        let deadline = deadline - self.config.settings.engine().approvals.reply_margin;
         let reasons = &TOOL_FACTS.reasons;
         if reply.is_closed() {
+            return;
+        }
+        if deadline <= Instant::now() {
+            let _ = reply.send(PrepareReply::Deny {
+                reason: reasons.expired.clone(),
+            });
             return;
         }
         let Some(context) = self.live_context(runtime, generation, &request.session_id) else {
@@ -574,12 +428,7 @@ impl Core {
             return;
         };
         let workspace = self.adapter(runtime).describe().session_cwd;
-        let Derived {
-            facts,
-            shell,
-            shown,
-            fingerprints,
-        } = facts::derive(runtime, &request, &workspace);
+        let Derived { facts, shown } = facts::derive(runtime, &request, &workspace);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op,
             Err(e) => {
@@ -639,9 +488,12 @@ impl Core {
             op,
             tool: request.tool,
             tool_call_id: request.tool_call_id,
-            shell,
             shown,
-            fingerprints,
+            deadline,
+            expires_at_ms: now_ms()
+                + deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as i64,
             state: OpState::Held { reply },
         });
         if !matches!(turn.approvals.intent, Intent::Pending) {
@@ -649,8 +501,31 @@ impl Core {
         }
     }
 
+    /// Commands can arrive in the same tick as a disconnect. Recheck before
+    /// publishing another question or saving the answer.
+    fn gate_waiting(&mut self, id: &str) -> bool {
+        let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
+            return false;
+        };
+        let (OpState::Held { reply } | OpState::Asking { reply, .. }) = &gate.state else {
+            return false;
+        };
+        if reply.is_closed() {
+            self.on_gate_left();
+            return false;
+        }
+        if gate.deadline <= Instant::now() {
+            self.close_operation(id, Refuse::Deny(TOOL_FACTS.reasons.expired.clone()), None);
+            return false;
+        }
+        true
+    }
+
     /// Decide a held operation.
     fn decide_operation(&mut self, id: &str) {
+        if !self.gate_waiting(id) {
+            return;
+        }
         let owner = self.owner();
         let Some(turn) = self.turn.as_ref() else {
             return;
@@ -678,31 +553,7 @@ impl Core {
         let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) =
             saved.into_iter().map(|s| (s.id, s.grant)).unzip();
         let category = gate.assessment.category.clone();
-        let ruling = if gate.shell == Shell::Command {
-            // Asked about every time and never remembered, unless the owner asked for it now.
-            let requested = coverage.operation == op.id()
-                && !coverage.mismatch
-                && op.source() == TaskSource::Interactive;
-            if coverage.prohibited {
-                Decision::Deny(Reason::OwnerProhibited).into()
-            } else if requested && coverage.kinds.contains(&Kind::Action) {
-                Ruling {
-                    decision: Decision::Proceed,
-                    met: vec![(Kind::Action, Basis::Request)],
-                }
-            } else {
-                Decision::Ask(vec![Check {
-                    kind: Kind::Action,
-                    category: category.clone(),
-                    risk: Risk::Medium,
-                    remember: false,
-                    reason: Reason::ConsequentialAction,
-                }])
-                .into()
-            }
-        } else {
-            policy::decide(op, &gate.assessment, &coverage, &grants)
-        };
+        let ruling = policy::decide_gate(op, &gate.assessment, &coverage, &grants);
 
         // The authority behind every required kind not left to ask, and the owner's requests
         // it spends.
@@ -762,35 +613,7 @@ impl Core {
     }
 
     /// Hold gate operation `id` until the owner answers `checks`; `authority` covers the rest.
-    fn ask_operation(
-        &mut self,
-        id: &str,
-        checks: Vec<Check>,
-        mut authority: Vec<(Kind, Authority)>,
-    ) {
-        // The owner already approved this effect through the runtime's own question.
-        let now = now_ms();
-        let expires_at_ms = now + self.approval_timeout().as_millis() as i64;
-        let preapproved = self.turn.as_mut().and_then(|turn| {
-            let gate = turn.approvals.op(id)?;
-            let at = turn.approvals.native_grants.iter().position(|g| {
-                g.expires_at_ms > now
-                    && g.session == gate.op.session()
-                    && (g.tool_call_id == gate.tool_call_id
-                        || names(
-                            &g.shown.iter().map(String::as_str).collect::<Vec<_>>(),
-                            &gate.fingerprints,
-                        ))
-            })?;
-            Some(turn.approvals.native_grants.remove(at))
-        });
-        if preapproved.is_some() {
-            authority.extend(
-                (checks.iter()).map(|c| (c.kind, Authority::PromptResponse { expires_at_ms })),
-            );
-            self.begin_operation(id, authority, true);
-            return;
-        }
+    fn ask_operation(&mut self, id: &str, checks: Vec<Check>, authority: Vec<(Kind, Authority)>) {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -813,21 +636,10 @@ impl Core {
             pending: checks.into(),
             authority,
         };
-        // A native question for the same effect already waits: its answer is this one's too.
-        let questions = &approvals.questions;
-        let waiting = approvals.natives.iter_mut().find(|n| {
-            n.op.is_none()
-                && concerns(&n.request, gate)
-                && (questions.iter())
-                    .any(|q| matches!(&q.asks, Asks::Native { key } if *key == n.request.key))
-        });
-        match waiting {
-            Some(native) => native.op = Some(id.to_owned()),
-            None => self.ask_next(id),
-        }
+        self.ask_next(id);
     }
 
-    /// End a gate operation without running it, and answer its native requests with a refusal.
+    /// End a gate operation without running it.
     fn close_operation(&mut self, id: &str, refuse: Refuse, audit: Option<Audit>) {
         let answer = refuse.reply();
         let Some(turn) = self.turn.as_mut() else {
@@ -862,12 +674,14 @@ impl Core {
         {
             self.audit(&gate.op, audit);
         }
-        self.answer_natives(id, false);
         self.drop_questions_of(id);
     }
 
     /// Record `id` as pending on `authority` and let the gate proceed once.
     fn begin_operation(&mut self, id: &str, authority: Vec<(Kind, Authority)>, store_ok: bool) {
+        if !self.gate_waiting(id) {
+            return;
+        }
         let reasons = &TOOL_FACTS.reasons;
         let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return;
@@ -918,48 +732,22 @@ impl Core {
                 permit,
             });
         }
-        self.answer_natives(id, true);
         self.drop_questions_of(id);
     }
 
-    /// Answer every native request waiting on gate operation `id`.
-    fn answer_natives(&mut self, id: &str, allow: bool) {
-        let conn = self.running().map(|r| r.conn.clone());
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        let natives = &mut turn.approvals.natives;
-        let (answer, keep): (Vec<Native>, Vec<Native>) = std::mem::take(natives)
-            .into_iter()
-            .partition(|n| n.op.as_deref() == Some(id));
-        *natives = keep;
-        for native in answer {
-            let reply = match allow_once(&native.request) {
-                Some(option) if allow => PermissionReply::Selected(option),
-                _ => refusal(&native.request),
-            };
-            if let Some(conn) = &conn {
-                let _ = conn.resolve_permission(&native.request.key, reply);
-            }
-        }
-    }
-
-    /// Retire the questions that only concern gate operation `id`.
     fn drop_questions_of(&mut self, id: &str) {
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        let approvals = &mut turn.approvals;
-        let natives = &approvals.natives;
-        approvals.questions.retain(|q| match &q.asks {
-            Asks::Check { op, .. } => op != id,
-            // A native question stays while its request still waits.
-            Asks::Native { key } => natives.iter().any(|n| n.request.key == *key),
-        });
+        if let Some(turn) = &mut self.turn {
+            turn.approvals
+                .questions
+                .retain(|q| !matches!(&q.asks, Asks::Check { op, .. } if op == id));
+        }
     }
 
     /// Ask the owner about the first remaining check of gate operation `id`.
     fn ask_next(&mut self, id: &str) {
+        if !self.gate_waiting(id) {
+            return;
+        }
         let max = self.config.settings.engine().approvals.limits.max_pending;
         let Some(turn) = self.turn.as_ref() else {
             return;
@@ -977,9 +765,8 @@ impl Core {
             self.overflow();
             return;
         }
-        let key = ApprovalKey(new_id());
-        let view = self.gate_view(turn, gate, &check, key.clone());
-        let deadline = Instant::now() + self.approval_timeout();
+        let deadline = gate.deadline;
+        let view = self.gate_view(turn, gate, &check, ApprovalKey(new_id()));
         self.audit(
             &gate.op,
             Audit {
@@ -994,7 +781,6 @@ impl Core {
             return;
         };
         turn.approvals.questions.push(Question {
-            key,
             view,
             deadline,
             asks: Asks::Check {
@@ -1002,241 +788,6 @@ impl Core {
                 check,
             },
         });
-    }
-
-    /// Bytes of details every other waiting question already shows.
-    fn details_budget(&self, turn: &super::turn::Turn) -> usize {
-        let limits = &self.config.settings.engine().approvals.limits;
-        let used: usize = turn
-            .approvals
-            .questions
-            .iter()
-            .map(|q| q.view.details.len())
-            .sum();
-        limits.preview_bytes.saturating_sub(used).min(
-            self.config
-                .settings
-                .engine()
-                .acp
-                .limits
-                .permission_preview_bytes,
-        )
-    }
-
-    fn gate_view(
-        &self,
-        turn: &super::turn::Turn,
-        gate: &GateOp,
-        check: &Check,
-        key: ApprovalKey,
-    ) -> ApprovalView {
-        let text = &*TEXT;
-        let labels = &text.labels;
-        let subject = (text.subjects.get(check.category.as_str()))
-            .or_else(|| text.subjects.get(Category::unknown().as_str()))
-            .cloned()
-            .unwrap_or_default();
-        let fact = |label: &str, value: String| ApprovalFact {
-            label: label.to_owned(),
-            value,
-        };
-        let (template, values, effect): (&QuestionText, Vec<(&str, String)>, Vec<ApprovalFact>) =
-            match (&gate.shown, check.kind) {
-                (Shown::Page { site, url }, Kind::Access) => (
-                    &text.questions.page,
-                    vec![("site", site.clone())],
-                    vec![
-                        fact(&labels.site, site.clone()),
-                        fact(&labels.page, url.clone()),
-                    ],
-                ),
-                (Shown::Payment { site, terms }, _) => {
-                    let amount = String::from(terms.amount.clone());
-                    let recurrence = (text.recurrence.get(&wire_name(&terms.recurrence)))
-                        .cloned()
-                        .unwrap_or_else(|| wire_name(&terms.recurrence));
-                    (
-                        &text.questions.pay,
-                        vec![
-                            ("site", site.clone()),
-                            ("amount", amount.clone()),
-                            ("currency", terms.currency.clone()),
-                            ("recurrence", recurrence.clone()),
-                        ],
-                        vec![
-                            fact(&labels.site, site.clone()),
-                            fact(&labels.amount, format!("{amount} {}", terms.currency)),
-                            fact(&labels.billing, recurrence),
-                        ],
-                    )
-                }
-                (Shown::Form { site, recipients }, Kind::Action) if !recipients.is_empty() => {
-                    let list = recipients.join(&text.list_separator);
-                    (
-                        &text.questions.send,
-                        vec![("site", site.clone()), ("recipients", list.clone())],
-                        vec![
-                            fact(&labels.site, site.clone()),
-                            fact(&labels.recipients, list),
-                        ],
-                    )
-                }
-                (Shown::Form { site, .. }, Kind::Action) => (
-                    &text.questions.submit,
-                    vec![("site", site.clone())],
-                    vec![fact(&labels.site, site.clone())],
-                ),
-                (Shown::Form { site, .. }, Kind::Access) => (
-                    &text.questions.page,
-                    vec![("site", site.clone())],
-                    vec![fact(&labels.site, site.clone())],
-                ),
-                (Shown::Command { command, folder }, _) => (
-                    &text.questions.command,
-                    vec![("folder", folder.clone())],
-                    vec![
-                        fact(&labels.command, command.clone()),
-                        fact(&labels.folder, folder.clone()),
-                    ],
-                ),
-                (shown, kind) => {
-                    let effect = match shown {
-                        Shown::File { path } => vec![fact(&labels.file, path.clone())],
-                        Shown::Page { site, url } => vec![
-                            fact(&labels.site, site.clone()),
-                            fact(&labels.page, url.clone()),
-                        ],
-                        _ => Vec::new(),
-                    };
-                    let template = match kind {
-                        Kind::Access => &text.questions.access,
-                        Kind::Action => &text.questions.action,
-                    };
-                    (template, vec![("subject", subject.clone())], effect)
-                }
-            };
-        let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let arguments = serde_json::to_string_pretty(gate.op.parameters()).unwrap_or_default();
-        let header = fill(
-            &text.details,
-            &[
-                ("runtime", gate.op.runtime().display_name()),
-                ("tool", gate.tool.as_str()),
-            ],
-        );
-        let (details, clipped) = clip(&format!("{header}\n{arguments}"), self.details_budget(turn));
-        let remember = check.remember && !clipped;
-        let mut explanation = fill(&template.explanation, &values);
-        if remember {
-            explanation = format!("{explanation} {}", text.remember_explanation);
-        }
-        if clipped {
-            explanation = format!("{explanation} {}", text.clipped_explanation);
-        }
-        let mut choices = Vec::new();
-        if !clipped {
-            choices.push(ApprovalChoice {
-                decision: OwnerDecision::Approve,
-                label: template.approve.clone(),
-            });
-        }
-        if remember {
-            choices.push(ApprovalChoice {
-                decision: OwnerDecision::Remember,
-                label: text.choices.remember.clone(),
-            });
-        }
-        choices.push(ApprovalChoice {
-            decision: OwnerDecision::Decline,
-            label: text.choices.decline.clone(),
-        });
-        ApprovalView {
-            request: key,
-            conversation_id: turn.conversation_id.clone(),
-            runtime: gate.op.runtime(),
-            scheduled: turn.scheduled.is_some(),
-            kind: approval_kind(check.kind),
-            risk: approval_risk(check.risk),
-            category: check.category.as_str().to_owned(),
-            remembers: remember.then(|| fill(&template.remembers, &values)),
-            question: fill(&template.question, &values),
-            explanation,
-            effect,
-            details,
-            details_clipped: clipped,
-            choices,
-            expires_at_ms: now_ms() + self.approval_timeout().as_millis() as i64,
-        }
-    }
-
-    fn native_view(
-        &self,
-        turn: &super::turn::Turn,
-        request: &PermissionRequest,
-        key: ApprovalKey,
-    ) -> ApprovalView {
-        let text = &*TEXT;
-        let native = match request.kind {
-            Some(ToolKind::Edit | ToolKind::Move) => &text.native.edit,
-            Some(ToolKind::Delete) => &text.native.delete,
-            Some(ToolKind::Execute) => &text.native.execute,
-            Some(ToolKind::Read | ToolKind::Search) => &text.native.read,
-            _ => &text.native.other,
-        };
-        let kind = match request.kind {
-            Some(ToolKind::Read | ToolKind::Search) => ApprovalKind::Access,
-            _ => ApprovalKind::Action,
-        };
-        let header = fill(
-            &text.details,
-            &[
-                ("runtime", turn.runtime.display_name()),
-                ("tool", request.title.as_deref().unwrap_or_default()),
-            ],
-        );
-        let (details, clipped) = clip(
-            &format!("{header}\n{}", request.preview),
-            self.details_budget(turn),
-        );
-        let clipped = clipped || request.preview_clipped;
-        let mut explanation = text.native.explanation.clone();
-        let mut choices = Vec::new();
-        if clipped {
-            explanation = format!("{explanation} {}", text.clipped_explanation);
-        } else if allow_once(request).is_some() {
-            choices.push(ApprovalChoice {
-                decision: OwnerDecision::Approve,
-                label: native.approve.clone(),
-            });
-        }
-        choices.push(ApprovalChoice {
-            decision: OwnerDecision::Decline,
-            label: text.choices.decline.clone(),
-        });
-        let effect = (request.title.clone())
-            .map(|title| ApprovalFact {
-                label: text.labels.step.clone(),
-                value: title,
-            })
-            .into_iter()
-            .collect();
-        ApprovalView {
-            request: key,
-            conversation_id: turn.conversation_id.clone(),
-            runtime: turn.runtime,
-            scheduled: turn.scheduled.is_some(),
-            kind,
-            risk: ApprovalRisk::Medium,
-            category: native.category.clone(),
-            remembers: None,
-            question: native.question.clone(),
-            explanation,
-            effect,
-            details,
-            details_clipped: clipped,
-            choices,
-            expires_at_ms: now_ms() + self.approval_timeout().as_millis() as i64,
-        }
     }
 
     pub(super) fn on_claim(
@@ -1266,13 +817,7 @@ impl Core {
             return refused(&reasons.unknown_operation);
         };
         let id = gate.op.id().to_owned();
-        let binds = gate.op.binds(&request.arguments);
-        let digest = if binds {
-            gate.op.digest().to_owned()
-        } else {
-            policy::canonical_digest(&request.arguments)
-        };
-        let (memory_only, expired) = match &gate.state {
+        let (memory_only, expires) = match &gate.state {
             OpState::Permitted {
                 permit,
                 expires,
@@ -1281,12 +826,22 @@ impl Core {
                 if *permit != request.permit {
                     return refused(&reasons.wrong_permit);
                 }
-                (*memory_only, *expires <= Instant::now())
+                (*memory_only, *expires)
             }
             OpState::Claimed => return refused(&wire_name(&Code::AlreadyDispatched)),
             _ => return refused(&reasons.wrong_permit),
         };
-        if expired {
+        let digest = match gate.op.digest_of(&request.arguments) {
+            Ok(digest) => digest,
+            Err(error) => {
+                self.log.warn(
+                    Component::Engine,
+                    format!("operation {id} claim refused: {error}"),
+                );
+                return refused(&reasons.store_unavailable);
+            }
+        };
+        if expires <= Instant::now() {
             let _ = self.store().map(|s| s.expire(&id, now_ms()));
             self.set_state(
                 &id,
@@ -1299,7 +854,7 @@ impl Core {
             return refused(&reasons.expired);
         }
         if memory_only {
-            if !binds {
+            if digest != gate.op.digest() {
                 return refused(&wire_name(&Code::DigestChanged));
             }
             self.memory_only.insert(id.clone());
@@ -1315,8 +870,6 @@ impl Core {
             Ok(permit) => {
                 let key = permit.idempotency_key().to_owned();
                 self.set_state(&id, OpState::Claimed);
-                self.log
-                    .info(Component::Engine, format!("operation {id} dispatched"));
                 ClaimReply::Claimed {
                     idempotency_key: key,
                 }
@@ -1334,7 +887,7 @@ impl Core {
                 }
                 self.log.info(
                     Component::Engine,
-                    format!("operation {id} not dispatched: {}", wire_name(&code)),
+                    format!("operation {id} claim refused: {}", wire_name(&code)),
                 );
                 refused(&wire_name(&code))
             }
@@ -1404,53 +957,24 @@ impl Core {
         if !live {
             return answer(PermissionReply::Cancelled);
         }
-        let matched = (turn.approvals.ops.iter().rev()).find(|gate| concerns(&request, gate));
-        let key_text = request.key.to_string();
-        if let Some(gate) = matched {
-            let id = gate.op.id().to_owned();
-            match &gate.state {
-                OpState::Permitted { .. } | OpState::Claimed => {
-                    let reply = allow_once(&request)
-                        .map_or_else(|| refusal(&request), PermissionReply::Selected);
-                    self.log.info(
-                        Component::Engine,
-                        format!("native request {key_text} answered for operation {id}"),
-                    );
-                    return answer(reply);
-                }
-                OpState::Closed { .. } => return answer(refusal(&request)),
-                OpState::Held { .. } | OpState::Asking { .. } => {
-                    if let Some(turn) = self.turn.as_mut() {
-                        turn.approvals.natives.push(Native {
-                            request,
-                            op: Some(id),
-                        });
-                    }
-                    return;
-                }
-            }
-        }
-        // Nothing the gate asked about: the owner decides.
         if turn.approvals.questions.len() >= max {
             answer(PermissionReply::Cancelled);
             self.overflow();
             return;
         }
-        let key = ApprovalKey(new_id());
-        let view = self.native_view(turn, &request, key.clone());
         let deadline = Instant::now() + self.approval_timeout();
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        turn.approvals.questions.push(Question {
-            key,
-            view,
-            deadline,
-            asks: Asks::Native {
-                key: request.key.clone(),
-            },
-        });
-        turn.approvals.natives.push(Native { request, op: None });
+        let view = self.native_view(turn, &request, ApprovalKey(new_id()), deadline);
+        if let Some(turn) = &mut self.turn {
+            turn.approvals.questions.push(Question {
+                view,
+                deadline,
+                asks: Asks::Native {
+                    allow: allow_once(&request),
+                    refusal: refusal(&request),
+                    key: request.key,
+                },
+            });
+        }
     }
 
     /// The runtime stopped waiting for `key` (it was answered `cancelled`).
@@ -1459,18 +983,13 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        let linked = (approvals.natives.iter())
-            .position(|n| n.request.key == key)
-            .and_then(|at| approvals.natives.remove(at).op);
-        let Some(at) = (approvals.questions.iter())
-            .position(|q| matches!(&q.asks, Asks::Native { key: k } if *k == key))
-        else {
-            return;
-        };
-        approvals.questions.remove(at);
-        // A gate operation that waited on this question is asked about on its own.
-        if let Some(id) = linked {
-            self.ask_next(&id);
+        if let Some(index) = approvals
+            .questions
+            .iter()
+            .position(|q| matches!(&q.asks, Asks::Native { key: k, .. } if *k == key))
+        {
+            approvals.questions.remove(index);
+            approvals.interrupted = true;
         }
     }
 
@@ -1483,7 +1002,11 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        let Some(at) = approvals.questions.iter().position(|q| q.key == key) else {
+        let Some(at) = approvals
+            .questions
+            .iter()
+            .position(|q| q.view.request == key)
+        else {
             return;
         };
         if !approvals.questions[at]
@@ -1496,14 +1019,36 @@ impl Core {
             return;
         }
         let question = approvals.questions.remove(at);
-        let expires_at_ms = now_ms() + self.approval_timeout().as_millis() as i64;
         match question.asks {
-            Asks::Check { op, check } => self.answer_check(&op, check, decision, expires_at_ms),
-            Asks::Native { key } => self.answer_native(key, decision, expires_at_ms),
+            Asks::Check { op, check } => {
+                self.answer_check(&op, check, decision, question.view.expires_at_ms)
+            }
+            Asks::Native {
+                key,
+                allow,
+                refusal,
+            } => {
+                let reply = match allow {
+                    Some(option) if decision == OwnerDecision::Approve => {
+                        PermissionReply::Selected(option)
+                    }
+                    _ => refusal,
+                };
+                let delivered = self
+                    .running()
+                    .is_some_and(|runtime| runtime.conn.resolve_permission(&key, reply).is_ok());
+                if !delivered && let Some(turn) = &mut self.turn {
+                    // A queued click can race the runtime withdrawing its request.
+                    turn.approvals.interrupted = true;
+                }
+            }
         }
     }
 
     fn answer_check(&mut self, id: &str, check: Check, decision: OwnerDecision, expires: i64) {
+        if !self.gate_waiting(id) {
+            return;
+        }
         let reasons = &TOOL_FACTS.reasons;
         let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return;
@@ -1531,7 +1076,7 @@ impl Core {
                 account_label: op.resource().domain.clone(),
                 category: check.category.clone(),
                 kind: check.kind,
-                selector: None,
+                selector: op.resource().domain.clone().map(policy::Selector::Domain),
                 operation: (check.kind == Kind::Action).then(|| op.effect().kind()),
                 risk: check.risk,
             };
@@ -1570,102 +1115,31 @@ impl Core {
         }
     }
 
-    fn answer_native(&mut self, key: RequestKey, decision: OwnerDecision, expires: i64) {
-        let reasons = &TOOL_FACTS.reasons;
-        let conn = self.running().map(|r| r.conn.clone());
-        let Some(turn) = self.turn.as_mut() else {
-            return;
-        };
-        let approve = decision == OwnerDecision::Approve;
-        let Some(native) = (turn.approvals.natives.iter())
-            .position(|n| n.request.key == key)
-            .map(|at| turn.approvals.natives.remove(at))
-        else {
-            return;
-        };
-        let reply = match allow_once(&native.request) {
-            Some(option) if approve => PermissionReply::Selected(option),
-            _ => refusal(&native.request),
-        };
-        if let Some(conn) = &conn {
-            let _ = conn.resolve_permission(&key, reply);
-        }
-        if let Some(id) = native.op {
-            // The gate operation that waited on this question gets the same answer.
-            if !approve {
-                self.close_operation(&id, Refuse::Deny(reasons.declined.clone()), None);
-                return;
-            }
-            let authority = {
-                let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id)) else {
-                    return;
-                };
-                let OpState::Asking {
-                    pending, authority, ..
-                } = &mut gate.state
-                else {
-                    return;
-                };
-                let mut all = std::mem::take(authority);
-                all.extend(pending.drain(..).map(|c| {
-                    (
-                        c.kind,
-                        Authority::PromptResponse {
-                            expires_at_ms: expires,
-                        },
-                    )
-                }));
-                all
-            };
-            self.begin_operation(&id, authority, self.store().is_some());
-        } else if approve {
-            turn.approvals.native_grants.push(NativeGrant {
-                session: native.request.session_id.clone(),
-                tool_call_id: native.request.tool_call_id.clone(),
-                shown: [
-                    Some(native.request.preview.clone()),
-                    native.request.title.clone(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-                expires_at_ms: expires,
-            });
-        }
-    }
-
     pub(super) fn revoke_grant(&mut self, grant: String) {
-        let revoked = self
-            .store()
-            .map(|store| store.revoke(&GrantId::from(grant), now_ms()));
-        match revoked {
-            Some(Ok(true)) => self
-                .log
-                .info(Component::Engine, "a saved permission was withdrawn"),
-            Some(Ok(false)) => {}
-            Some(Err(e)) => self.log.warn(Component::Engine, format!("{e}")),
-            None => {}
+        use crate::api::RevokeOutcome;
+        let write = self.store().ok_or(()).and_then(|store| {
+            store
+                .revoke(&GrantId::from(grant.clone()), now_ms())
+                .map_err(|e| {
+                    self.log
+                        .warn(Component::Engine, format!("withdrawing permission: {e}"));
+                })
+        });
+        // A committed write confirms removal even if refreshing the other grants fails.
+        if write.is_ok() {
+            self.snap.grants.retain(|g| g.id != grant);
         }
-        self.refresh_grants();
-    }
-
-    pub(super) fn show_permission_history(&mut self) {
-        let limit = self
-            .config
-            .settings
-            .engine()
-            .permissions
-            .limits
-            .history_rows;
-        let history = match self.store().map(|store| store.history(limit)) {
-            Some(Ok(history)) => history,
-            Some(Err(e)) => {
-                self.log.warn(Component::Engine, format!("{e}"));
-                Vec::new()
-            }
-            None => Vec::new(),
+        let outcome = match write {
+            Err(()) => RevokeOutcome::Failed {
+                message: TEXT.revoke_failed.clone(),
+            },
+            Ok(false) => RevokeOutcome::Absent,
+            Ok(true) if self.refresh_grants() => RevokeOutcome::Revoked,
+            Ok(true) => RevokeOutcome::RefreshFailed {
+                message: TEXT.refresh_failed.clone(),
+            },
         };
-        self.emit(Event::PermissionHistory(history));
+        self.emit(Event::GrantRevoked { grant, outcome });
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1873,12 +1347,16 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        if !approvals.questions.is_empty() || !approvals.natives.is_empty() {
+        if !approvals.questions.is_empty() {
             approvals.interrupted = true;
         }
-        approvals.questions.clear();
-        approvals.native_grants.clear();
-        let natives = std::mem::take(&mut approvals.natives);
+        for question in approvals.questions.drain(..) {
+            if let Asks::Native { key, .. } = question.asks
+                && let Some(conn) = &conn
+            {
+                let _ = conn.resolve_permission(&key, PermissionReply::Cancelled);
+            }
+        }
         let closing: Vec<String> = (approvals.ops.iter())
             .filter(|g| {
                 matches!(
@@ -1888,11 +1366,6 @@ impl Core {
             })
             .map(|g| g.op.id().to_owned())
             .collect();
-        if let Some(conn) = &conn {
-            for native in natives {
-                let _ = conn.resolve_permission(&native.request.key, PermissionReply::Cancelled);
-            }
-        }
         for id in closing {
             let audit = self
                 .turn

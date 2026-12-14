@@ -207,6 +207,7 @@ pub(crate) enum Route {
 }
 
 impl Route {
+    #[cfg(test)]
     pub(crate) const ALL: [Route; 5] = [
         Route::Browser,
         Route::File,
@@ -473,6 +474,7 @@ impl Destination {
     }
 
     /// Who receives it, for an external destination.
+    #[cfg(test)]
     pub(crate) fn identity(&self) -> Option<&str> {
         self.identity.as_deref()
     }
@@ -500,6 +502,9 @@ pub(crate) struct Resource {
     pub document: Option<String>,
     /// The final verified host of a web or provider resource.
     pub domain: Option<String>,
+    /// A form can post to another domain even when the recipient text is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_receiver: Option<String>,
     pub scope: Scope,
     /// Names the integration itself vouches for (the service, the account's label). A page
     /// title or a model's description is never one.
@@ -595,10 +600,12 @@ impl Operation {
         self.turn.runtime
     }
 
+    #[cfg(test)]
     pub(crate) fn connection(&self) -> u64 {
         self.turn.connection
     }
 
+    #[cfg(test)]
     pub(crate) fn session(&self) -> &str {
         &self.turn.session
     }
@@ -611,6 +618,7 @@ impl Operation {
         self.turn.source
     }
 
+    #[cfg(test)]
     pub(crate) fn route(&self) -> Route {
         self.facts.route
     }
@@ -635,6 +643,7 @@ impl Operation {
         self.facts.audience
     }
 
+    #[cfg(test)]
     pub(crate) fn target_version(&self) -> Option<&str> {
         self.facts.target_version.as_deref()
     }
@@ -649,10 +658,18 @@ impl Operation {
         &self.digest
     }
 
+    /// SHA-256 (lowercase hex) of the verified facts and these final parameters.
+    /// Claim computes this once: a serialization failure is returned, not hashed as something else.
+    pub(crate) fn digest_of(&self, parameters: &serde_json::Value) -> Result<String> {
+        bound_digest(&self.facts, parameters)
+    }
+
     /// Whether `parameters`, presented at dispatch, are exactly what this operation was
     /// assessed and approved with.
+    #[cfg(test)]
     pub(crate) fn binds(&self, parameters: &serde_json::Value) -> bool {
-        bound_digest(&self.facts, parameters).is_ok_and(|digest| digest == self.digest)
+        self.digest_of(parameters)
+            .is_ok_and(|digest| digest == self.digest)
     }
 }
 
@@ -675,6 +692,7 @@ fn bound_digest(facts: &Facts, parameters: &serde_json::Value) -> Result<String>
 
 /// SHA-256 (lowercase hex) of a JSON value in canonical form: object keys sorted, no
 /// insignificant whitespace. Two values that differ only in key order digest the same.
+#[cfg(test)]
 pub(crate) fn canonical_digest(value: &serde_json::Value) -> String {
     sorted_digest(value.clone())
 }
@@ -777,6 +795,8 @@ impl Grant {
             && self.owner == op.owner()
             && self.host == op.host()
             && self.account.as_deref() == op.account()
+            && (op.resource().form_receiver.is_none()
+                || matches!(self.selector, Some(Selector::Domain(_))))
             && (self.operation).is_none_or(|permitted| permitted == op.effect().kind())
             && (self.selector.as_ref()).is_none_or(|selector| selector.matches(op, category))
     }
@@ -867,33 +887,42 @@ pub(crate) enum Decision {
     Deny(Reason),
 }
 
-/// Label an operation from its verified facts and the decision table.
-pub(crate) fn assess(op: &Operation) -> Assessment {
-    let table = &*PERMISSIONS;
-    let resource = op.resource();
-    let rule_of = |name: &Option<String>| name.as_deref().map(|name| table.resources.get(name));
-    // The more sensitive verified signal decides, the resource itself on a tie: a generic file
-    // in a banking folder is banking, a password backup in Downloads is credentials.
-    let nature = rule_of(&resource.nature).flatten();
-    let established = match (nature, rule_of(&resource.container)) {
-        (Some(nature), None) => Some(nature),
-        (Some(nature), Some(Some(container))) => {
-            Some(if container.sensitivity > nature.sensitivity {
+/// Category and sensitivity of a resource.
+///
+/// An absent container lets a known nature decide. An explicitly unknown container leaves
+/// sensitivity unknown, while a known nature still names the category. Of two known signals
+/// the stronger one is kept, and the nature is preferred on a tie: a generic file in a banking
+/// folder is banking, a password backup in Downloads is credentials.
+fn category_and_sensitivity(resource: &Resource) -> (Category, Option<Sensitivity>) {
+    let rules = &PERMISSIONS.resources;
+    let Some(nature) = resource.nature.as_ref().and_then(|name| rules.get(name)) else {
+        return (Category::unknown(), None);
+    };
+    let established = match &resource.container {
+        None => Some(nature),
+        Some(name) => rules.get(name).map(|container| {
+            if container.sensitivity > nature.sensitivity {
                 container
             } else {
                 nature
-            })
-        }
-        _ => None,
+            }
+        }),
     };
-    let category = (established.or(nature))
-        .and_then(|rule| Category::try_from(rule.category.clone()).ok())
-        .unwrap_or_else(Category::unknown);
+    let category = Category::try_from(established.unwrap_or(nature).category.clone())
+        .unwrap_or_else(|_| Category::unknown());
     let sensitivity = match (established, resource.visibility) {
         (Some(rule), Visibility::Private) => Some(rule.sensitivity),
         (Some(_), Visibility::Public) => Some(Sensitivity::None),
         _ => None,
     };
+    (category, sensitivity)
+}
+
+/// Label an operation from its verified facts and the decision table.
+pub(crate) fn assess(op: &Operation) -> Assessment {
+    let table = &*PERMISSIONS;
+    let resource = op.resource();
+    let (category, sensitivity) = category_and_sensitivity(resource);
     let effect = table.effects.get(&op.effect().kind());
     let audience = table.audiences.get(&op.audience());
 
@@ -951,6 +980,39 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
     }
 }
 
+/// The native shell stays disabled. Its deterministic exercises require a
+/// fresh decision for every command outside the read-only set. A general
+/// policy replay using a shell route does not represent this adapter.
+pub(crate) fn decide_gate(
+    op: &Operation,
+    assessment: &Assessment,
+    coverage: &Coverage,
+    grants: &[Grant],
+) -> Ruling {
+    if op.facts.route != Route::Shell || op.effect().kind() != EffectKind::Run {
+        return decide(op, assessment, coverage, grants);
+    }
+    let applies = coverage.operation == op.id();
+    if applies && coverage.prohibited {
+        return Decision::Deny(Reason::OwnerProhibited).into();
+    }
+    let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
+    if requested && coverage.kinds.contains(&Kind::Action) {
+        return Ruling {
+            decision: Decision::Proceed,
+            met: vec![(Kind::Action, Basis::Request)],
+        };
+    }
+    Decision::Ask(vec![Check {
+        kind: Kind::Action,
+        category: assessment.category.clone(),
+        risk: Risk::Medium,
+        remember: false,
+        reason: Reason::ConsequentialAction,
+    }])
+    .into()
+}
+
 /// Decide what the host does with `op`, given its labels, what the owner's current instruction
 /// covers and the grants the owner has saved, and what each kind not asked about relies on. See
 /// the module documentation for the order.
@@ -974,6 +1036,7 @@ pub(crate) fn decide(
         return Decision::Pause(Reason::UnratedRisk).into();
     };
 
+    let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
     let mut required = Vec::new();
     if assessment.access == AccessLabel::Sensitive {
         required.push((Kind::Access, Reason::SensitiveAccess));
@@ -985,8 +1048,6 @@ pub(crate) fn decide(
         required.push((Kind::Action, Reason::ElevatedRisk));
     }
 
-    // Only the live owner turn's instruction for this very operation counts.
-    let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
     let mut met = Vec::new();
     required.retain(|&(kind, _)| {
         let covered = requested && coverage.kinds.contains(&kind);
@@ -1002,7 +1063,14 @@ pub(crate) fn decide(
         };
     }
 
-    let remember = risk < Risk::High;
+    // Saved browser permissions have one domain selector. They cannot represent
+    // both sides of a cross-domain post, so those require a fresh decision.
+    let same_site = op
+        .resource()
+        .form_receiver
+        .as_ref()
+        .is_none_or(|receiver| op.resource().domain.as_ref() == Some(receiver));
+    let remember = risk < Risk::High && same_site;
     if remember {
         if !assessment.category.is_known() {
             return Decision::Pause(Reason::UncertainCategory).into();
@@ -1486,14 +1554,22 @@ mod tests {
     #[test]
     fn policy_ignores_the_route_and_the_runtime() {
         for name in FX.operations.keys() {
-            let reference = assess(&base(name));
+            let baseline = base(name);
+            let reference = assess(&baseline);
+            let ruling = decide(&baseline, &reference, &Coverage::none(&baseline), &[]);
             for route in Route::ALL {
                 for runtime in RuntimeKind::ALL {
                     let vary = serde_json::json!({"facts": {"route": route}});
                     let op = operation(name, name, &vary, runtime);
                     assert_eq!(op.route(), route);
                     assert_eq!(op.runtime(), runtime);
-                    assert_eq!(assess(&op), reference, "{name} by {route:?} on {runtime}");
+                    let assessment = assess(&op);
+                    assert_eq!(assessment, reference, "{name} by {route:?} on {runtime}");
+                    assert_eq!(
+                        decide(&op, &assessment, &Coverage::none(&op), &[]),
+                        ruling,
+                        "{name} by {route:?} on {runtime}"
+                    );
                 }
             }
         }
@@ -1585,6 +1661,27 @@ mod tests {
         let recipient = op.destination().identity().unwrap();
         assert!(!shown.contains(recipient), "{shown}");
         assert!(!shown.contains(&op.parameters().to_string()), "{shown}");
+    }
+
+    #[test]
+    fn a_shell_command_is_never_remembered() {
+        let run = serde_json::json!({"facts": {"route": "shell", "effect": {"type": "run"}}});
+        let op = operation("command", "timetable", &run, RuntimeKind::Pi);
+        let labels = assess(&op);
+        let rule = |coverage: &Coverage| decide_gate(&op, &labels, coverage, &[]);
+        let Decision::Ask(checks) = rule(&Coverage::none(&op)).decision else {
+            panic!("a command without coverage was not asked about");
+        };
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].kind, Kind::Action);
+        assert!(!checks[0].remember);
+        let mut covered = Coverage::of(&op, [Kind::Action]);
+        assert_eq!(rule(&covered).decision, Decision::Proceed);
+        covered.prohibited = true;
+        assert_eq!(
+            rule(&covered).decision,
+            Decision::Deny(Reason::OwnerProhibited)
+        );
     }
 
     #[test]
