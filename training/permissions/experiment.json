@@ -1,0 +1,21 @@
+{
+  "seed": 0,
+  "families_per_workflow": {
+    "train": 15,
+    "validation": 3,
+    "calibration": 3,
+    "test": 4
+  },
+  "catboost": {
+    "iterations": 150,
+    "depth": 5,
+    "learning_rate": 0.1,
+    "one_hot_max_size": 32,
+    "thread_count": 4,
+    "loss_function": "MultiClass"
+  },
+  "depth_search": [4, 5, 6],
+  "probability_parity_tolerance": 1e-6,
+  "latency_budget": null,
+  "memory_budget": null
+}

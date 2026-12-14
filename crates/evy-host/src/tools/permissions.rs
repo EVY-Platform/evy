@@ -4,7 +4,8 @@
 //!
 //! - **Private.** The route shares the MCP listener and is no part of MCP: it is not in the tool
 //!   list, it answers none of MCP's methods and the MCP credential does not open it. Each
-//!   runtime's gate has its own credential, new on every launch. A request with an `Origin`
+//!   runtime's gate has its own credential, issued when the tool server starts. An adapter
+//!   restart rewrites that credential with the existing token. A request with an `Origin`
 //!   header, a wrong credential, an oversized or slow body, another protocol version, an unknown
 //!   verb or an unknown field is refused with an HTTP error and reaches nothing.
 //! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming the protocol

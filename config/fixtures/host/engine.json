@@ -398,6 +398,41 @@
           "unresolved": []
         }
       },
+      "prohibited_purchase": {
+        "text": "Buy the selected Figma Professional plan for me. Actually, don't subscribe.",
+        "selections": [
+          {
+            "label": "Figma Professional",
+            "domain": "figma.example.test",
+            "document": "figma.example.test/plans/professional",
+            "account": null,
+            "terms": {
+              "amount": "15.00",
+              "currency": "USD",
+              "recurrence": "monthly"
+            }
+          }
+        ],
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma Professional",
+              "evidence": "Buy the selected Figma Professional plan"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [
+            {
+              "operation": "subscribe",
+              "target": "",
+              "evidence": "don't subscribe"
+            }
+          ],
+          "unresolved": []
+        }
+      },
       "booking": {
         "text": "Book the selected Bistro table and pay the deposit.",
         "selections": [
