@@ -59,3 +59,33 @@ training/permissions/artifacts/venv/bin/python training/permissions/evaluate.py 
   --bundle training/permissions/artifacts/candidate/bundle \
   --split validation
 ```
+
+## Rust parity
+
+The classifier worker scores the exported golden vectors with CatBoost 1.2.8. Loading fails if any probability differs from the Python export by more than `parity_tolerance` (1e-6), or if applying the same Rust rules to both sets of probabilities yields a different label or decision. Even a smaller change can cross a threshold.
+
+Python and Rust independently check the labels in [the shared boundary cases](../../config/fixtures/host/classifier.json). Python's `apply_head` can return a label for a shadow-only head. Rust retains that label and abstains. The engine uses the permission rules alone during turns.
+
+Run the synthetic checks from the repository root without a bundle or native library.
+
+```sh
+cargo test --locked -p evy-host --lib classifier
+training/permissions/artifacts/venv/bin/python -B -m unittest discover -s training/permissions/tests -p test_evaluate.py
+```
+
+The optional `permission-catboost` feature enables the native bindings. Download the library and compare its SHA-256 with the [pinned digest](../../config/contracts/permission-classifier.json). The release publishes no checksum, so the pin records the first download.
+
+```sh
+mkdir -p training/permissions/artifacts/native
+curl -L -o training/permissions/artifacts/native/libcatboostmodel-darwin-universal2-1.2.8.dylib \
+  https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-darwin-universal2-1.2.8.dylib
+shasum -a 256 training/permissions/artifacts/native/libcatboostmodel-darwin-universal2-1.2.8.dylib
+```
+
+Cargo ignores tests that need external artifacts by default. The following command runs them and prints the largest probability drift per head. It fails if the exported bundle at `training/permissions/artifacts/candidate/bundle` or the library above is missing. Override their paths with `EVY_TEST_PERMISSION_BUNDLE` and `EVY_TEST_CATBOOST_LIBRARY`.
+
+```sh
+cargo test --locked -p evy-host --features permission-catboost --lib classifier -- --include-ignored --nocapture
+```
+
+The `classifier` section of `config/host.json` sets the mode (`off` by default, or `shadow`), paths relative to the data directory, timeout, queue capacity and file size limit. Selecting `shadow` has no effect on turns. The [validation report](reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays, so the classifier stays off. [Phase 1](../../docs/phase_1_specs.md#permissions) describes the target. The [current host](../../docs/architecture.html#classifier) never calls CatBoost during a turn.

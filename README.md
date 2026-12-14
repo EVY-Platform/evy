@@ -60,10 +60,24 @@ On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Lin
 
 ### On Linux
 
-- Runtime containers use this computer's network and run as your user, so the data directory stays yours.
+- Runtime containers use this computer's network and run as your user, so the data directory stays yours. The native file tools rely on this identity to read their owner-only credentials through a read-only mount. Use Docker Engine without user namespace remapping.
 - An Ollama that is already running as a system service keeps its own context length. Set `OLLAMA_CONTEXT_LENGTH=65536` for that service, or stop it and let EVY start Ollama.
 - If a firewall blocks local discovery, use the relay or pass `--peer-addr`.
 - Not supported yet: Docker Desktop for Linux, rootless Docker, Podman, and SELinux-enforcing hosts.
+
+### Permissions
+
+Pi and Hermes start with EVY's time and schedule tools. To enable [native file tools](docs/architecture.html#native-tools), set `native_tools.pi` or `native_tools.hermes` to `["files"]` in [config/host.json](config/host.json). Restart with `cargo run -p evy-desktop` to pick up the change.
+
+Scheduled turns have read-only workspace access. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
+
+Intent extraction is off by default. In `shadow` mode, neither inferred requests nor prohibitions affect permissions, and cancelling the turn cancels the extraction. Only [`enforce` mode](docs/architecture.html#intent) uses matched instructions from the current turn. Scheduled runs have no such instructions. The [permission classifier](docs/architecture.html#classifier) stays off and is never called during a turn.
+
+**When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the gate's prepare budget](docs/architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](docs/architecture.html#questions). **Stop** declines the question, cancels approvals that haven't been claimed and cancels in-flight intent extraction. High-risk operations always require confirmation. Below high risk, **Allow and remember** takes effect when the runtime claims the approved operation. Saved permissions expire after 30 days by default. Hermes' own questions never offer it.
+
+**Permissions** in the chat header lists grants saved on this computer and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
+
+**To turn file tools off**, quit EVY, set both lists to `[]` and restart with the same command. [Disabling file tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
 
 ### Try syncing two hosts
 
@@ -94,10 +108,22 @@ run Clippy and the workspace tests. The desktop tests render seven scenes in
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-The live tests need Docker and Ollama:
+Run each live suite serially. The runtime and engine tests need Docker and Ollama serving the configured model for your platform.
 
 ```sh
-cargo test -p evy-host --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
+cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
+```
+
+The tool and approval tests use a scripted model and need only Docker.
+
+```sh
+cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1
+```
+
+The intent benchmark uses a separate Ollama model. Install it with `ollama pull qwen3.5:9b`. The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`. It fails if that model is missing, if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.
+
+```sh
+cargo test --locked -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture
 ```
 
 `--no-fail-fast` runs every live binary even when one fails.
@@ -131,5 +157,5 @@ scripts/linux-test.sh ubuntu --clean
 - [Roadmap](docs/roadmap.md) sets out the seven milestones and how to tell when each is complete.
 - [Phase 1 user experience](docs/phase_1.md) walks through installation, device pairing and everyday requests.
 - [Phase 1 technical design](docs/phase_1_specs.md) describes how devices run tasks and keep conversations in sync.
-- [Desktop architecture](docs/architecture.html) explains how the desktop app works and how to run the live tests.
+- [Desktop architecture](docs/architecture.html) explains how the desktop app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [optional classifier](docs/architecture.html#classifier).
 - [Tools and protocols](docs/tools.md) records the options under consideration and the questions still open.

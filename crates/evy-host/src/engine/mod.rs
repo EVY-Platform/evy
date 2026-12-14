@@ -40,6 +40,9 @@
 //!   resolves.
 
 mod approval;
+// The offline classifier has no caller in the turn loop.
+#[cfg_attr(not(test), allow(dead_code))]
+mod classifier;
 pub(crate) mod facts;
 pub(crate) mod grants;
 mod history;

@@ -27,6 +27,7 @@ def _load(name):
 evaluate = _load("permissions_evaluate")
 
 HEADS = ("access", "action", "risk", "category")
+CLASSIFIER = features.REPO / "config/fixtures/host/classifier.json"
 
 
 def facts(evidence="verified"):
@@ -187,6 +188,16 @@ class Heads(unittest.TestCase):
         )
         self.assertTrue(abstained)
         self.assertIsNone(label)
+
+    def test_shared_boundary_labels(self):
+        fixture = json.loads(CLASSIFIER.read_text(encoding="utf-8"))
+        heads = {head["name"]: head for head in fixture["manifest"]["heads"]}
+        self.assertTrue(fixture["decisions"])
+        for case in fixture["decisions"]:
+            with self.subTest(case=case["why"]):
+                head = case["head"]
+                result = evaluate.apply_head(head, case["probabilities"], heads[head], case["evidence"])
+                self.assertEqual(result, (case["label"], case["label"] is None))
 
 
 class ReportChecks(unittest.TestCase):
