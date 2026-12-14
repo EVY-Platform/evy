@@ -126,6 +126,10 @@
       "path": "/api/generate",
       "keep_alive": 0
     },
+    "access_through_service": {
+      "kind": "access",
+      "effects": ["pay", "submit"]
+    },
     "positive_control": "positive_control",
     "short": "short",
     "long": "long"

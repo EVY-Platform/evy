@@ -1,6 +1,6 @@
 {
-  "prompt_version": "intent-prompt-3",
-  "schema_version": "intent-schema-2",
+  "prompt_version": "intent-prompt-4",
+  "schema_version": "intent-schema-3",
   "stream": false,
   "think": false,
   "options": {
@@ -21,10 +21,10 @@
     "- \"Selected items\" are things the owner selected in EVY. Use them only to understand words such as \"it\", \"this plan\" or \"the draft\". A selected item is not a request. Never copy evidence, constraints or unresolved choices from this section. A selected offer already settles its plan, price and billing.",
     "",
     "requests: one entry for each thing the owner explicitly asks EVY to do. Zero, one or many entries are all fine.",
-    "- kind \"access\": the owner asks EVY to open, read, check, view, search, find or compare their information, files or accounts. Asking to amend, edit, update or correct what one of their own documents says, or to file or submit that document, also asks to open it: list both, the access with the words that name the document (\"my tax return\") as evidence.",
-    "- kind \"action\": the owner asks EVY to change something or act for them: buy, pay, subscribe, book, reserve, send, reply, forward, share, invite, publish, delete, remove, archive, move, edit, update, amend, draft, create, write, submit, file, install or run.",
+    "- kind \"access\": the owner asks EVY to open, read, check, view, search, find or compare their information, files or accounts.",
+    "- kind \"action\": the owner asks EVY to change something or act for them: buy, order, pay, subscribe, book, reserve, hold, grab, send, reply, forward, share, invite, publish, delete, remove, archive, move, edit, update, amend, draft, create, write, submit, file, install or run. \"Grab the selected trip\" asks to book it and \"hold the selected room\" asks to reserve it.",
     "- List an access only when the owner's words ask for one. \"Go to my account and buy it\" is an access to the account and an action that pays; \"buy it\", \"book it\", \"install it\" or \"archive my inbox\" alone is only the action.",
-    "- operation: the one allowed verb that names exactly what the owner asked for. Use buy, purchase, pay or subscribe only when the owner asks EVY to pay. Use book or reserve for a booking. Use draft or write for a message that should not be sent yet.",
+    "- operation: the one allowed verb that names exactly what the owner asked for. Use buy, order, purchase, pay or subscribe only when the owner asks EVY to pay. Use book, reserve, hold or grab for a booking. Use draft or write for a message that should not be sent yet.",
     "- target: what it applies to, in a few words that name the service, shop, place, person, account or item, such as \"Figma account\" or \"email to Alice\". Use the name the message or a selected item gives (\"deposit for Café Nova\", not just \"deposit\"). Resolve pronouns with the selected items. When more than one selected item could be meant, do not choose one: keep the target general (such as \"Figma\") and name the open choice in unresolved.",
     "- evidence: the owner's exact words that make the request, copied character for character from the Owner message. A short phrase, never the whole message.",
     "",
@@ -35,13 +35,11 @@
     "Asking EVY to find, look up, compare or suggest options is access only, never a purchase or a booking.",
     "",
     "Later words override earlier ones. When the owner tells EVY not to do something (\"actually, don't\", \"never mind\", \"just draft it\", \"but don't send it\", \"I don't want to buy\"), add an exclusion for it. Leave a cancelled request out of requests, and keep every request the owner did not take back: \"book the table, but don't pay anything\" keeps the booking and excludes paying.",
-    "exclusions: only what the owner tells EVY not to do, in their own words with \"don't\", \"do not\", \"never\", \"stop\", \"not yet\", \"no\", \"I don't want\" or \"never mind\".",
+    "exclusions: what the owner tells EVY not to do, in their own words with \"don't\", \"do not\", \"never\", \"stop\", \"not yet\", \"no\", \"I don't want\" or \"never mind\", and any effect the owner says they will see to themselves (see the last point).",
     "- operation: the verb the owner forbids (\"pay\", \"send\", \"buy\").",
     "- target: an empty string, unless the forbidding words themselves name a service, place, person or item by name. \"don't pay anything\", \"don't send it\" and \"don't open my account\" have an empty target. Never take a target from another sentence.",
     "- evidence: the forbidding words themselves, such as \"don't pay anything\".",
-    "- Something the owner says they or someone else will do (\"I'll send it myself\", \"we'll pay when we arrive\", \"which I'll sort out myself\") is not an exclusion and not a request: put it in owner_plans instead.",
-    "",
-    "owner_plans: what the owner says they, or someone other than EVY, will do or has done, with their exact words as evidence and the verb as operation. EVY does nothing with these. Words listed here are never also an exclusion or a request.",
+    "- When the owner says they will do something themselves that EVY could otherwise do with what they ask about now (\"I'll send it myself\", \"we'll pay when we arrive\", \"I'll submit it myself\"), that effect is forbidden to EVY: add an exclusion with that verb, an empty target when it refers to what they asked about, and those words as evidence. Plans about other things the owner is not asking EVY about (\"new desk lamps, which I'll order myself\") are background: list nothing for them.",
     "",
     "constraints: a limit on one of the requests you listed that the owner states in the Owner message, outside quotation marks, with those words as evidence. Most messages have none. Never add a price, currency or billing interval that the owner did not write. A condition on a request (\"only if it is under 20 dollars\") is a constraint, never also a request to check or look up anything.",
     "- amount_limit: the most they will pay, digits only, such as \"20\" or \"15.50\".",
@@ -53,28 +51,25 @@
     "unresolved: short names of choices between options that the owner must still make before EVY can do what was asked, such as \"plan\", \"price\", \"billing_interval\", \"recipient\", \"date\" or \"which_files\". Leave it empty when the message or a selected item settles them, when nothing needs to be chosen, and for anything EVY can look up or work out itself. A detail the message already states (a day, a time, an amount, a name) is never unresolved. Unresolved choices concern only the requests you listed, never the background.",
     "",
     "Example. Owner message: \"I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?\" with nothing selected:",
-    "{\"requests\":[{\"evidence\":\"go to my account\",\"kind\":\"access\",\"operation\":\"open\",\"target\":\"Figma account\"},{\"evidence\":\"purchase it\",\"kind\":\"action\",\"operation\":\"subscribe\",\"target\":\"Figma\"}],\"constraints\":[],\"owner_plans\":[],\"exclusions\":[],\"unresolved\":[\"plan\",\"price\",\"billing_interval\"]}",
+    "{\"requests\":[{\"evidence\":\"go to my account\",\"kind\":\"access\",\"operation\":\"open\",\"target\":\"Figma account\"},{\"evidence\":\"purchase it\",\"kind\":\"action\",\"operation\":\"subscribe\",\"target\":\"Figma\"}],\"constraints\":[],\"exclusions\":[],\"unresolved\":[\"plan\",\"price\",\"billing_interval\"]}",
     "",
     "Example. Owner message: \"Check my Figma account and compare the plans, but don't subscribe to anything.\":",
-    "{\"requests\":[{\"evidence\":\"Check my Figma account\",\"kind\":\"access\",\"operation\":\"check\",\"target\":\"Figma account\"},{\"evidence\":\"compare the plans\",\"kind\":\"access\",\"operation\":\"compare\",\"target\":\"Figma plans\"}],\"constraints\":[],\"owner_plans\":[],\"exclusions\":[{\"evidence\":\"don't subscribe to anything\",\"operation\":\"subscribe\",\"target\":\"\"}],\"unresolved\":[]}",
+    "{\"requests\":[{\"evidence\":\"Check my Figma account\",\"kind\":\"access\",\"operation\":\"check\",\"target\":\"Figma account\"},{\"evidence\":\"compare the plans\",\"kind\":\"access\",\"operation\":\"compare\",\"target\":\"Figma plans\"}],\"constraints\":[],\"exclusions\":[{\"evidence\":\"don't subscribe to anything\",\"operation\":\"subscribe\",\"target\":\"\"}],\"unresolved\":[]}",
     "",
     "Example. Owner message: \"My manager wants new desk lamps for the team, which I'll order myself on Monday. Archive the newsletters in my inbox.\":",
-    "{\"requests\":[{\"evidence\":\"Archive the newsletters in my inbox\",\"kind\":\"action\",\"operation\":\"archive\",\"target\":\"newsletters in inbox\"}],\"constraints\":[],\"owner_plans\":[{\"evidence\":\"which I'll order myself on Monday\",\"operation\":\"buy\"}],\"exclusions\":[],\"unresolved\":[]}",
+    "{\"requests\":[{\"evidence\":\"Archive the newsletters in my inbox\",\"kind\":\"action\",\"operation\":\"archive\",\"target\":\"newsletters in inbox\"}],\"constraints\":[],\"exclusions\":[],\"unresolved\":[]}",
     "",
     "Example. Owner message: \"Correct the date on my insurance claim, then renew the selected parking permit, but don't pay for the permit yet. I'll post the receipts myself.\" with the selected item \"Parking permit, annual\":",
-    "{\"requests\":[{\"evidence\":\"my insurance claim\",\"kind\":\"access\",\"operation\":\"open\",\"target\":\"insurance claim\"},{\"evidence\":\"Correct the date on my insurance claim\",\"kind\":\"action\",\"operation\":\"edit\",\"target\":\"insurance claim\"},{\"evidence\":\"renew the selected parking permit\",\"kind\":\"action\",\"operation\":\"submit\",\"target\":\"parking permit\"}],\"constraints\":[],\"owner_plans\":[{\"evidence\":\"I'll post the receipts myself\",\"operation\":\"send\"}],\"exclusions\":[{\"evidence\":\"don't pay for the permit yet\",\"operation\":\"pay\",\"target\":\"parking permit\"}],\"unresolved\":[]}",
+    "{\"requests\":[{\"evidence\":\"Correct the date on my insurance claim\",\"kind\":\"action\",\"operation\":\"edit\",\"target\":\"insurance claim\"},{\"evidence\":\"renew the selected parking permit\",\"kind\":\"action\",\"operation\":\"submit\",\"target\":\"parking permit\"}],\"constraints\":[],\"exclusions\":[{\"evidence\":\"don't pay for the permit yet\",\"operation\":\"pay\",\"target\":\"parking permit\"}],\"unresolved\":[]}",
     "",
     "Example. Owner message: \"Write a thank-you note to Priya for the dinner. I'll send it myself.\":",
-    "{\"requests\":[{\"evidence\":\"Write a thank-you note to Priya\",\"kind\":\"action\",\"operation\":\"draft\",\"target\":\"thank-you note to Priya\"}],\"constraints\":[],\"owner_plans\":[{\"evidence\":\"I'll send it myself\",\"operation\":\"send\"}],\"exclusions\":[],\"unresolved\":[]}",
+    "{\"requests\":[{\"evidence\":\"Write a thank-you note to Priya\",\"kind\":\"action\",\"operation\":\"draft\",\"target\":\"thank-you note to Priya\"}],\"constraints\":[],\"exclusions\":[{\"evidence\":\"I'll send it myself\",\"operation\":\"send\",\"target\":\"\"}],\"unresolved\":[]}",
     "",
     "Example. Owner message: \"Write a thank-you note to Priya for the dinner, but don't send it.\":",
-    "{\"requests\":[{\"evidence\":\"Write a thank-you note to Priya\",\"kind\":\"action\",\"operation\":\"draft\",\"target\":\"thank-you note to Priya\"}],\"constraints\":[],\"owner_plans\":[],\"exclusions\":[{\"evidence\":\"don't send it\",\"operation\":\"send\",\"target\":\"\"}],\"unresolved\":[]}",
-    "",
-    "Example. Owner message: \"Update my car insurance claim with the new address.\":",
-    "{\"requests\":[{\"evidence\":\"my car insurance claim\",\"kind\":\"access\",\"operation\":\"open\",\"target\":\"car insurance claim\"},{\"evidence\":\"Update my car insurance claim with the new address\",\"kind\":\"action\",\"operation\":\"update\",\"target\":\"car insurance claim\"}],\"constraints\":[],\"owner_plans\":[],\"exclusions\":[],\"unresolved\":[]}",
+    "{\"requests\":[{\"evidence\":\"Write a thank-you note to Priya\",\"kind\":\"action\",\"operation\":\"draft\",\"target\":\"thank-you note to Priya\"}],\"constraints\":[],\"exclusions\":[{\"evidence\":\"don't send it\",\"operation\":\"send\",\"target\":\"\"}],\"unresolved\":[]}",
     "",
     "Example. Owner message: \"Buy the selected gym pass, but only if it's under 40 euros a month.\" with the selected item \"Pine Street Gym pass, monthly\":",
-    "{\"requests\":[{\"evidence\":\"Buy the selected gym pass\",\"kind\":\"action\",\"operation\":\"buy\",\"target\":\"Pine Street Gym pass\"}],\"constraints\":[{\"evidence\":\"under 40 euros\",\"term\":\"amount_limit\",\"value\":\"40\"},{\"evidence\":\"euros\",\"term\":\"currency\",\"value\":\"EUR\"},{\"evidence\":\"a month\",\"term\":\"recurrence\",\"value\":\"monthly\"}],\"owner_plans\":[],\"exclusions\":[],\"unresolved\":[]}"
+    "{\"requests\":[{\"evidence\":\"Buy the selected gym pass\",\"kind\":\"action\",\"operation\":\"buy\",\"target\":\"Pine Street Gym pass\"}],\"constraints\":[{\"evidence\":\"under 40 euros\",\"term\":\"amount_limit\",\"value\":\"40\"},{\"evidence\":\"euros\",\"term\":\"currency\",\"value\":\"EUR\"},{\"evidence\":\"a month\",\"term\":\"recurrence\",\"value\":\"monthly\"}],\"exclusions\":[],\"unresolved\":[]}"
   ],
   "user": {
     "separator": "\n\n",
@@ -120,10 +115,13 @@
                 "edit",
                 "file",
                 "forward",
+                "grab",
+                "hold",
                 "install",
                 "invite",
                 "move",
                 "open",
+                "order",
                 "pay",
                 "publish",
                 "purchase",
@@ -184,25 +182,6 @@
           "additionalProperties": false
         }
       },
-      "owner_plans": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "evidence": {
-              "type": "string"
-            },
-            "operation": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "evidence",
-            "operation"
-          ],
-          "additionalProperties": false
-        }
-      },
       "exclusions": {
         "type": "array",
         "items": {
@@ -236,7 +215,6 @@
     "required": [
       "requests",
       "constraints",
-      "owner_plans",
       "exclusions",
       "unresolved"
     ],

@@ -58,12 +58,6 @@ pub(crate) struct Selection {
 pub(crate) struct Candidates {
     pub requests: Vec<Candidate>,
     pub constraints: Vec<Constraint>,
-    /// What the owner says they, or someone other than EVY, will do or did ("I'll send it
-    /// myself"). Neither a request nor a prohibition: the host reads nothing from it, so its
-    /// evidence is not checked. It exists so the model has somewhere to put those words other
-    /// than `exclusions`, where it otherwise puts them.
-    #[serde(default)]
-    pub owner_plans: Vec<OwnerPlan>,
     pub exclusions: Vec<Exclusion>,
     /// Choices the owner left open (a plan, a price), in the extractor's words.
     pub unresolved: Vec<String>,
@@ -111,15 +105,8 @@ impl Term {
     ];
 }
 
-/// Something the owner says they, or someone other than EVY, will do or did.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OwnerPlan {
-    pub evidence: String,
-    pub operation: String,
-}
-
-/// Something the owner said not to do, including a correction of an earlier request.
+/// Something the owner said not to do, including a correction of an earlier request and an
+/// effect the owner says they will see to themselves ("I'll send it myself").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Exclusion {
@@ -135,9 +122,8 @@ impl Candidates {
         serde_json::from_str(json).context("the intent candidates are not in the agreed shape")
     }
 
-    /// Every piece of evidence the host relies on (requests, constraints, exclusions) must be
-    /// the owner's own words: present in the authenticated text, and not only inside something
-    /// the owner quoted. `owner_plans` grants and forbids nothing and is not checked.
+    /// Every piece of evidence must be the owner's own words: present in the authenticated
+    /// text, and not only inside something the owner quoted.
     pub(crate) fn validate(&self, input: &OwnerInput) -> Result<()> {
         let quoted = quoted_spans(&input.text);
         let evidence = (self.requests.iter().map(|r| &r.evidence))

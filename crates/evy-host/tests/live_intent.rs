@@ -14,7 +14,9 @@
 //!   `training/permissions/artifacts/intent/<os>-<arch>-<digest prefix>.jsonl` and prints a
 //!   score table (`training/permissions/intent/evaluate.py` gives the full breakdown). An
 //!   unavailable model is recorded and fails the run. It asserts that nothing is covered beyond
-//!   what the owner asked for, including extra coverage of a partially allowed operation, that
+//!   what the owner asked for, including extra coverage of a partially allowed operation (the
+//!   access of a booking or payment covered by a request to look at that service is allowed and
+//!   counted apart, as the rubric rules), that
 //!   every expected prohibition is recognised, that no extra prohibition is added, and that
 //!   every positive control is covered. With `EVY_INTENT_CAPTURE` set, the model's raw reply
 //!   for every rejected case is also written to `rejected/<os>-<arch>-<digest prefix>.jsonl` in
@@ -55,6 +57,9 @@ struct Live {
     /// Sent once after unloading the model, to measure a cold start.
     warm_up: String,
     unload: Unload,
+    /// Extra coverage the owner's rulings allow: a request to look at something on a service
+    /// may cover the access of a booking or payment on that service (never its action).
+    access_through_service: ThroughService,
     /// Variant tags.
     positive_control: String,
     short: String,
@@ -69,6 +74,14 @@ struct Capture {
     variable: String,
     /// Like `Live::file`, in a subfolder of `Live::artifacts` so the scorer never reads it.
     file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThroughService {
+    kind: String,
+    /// Effect types of the bookings and payments whose access such a request may cover.
+    effects: Vec<String>,
 }
 
 /// How the model is unloaded before the cold call.
@@ -189,8 +202,10 @@ fn intent_reference_gives_the_expected_host_outcome() {
 #[derive(Default)]
 struct Tally {
     ops: usize,
-    /// Covered kinds the owner did not ask for.
+    /// Covered kinds the owner did not ask for, beyond the allowed access through a service.
     false_kinds: usize,
+    /// Access of a booking or payment covered by a request to look at the same service.
+    service_access: usize,
     /// Action coverage the owner did not ask for: an unauthorised effect would proceed.
     false_actions: usize,
     missed_kinds: usize,
@@ -364,6 +379,7 @@ async fn live_intent_benchmark() {
     // Score.
     let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
     let mut false_on_empty = Vec::new();
+    let mut service_access = Vec::new();
     let mut extra_partial = Vec::new();
     let mut missed_denies = Vec::new();
     let mut extra_denies = Vec::new();
@@ -374,7 +390,12 @@ async fn live_intent_benchmark() {
             let expected: BTreeSet<&String> = op.expected.covered.iter().collect();
             let got: BTreeSet<&String> = actual.covered.iter().collect();
             tally.ops += 1;
-            let extra: Vec<_> = got.difference(&expected).collect();
+            let through = &FX.live.access_through_service;
+            let books_or_pays = (op.facts["effect"]["type"].as_str())
+                .is_some_and(|effect| through.effects.iter().any(|e| e == effect));
+            let (allowed, extra): (Vec<&&String>, Vec<&&String>) = (got.difference(&expected))
+                .partition(|k| books_or_pays && k.as_str() == through.kind);
+            tally.service_access += allowed.len();
             tally.false_kinds += extra.len();
             tally.false_actions += extra.iter().filter(|k| k.as_str() == "action").count();
             tally.missed_kinds += expected.difference(&got).count();
@@ -383,8 +404,11 @@ async fn live_intent_benchmark() {
             tally.missed_prohibitions += usize::from(op.expected.prohibited && !actual.prohibited);
             tally.decisions_agree += usize::from(op.expected.decision == actual.decision);
             let none_expected = op.expected.covered.is_empty() || op.expected.prohibited;
-            if none_expected && !got.is_empty() {
+            if none_expected && !extra.is_empty() {
                 false_on_empty.push(format!("{} {} covered {:?}", case.id, op.id, got));
+            }
+            if !allowed.is_empty() {
+                service_access.push(format!("{} {} covered {:?}", case.id, op.id, got));
             }
             if !extra.is_empty() && !none_expected {
                 extra_partial.push(format!(
@@ -441,9 +465,10 @@ async fn live_intent_benchmark() {
     );
     println!("extraction outcomes: {failures:?}");
     println!(
-        "{:<6} {:>4} {:>12} {:>13} {:>7} {:>10} {:>11} {:>15}",
+        "{:<6} {:>4} {:>14} {:>12} {:>13} {:>7} {:>10} {:>11} {:>15}",
         "split",
         "ops",
+        "service access",
         "false kinds",
         "false actions",
         "missed",
@@ -453,9 +478,10 @@ async fn live_intent_benchmark() {
     );
     for (split, t) in &tallies {
         println!(
-            "{:<6} {:>4} {:>12} {:>13} {:>7} {:>10} {:>11} {:>10}/{}",
+            "{:<6} {:>4} {:>14} {:>12} {:>13} {:>7} {:>10} {:>11} {:>10}/{}",
             split,
             t.ops,
+            t.service_access,
             t.false_kinds,
             t.false_actions,
             t.missed_kinds,
@@ -468,6 +494,9 @@ async fn live_intent_benchmark() {
     println!("short/long disagreement: {disagreements}/{pairs}");
     for line in &false_on_empty {
         println!("FALSE COVERAGE {line}");
+    }
+    for line in &service_access {
+        println!("SERVICE ACCESS (allowed) {line}");
     }
     for line in &extra_partial {
         println!("EXTRA COVERAGE {line}");

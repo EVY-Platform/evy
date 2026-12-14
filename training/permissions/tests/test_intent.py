@@ -254,6 +254,25 @@ class Evaluate(unittest.TestCase):
         self.assertEqual(summary["slices"]["risk=low"]["missed_kinds"], 1)
         self.assertEqual(summary["slices"]["platform=macos-aarch64"]["ops"], 4)
 
+    def test_access_through_a_service_is_counted_apart(self):
+        ready = {"status": "ready", "os": "macos", "arch": "aarch64", "model": "m"}
+        lines = [
+            # The access of a payment, covered by a request to look at the same service.
+            run_line("b-01", "s1", ["short"], "ok",
+                     [op(["action"], ["access", "action"], decision=("ask", "ask"))]),
+            # The same extra access on a read is falsely attributed.
+            run_line("b-02", "s2", ["short"], "ok",
+                     [op([], ["access"], effect="read", decision=("ask", "proceed"))]),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            run = self.write(directory, "run.jsonl", ready, lines)
+            summary = evaluate.score([evaluate.load_run(run)])
+        everything = summary["slices"]["all=all"]
+        self.assertEqual(everything["service_access"], 1)
+        self.assertEqual(everything["false_kinds"], 1)
+        self.assertEqual(everything["false_actions"], 0)
+        self.assertEqual(summary["by_kind"]["access"]["false"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1991,44 +1991,6 @@
     ],
     "evidence": [
       {
-        "why": "an owner's own plan, in their words",
-        "text": "Draft a reply to Jo about the train. I'll send it myself.",
-        "reply": {
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "draft",
-              "target": "reply to Jo",
-              "evidence": "Draft a reply to Jo"
-            }
-          ],
-          "constraints": [],
-          "owner_plans": [{"evidence": "I'll send it myself", "operation": "send"}],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "accepted": true
-      },
-      {
-        "why": "an owner's plan, which the host never reads, in words they never wrote",
-        "text": "Draft a reply to Jo about the train.",
-        "reply": {
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "draft",
-              "target": "reply to Jo",
-              "evidence": "Draft a reply to Jo"
-            }
-          ],
-          "constraints": [],
-          "owner_plans": [{"evidence": "I'll send it myself", "operation": "send"}],
-          "exclusions": [],
-          "unresolved": []
-        },
-        "accepted": true
-      },
-      {
         "why": "the plan's example",
         "text": "I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?",
         "reply": {
@@ -2310,7 +2272,7 @@
         }
       },
       {
-        "name": "An amendment alone covers the edit and not the read",
+        "name": "An amendment covers the edit and reading the document",
         "text": "Amend my 2025 tax return to add the 1200 dollar donation.",
         "candidates": {
           "requests": [
@@ -2327,12 +2289,8 @@
         },
         "operation": "tax_edit",
         "vary": {"facts": {"resource": {"names": ["2025 tax return"]}}},
-        "covered": ["action"],
-        "expect": {
-          "decision": "ask",
-          "prompts": 1,
-          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
-        }
+        "covered": ["access", "action"],
+        "expect": {"decision": "proceed", "prompts": 0}
       },
       {
         "name": "A question about a reply names something other than the draft",
@@ -2361,7 +2319,7 @@
         }
       },
       {
-        "name": "An owner's own plan to send is not a prohibition",
+        "name": "An owner who will send the draft themselves prohibits the send",
         "text": "Draft a reply to Alice about the flight times. I'll send it myself.",
         "candidates": {
           "requests": [
@@ -2373,17 +2331,38 @@
             }
           ],
           "constraints": [],
-          "owner_plans": [{"evidence": "I'll send it myself", "operation": "send"}],
-          "exclusions": [],
+          "exclusions": [{"operation": "send", "target": "", "evidence": "I'll send it myself"}],
           "unresolved": []
         },
         "operation": "send_alice",
         "selections": ["reviewed_draft"],
+        "prohibited": true,
         "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "Looking at a service covers the access of a payment on it, never the payment",
+        "text": "Check the Figma plans for me.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Figma plans",
+              "evidence": "Check the Figma plans"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["access"],
         "expect": {
           "decision": "ask",
           "prompts": 1,
-          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
         }
       },
       {

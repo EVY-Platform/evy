@@ -243,6 +243,9 @@ pub(crate) struct IntentRules {
     pub operations: BTreeMap<String, Vec<EffectKind>>,
     /// The effect a request for access asks for, whatever the operation then does.
     pub access_effect: EffectKind,
+    /// Verbs whose request also covers reading the resource they change: amending, editing
+    /// or filing the owner's own document reads it.
+    pub reading_verbs: BTreeSet<String>,
     /// Words that name nothing ("my", "the", "it").
     pub ignored_words: BTreeSet<String>,
     /// Opening and closing quotation marks: text between them is quoted, not said.
@@ -323,6 +326,11 @@ impl PermissionsContract {
                 "intent operation {verb:?} must be a lowercase word with known effects"
             );
         }
+        ensure!(
+            (self.intent.reading_verbs.iter())
+                .all(|verb| self.intent.operations.contains_key(verb)),
+            "every reading verb must be an intent operation"
+        );
         ensure!(
             self.intent.access_effect != EffectKind::Unknown,
             "the access effect must be a known effect"

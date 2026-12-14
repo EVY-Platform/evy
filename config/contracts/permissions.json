@@ -190,7 +190,10 @@
       "file": ["submit"],
       "book": ["submit"],
       "reserve": ["submit"],
+      "grab": ["submit"],
+      "hold": ["submit"],
       "buy": ["pay"],
+      "order": ["pay"],
       "purchase": ["pay"],
       "pay": ["pay"],
       "subscribe": ["pay"],
@@ -198,6 +201,7 @@
       "install": ["run"]
     },
     "access_effect": "read",
+    "reading_verbs": ["amend", "edit", "update", "file"],
     "ignored_words": [
       "a", "an", "the", "my", "our", "this", "that", "it", "selected",
       "plan", "plans", "subscription", "subscriptions"

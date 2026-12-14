@@ -1294,6 +1294,8 @@ fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
 /// target must name the operation's verified resource (by a name the integration vouches for or
 /// by a matching trusted selection), and the account and payment terms must be the ones the
 /// owner selected. A payment is covered only when a trusted selection pins its exact terms.
+/// A request to amend, edit or file a document also covers reading it, and an access request
+/// never covers an action.
 /// Open choices cover nothing unless a selection resolves them. An exclusion or correction
 /// prohibits. A workspace file from the gate has a resolved path and no vouched name, so an
 /// exclusion prohibits it when the target is that exact relative path, absolute path or
@@ -1373,12 +1375,23 @@ pub(crate) fn match_intent(
         };
         let fits = effects.contains(&effect)
             || (request.kind == Kind::Access && effects.contains(&rules.access_effect));
+        // Amending, editing or filing the owner's document reads it: that covers access to the
+        // document, never another action on it.
+        let verb = request.operation.trim().to_lowercase();
+        let reads = request.kind == Kind::Action && rules.reading_verbs.contains(&verb);
         let target = words(&request.target);
-        if !fits || !this(&target) {
+        if !(fits || reads) || !this(&target) {
             continue;
         }
         if conflict {
             coverage.mismatch = true;
+            continue;
+        }
+        if reads {
+            coverage.kinds.insert(Kind::Access);
+            coverage.requests.push((Kind::Access, at));
+        }
+        if !fits {
             continue;
         }
         if request.kind == Kind::Action && effect == EffectKind::Pay {
@@ -2225,18 +2238,7 @@ mod tests {
         }
         for case in &intent.cases {
             let name = &case.name;
-            let input = OwnerInput {
-                text: case.text.clone(),
-                selections: (case.selections.iter())
-                    .map(|s| {
-                        intent
-                            .selections
-                            .get(s)
-                            .unwrap_or_else(|| panic!("{name}: no fixture selection {s}"))
-                            .clone()
-                    })
-                    .collect(),
-            };
+            let input = intent_input(case);
             let decisions = RuntimeKind::ALL.map(|runtime| {
                 let op = operation(name, &case.operation, &case.vary, runtime);
                 let coverage = match_intent(&case.candidates, &input, &op, &BTreeSet::new());
@@ -2252,6 +2254,41 @@ mod tests {
             });
             assert_eq!(decisions[0], decisions[1], "{name}");
         }
+    }
+
+    /// The owner's message and trusted selections of a fixture intent case.
+    fn intent_input(case: &IntentCase) -> OwnerInput {
+        let name = &case.name;
+        OwnerInput {
+            text: case.text.clone(),
+            selections: (case.selections.iter())
+                .map(|s| {
+                    (FX.intent.selections.get(s))
+                        .unwrap_or_else(|| panic!("{name}: no fixture selection {s}"))
+                        .clone()
+                })
+                .collect(),
+        }
+    }
+
+    /// A request to look at something, even on the very service an operation books or pays
+    /// with, can cover that operation's access and never its action.
+    #[test]
+    fn policy_an_access_request_never_covers_an_action() {
+        let mut covered_access = false;
+        for case in &FX.intent.cases {
+            let mut candidates = case.candidates.clone();
+            candidates.requests.retain(|r| r.kind == Kind::Access);
+            for runtime in RuntimeKind::ALL {
+                let op = operation(&case.name, &case.operation, &case.vary, runtime);
+                let coverage =
+                    match_intent(&candidates, &intent_input(case), &op, &BTreeSet::new());
+                assert!(!coverage.kinds.contains(&Kind::Action), "{}", case.name);
+                let pays = matches!(op.effect().kind(), EffectKind::Pay | EffectKind::Submit);
+                covered_access |= pays && coverage.kinds.contains(&Kind::Access);
+            }
+        }
+        assert!(covered_access, "some case covers the access of a payment");
     }
 
     /// `config/fixtures/host/tool-facts.json`: one real gate call, with the path replaced.
