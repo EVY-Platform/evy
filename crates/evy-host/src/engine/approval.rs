@@ -15,8 +15,10 @@
 //!   operation; Remember (offered only when the decision table allows remembering) stages a
 //!   grant and saves the batch only after every check is approved, the operation is recorded
 //!   and the gate claims its permit. This call uses one-time prompt authority. Decline denies.
-//!   A shell command other than the contract's read-only ones is asked
-//!   about every time and never remembered. Questions are display data ([`ApprovalView`]); the
+//!   A command is decided like any other call, by what it touches: it never asks for being a
+//!   command. One whose text establishes nothing proceeds (Phase 1 does not isolate the shell),
+//!   and the audit records that with the `unestablished_resource` reason; a scheduled turn runs
+//!   none. Questions are display data ([`ApprovalView`]); the
 //!   reply handles stay here. At most the configured number wait at once: one more stops the
 //!   turn and denies everything still waiting, granting nothing.
 //! - **Native challenges.** ACP and the gate have no shared, verified effect identity.
@@ -592,6 +594,7 @@ impl Core {
         let (ids, grants): (Vec<GrantId>, Vec<policy::Grant>) =
             saved.into_iter().map(|s| (s.id, s.grant)).unzip();
         let category = gate.assessment.category.clone();
+        let unestablished = facts::unestablished(op);
         let ruling = policy::decide_gate(op, &gate.assessment, &coverage, &grants);
 
         // The authority behind every required kind not left to ask, and the owner's requests
@@ -641,7 +644,23 @@ impl Core {
                     reason: Some(AuditReason::Policy(reason)),
                 }),
             ),
-            Decision::Proceed => self.begin_operation(id, authority, store_ok),
+            Decision::Proceed => {
+                if unestablished
+                    && let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
+                {
+                    self.audit(
+                        &gate.op,
+                        Audit {
+                            kind: None,
+                            category,
+                            source: Source::Policy,
+                            verdict: Verdict::Allowed,
+                            reason: Some(AuditReason::Policy(Reason::UnestablishedResource)),
+                        },
+                    );
+                }
+                self.begin_operation(id, authority, store_ok)
+            }
             Decision::Ask(_) if !store_ok => self.close_operation(
                 id,
                 Refuse::Pause(TOOL_FACTS.reasons.store_unavailable.clone()),

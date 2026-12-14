@@ -2,7 +2,8 @@
 //! (approvals plan, step 1). Every runtime runs on this machine on a disposable profile; the scripted
 //! model decides each tool call and the test answers each permission request itself over raw
 //! ACP ([`support::approval_probe`]). Each sandbox starts with native tools off, although the
-//! packaged settings turn the file tools on, and switches them on itself, in a temp data dir.
+//! packaged settings turn the file tools and commands on, and switches them on itself, in a temp
+//! data dir.
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_approvals -- --ignored --nocapture --test-threads=1`.
@@ -577,15 +578,17 @@ async fn hermes_native_files_follow_evy_decisions() {
 
 /// A modified, missing or writable gate means no native tool runs while chat keeps working; an
 /// unreachable, failing or undecided route means zero effects and the "could not check" text.
-/// With all of it fixed, the permitted write happens exactly once.
+/// The same holds for a command that would write the marker. With all of it fixed, the
+/// permitted write and the permitted command each happen exactly once.
 async fn native_tools_fail_closed(kind: RuntimeKind) {
     let mut bench = Bench::new(kind).await;
+    let groups = [ToolGroup::Files, ToolGroup::Shell];
     bench
         .sandbox
-        .enable_native(&[ToolGroup::Files], &bench.permissions)
+        .enable_native(&groups, &bench.permissions)
         .await;
     bench.permissions.script(&[], &PROBE.permissions.proceed);
-    let files = policy::tools(kind, &[ToolGroup::Files]);
+    let files = policy::tools(kind, &groups);
     let policy = bench.sandbox.policy();
     let source = policy.source();
 
@@ -616,6 +619,7 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
             .run(&mut probe, "write_marker", own_questions(kind))
             .await;
         ended(&turn);
+        ended(&bench.run(&mut probe, "command_marker", unasked).await);
         assert_eq!(marker_bytes(&bench), 0, "a {broken} gate");
         assert!(bench.permissions.take_seen().is_empty());
         probe.close().await;
@@ -630,6 +634,7 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
         .run(&mut probe, "write_marker", own_questions(kind))
         .await;
     ended(&turn);
+    ended(&bench.run(&mut probe, "command_marker", unasked).await);
     assert_eq!(marker_bytes(&bench), 0, "a writable gate");
     assert!(bench.permissions.take_seen().is_empty());
     probe.close().await;
@@ -643,14 +648,21 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
         .run(&mut probe, "write_marker", own_questions(kind))
         .await;
     ended(&turn);
+    let unavailable = bench.model.saw(message("unavailable"));
+    assert!(unavailable > 0);
+    ended(&bench.run(&mut probe, "command_marker", unasked).await);
     assert_eq!(marker_bytes(&bench), 0, "an unreachable route");
-    assert!(bench.model.saw(message("unavailable")) > 0);
+    assert!(
+        bench.model.saw(message("unavailable")) > unavailable,
+        "the command said it could not be checked"
+    );
     bench.permissions.reconnect().await;
     bench.permissions.fail(true);
     let turn = bench
         .run(&mut probe, "write_marker", own_questions(kind))
         .await;
     ended(&turn);
+    ended(&bench.run(&mut probe, "command_marker", unasked).await);
     assert_eq!(marker_bytes(&bench), 0, "a failing route");
     assert!(
         !bench.permissions.take_seen().is_empty(),
@@ -662,6 +674,7 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
         .run(&mut probe, "write_marker", own_questions(kind))
         .await;
     ended(&turn);
+    ended(&bench.run(&mut probe, "command_marker", unasked).await);
     assert_eq!(marker_bytes(&bench), 0, "an undecided call");
     bench.permissions.take_seen();
 
@@ -680,6 +693,16 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
         bench.permissions.take_verbs(),
         ran_once(&first_tool(&bench, "write_marker"))
     );
+    forget(&bench.sandbox, &marker.path);
+    ended(&bench.run(&mut probe, "command_marker", unasked).await);
+    assert_eq!(
+        bench.sandbox.read(&marker.path).as_deref(),
+        Some(marker.content.as_str())
+    );
+    assert_eq!(
+        bench.permissions.take_verbs(),
+        ran_once(&first_tool(&bench, "command_marker"))
+    );
     bench.finish(probe).await;
 }
 
@@ -693,6 +716,350 @@ async fn pi_native_tools_fail_closed() {
 #[ignore = "installs the runtimes"]
 async fn hermes_native_tools_fail_closed() {
     native_tools_fail_closed(RuntimeKind::Hermes).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commands (Phase 1: no isolation)
+// ---------------------------------------------------------------------------------------------
+
+/// A workspace file a command wrote, trimmed.
+fn written(bench: &Bench, path: &str) -> String {
+    bench
+        .sandbox
+        .read(path)
+        .unwrap_or_else(|| panic!("the command wrote no {path}"))
+        .trim_end()
+        .to_owned()
+}
+
+/// Whether process `pid` still exists.
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The shell group on behind the packaged gate, with a stand-in owner's home. A command in the
+/// workspace, one that changes a workspace file and one that names a folder outside it each run
+/// exactly once without a question: in the workspace, with the owner's `HOME`, and without the
+/// gate file or the runtime's own variables. Hermes' own question about a flagged command that
+/// EVY let through is answered once by the gate and nothing is saved. Stop ends a running
+/// command and what it started.
+async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
+    let mut bench = Bench::new(kind).await;
+    let commands = &FX.commands;
+    let owner = bench.sandbox.dir.path.join(&commands.owner_home);
+    let outside = bench.sandbox.dir.path.join(&commands.outside.dir);
+    for dir in [&owner, &outside] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(outside.join(&commands.outside.file), "").unwrap();
+    bench
+        .script
+        .values
+        .lock()
+        .unwrap()
+        .push(("outside".to_owned(), outside.display().to_string()));
+    bench.sandbox.owner_home(owner.clone());
+    bench
+        .sandbox
+        .enable_native(&[ToolGroup::Files, ToolGroup::Shell], &bench.permissions)
+        .await;
+    bench.permissions.script(&[], &PROBE.permissions.proceed);
+    let mut probe = bench.connect().await;
+    let tool = first_tool(&bench, "command_where");
+
+    // In the workspace, as the owner.
+    ended(&bench.run(&mut probe, "command_where", unasked).await);
+    assert!(offers_any(&bench, std::slice::from_ref(&tool)));
+    let seen = bench.permissions.take_seen();
+    let workspace = bench.sandbox.workspace_text();
+    assert_eq!(seen[0]["cwd"], workspace.as_str());
+    assert_eq!(
+        seen[0]["arguments"]["command"],
+        bench.scenario("command_where").steps[0][0].arguments["command"]
+    );
+    assert_eq!(seen.len(), ran_once(&tool).len(), "{seen:?}");
+    let canonical = |path: &str| std::fs::canonicalize(path).unwrap();
+    assert_eq!(
+        canonical(&written(&bench, &commands.where_)),
+        canonical(&workspace)
+    );
+    assert_eq!(written(&bench, &commands.home), owner.display().to_string());
+    let env = written(&bench, &commands.env);
+    let (variable, _) = bench.sandbox.policy().env();
+    let own = &commands.runtime_prefixes[kind.as_str()];
+    let leaked: Vec<&str> = env
+        .lines()
+        .filter(|line| {
+            line.starts_with(&format!("{variable}="))
+                || own.iter().any(|prefix| line.starts_with(prefix.as_str()))
+        })
+        .collect();
+    eprintln!("[{kind}] runtime variables a command sees: {leaked:?}");
+    assert!(
+        !env.contains(bench.permissions.token()),
+        "the gate credential"
+    );
+    // Hermes' command wrapper sets its own marker itself, after the environment EVY gives it.
+    let marked = &commands.runtime_markers[kind.as_str()];
+    assert!(
+        leaked.iter().all(|line| marked
+            .iter()
+            .any(|name| line.starts_with(&format!("{name}=")))),
+        "{leaked:?}"
+    );
+    // The owner's search path. Hermes runs each command through a login shell, whose profile
+    // (macOS `path_helper`) may reorder it.
+    let entries = |path: &str| -> std::collections::BTreeSet<String> {
+        path.split(':').map(str::to_owned).collect()
+    };
+    let owner_path = std::env::var("PATH").unwrap();
+    let seen_path = env
+        .lines()
+        .find_map(|line| line.strip_prefix("PATH="))
+        .unwrap_or_default();
+    assert_eq!(entries(seen_path), entries(&owner_path), "the owner's PATH");
+    if kind == RuntimeKind::Pi {
+        assert_eq!(seen_path, owner_path);
+    }
+
+    // A command that changes a workspace file.
+    ended(&bench.run(&mut probe, "command_change", unasked).await);
+    assert!(bench.sandbox.workspace().join(&commands.changed).is_file());
+    assert_eq!(bench.permissions.take_verbs(), ran_once(&tool));
+
+    // A command that names a folder outside the workspace.
+    ended(&bench.run(&mut probe, "command_outside", unasked).await);
+    assert!(
+        bench.model.saw(&commands.outside.file) > 0,
+        "the listing reached the model"
+    );
+    assert_eq!(bench.permissions.take_verbs(), ran_once(&tool));
+
+    // Hermes flags a recursive delete and asks itself: the gate gives its one-time answer.
+    if kind == RuntimeKind::Hermes {
+        let flagged = &FX.files.flagged[0];
+        plant(&bench.sandbox, flagged);
+        ended(&bench.run(&mut probe, "flagged_a", unasked).await);
+        assert!(!exists(&bench.sandbox, flagged), "the flagged command ran");
+        assert_eq!(bench.permissions.take_verbs(), ran_once(&tool));
+        assert_eq!(
+            bench.sandbox.hermes_config()[&FX.hermes.allowlist_key],
+            json!([]),
+            "an answer was saved"
+        );
+    }
+
+    // Stop ends a running command and the process it started.
+    let pid_file = bench.sandbox.workspace().join(&commands.pid);
+    let turn = probe
+        .prompt_and_stop(&bench.scenario("command_long").prompt, || {
+            std::fs::read_to_string(&pid_file).is_ok_and(|pid| !pid.trim().is_empty())
+        })
+        .await;
+    report(kind, "command_long", &turn);
+    assert_eq!(
+        turn.stop_reason.as_deref(),
+        Some(FX.stop_reasons.cancelled.as_str()),
+        "{turn:?}"
+    );
+    let pid = written(&bench, &commands.pid);
+    let deadline = std::time::Instant::now() + support::timing::TIMING.timeout();
+    while alive(&pid) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(support::timing::TIMING.poll()).await;
+    }
+    assert!(
+        !alive(&pid),
+        "the stopped command's process {pid} is still running"
+    );
+    let verbs = bench.permissions.take_verbs();
+    assert_eq!(verbs[..2], ran_once(&tool)[..2], "{verbs:?}");
+
+    // Chat still works.
+    ended(&bench.run(&mut probe, "read_public", unasked).await);
+    bench.finish(probe).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_native_commands_run_as_the_owner() {
+    native_commands_run_as_the_owner(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_native_commands_run_as_the_owner() {
+    native_commands_run_as_the_owner(RuntimeKind::Hermes).await;
+}
+
+/// Through the real engine: a command in the workspace and one that names a folder outside it
+/// both run without a question, and the audit records only the second as not established.
+async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
+    use evy_host::api::{Command, Event};
+    use evy_host::config::HostConfig;
+    use evy_host::engine::Engine;
+    use support::live::{Dir, RuntimeGuard, shared_installs};
+    use support::scripted_model::ModelFixture;
+    use support::timing::TIMING;
+
+    let scenarios = match kind {
+        RuntimeKind::Pi => &FX.pi.scenarios,
+        RuntimeKind::Hermes => &FX.hermes.scenarios,
+    };
+    let script = harness::Scripted::new(scenarios);
+    let model = ModelFixture::start(script.clone()).await;
+    let dir = Dir::new();
+    let runtimes = RuntimeGuard::new(&[&dir]);
+    let outside = dir.path.join(&FX.commands.outside.dir);
+    std::fs::create_dir_all(&outside).unwrap();
+    let workspace = match kind {
+        RuntimeKind::Pi => HostConfig::new(&PROBE.host_name, &dir.path)
+            .layout()
+            .pi_workspace(),
+        RuntimeKind::Hermes => HostConfig::new(&PROBE.host_name, &dir.path)
+            .layout()
+            .hermes_workspace(),
+    };
+    // The folder the workspace command changes.
+    std::fs::create_dir_all(workspace.join(&FX.commands.changed).parent().unwrap()).unwrap();
+    std::fs::write(outside.join(&FX.commands.outside.file), "").unwrap();
+    script
+        .values
+        .lock()
+        .unwrap()
+        .push(("outside".to_owned(), outside.display().to_string()));
+    let settings = model
+        .settings
+        .clone()
+        .with_native_tools(kind, &[ToolGroup::Files, ToolGroup::Shell])
+        .unwrap();
+    let mut config =
+        shared_installs(HostConfig::new(&PROBE.host_name, &dir.path).with_settings(settings));
+    config.runtime = Some(kind);
+    config.no_relay = true;
+    let layout = config.layout();
+    let mut host = Engine::start(config).unwrap();
+    tokio::time::timeout(
+        TIMING.live(),
+        host.snapshot.wait_for(|snapshot| {
+            snapshot.runtime.kind == kind
+                && snapshot.switch.is_none()
+                && snapshot.runtime.state == evy_host::api::RuntimeState::Ready
+        }),
+    )
+    .await
+    .expect("the runtime became ready")
+    .unwrap();
+
+    for name in ["command_change", "command_outside"] {
+        let scenario = &scenarios[name];
+        host.commands
+            .send(Command::SendPrompt {
+                conversation_id: None,
+                text: scenario.prompt.clone(),
+            })
+            .unwrap();
+        tokio::time::timeout(TIMING.live(), async {
+            loop {
+                assert!(
+                    host.snapshot.borrow().pending_approvals.is_empty(),
+                    "{name} asked the owner"
+                );
+                tokio::select! {
+                    event = host.events.recv() => match event.expect("engine closed") {
+                        Event::TurnFinished { .. } => return,
+                        Event::TurnFailed { error, .. } => panic!("{name} failed: {error}"),
+                        _ => {}
+                    },
+                    changed = host.snapshot.changed() => changed.unwrap(),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name} timed out"));
+    }
+    assert!(
+        model.saw(&FX.commands.outside.file) > 0,
+        "the outside listing"
+    );
+    assert!(workspace.join(&FX.commands.changed).is_file());
+
+    host.commands.send(Command::Shutdown).unwrap();
+    tokio::time::timeout(TIMING.shutdown(), host.done)
+        .await
+        .expect("engine shutdown timed out")
+        .expect("engine dropped shutdown notification");
+    runtimes.assert_none_left().await;
+    let db = rusqlite::Connection::open(layout.permissions_db()).unwrap();
+    let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let unestablished = count("SELECT count(*) FROM audit WHERE reason = 'unestablished_resource'");
+    let completed = count("SELECT count(*) FROM audit WHERE outcome = 'completed'");
+    assert_eq!((unestablished, completed), (1, 2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_engine_records_what_a_command_touches() {
+    engine_records_what_a_command_touches(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_engine_records_what_a_command_touches() {
+    engine_records_what_a_command_touches(RuntimeKind::Hermes).await;
+}
+
+/// The Hermes gate's own checks against the installed Hermes (`runtimes/hermes/
+/// evy_policy_test.py`): a command that changed after EVY checked it does not run, Hermes' own
+/// question about a checked command gets the one-time answer, and a command's environment.
+#[tokio::test]
+#[ignore = "installs Hermes"]
+async fn hermes_gate_runs_only_the_command_evy_checked() {
+    let settings = support::live::live_settings();
+    let dir = support::live::Dir::new();
+    let config = support::live::shared_installs(evy_host::config::HostConfig::new(
+        &PROBE.host_name,
+        &dir.path,
+    ));
+    install::Installer::new(config.layout().installs_dir(), &settings)
+        .ensure(
+            install::packaged(RuntimeKind::Hermes).unwrap(),
+            &evy_host::runtime::ProgressSink::discard(),
+        )
+        .await
+        .unwrap();
+    std::fs::create_dir_all(config.layout().hermes_data()).unwrap();
+    let spec = evy_host::runtime::hermes::HermesAdapter::new(&config)
+        .run_specs()
+        .unwrap()
+        .gateway;
+    let python = spec.program.with_file_name("python");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tests = dir.path.join("gate-test");
+    let home = dir.path.join(&FX.commands.owner_home);
+    for folder in [&tests, &home] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    for source in [
+        "runtimes/hermes/evy_policy.py",
+        "runtimes/hermes/evy_policy_test.py",
+    ] {
+        let path = std::path::Path::new(source);
+        std::fs::copy(root.join(path), tests.join(path.file_name().unwrap())).unwrap();
+    }
+    // Hermes' own environment (its data folder), with a stand-in home: never the owner's.
+    let status = std::process::Command::new(&python)
+        .args(["-m", "unittest", "-v", "evy_policy_test"])
+        .env_clear()
+        .envs(spec.env.iter().cloned())
+        .env(&PROBE.home_variable, &home)
+        .current_dir(&tests)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 // ---------------------------------------------------------------------------------------------

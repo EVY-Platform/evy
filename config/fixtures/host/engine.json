@@ -250,6 +250,18 @@
           "command": "echo marker > marker.txt"
         }
       },
+      "outside_command": {
+        "tool": "bash",
+        "arguments": {
+          "command": "cat /etc/hosts"
+        }
+      },
+      "command_with_syntax": {
+        "tool": "bash",
+        "arguments": {
+          "command": "ls notes | wc -l"
+        }
+      },
       "signed_in_page": {
         "tool": "browser_open",
         "arguments": {
@@ -361,12 +373,6 @@
     },
     "changed_arguments": {
       "selector": "#buy-yearly"
-    },
-    "native_command": {
-      "tool": "bash",
-      "arguments": {
-        "command": "touch /workspace/notes.txt"
-      }
     },
     "intents": {
       "figma": {

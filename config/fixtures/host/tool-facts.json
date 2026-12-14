@@ -205,7 +205,7 @@
         "action": "routine",
         "risk": "low",
         "category": "files",
-        "command": true
+        "unestablished": true
       }
     },
     {
@@ -225,7 +225,7 @@
         "action": "routine",
         "risk": "low",
         "category": "files",
-        "command": true
+        "unestablished": true
       }
     },
     {
@@ -246,7 +246,86 @@
         "action": "routine",
         "risk": "low",
         "category": "files",
-        "command": true
+        "unestablished": true
+      }
+    },
+    {
+      "name": "pi command in the workspace",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "bash",
+        "arguments": {
+          "command": "git status"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "hermes command changing a workspace file",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "terminal",
+        "arguments": {
+          "command": "touch notes/new.txt",
+          "workdir": "/workspace"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files"
+      }
+    },
+    {
+      "name": "pi command with shell syntax",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "bash",
+        "arguments": {
+          "command": "ls notes | wc -l"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "pi command naming its home",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "bash",
+        "arguments": {
+          "command": "ls ~"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
       }
     },
     {
@@ -643,6 +722,14 @@
     [
       "a redirect to a protected origin",
       "a pop-up to a protected origin"
+    ],
+    [
+      "pi marker command",
+      "hermes cat outside the workspace",
+      "hermes command in another folder",
+      "pi command in the workspace",
+      "hermes command changing a workspace file",
+      "pi command with shell syntax"
     ]
   ]
 }

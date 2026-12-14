@@ -14,15 +14,17 @@
 //! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
 //! `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it.
 //!
-//! Native tools (`native_tools.pi` in the settings, packaged with `files`) run only behind EVY's gate,
+//! Native tools (`native_tools.pi` in the settings, packaged with `files` and `shell`) run only behind EVY's gate,
 //! `runtimes/pi/evy-approval.ts` (see [`policy`]): `prepare` stages it, every `start` verifies it,
 //! writes this launch's gate file, names the file in `EVY_GATE_CONFIG` and the extension in
 //! `settings.json`. A missing or modified gate leaves the extension out: Pi then runs with EVY's
 //! tools only.
 //!
 //! Facts: `NPM_CONFIG_OFFLINE=true` is set at launch; `defaultTools: []` keeps Pi's
-//! built-in tools off by themselves; EVY's gate extension activates the file tools once its hook
-//! is installed, and the managed `mcp.json` supplies EVY's tools.
+//! built-in tools off by themselves; EVY's gate extension activates the file tools and `bash` once
+//! its hook is installed, and the managed `mcp.json` supplies EVY's tools. Pi's own `HOME` stays in
+//! EVY's data folder; the gate runs each command with the owner's `HOME` and `PATH` instead (see
+//! [`policy::CommandEnvironment`]).
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
 //! `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
@@ -47,7 +49,7 @@ use crate::config::{
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::policy::{Activation, GateEndpoint, GateLaunch, ToolGroup};
+use crate::runtime::policy::{Activation, CommandEnvironment, GateEndpoint, GateLaunch, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -123,6 +125,13 @@ impl PiAdapter {
         self
     }
 
+    /// The same adapter with another host environment: what the runtime inherits and the owner's
+    /// own `HOME` and `PATH` a command gets (tests that give commands a stand-in home).
+    pub fn with_host(mut self, host: install::HostEnvironment) -> Self {
+        self.installer = self.installer.with_host(host);
+        self
+    }
+
     /// The same adapter with another installer (tests).
     #[cfg(test)]
     fn with_installer(mut self, installer: Installer) -> Self {
@@ -150,6 +159,11 @@ impl PiAdapter {
             &GateLaunch {
                 workspace: workspace.clone(),
                 program: None,
+                commands: CommandEnvironment::owner(
+                    RuntimeKind::Pi,
+                    self.installer.host(),
+                    LAUNCH.env.keys(),
+                ),
             },
             log,
         );

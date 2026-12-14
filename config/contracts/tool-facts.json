@@ -79,6 +79,7 @@
   },
   "shell": {
     "nature": "workspace",
+    "unestablished": "unestablished",
     "read_only": [
       "pwd",
       "ls",

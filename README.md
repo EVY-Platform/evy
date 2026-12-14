@@ -71,9 +71,11 @@ On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Lin
 
 ### Permissions
 
-Pi and Hermes start with EVY's time and schedule tools and their [native file tools](docs/architecture.html#native-tools), which run behind EVY's gate. `native_tools.pi` and `native_tools.hermes` in [config/host.json](config/host.json) are `["files"]` by default.
+Pi and Hermes start with EVY's time and schedule tools and their [native file and command tools](docs/architecture.html#native-tools), which run behind EVY's gate. `native_tools.pi` and `native_tools.hermes` in [config/host.json](config/host.json) are `["files", "shell"]` by default.
 
-Scheduled turns have read-only workspace access. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
+**Commands** run on this computer as you, in the runtime's workspace, with your `HOME` and `PATH`. In Phase 1 nothing isolates them: a command can reach your files, the network, the runtime's own profile and credentials, and the key EVY gives the runtime's gate. EVY never asks just because something is a command. It asks only when what the command touches needs access or an action you haven't allowed, as it does for a file. EVY reads that from the command's words. When it can't tell, for example for a path outside the workspace or a pipe, the command runs and EVY records that it couldn't tell what the command touched. This check tells you what happened. It is not a barrier. [Isolating commands](docs/architecture.html#native-tools) is Phase 2. When Hermes asks its own question about a command EVY already allowed, EVY answers "once" for that command, so Hermes saves nothing. **Stop** ends a running command and what it started.
+
+Scheduled turns have read-only workspace access and run no commands. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
 
 Intent extraction is off by default. In `shadow` mode, neither inferred requests nor prohibitions affect permissions, and cancelling the turn cancels the extraction. Only [`enforce` mode](docs/architecture.html#intent) uses matched instructions from the current turn. Scheduled runs have no such instructions. The [permission classifier](docs/architecture.html#classifier) stays off and is never called during a turn.
 
@@ -81,7 +83,7 @@ Intent extraction is off by default. In `shadow` mode, neither inferred requests
 
 **Permissions** in the chat header lists grants saved on this computer and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
 
-**To turn file tools off**, quit EVY, set both lists to `[]` and restart with `cargo run -p evy-desktop`. [Disabling file tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
+**To turn commands off**, quit EVY, remove `"shell"` from both lists and restart with `cargo run -p evy-desktop`. To turn file tools off too, set both lists to `[]`. [Disabling native tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
 
 ### Try syncing two hosts
 

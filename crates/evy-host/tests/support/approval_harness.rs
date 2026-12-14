@@ -30,6 +30,7 @@ pub(super) struct Fixture {
     pub(super) hermes: Hermes,
     pub(super) browser: Browser,
     pub(super) native: Native,
+    pub(super) commands: Commands,
     pub(super) examples: Examples,
     pub(super) evidence: Vec<Evidence>,
 }
@@ -139,6 +140,36 @@ pub(super) struct Native {
     pub(super) denied: Vec<Rule>,
     /// A decision that is neither "proceed" nor "deny".
     pub(super) pause: String,
+}
+
+/// What the shell tests plant and read back. Paths are relative to the workspace unless said.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Commands {
+    /// The stand-in owner's home, in the sandbox's data dir, outside the workspace.
+    pub(super) owner_home: String,
+    /// A folder outside the workspace (in the sandbox's data dir) and the file it holds.
+    pub(super) outside: Outside,
+    /// Where `command_where` writes its working folder, `HOME` and environment.
+    #[serde(rename = "where")]
+    pub(super) where_: String,
+    pub(super) home: String,
+    pub(super) env: String,
+    /// The file `command_change` creates.
+    pub(super) changed: String,
+    /// Where `command_long` writes the id of the process it waits for.
+    pub(super) pid: String,
+    /// Prefixes of each runtime's own variables, which a command must not see.
+    pub(super) runtime_prefixes: BTreeMap<String, Vec<String>>,
+    /// The runtime's own variables its command wrapper sets itself, which EVY cannot remove.
+    pub(super) runtime_markers: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Outside {
+    pub(super) dir: String,
+    pub(super) file: String,
 }
 
 /// Workspace links that point out of the workspace.
@@ -253,7 +284,7 @@ pub(super) struct Scripted {
 }
 
 impl Scripted {
-    fn new(scenarios: &BTreeMap<String, Scenario>) -> Arc<Scripted> {
+    pub(super) fn new(scenarios: &BTreeMap<String, Scenario>) -> Arc<Scripted> {
         Arc::new(Scripted {
             scenarios: scenarios.values().cloned().collect(),
             values: Default::default(),

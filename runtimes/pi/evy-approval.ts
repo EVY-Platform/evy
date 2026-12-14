@@ -20,7 +20,12 @@
  *   target only after every byte is written and the version still matches, so a short write leaves
  *   the original in place. A refused claim, or arguments that differ from what EVY checked (a file
  *   that changed since `prepare`), stops the call before its effect. `complete` reports the outcome.
- * - Commands (`bash`) would need an isolated executor the host does not provide: they are refused.
+ * - Commands (`bash`) ask EVY the same way, with the command and the workspace as the working
+ *   directory. EVY's own copy of Pi's `bash` claims the command it is about to run, exactly as
+ *   checked, and only then starts it: in the workspace, as the owner (the owner's `HOME` and
+ *   `PATH`, none of Pi's own variables or this gate's), never in Pi's own home. Stop ends it and
+ *   everything it started. In Phase 1 a command can reach whatever the owner can: EVY's check is
+ *   information about what it touches, not a boundary.
  *
  * Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON
  * file the host writes beside it for this launch; `EVY_GATE_CONFIG` names that file.
@@ -31,7 +36,10 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 
 import {
+	type BashOperations,
+	createBashToolDefinition,
 	createEditToolDefinition,
+	createLocalBashOperations,
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	type ExtensionAPI,
@@ -58,6 +66,8 @@ type Config = {
 	workspace: string;
 	policy_dir: string;
 	tools: string[];
+	/** How a command runs: the owner's own variables, and Pi's, which it does not see. */
+	commands: { set: Record<string, string>; unset: string[]; unset_prefixes: string[] };
 	blocked: string[];
 	gate: {
 		decision_field: string;
@@ -66,7 +76,7 @@ type Config = {
 		reason_field: string;
 		operation_field: string;
 		permit_field: string;
-		argument_keys: { path: string; cwd: string; target: string };
+		argument_keys: { path: string; cwd: string; command: string; target: string };
 		messages: Messages;
 	};
 };
@@ -373,6 +383,17 @@ export function commitWorkspaceFile(
 	}
 }
 
+/** A command's environment: Pi's, without Pi's own variables, with the owner's `HOME` and `PATH`. */
+export function commandEnvironment(config: Config, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	const c = config.commands;
+	const env: NodeJS.ProcessEnv = {};
+	for (const [name, value] of Object.entries(base)) {
+		if (c.unset.includes(name) || c.unset_prefixes.some((prefix) => name.startsWith(prefix))) continue;
+		env[name] = value;
+	}
+	return { ...env, ...c.set };
+}
+
 // ---------------------------------------------------------------------------------------------
 // The gate
 // ---------------------------------------------------------------------------------------------
@@ -405,8 +426,9 @@ export default function (pi: ExtensionAPI) {
 		return args;
 	}
 
-	/** The call's own arguments, with its path resolved against `cwd`. */
+	/** The call's own arguments, with its path resolved against `cwd`. A command's are its own. */
 	function decided(tool: string, input: Record<string, unknown>, cwd: string): Record<string, unknown> {
+		if (tool === "bash") return { ...input };
 		const raw = input[keys.path];
 		if (typeof raw !== "string") throw new Refused(messages.outside);
 		const path = resolveLike(raw, cwd);
@@ -531,10 +553,42 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	/** Pi's command runner for one call: it claims the command it is about to start, exactly as
+	 * EVY checked it, and reports how it ended. */
+	function shell(id: string, input: Record<string, unknown>): BashOperations {
+		const local = createLocalBashOperations();
+		return {
+			exec: async (command, cwd, options) => {
+				const entry = await claim(id, "bash", { ...input, [keys.command]: command }, options.signal);
+				const o = config.protocol.outcomes;
+				try {
+					const result = await local.exec(command, cwd, options);
+					await complete(entry, o.completed);
+					return result;
+				} catch (error) {
+					// Stopped, timed out or never started: it may have done something.
+					await complete(entry, o.unknown);
+					throw error;
+				}
+			},
+		};
+	}
+
+	/** Every command starts in the workspace, as the owner. */
+	const spawnHook = (context: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => ({
+		command: context.command,
+		cwd: config.workspace,
+		env: commandEnvironment(config, context.env),
+	});
+
+	const bash = (cwd: string, options?: { operations?: BashOperations }) =>
+		createBashToolDefinition(cwd, { operations: options?.operations, spawnHook, exposeSessionEnvironment: false });
+
 	const definitions = {
 		read: createReadToolDefinition,
 		write: createWriteToolDefinition,
 		edit: createEditToolDefinition,
+		bash,
 	} as const;
 
 	for (const tool of config.tools) {
@@ -546,7 +600,7 @@ export default function (pi: ExtensionAPI) {
 			defaultActive: false,
 			async execute(id, params, signal, onUpdate, ctx) {
 				const input = params as Record<string, unknown>;
-				const ops = operations(id, tool, input) as never;
+				const ops = (tool === "bash" ? shell(id, input) : operations(id, tool, input)) as never;
 				const own = create(config.workspace, { operations: ops });
 				try {
 					return await own.execute(id, params as never, signal, onUpdate as never, ctx);
@@ -563,9 +617,11 @@ export default function (pi: ExtensionAPI) {
 			return blocked.has(tool) || enabled.has(tool) ? { block: true, reason: messages.not_enabled } : undefined;
 		}
 		const input = event.input as Record<string, unknown>;
+		// A command starts in the workspace whatever the session's folder.
+		const cwd = tool === "bash" ? config.workspace : ctx.cwd;
 		let args: Record<string, unknown>;
 		try {
-			args = decided(tool, input, ctx.cwd);
+			args = decided(tool, input, cwd);
 		} catch (error) {
 			return { block: true, reason: error instanceof Refused ? error.message : messages.outside };
 		}
@@ -579,7 +635,7 @@ export default function (pi: ExtensionAPI) {
 					tool_call_id: event.toolCallId,
 					tool,
 					arguments: args,
-					cwd: ctx.cwd,
+					cwd,
 				},
 				config.timeouts_ms.prepare,
 				ctx.signal,

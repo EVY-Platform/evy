@@ -24,12 +24,6 @@
       "approve": "Pay",
       "remembers": "Payments on {site}"
     },
-    "command": {
-      "question": "Can EVY run this command?",
-      "explanation": "EVY asks before each command like this. Approving covers this command once, in {folder}.",
-      "approve": "Run this command",
-      "remembers": "Running commands"
-    },
     "overwrite": {
       "question": "Can EVY overwrite {file}?",
       "explanation": "This replaces the file that is already there. Approving covers this one overwrite of {file}.",

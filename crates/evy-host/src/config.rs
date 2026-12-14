@@ -145,7 +145,7 @@ pub struct Settings {
     classifier: ClassifierSettings,
     live_scenes: bool,
     /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
-    /// `config/host.json`, packaged with `files`).
+    /// `config/host.json`, packaged with `files` and `shell`).
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
 }
 

@@ -22,8 +22,19 @@
       ]
     }
   },
-  "unavailable": {
-    "shell": "Commands would run as the owner, beside the runtime's profile, its credentials and EVY's gate credential. EVY keeps them off until a separate executor that sees only the workspace runs them."
+  "commands": {
+    "owner_variables": [
+      "HOME",
+      "PATH"
+    ],
+    "runtime_prefixes": {
+      "pi": [
+        "PI_"
+      ],
+      "hermes": [
+        "HERMES_"
+      ]
+    }
   },
   "builtin_tools": {
     "pi": [
@@ -89,6 +100,7 @@
     "argument_keys": {
       "path": "path",
       "cwd": "cwd",
+      "command": "command",
       "target": "evy_target"
     },
     "messages": {

@@ -608,6 +608,15 @@ impl HostEnvironment {
         }
     }
 
+    /// The host's own value of `name`, if it has one that is text.
+    pub fn get(&self, name: &str) -> Option<String> {
+        self.vars
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .and_then(|(_, value)| value.to_str().map(str::to_owned))
+    }
+
     /// A child's whole environment: the allow-listed host variables plus `extra_pass`, `path`
     /// in front of the host's search path, then `set`.
     pub fn child(

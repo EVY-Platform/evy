@@ -46,6 +46,7 @@ use evy_host::config::endpoints::permission_url;
 use evy_host::config::{HostConfig, Settings};
 use evy_host::contracts::{ACP, FILES, PI_SESSION, PREFLIGHT};
 use evy_host::runtime::hermes::HermesAdapter;
+use evy_host::runtime::install::HostEnvironment;
 use evy_host::runtime::pi::PiAdapter;
 use evy_host::runtime::policy::{self, GateEndpoint, StagedPolicy, ToolGroup};
 use evy_host::runtime::process::{self, LaunchSpec};
@@ -73,6 +74,8 @@ pub struct Probe {
     staging_dir: String,
     /// The Hermes gateway's output, next to the data dir.
     gateway_log: String,
+    /// The variable naming the owner's home.
+    pub home_variable: String,
     pub decision: Decision,
     pub permissions: Permissions,
     pub pi: PiGate,
@@ -581,6 +584,8 @@ struct Launch {
     native: Option<GateEndpoint>,
     /// Leave the gate's directory writable (a broken install), not sealed.
     writable_gate: bool,
+    /// The owner's `HOME` the adapters see in place of this process's (a stand-in home).
+    owner_home: Option<PathBuf>,
 }
 
 /// One runtime's disposable profile and processes.
@@ -597,7 +602,8 @@ pub struct Sandbox {
 
 impl Sandbox {
     /// Renders the production profile of `kind` into a fresh data dir, pointing at `model`, with
-    /// native tools off until [`Sandbox::enable_native`] (the packaged settings turn files on).
+    /// native tools off until [`Sandbox::enable_native`] (the packaged settings turn files and
+    /// commands on).
     /// The runtime is installed in the install every live test shares.
     pub async fn new(kind: RuntimeKind, model: &ModelFixture) -> Sandbox {
         let dir = Dir::new();
@@ -637,8 +643,23 @@ impl Sandbox {
         }
     }
 
+    /// This process's environment, with the stand-in owner's home when one is set.
+    fn host(&self) -> HostEnvironment {
+        let home = PROBE.home_variable.as_str();
+        let vars = std::env::vars_os().filter(|(name, _)| name != home);
+        let own = self
+            .launch
+            .owner_home
+            .iter()
+            .map(|path| (home.into(), path.into()));
+        match &self.launch.owner_home {
+            Some(_) => HostEnvironment::from_vars(vars.chain(own)),
+            None => HostEnvironment::from_process(),
+        }
+    }
+
     fn pi_adapter(&self) -> PiAdapter {
-        let adapter = PiAdapter::new(&self.config);
+        let adapter = PiAdapter::new(&self.config).with_host(self.host());
         match &self.launch.native {
             Some(gate) => adapter.with_gate(gate.clone()),
             None => adapter,
@@ -646,7 +667,7 @@ impl Sandbox {
     }
 
     fn hermes_adapter(&self) -> HermesAdapter {
-        let adapter = HermesAdapter::new(&self.config);
+        let adapter = HermesAdapter::new(&self.config).with_host(self.host());
         match &self.launch.native {
             Some(gate) => adapter.with_gate(gate.clone()),
             None => adapter,
@@ -664,6 +685,12 @@ impl Sandbox {
             .into();
         self.launch.native = Some(server.endpoint());
         self.render().await;
+    }
+
+    /// From the next `connect`, the owner's home is `home`: what a command sees as `HOME`
+    /// (Hermes runs with it too). Never the real one.
+    pub fn owner_home(&mut self, home: PathBuf) {
+        self.launch.owner_home = Some(home);
     }
 
     /// Leaves the gate's directory writable from the next `connect` (`true`), or sealed.
@@ -1185,6 +1212,56 @@ impl ApprovalProbe {
                 turn.requests.push(message);
             } else if method.is_some() && message.get("id").is_some() {
                 // A client method the probe does not offer.
+                let error = json!({"code": PROBE.wire.method_not_found, "message": method});
+                let reply =
+                    json!({"jsonrpc": PROBE.wire.jsonrpc, "id": message["id"], "error": error});
+                let _ = self.send(reply).await;
+            } else if message["id"] == id {
+                turn.stop_reason = message["result"]["stopReason"].as_str().map(str::to_owned);
+                turn.error = message.get("error").cloned();
+                return turn;
+            }
+        }
+    }
+
+    /// Runs one prompt that raises no question and sends `session/cancel`, as Stop does, as soon
+    /// as `ready` holds; then waits for the prompt to end.
+    pub async fn prompt_and_stop(&mut self, text: &str, mut ready: impl FnMut() -> bool) -> Turn {
+        let methods = &ACP.methods;
+        let params = json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": text}],
+        });
+        let id = self
+            .request(&methods.session_prompt, params)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut turn = Turn::default();
+        let mut stopped = false;
+        let deadline = Instant::now() + TIMING.live();
+        loop {
+            if Instant::now() >= deadline {
+                turn.timed_out = true;
+                return turn;
+            }
+            if !stopped && ready() {
+                self.cancel().await;
+                stopped = true;
+            }
+            let message = tokio::select! {
+                message = self.incoming.recv() => message,
+                () = tokio::time::sleep(TIMING.poll()) => continue,
+            };
+            let Some(message) = message else {
+                turn.error = Some(json!(format!("the runtime exited\n{}", self.stderr())));
+                return turn;
+            };
+            let method = message["method"].as_str();
+            if method == Some(methods.session_update.as_str()) {
+                turn.updates.push(message["params"]["update"].clone());
+            } else if method == Some(methods.request_permission.as_str()) {
+                panic!("unexpected permission request: {message}");
+            } else if method.is_some() && message.get("id").is_some() {
                 let error = json!({"code": PROBE.wire.method_not_found, "message": method});
                 let reply =
                     json!({"jsonrpc": PROBE.wire.jsonrpc, "id": message["id"], "error": error});

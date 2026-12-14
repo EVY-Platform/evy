@@ -16,7 +16,7 @@
 //! (`~/.hermes`, `HERMES_*`, `PYTHONPATH`) reaches it, and the gateway never takes the per-user
 //! lock in `~/.local/state/hermes`.
 //!
-//! Native tools (`native_tools.hermes` in the settings, packaged with `files`) run only behind EVY's
+//! Native tools (`native_tools.hermes` in the settings, packaged with `files` and `shell`) run only behind EVY's
 //! gate, `runtimes/hermes/evy_policy.py` (see [`policy`]): `prepare` stages it; every `start`
 //! verifies it, rewrites the gate file with the existing token, adds the group's toolsets to the
 //! profile, names the gate file in `EVY_GATE_CONFIG` and launches the gateway *through* the gate
@@ -59,7 +59,7 @@ use crate::config::{
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::pi::path_text;
-use crate::runtime::policy::{Activation, GateEndpoint, GateLaunch, ToolGroup};
+use crate::runtime::policy::{Activation, CommandEnvironment, GateEndpoint, GateLaunch, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
@@ -183,6 +183,13 @@ impl HermesAdapter {
         self
     }
 
+    /// The same adapter with another host environment: what the runtime inherits and the owner's
+    /// own `HOME` and `PATH` a command gets (tests that give commands a stand-in home).
+    pub fn with_host(mut self, host: install::HostEnvironment) -> Self {
+        self.installer = self.installer.with_host(host);
+        self
+    }
+
     /// The same adapter with another installer (tests).
     #[cfg(test)]
     fn with_installer(mut self, installer: Installer) -> Self {
@@ -213,6 +220,11 @@ impl HermesAdapter {
             &GateLaunch {
                 workspace: self.workspace(),
                 program: Some(path_text(&hermes)?.to_owned()),
+                commands: CommandEnvironment::owner(
+                    RuntimeKind::Hermes,
+                    self.installer.host(),
+                    LAUNCH.env.keys(),
+                ),
             },
             log,
         );

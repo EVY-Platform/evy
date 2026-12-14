@@ -12,7 +12,8 @@ agent:
   disabled_toolsets: [mobile_device, cronjob]
 platform_toolsets:
   acp: []
-# Hermes asks about edits first; EVY's gate decides after that. The timeout, in seconds, must
+# Hermes asks about edits first; EVY's gate decides after that. Its question about a command EVY
+# already let through gets Hermes' one-time answer from the gate. The timeout, in seconds, must
 # outlast EVY's approval timeout plus grace (checked when the settings load).
 approvals:
   mode: manual

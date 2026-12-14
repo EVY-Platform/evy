@@ -8,7 +8,7 @@
 //! | Route | Facts |
 //! | --- | --- |
 //! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path resolved against the call's directory. Inside the runtime's workspace it is an ordinary EVY workspace file; anywhere else nothing is established, so the operation pauses. A change records the target version the gate put on the arguments: the digest of an existing file, which makes a write an edit, or a report that the file is new. Any other shape establishes nothing. |
-//! | Shell (`bash`, `terminal`) | A read-only command from the contract's list, with every path inside the workspace and no shell syntax, runs quietly. Any other command is a run operation: the engine asks about that exact command and directory every time and never remembers the answer. |
+//! | Shell (`bash`, `terminal`) | The folder the command runs in and every other word of its text, each resolved as a path. With the folder and every word inside the runtime's workspace and no shell syntax, the resource is the workspace. A command that names a path outside it, or uses shell syntax that can hide what it touches, has a resource that is not established (the contract's `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not isolate the shell. A program from the contract's read-only list with no shell syntax reads; any other command runs. The decision table then rates it like any other route. |
 //! | Browser | Only what the gate observed counts. A public page is routine; a signed-in page, or a redirect or pop-up to a protected origin, is private; a form submission is an action whose recipients and charge are effect facts. Without observations the step pauses, except the steps the contract marks local (closing a tab, filling a field). |
 //! | Any other tool | Nothing is established: the operation pauses. |
 //!
@@ -84,6 +84,8 @@ pub(crate) struct FileRules {
 pub(crate) struct ShellRules {
     /// What the workspace a command runs in is, as a decision table resource.
     pub nature: String,
+    /// What a command touches when its text does not establish it, as a decision table resource.
+    pub unestablished: String,
     /// Programs that only read, when every argument is a workspace path or an option.
     pub read_only: Vec<String>,
     /// Any of these makes a command line more than one plain program call.
@@ -225,6 +227,11 @@ pub(crate) fn derive_with(
     }
 }
 
+/// A command whose text established nothing about what it touches.
+pub(crate) fn unestablished(op: &super::policy::Operation) -> bool {
+    op.resource().nature.as_deref() == Some(TOOL_FACTS.shell.unestablished.as_str())
+}
+
 /// Nothing is established: assessed, it pauses.
 fn unresolved(route: Route, shown: Shown) -> Derived {
     Derived {
@@ -355,20 +362,27 @@ fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str
         .any(|c| rules.special_characters.contains(c));
     let mut words = command.split(' ').filter(|w| !w.is_empty());
     let program = words.next();
-    let read_only = plain
+    // Lexical only: every word but the program and its options is taken as a path. Shell syntax
+    // can hide what a command touches, so it establishes nothing.
+    let established = plain
         && inside(&folder, workspace)
-        && program.is_some_and(|p| rules.read_only.iter().any(|r| r == p))
         && words.all(|word| {
             word.starts_with(&rules.option_prefix)
                 || resolve(word, Some(&folder), workspace).is_some_and(|p| inside(&p, workspace))
         });
+    let read_only = plain && program.is_some_and(|p| rules.read_only.iter().any(|r| r == p));
     let effect = if read_only {
         EffectKind::Read
     } else {
         EffectKind::Run
     };
+    let (nature, document) = if established {
+        (&rules.nature, Some(folder.clone()))
+    } else {
+        (&rules.unestablished, None)
+    };
     Derived {
-        facts: local(&rules.nature, Route::Shell, Some(folder.clone()), effect),
+        facts: local(nature, Route::Shell, document, effect),
         shown: Shown::Command {
             command: command.to_owned(),
             folder,
@@ -584,9 +598,9 @@ mod tests {
         action: ActionLabel,
         risk: Option<Risk>,
         category: String,
-        /// The command is asked about every time.
+        /// A command whose resource its text does not establish.
         #[serde(default)]
-        command: bool,
+        unestablished: bool,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -624,6 +638,8 @@ mod tests {
         let known = |nature: &str| crate::contracts::PERMISSIONS.resources.contains_key(nature);
         assert!(known(&table.files.nature));
         assert!(known(&table.shell.nature));
+        assert!(known(&table.shell.unestablished));
+        assert_ne!(table.shell.nature, table.shell.unestablished);
         assert!(known(&table.browser.public_nature));
         assert!(known(&table.browser.signed_in_nature));
         for nature in table.browser.protected_origins.values() {
@@ -657,12 +673,16 @@ mod tests {
                 "{}",
                 case.name
             );
-            assert_eq!(
-                op.route() == Route::Shell && op.effect().kind() == EffectKind::Run,
-                expect.command,
-                "{}",
-                case.name
-            );
+            assert_eq!(unestablished(&op), expect.unestablished, "{}", case.name);
+            if expect.unestablished {
+                // Nothing about an outside path is claimed: not even where it is.
+                assert_eq!(op.resource().document, None, "{}", case.name);
+                assert!(
+                    matches!(derived.shown, Shown::Command { .. }),
+                    "{}",
+                    case.name
+                );
+            }
         }
     }
 

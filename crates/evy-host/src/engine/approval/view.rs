@@ -48,7 +48,6 @@ pub(super) struct Questions {
     pub submit: QuestionText,
     pub send: QuestionText,
     pub pay: QuestionText,
-    pub command: QuestionText,
     pub overwrite: QuestionText,
     pub access: QuestionText,
     pub action: QuestionText,
@@ -260,9 +259,14 @@ impl Core {
                         vec![fact(&labels.file, path.clone())],
                     )
                 }
-                (Shown::Command { command, folder }, _) => (
-                    &text.questions.command,
-                    vec![("folder", folder.clone())],
+                // A command asks only what its resource needs, in the same words as any other
+                // tool, with the exact command and folder beside the question.
+                (Shown::Command { command, folder }, kind) => (
+                    match kind {
+                        Kind::Access => &text.questions.access,
+                        Kind::Action => &text.questions.action,
+                    },
+                    vec![("subject", subject.clone())],
                     vec![
                         fact(&labels.command, command.clone()),
                         fact(&labels.folder, folder.clone()),

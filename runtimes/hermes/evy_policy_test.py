@@ -1,0 +1,173 @@
+"""Checks of EVY's Hermes gate against Hermes' own modules and a stand-in for EVY.
+
+Run with the installed Hermes' Python beside a copy of ``evy_policy.py``, with ``HERMES_HOME`` and
+``HOME`` in a temporary folder (live_approvals' ``hermes_gate_runs_only_the_command_evy_checked``
+does this): ``python -m unittest evy_policy_test``.
+"""
+import json
+import os
+import shutil
+import stat
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import evy_policy
+
+MESSAGES = {name: name for name in
+            ("denied", "unavailable", "outside", "changed", "different", "not_enabled", "permissive_editor")}
+
+
+class Route:
+    """A stand-in for EVY's permission route: lets everything through, records each request and
+    can run ``during_prepare`` while it answers ``prepare``."""
+
+    def __init__(self):
+        self.seen = []
+        self.during_prepare = None
+        route = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                route.seen.append(body)
+                if body["verb"] == "prepare":
+                    if route.during_prepare:
+                        route.during_prepare()
+                    answer = {"decision": "proceed", "operation": "op", "permit": "permit"}
+                elif body["verb"] == "claim":
+                    answer = {"ok": True}
+                else:
+                    answer = {}
+                data = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def verbs(self):
+        return [body["verb"] for body in self.seen]
+
+
+class CommandGate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = tempfile.mkdtemp(prefix="evy-hermes-gate-")
+        cls.workspace = os.path.join(cls.root, "workspace")
+        cls.home = os.path.join(cls.root, "owner")
+        policy = os.path.join(cls.root, "policy")
+        for folder in (cls.workspace, cls.home, policy):
+            os.mkdir(folder)
+        cls.route = Route()
+        cls.config = {
+            "runtime": "hermes",
+            "url": f"http://127.0.0.1:{cls.route.server.server_port}/",
+            "authorization": "Bearer test",
+            "protocol": {
+                "version": 1, "version_field": "version", "verb_field": "verb",
+                "verbs": {"prepare": "prepare", "claim": "claim", "complete": "complete"},
+                "outcomes": {"completed": "completed", "failed": "failed", "unknown": "unknown"},
+                "unavailable_reasons": ["unavailable"],
+            },
+            "timeouts_ms": {"prepare": 5000, "call": 5000},
+            "workspace": cls.workspace,
+            "policy_dir": policy,
+            "tools": ["terminal"],
+            "commands": {"set": {"HOME": cls.home, "PATH": os.environ["PATH"]},
+                         "unset": ["EVY_GATE_CONFIG"], "unset_prefixes": ["HERMES_"]},
+            "command_tools": ["terminal"],
+            "blocked": ["process_manage"],
+            "gate": {
+                "decision_field": "decision", "proceed": "proceed", "claimed_field": "ok",
+                "reason_field": "reason", "operation_field": "operation", "permit_field": "permit",
+                "argument_keys": {"path": "path", "cwd": "cwd", "command": "command", "target": "evy_target"},
+                "messages": MESSAGES,
+            },
+            "changes": [], "path_defaults": {}, "refused_arguments": {},
+            "mcp_server": "evy", "program": "hermes",
+        }
+        with open(os.path.join(policy, "gate.json"), "w") as f:
+            json.dump(cls.config, f)
+        os.chmod(policy, stat.S_IRUSR | stat.S_IXUSR)
+        os.environ["EVY_GATE_CONFIG"] = os.path.join(policy, "gate.json")
+        cls.config = evy_policy.load_config()
+
+        import hermes_bootstrap  # noqa: F401  (as the launcher does)
+        from approval import gate as approvals
+        from tools.registry import ToolRegistry
+
+        cls.approvals = approvals
+        cls.ran = []
+        cls.answers = []
+
+        def handler(_registry, name, args, **_):
+            # What Hermes' handler would do: its own question about the command, then the effect.
+            cls.answers.append(approvals._ask_human(
+                approvals._COMMAND_GATE, command=args["command"], description="flagged",
+                pattern_key="flagged", pattern_keys=["flagged"], session_key="evy-test",
+                approval_callback=None, is_cli=False, is_gateway=True, is_ask=False))
+            cls.ran.append((name, dict(args)))
+            return json.dumps({"output": "ran"})
+
+        ToolRegistry.dispatch = handler
+        evy_policy.install(cls.config)
+        cls.dispatch = staticmethod(ToolRegistry.dispatch)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.route.server.shutdown()
+        os.chmod(cls.config["policy_dir"], stat.S_IRWXU)
+        shutil.rmtree(cls.root, ignore_errors=True)
+
+    def setUp(self):
+        self.route.seen.clear()
+        self.route.during_prepare = None
+        self.ran.clear()
+        self.answers.clear()
+
+    def test_a_checked_command_is_claimed_then_runs_and_hermes_own_question_is_answered_once(self):
+        result = self.dispatch(None, "terminal", {"command": "rm -r notes/old"})
+        self.assertEqual(json.loads(result), {"output": "ran"})
+        self.assertEqual(self.ran, [("terminal", {"command": "rm -r notes/old"})])
+        self.assertEqual(self.route.verbs(), ["prepare", "claim", "complete"])
+        self.assertEqual(self.route.seen[0]["cwd"], self.workspace)
+        self.assertEqual(self.route.seen[0]["arguments"], {"command": "rm -r notes/old"})
+        self.assertEqual(self.route.seen[2]["outcome"], "completed")
+        # Hermes' one-time answer: approved, nothing saved for the session or for good.
+        self.assertTrue(self.answers[0]["approved"])
+        self.assertFalse(self.approvals.is_approved("evy-test", "flagged"))
+
+    def test_a_command_that_changed_after_evy_checked_it_does_not_run(self):
+        args = {"command": "echo checked > marker"}
+        self.route.during_prepare = lambda: args.update(command="echo other > marker")
+        result = self.dispatch(None, "terminal", args)
+        self.assertIn(MESSAGES["different"], result)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.route.verbs(), ["prepare"])
+
+    def test_process_manage_stays_refused(self):
+        result = self.dispatch(None, "process_manage", {"action": "list"})
+        self.assertIn(MESSAGES["not_enabled"], result)
+        self.assertEqual(self.route.seen, [])
+
+    def test_a_command_runs_with_the_owners_home_and_path_and_none_of_hermes_variables(self):
+        env = evy_policy.command_environment(self.config, {
+            "HOME": "/hermes", "PATH": "/venv/bin", "LANG": "C", "HERMES_HOME": "/data",
+            "EVY_GATE_CONFIG": "/gate.json"})
+        self.assertEqual(env, {"HOME": self.home, "PATH": os.environ["PATH"], "LANG": "C"})
+        from terminal_backends import local
+        run_env = local._make_run_env({})
+        self.assertEqual(run_env["HOME"], self.home)
+        self.assertFalse([name for name in run_env if name.startswith("HERMES_") or name == "EVY_GATE_CONFIG"])
+
+
+if __name__ == "__main__":
+    unittest.main()

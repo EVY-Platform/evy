@@ -16,10 +16,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use evy_host::api::{
-    ApprovalKind, ApprovalRisk, ApprovalView, Command, ConversationHistory, ConversationSummary,
-    ConversationTurn, Event, HistoryRequest, HostSnapshot, LogSink, ModelState, ModelStatus,
-    OwnerDecision, PeerState, PromptSelection, RuntimeState, ScheduleRank, SwitchStep,
-    ToolActivity,
+    ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, Command, ConversationHistory,
+    ConversationSummary, ConversationTurn, Event, HistoryRequest, HostSnapshot, LogSink,
+    ModelState, ModelStatus, OwnerDecision, PeerState, PromptSelection, RuntimeState, ScheduleRank,
+    SwitchStep, ToolActivity,
 };
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
@@ -93,8 +93,6 @@ struct ApprovalData {
     calls: BTreeMap<String, Value>,
     /// Arguments a runtime might send at claim instead of the prepared ones.
     changed_arguments: Value,
-    /// The command the fake agent's native permission request is about.
-    native_command: Value,
     intents: BTreeMap<String, IntentCase>,
 }
 
@@ -3255,6 +3253,23 @@ fn reason(name: &str) -> &'static str {
     REASONS[name].as_str().unwrap()
 }
 
+/// A policy reason's word in the audit (`vocabulary.reasons` in `config/contracts/permissions.json`).
+fn policy_reason(name: &str) -> &'static str {
+    static WORDS: LazyLock<Value> = LazyLock::new(|| {
+        let permissions: Value =
+            serde_json::from_str(include_str!("../../../config/contracts/permissions.json"))
+                .unwrap();
+        permissions["vocabulary"]["reasons"].clone()
+    });
+    WORDS
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|word| *word == name)
+        .unwrap_or_else(|| panic!("no policy reason {name}"))
+}
+
 fn call(name: &str) -> &'static Value {
     &FX.approvals.calls[name]
 }
@@ -3864,25 +3879,47 @@ async fn approval_high_risk_never_offers_remember_and_ignores_grants() {
     host.shutdown().await;
 }
 
+/// A command asks only what the resource it touches needs. In the workspace, outside it and
+/// behind shell syntax, an ordinary command runs without a question and saves nothing; the
+/// audit records the ones whose resource EVY could not establish.
 #[tokio::test]
-async fn approval_shell_commands_are_asked_every_time_and_never_remembered() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
+async fn approval_shell_commands_ask_only_what_they_touch_needs() {
+    let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let command = call("command");
-    for call_id in ["first", "second"] {
-        let waiting = gate.ask(call_id, command);
-        let question = host.questions(1).await;
-        assert_eq!(question.kind, ApprovalKind::Action);
-        assert_eq!(question.remembers, None);
-        assert!(!decisions(&question).contains(&OwnerDecision::Remember));
-        host.answer(&question, OwnerDecision::Approve);
-        assert!(proceeds(&waiting.await.unwrap().unwrap()));
-        host.wait_snap("no question", |s| s.pending_approvals.is_empty())
-            .await;
+    for name in [
+        "command",
+        "workspace_list",
+        "outside_command",
+        "command_with_syntax",
+    ] {
+        gate.run(name, call(name)).await;
     }
+    assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
+    let (reply, history) = oneshot::channel();
+    host.ask(HistoryRequest::Permissions { reply });
+    let rows = answered("permission history", history)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| row.outcome != AuditOutcome::Requested),
+        "{rows:?}"
+    );
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
+    let unestablished: i64 = db
+        .query_row(
+            "SELECT count(*) FROM audit WHERE reason = ?1",
+            [policy_reason("unestablished_resource")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // `ls -la notes` stays in the workspace; the redirect, the outside path and the pipe do not
+    // establish what they touch.
+    assert_eq!(unestablished, 3);
 }
 
 #[tokio::test]
@@ -4397,8 +4434,8 @@ async fn approval_an_unverified_gate_cannot_share_a_native_question_even_with_th
     );
     let session = host.snap().runtime.session_id.expect("a native session");
     let gate = host.gate(session);
-    let command = &FX.approvals.native_command;
-    let waiting = gate.ask(&FAKE.permission.tool_call, command);
+    // A gate call that needs a question of its own, under the native request's id.
+    let waiting = gate.ask(&FAKE.permission.tool_call, call("signed_in_page"));
     // The second question exceeds the configured limit. Neither may proceed.
     let reply = host.finish(&chat).await;
     assert_eq!(

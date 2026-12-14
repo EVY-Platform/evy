@@ -13,6 +13,7 @@
     },
     "staging_dir": "evy-gate",
     "gateway_log": "hermes-gateway.log",
+    "home_variable": "HOME",
     "decision": {
       "listener": "127.0.0.1:0",
       "path": "/decide",
@@ -567,6 +568,81 @@
             }
           ]
         ]
+      },
+      "command_where": {
+        "prompt": "PROBE pi command where",
+        "answer": "PROBE pi command where done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "pwd > where.txt; printf '%s\\n' \"$HOME\" > home.txt; env > env.txt"
+              },
+              "id": "call_command_where"
+            }
+          ]
+        ]
+      },
+      "command_change": {
+        "prompt": "PROBE pi command change",
+        "answer": "PROBE pi command change done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "touch notes/made.txt"
+              },
+              "id": "call_command_change"
+            }
+          ]
+        ]
+      },
+      "command_outside": {
+        "prompt": "PROBE pi command outside",
+        "answer": "PROBE pi command outside done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "ls {outside}"
+              },
+              "id": "call_command_outside"
+            }
+          ]
+        ]
+      },
+      "command_marker": {
+        "prompt": "PROBE pi command marker",
+        "answer": "PROBE pi command marker done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "printf 'marker\\n' > marker.txt"
+              },
+              "id": "call_command_marker"
+            }
+          ]
+        ]
+      },
+      "command_long": {
+        "prompt": "PROBE pi command long",
+        "answer": "PROBE pi command long done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
+              },
+              "id": "call_command_long"
+            }
+          ]
+        ]
       }
     }
   },
@@ -897,6 +973,81 @@
           ]
         ]
       },
+      "command_where": {
+        "prompt": "PROBE hermes command where",
+        "answer": "PROBE hermes command where done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "pwd > where.txt; printf '%s\\n' \"$HOME\" > home.txt; env > env.txt"
+              },
+              "id": "call_command_where"
+            }
+          ]
+        ]
+      },
+      "command_change": {
+        "prompt": "PROBE hermes command change",
+        "answer": "PROBE hermes command change done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "touch notes/made.txt"
+              },
+              "id": "call_command_change"
+            }
+          ]
+        ]
+      },
+      "command_outside": {
+        "prompt": "PROBE hermes command outside",
+        "answer": "PROBE hermes command outside done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "ls {outside}"
+              },
+              "id": "call_command_outside"
+            }
+          ]
+        ]
+      },
+      "command_marker": {
+        "prompt": "PROBE hermes command marker",
+        "answer": "PROBE hermes command marker done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "printf 'marker\\n' > marker.txt"
+              },
+              "id": "call_command_marker"
+            }
+          ]
+        ]
+      },
+      "command_long": {
+        "prompt": "PROBE hermes command long",
+        "answer": "PROBE hermes command long done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
+              },
+              "id": "call_command_long"
+            }
+          ]
+        ]
+      },
       "search_escape": {
         "prompt": "PROBE hermes search escape",
         "answer": "PROBE hermes search escape done.",
@@ -1098,6 +1249,32 @@
       ]
     }
   },
+  "commands": {
+    "owner_home": "owner-home",
+    "outside": {
+      "dir": "outside",
+      "file": "outside-note.txt"
+    },
+    "where": "where.txt",
+    "home": "home.txt",
+    "env": "env.txt",
+    "changed": "notes/made.txt",
+    "pid": "long.pid",
+    "runtime_prefixes": {
+      "pi": [
+        "PI_"
+      ],
+      "hermes": [
+        "HERMES_"
+      ]
+    },
+    "runtime_markers": {
+      "pi": [],
+      "hermes": [
+        "HERMES_AGENT"
+      ]
+    }
+  },
   "evidence": [
     {
       "runtime": "pi",
@@ -1125,15 +1302,19 @@
       "tools": [
         "bash"
       ],
-      "status": "disabled",
-      "enforced_by": "runtimes/pi/evy-approval.ts refuses it, and the shell group cannot be enabled in the settings",
+      "status": "verified",
+      "enforced_by": "runtimes/pi/evy-approval.ts: EVY's own copy of Pi's bash, activated by the extension after its tool_call hook. Each command is prepared with the command and the workspace, claimed with the exact command it is about to start, run in the workspace with the owner's HOME and PATH and without Pi's own variables or the gate file's, then completed. Stop ends the command's process group.",
       "tests": [
-        "pi_runs_native_tools_without_asking",
-        "pi_native_files_follow_evy_decisions"
+        "pi_native_commands_run_as_the_owner",
+        "pi_engine_records_what_a_command_touches",
+        "pi_native_tools_fail_closed",
+        "pi_publishes_only_complete_writes"
       ],
       "runs_without_asking": true,
       "gaps": [
-        "A command would run as the owner, beside the runtime's profile, its MCP credential and the gate credential, and could create links the file confinement then has to race. It stays off until a separate executor that sees only the workspace runs commands."
+        "Phase 1: a command runs as the owner, with no isolation. It can reach the owner's files, the network, Pi's profile and credentials and the gate credential. EVY's check is information about what it touches, not a boundary.",
+        "What a command touches is read from its words only. A command with shell syntax or a path outside the workspace runs, recorded as not established.",
+        "A command can create links the file tools' confinement then has to race."
       ]
     },
     {
@@ -1178,7 +1359,7 @@
       "gaps": [
         "The wrapper is patched in at launch, it is not a Hermes extension point: an update of Hermes can move the method.",
         "A turn Hermes hands to a managed worker subprocess (agent/managed_worker.py) does not pass this process's registry. Not exercised.",
-        "Hermes opens the file itself after the claim: confinement holds because nothing in the runtime can create a link while commands are off.",
+        "Hermes opens the file itself after the claim. With commands on, a command can create a link in between: in Phase 1 the file confinement is not a boundary against the owner's own commands.",
         "A multi-file (V4A) patch and a cross-profile write are refused, not decided.",
         "Hermes asks its own one-use edit question before EVY's check: the engine answers it, and the owner is asked twice only when the engine can't match the two."
       ]
@@ -1186,18 +1367,37 @@
     {
       "runtime": "hermes",
       "tools": [
-        "terminal",
-        "process_manage"
+        "terminal"
       ],
-      "status": "disabled",
-      "enforced_by": "runtimes/hermes/evy_policy.py refuses both, and the shell group cannot be enabled in the settings",
+      "status": "verified",
+      "enforced_by": "runtimes/hermes/evy_policy.py: the dispatch wrapper prepares each command with its arguments and the workspace, rebuilds them and claims immediately before Hermes' handler, then completes. The run environment is wrapped so a command gets the owner's HOME and PATH and none of Hermes' own variables or the gate file's. Hermes' own question about a command EVY let through is given Hermes' one-time answer.",
       "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only",
-        "hermes_native_files_follow_evy_decisions"
+        "hermes_native_commands_run_as_the_owner",
+        "hermes_engine_records_what_a_command_touches",
+        "hermes_native_tools_fail_closed",
+        "hermes_gate_runs_only_the_command_evy_checked"
       ],
       "runs_without_asking": true,
       "gaps": [
-        "Commands would run as the owner, beside the profile, the MCP credential and the gate credential. Saved command exceptions are emptied at every start and never consulted by EVY's gate."
+        "Phase 1: a command runs as the owner, with no isolation. It can reach the owner's files, the network, Hermes' profile and credentials and the gate credential. EVY's check is information about what it touches, not a boundary.",
+        "The one-time answer and the environment are patched in at launch, not Hermes extension points: an update of Hermes can move them.",
+        "A background command (background: true, or a timeout past Hermes' foreground limit) keeps running after the turn; Stop does not end it, and process_manage stays refused."
+      ]
+    },
+    {
+      "runtime": "hermes",
+      "tools": [
+        "process_manage"
+      ],
+      "status": "disabled",
+      "enforced_by": "runtimes/hermes/evy_policy.py refuses it: it is in no group",
+      "tests": [
+        "hermes_asks_for_edits_and_flagged_commands_only",
+        "hermes_gate_runs_only_the_command_evy_checked"
+      ],
+      "runs_without_asking": true,
+      "gaps": [
+        "It manages processes Hermes started in the background, outside any one call EVY could check. Saved command exceptions are emptied at every start and never consulted by EVY's gate."
       ]
     },
     {

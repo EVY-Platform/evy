@@ -823,12 +823,15 @@ pub(crate) enum Reason {
     UncertainCategory,
     /// The owner said not to do this.
     OwnerProhibited,
-    /// A scheduled turn tried to create or change a workspace file.
+    /// A scheduled turn tried to create or change a workspace file, or to run a command.
     ScheduledMutation,
+    /// What a command touches could not be established from its text. Phase 1 does not isolate
+    /// the shell, so the command ran anyway; the audit records that nothing was established.
+    UnestablishedResource,
 }
 
 impl Reason {
-    pub(crate) const ALL: [Reason; 9] = [
+    pub(crate) const ALL: [Reason; 10] = [
         Reason::SensitiveAccess,
         Reason::ConsequentialAction,
         Reason::ElevatedRisk,
@@ -838,6 +841,7 @@ impl Reason {
         Reason::UncertainCategory,
         Reason::OwnerProhibited,
         Reason::ScheduledMutation,
+        Reason::UnestablishedResource,
     ];
 }
 
@@ -985,12 +989,13 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
 
 /// Gate decisions that the shared table does not express.
 ///
-/// A scheduled turn may read a workspace file and must not create or change one. An interactive
-/// Pi replacement of an existing file (a write onto one, or an edit) is confirmed once, for
-/// that call only. A saved grant does not cover it, and neither does the turn's request. Hermes
-/// keeps the ordinary decision; its own prompt is answered separately. Any other call, including
-/// creating a new file, uses [`decide`]. A shell command outside the read-only set is still asked
-/// every time and never remembered.
+/// A scheduled turn may read a workspace file and must not create or change one, and it runs no
+/// command at all. An interactive Pi replacement of an existing file (a write onto one, or an
+/// edit) is confirmed once, for that call only. A saved grant does not cover it, and neither does
+/// the turn's request. Hermes keeps the ordinary decision; its own prompt is answered separately.
+/// Any other call, a command included, uses [`decide`]: the table rates a command by the resource
+/// it touches and its effect, exactly as it rates the same facts through a file or a browser, so
+/// a command never asks just for being a command.
 pub(crate) fn decide_gate(
     op: &Operation,
     assessment: &Assessment,
@@ -1011,34 +1016,13 @@ pub(crate) fn decide_gate(
         }
         return ruling;
     }
+    if op.facts.route == Route::Shell && op.source() == TaskSource::Scheduled {
+        return Decision::Deny(Reason::ScheduledMutation).into();
+    }
     if let Some(ruling) = workspace_change(op, assessment, coverage) {
         return ruling;
     }
-    if assessment.risk == Some(Risk::High)
-        || op.facts.route != Route::Shell
-        || op.effect().kind() != EffectKind::Run
-    {
-        return decide(op, assessment, coverage, grants);
-    }
-    let applies = coverage.operation == op.id();
-    if applies && coverage.prohibited {
-        return Decision::Deny(Reason::OwnerProhibited).into();
-    }
-    let requested = applies && !coverage.mismatch && op.source() == TaskSource::Interactive;
-    if requested && coverage.kinds.contains(&Kind::Action) {
-        return Ruling {
-            decision: Decision::Proceed,
-            met: vec![(Kind::Action, Basis::Request)],
-        };
-    }
-    Decision::Ask(vec![Check {
-        kind: Kind::Action,
-        category: assessment.category.clone(),
-        risk: Risk::Medium,
-        remember: false,
-        reason: Reason::ConsequentialAction,
-    }])
-    .into()
+    decide(op, assessment, coverage, grants)
 }
 
 /// A workspace file change, when the shared table is not the rule for it.
@@ -1440,6 +1424,8 @@ mod tests {
         edits: Vec<Case>,
         /// Where a scoped grant stops.
         boundaries: Vec<Case>,
+        /// The same facts through each route: the gate rules them alike.
+        routes: Routes,
         replays: ReplaySetup,
         intent: Intent,
     }
@@ -1522,6 +1508,16 @@ mod tests {
         kind: Kind,
         reason: Reason,
         remember: bool,
+    }
+
+    /// Equivalent effects through different routes. Nothing in a command's text names a sensitive
+    /// file today, so a shell operation with sensitive facts comes from these fixture facts, not
+    /// from a real command; a later step lets a classifier add such checks to real commands.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Routes {
+        routes: Vec<Route>,
+        cases: Vec<Case>,
     }
 
     #[derive(Deserialize)]
@@ -1793,23 +1789,93 @@ mod tests {
         assert!(!shown.contains(&op.parameters().to_string()), "{shown}");
     }
 
+    /// A shell operation with sensitive facts gets exactly the ruling a file operation with the
+    /// same facts gets, in both runtimes: the same questions, the same grant reuse at medium risk
+    /// or below, the same denial, and every question again at high risk.
     #[test]
-    fn a_shell_command_is_never_remembered() {
-        let run = serde_json::json!({"facts": {"route": "shell", "effect": {"type": "run"}}});
-        let op = operation("command", "timetable", &run, RuntimeKind::Pi);
-        let labels = assess(&op);
-        let rule = |coverage: &Coverage| decide_gate(&op, &labels, coverage, &[]);
-        let Decision::Ask(checks) = rule(&Coverage::none(&op)).decision else {
-            panic!("a command without coverage was not asked about");
-        };
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].kind, Kind::Action);
-        assert!(!checks[0].remember);
-        let mut covered = Coverage::of(&op, [Kind::Action]);
-        assert_eq!(rule(&covered).decision, Decision::Proceed);
-        covered.prohibited = true;
+    fn policy_gate_rules_the_same_facts_alike_through_any_route() {
+        let routes = &FX.routes;
+        assert!(routes.routes.contains(&Route::Shell) && routes.routes.contains(&Route::File));
+        for wanted in [Outcome::Proceed, Outcome::Ask, Outcome::Deny] {
+            assert!(routes.cases.iter().any(|c| c.expect.decision == wanted));
+        }
+        for case in &routes.cases {
+            let mut rulings = Vec::new();
+            for route in &routes.routes {
+                for runtime in RuntimeKind::ALL {
+                    let mut vary = serde_json::json!({"facts": {"route": route}});
+                    merge(&mut vary, &case.vary);
+                    let op = operation(&case.name, &case.operation, &vary, runtime);
+                    assert_eq!(op.route(), *route);
+                    let assessment = assess(&op);
+                    let mut coverage = Coverage::of(&op, case.covered.iter().copied());
+                    coverage.prohibited = case.prohibited;
+                    let grants: Vec<Grant> = (case.grants.iter())
+                        .map(|name| FX.grants[name].clone())
+                        .collect();
+                    let ruling = decide_gate(&op, &assessment, &coverage, &grants);
+                    let name = format!("{} by {route:?} on {runtime}", case.name);
+                    check(&name, &ruling.decision, &assessment, &case.expect);
+                    rulings.push(ruling);
+                }
+            }
+            assert!(rulings.windows(2).all(|w| w[0] == w[1]), "{}", case.name);
+        }
+    }
+
+    /// Real commands from the gate: none asks for being a command. A workspace command, one that
+    /// changes a file, one naming a path outside the workspace and one with shell syntax all
+    /// proceed, in both runtimes; a scheduled turn runs none; a prohibition still denies.
+    #[test]
+    fn shell_commands_ask_only_what_their_resource_needs() {
+        let cases = [
+            "pi pwd",
+            "hermes ls",
+            "pi command in the workspace",
+            "hermes command changing a workspace file",
+            "pi marker command",
+            "hermes cat outside the workspace",
+            "hermes command in another folder",
+            "pi command with shell syntax",
+        ];
+        for case in cases {
+            let mut op = gate_file(case, None);
+            assert_eq!(op.route(), Route::Shell, "{case}");
+            let labels = assess(&op);
+            let rule = |op: &Operation, coverage: &Coverage| {
+                decide_gate(op, &labels, coverage, &[]).decision
+            };
+            assert_eq!(rule(&op, &Coverage::none(&op)), Decision::Proceed, "{case}");
+            // A request for it changes nothing: nothing was needed.
+            let covered = Coverage::of(&op, Kind::ALL);
+            assert_eq!(
+                decide_gate(&op, &labels, &covered, &[]),
+                Ruling::from(Decision::Proceed),
+                "{case}"
+            );
+            let mut prohibited = Coverage::none(&op);
+            prohibited.prohibited = true;
+            assert_eq!(
+                rule(&op, &prohibited),
+                Decision::Deny(Reason::OwnerProhibited),
+                "{case}"
+            );
+            // A prohibition matched against another operation does not apply.
+            prohibited.operation = format!("{}-other", op.id());
+            assert_eq!(rule(&op, &prohibited), Decision::Proceed, "{case}");
+            op.turn.source = TaskSource::Scheduled;
+            assert_eq!(
+                rule(&op, &Coverage::none(&op)),
+                Decision::Deny(Reason::ScheduledMutation),
+                "{case}"
+            );
+        }
+        // A blanket "don't run anything" names a command's effect and stops it.
+        let op = gate_file("pi command in the workspace", None);
+        let coverage = judge(&op, "run", "the tests", Some(("run", "")));
+        assert!(coverage.prohibited);
         assert_eq!(
-            rule(&covered).decision,
+            ruled(&op, &coverage),
             Decision::Deny(Reason::OwnerProhibited)
         );
     }

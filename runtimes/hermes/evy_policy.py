@@ -15,15 +15,21 @@ This module replaces that method with one that, for each call:
 
 - passes EVY's own MCP tools through (EVY's tool server checks them itself);
 - refuses every other tool that is not an enabled native tool, without asking;
-- for an enabled tool, resolves the paths it touches to absolute workspace paths, refuses any
-  that leave the workspace or pass through a link, and asks EVY (``prepare``) with those
+- for an enabled file tool, resolves the paths it touches to absolute workspace paths, refuses
+  any that leave the workspace or pass through a link, and asks EVY (``prepare``) with those
   arguments, the working directory and, for a change, the exact version reviewed in the native question;
+- for a command (``terminal``), asks EVY with the call's own arguments and the workspace;
 - just before the handler runs, rebuilds the same arguments from the file as it is now, refuses
   if they differ (a stale diff), ``claim``s the operation and only then runs Hermes' handler on
   the resolved absolute paths, then reports the outcome (``complete``).
 
-Commands (``terminal``) would need an isolated executor the host does not provide: they are
-refused, as is ``process_manage``. Saved command exceptions are never consulted.
+A command runs as the owner, in the workspace: its environment has the owner's ``HOME`` and
+``PATH`` and none of Hermes' own variables or this gate's (``_make_run_env`` is wrapped). If
+Hermes flags a command EVY already let through and asks about it, the gate gives Hermes' one-time
+answer ("once") for that exact command: nothing is saved for the session or for good. Hermes'
+own floor still refuses what it always refuses. ``process_manage`` stays refused, and saved
+command exceptions are emptied at every start and never consulted. In Phase 1 a command can reach
+whatever the owner can: EVY's check is information about what it touches, not a boundary.
 
 Fail closed: the gateway exists only through this launcher; an unreadable config stops the
 launch; a policy directory the gateway could write to turns every native tool off; an
@@ -32,12 +38,14 @@ unreachable, failing or malformed answer from EVY denies the call.
 Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON file
 the host writes beside it for this launch; ``EVY_GATE_CONFIG`` names that file.
 """
+from collections import Counter
 from contextvars import ContextVar
 import hashlib
 import json
 import os
 import stat
 import sys
+import threading
 import urllib.request
 import uuid
 
@@ -239,6 +247,8 @@ def decided(config, name, args):
     # body, or a cross-profile write.
     if any(resolved.get(key) for key in config["refused_arguments"].get(name) or []):
         raise Refused(config["gate"]["messages"]["different"])
+    if name in config["command_tools"]:
+        return resolved
     path = resolve(config, resolved[keys["path"]])
     check_path(config, path)
     resolved[keys["path"]] = path
@@ -259,6 +269,59 @@ def preview_matches(config, proposal, baseline):
     return hashlib.sha256(raw).hexdigest() == baseline["sha256"] and text == proposal.old_text
 
 
+def command_environment(config, env):
+    """A command's environment: Hermes', without Hermes' own variables, with the owner's ``HOME``
+    and ``PATH``."""
+    commands = config["commands"]
+    prefixes = tuple(commands["unset_prefixes"])
+    kept = {name: value for name, value in env.items()
+            if name not in commands["unset"] and not name.startswith(prefixes)}
+    return {**kept, **commands["set"]}
+
+
+class Permitted:
+    """The commands EVY let through and that are running now: Hermes' own question about one of
+    them gets its one-time answer."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.commands = Counter()
+
+    def add(self, command):
+        with self.lock:
+            self.commands[command] += 1
+
+    def remove(self, command):
+        with self.lock:
+            self.commands[command] -= 1
+            if self.commands[command] <= 0:
+                del self.commands[command]
+
+    def __contains__(self, command):
+        with self.lock:
+            return self.commands[command] > 0
+
+
+def install_commands(config, permitted):
+    """Commands run as the owner, and Hermes' question about a command EVY let through is
+    answered once."""
+    from approval import gate as approvals
+    from terminal_backends import local
+
+    make_run_env = local._make_run_env
+    local._make_run_env = lambda env: command_environment(config, make_run_env(env))
+
+    ask_human = approvals._ask_human
+
+    def answered(spec, *, command, description, session_key, **rest):
+        if spec is approvals._COMMAND_GATE and command in permitted:
+            # What Hermes does for "once": nothing saved, the denial tally reset.
+            return approvals._user_approved(session_key, description)
+        return ask_human(spec, command=command, description=description, session_key=session_key, **rest)
+
+    approvals._ask_human = answered
+
+
 def install(config):
     """Put EVY's check in front of every registry handler."""
     from tools.mcp.schema import mcp_prefixed_tool_name
@@ -271,6 +334,10 @@ def install(config):
     protocol = config["protocol"]
     enabled = set(config["tools"]) - set(config["blocked"])
     changes = set(config["changes"])
+    commands = set(config["command_tools"]) & enabled
+    permitted = Permitted()
+    if commands:
+        install_commands(config, permitted)
     probe = config["gate"]["argument_keys"]["path"]
     sample = mcp_prefixed_tool_name(config["mcp_server"], probe)
     evy_tools = sample[: len(sample) - len(probe)]  # Hermes' prefix of every tool of EVY's server
@@ -364,7 +431,14 @@ def install(config):
             # A file can change while EVY commits the claim.
             if name in changes and version(config, run[keys["path"]]) != final[keys["target"]]:
                 raise Refused(messages["changed"])
-            result = execute(self, name, run, **kwargs)
+            command = run.get(keys["command"]) if name in commands else None
+            if isinstance(command, str):
+                permitted.add(command)
+            try:
+                result = execute(self, name, run, **kwargs)
+            finally:
+                if isinstance(command, str):
+                    permitted.remove(command)
             outcome = protocol["outcomes"]["completed"]
             return result
         finally:

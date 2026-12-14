@@ -1,5 +1,5 @@
 {
-  "policy_version": 2,
+  "policy_version": 3,
   "vocabulary": {
     "kinds": ["access", "action"],
     "access": ["ordinary", "sensitive", "unknown"],
@@ -14,7 +14,7 @@
     "reasons": [
       "sensitive_access", "consequential_action", "elevated_risk",
       "unresolved_access", "unresolved_action", "unrated_risk", "uncertain_category",
-      "owner_prohibited", "scheduled_mutation"
+      "owner_prohibited", "scheduled_mutation", "unestablished_resource"
     ]
   },
   "resources": {
@@ -24,6 +24,7 @@
     "desktop": {"category": "files", "sensitivity": "none"},
     "downloads": {"category": "files", "sensitivity": "none"},
     "owner_files": {"category": "files", "sensitivity": "none"},
+    "unestablished": {"category": "files", "sensitivity": "none"},
     "draft": {"category": "documents", "sensitivity": "none"},
     "email_draft": {"category": "email", "sensitivity": "none"},
     "checklist": {"category": "documents", "sensitivity": "none"},

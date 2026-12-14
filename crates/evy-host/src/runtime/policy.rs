@@ -22,21 +22,25 @@
 //! directory of its own runtime; the runtime is told the file's path (`EVY_GATE_CONFIG`), never
 //! the token. It is not in the MCP config or the environment (a process's environment is readable
 //! through `/proc/<pid>/environ` by every process of the same user, which an owner-only file is
-//! not more exposed than). What keeps it from the model is the gate's own confinement: the file
-//! tools stay inside the workspace. A shell would not: it runs as the same user beside the file,
-//! which is why the shell group is unavailable (below).
+//! not more exposed than). The file tools stay inside the workspace, but a command does not: it
+//! runs as the owner, so in Phase 1 it can reach the owner's files, the network, the runtime's
+//! profile and credentials, and this file. EVY's check of a command is information, not a
+//! boundary; isolating commands is Phase 2.
 //!
 //! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
-//! with `files` for both. A group listed under `unavailable` in `config/runtimes/native_tools.json` is refused when
-//! the settings load: `shell` needs an executor isolated from the runtime's home, credentials and
-//! the gate credential, which the host does not provide yet.
+//! with `files` and `shell` for both.
+//!
+//! **Commands.** A command runs as the owner, in the workspace: the gate gives it the owner's own
+//! `commands.owner_variables` (`HOME`, `PATH`) from the host's environment, and removes the
+//! runtime's own launch variables and `EVY_GATE_CONFIG` ([`CommandEnvironment`]). Pi's own `HOME`
+//! stays in EVY's data folder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -44,6 +48,7 @@ use sha2::{Digest as _, Sha256};
 use crate::api::LogSink;
 use crate::config::{DataLayout, ToolSettings};
 use crate::contracts::{MCP, PREFLIGHT};
+use crate::runtime::install::HostEnvironment;
 use crate::runtime::{RuntimeKind, write_atomic_private};
 use crate::tools::permissions::{Outcome, PermissionEndpoint, Verb};
 
@@ -67,8 +72,8 @@ pub enum ToolGroup {
 struct Catalog {
     /// Each group's tools, by runtime.
     groups: BTreeMap<ToolGroup, BTreeMap<RuntimeKind, Vec<String>>>,
-    /// Groups that cannot be enabled, and why.
-    unavailable: BTreeMap<ToolGroup, String>,
+    /// How the shell group's commands run.
+    commands: CommandRules,
     /// Every built-in tool of each runtime: refused by the gate unless its group is on.
     builtin_tools: BTreeMap<RuntimeKind, Vec<String>>,
     /// Hermes' toolset for each group (`platform_toolsets.acp`).
@@ -92,6 +97,16 @@ struct HermesRules {
     approvals_mode: String,
     /// The profile key of saved "always allow" command exceptions, emptied on every render.
     allowlist_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandRules {
+    /// Variables a command takes from the owner's environment, not the runtime's.
+    owner_variables: Vec<String>,
+    /// Prefixes of each runtime's own variables, which a command does not see. The owner's
+    /// variables of that name never reach the runtime (the toolchain's allow-list).
+    runtime_prefixes: BTreeMap<RuntimeKind, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,7 +193,7 @@ impl Catalog {
     }
 }
 
-/// Refuses duplicate and unavailable groups.
+/// Refuses duplicate groups.
 pub fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for group in groups {
@@ -186,9 +201,6 @@ pub fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
             seen.insert(group),
             "native_tools.{kind}: {group:?} is listed twice"
         );
-        if let Some(reason) = CATALOG.unavailable.get(group) {
-            bail!("native_tools.{kind}: {group:?} cannot be turned on: {reason}");
-        }
     }
     Ok(())
 }
@@ -482,6 +494,10 @@ struct GateConfig {
     policy_dir: String,
     /// The enabled native tools.
     tools: Vec<String>,
+    /// How a command runs.
+    commands: CommandEnvironment,
+    /// The tools that run a command (the `shell` group's).
+    command_tools: Vec<String>,
     /// The built-in tools refused without asking.
     blocked: Vec<String>,
     gate: &'static GateNames,
@@ -537,6 +553,8 @@ impl GateConfig {
             workspace: launch.workspace.to_string_lossy().into_owned(),
             policy_dir: policy_dir.to_string_lossy().into_owned(),
             tools: tools(kind, groups),
+            commands: launch.commands.clone(),
+            command_tools: tools(kind, &[ToolGroup::Shell]),
             blocked: blocked(kind, groups),
             gate: &CATALOG.gate,
             changes: hermes.then_some(rules.changes.as_slice()),
@@ -565,10 +583,58 @@ impl Activation {
 /// What a launch tells its gate beyond the endpoint and the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateLaunch {
-    /// The workspace the file tools may reach.
+    /// The workspace the file tools may reach, and where every command starts.
     pub workspace: PathBuf,
     /// Hermes: the program its launcher runs as.
     pub program: Option<String>,
+    /// How a command runs.
+    pub commands: CommandEnvironment,
+}
+
+/// The environment a command runs with: the owner's, not the runtime's. The gate applies it on
+/// top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CommandEnvironment {
+    /// The owner's own value of each of `commands.owner_variables` the host has.
+    pub set: BTreeMap<String, String>,
+    /// The runtime's own variables, which a command does not see.
+    pub unset: Vec<String>,
+    /// Prefixes of the runtime's own variables, which a command does not see either.
+    pub unset_prefixes: Vec<String>,
+}
+
+impl CommandEnvironment {
+    /// The owner's `HOME` and `PATH` from `host`, without `launched` (the runtime's own launch
+    /// variables) or the variable naming the gate file. Where the host has no value of its own,
+    /// the runtime's stays.
+    pub fn owner<'a>(
+        kind: RuntimeKind,
+        host: &HostEnvironment,
+        launched: impl IntoIterator<Item = &'a String>,
+    ) -> CommandEnvironment {
+        let set: BTreeMap<String, String> = CATALOG
+            .commands
+            .owner_variables
+            .iter()
+            .filter_map(|name| host.get(name).map(|value| (name.clone(), value)))
+            .collect();
+        let unset: BTreeSet<String> = launched
+            .into_iter()
+            .chain([&CATALOG.staging.config_variable])
+            .filter(|name| !CATALOG.commands.owner_variables.contains(name))
+            .cloned()
+            .collect();
+        CommandEnvironment {
+            set,
+            unset: unset.into_iter().collect(),
+            unset_prefixes: CATALOG
+                .commands
+                .runtime_prefixes
+                .get(&kind)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// The gate for one launch of `kind`, or `None` when native tools stay off.
@@ -622,6 +688,7 @@ mod tests {
                 RuntimeKind::Hermes => layout.hermes_workspace(),
             },
             program: (kind == RuntimeKind::Hermes).then(|| kind.as_str().to_owned()),
+            commands: CommandEnvironment::default(),
         }
     }
 
@@ -650,28 +717,75 @@ mod tests {
         }
     }
 
-    /// The packaged settings enable the file tools; validation refuses duplicates and the shell,
+    /// The packaged settings enable the file tools and the shell; validation refuses duplicates,
     /// and an empty list turns native tools off.
     #[test]
-    fn files_are_on_by_default_and_the_shell_cannot_be_enabled() {
+    fn files_and_the_shell_are_on_by_default() {
         let settings = Settings::defaults();
         for kind in RuntimeKind::ALL {
-            assert_eq!(settings.native_tools(kind), [ToolGroup::Files], "{kind}");
+            assert_eq!(
+                settings.native_tools(kind),
+                [ToolGroup::Files, ToolGroup::Shell],
+                "{kind}"
+            );
             let off = settings.clone().with_native_tools(kind, &[]).unwrap();
             assert!(off.native_tools(kind).is_empty(), "{kind}");
             assert!(
                 settings
                     .clone()
-                    .with_native_tools(kind, &[ToolGroup::Files, ToolGroup::Files])
+                    .with_native_tools(kind, &[ToolGroup::Shell, ToolGroup::Shell])
                     .is_err()
             );
             let shell = settings
                 .clone()
                 .with_native_tools(kind, &[ToolGroup::Shell])
-                .unwrap_err();
+                .unwrap();
+            assert_eq!(shell.native_tools(kind), [ToolGroup::Shell], "{kind}");
             assert!(
-                format!("{shell:#}").contains(&CATALOG.unavailable[&ToolGroup::Shell]),
-                "{shell:#}"
+                blocked(kind, &[ToolGroup::Files, ToolGroup::Shell]).len()
+                    < blocked(kind, &[ToolGroup::Files]).len()
+            );
+        }
+    }
+
+    /// A command takes the owner's own `HOME` and `PATH`, and none of the runtime's launch
+    /// variables or the gate file's.
+    #[test]
+    fn a_command_runs_with_the_owners_home_and_path() {
+        let host = HostEnvironment::from_vars(
+            [("HOME", "/owner"), ("PATH", "/owner/bin"), ("LANG", "C")]
+                .map(|(k, v)| (k.into(), v.into())),
+        );
+        let launched = ["HOME".to_owned(), "RUNTIME_DIR".to_owned()];
+        let commands = CommandEnvironment::owner(RuntimeKind::Pi, &host, &launched);
+        let owner = &CATALOG.commands.owner_variables;
+        assert_eq!(
+            commands.set.keys().collect::<Vec<_>>(),
+            owner.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(commands.set[&owner[0]], host.get(&owner[0]).unwrap());
+        assert!(commands.unset.contains(&launched[1]));
+        assert!(commands.unset.contains(&CATALOG.staging.config_variable));
+        assert!(
+            !commands
+                .unset
+                .iter()
+                .any(|name| commands.set.contains_key(name))
+        );
+        // A host without them sets nothing; the runtime's own value stays.
+        let bare = CommandEnvironment::owner(
+            RuntimeKind::Hermes,
+            &HostEnvironment::from_vars([]),
+            &launched,
+        );
+        assert!(bare.set.is_empty());
+        assert!(!bare.unset.contains(&launched[0]));
+        for kind in RuntimeKind::ALL {
+            assert!(
+                !CommandEnvironment::owner(kind, &host, &launched)
+                    .unset_prefixes
+                    .is_empty(),
+                "{kind}"
             );
         }
     }
@@ -849,6 +963,10 @@ mod tests {
             );
             assert_eq!(config["policy_dir"], policy.dir().to_str().unwrap());
             assert_eq!(config["workspace"], launch.workspace.to_str().unwrap());
+            assert_eq!(
+                config["commands"],
+                serde_json::to_value(&launch.commands).unwrap()
+            );
             let hermes = kind == RuntimeKind::Hermes;
             assert_eq!(config.get("mcp_server").is_some(), hermes);
             assert_eq!(config.get("program").is_some(), hermes);

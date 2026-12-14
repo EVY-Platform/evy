@@ -1648,6 +1648,195 @@
       }
     }
   ],
+  "routes": {
+    "routes": [
+      "file",
+      "shell"
+    ],
+    "cases": [
+      {
+        "name": "Reading a tax return asks for access, which may be remembered",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "read"
+            }
+          }
+        },
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [
+            {
+              "kind": "access",
+              "reason": "sensitive_access",
+              "remember": true
+            }
+          ]
+        }
+      },
+      {
+        "name": "A saved access grant covers reading the tax return",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "read"
+            }
+          }
+        },
+        "grants": [
+          "taxes_access"
+        ],
+        "expect": {
+          "decision": "proceed",
+          "prompts": 0
+        }
+      },
+      {
+        "name": "The owner's request covers reading the tax return once",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "read"
+            }
+          }
+        },
+        "covered": [
+          "access"
+        ],
+        "expect": {
+          "decision": "proceed",
+          "prompts": 0
+        }
+      },
+      {
+        "name": "A prohibition stops reading the tax return",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "read"
+            }
+          }
+        },
+        "prohibited": true,
+        "expect": {
+          "decision": "deny",
+          "prompts": 0,
+          "reason": "owner_prohibited"
+        }
+      },
+      {
+        "name": "Editing a tax return asks for access and the action",
+        "operation": "tax_edit",
+        "expect": {
+          "decision": "ask",
+          "prompts": 2,
+          "checks": [
+            {
+              "kind": "access",
+              "reason": "sensitive_access",
+              "remember": true
+            },
+            {
+              "kind": "action",
+              "reason": "consequential_action",
+              "remember": true
+            }
+          ]
+        }
+      },
+      {
+        "name": "Saved grants cover editing the tax return",
+        "operation": "tax_edit",
+        "grants": [
+          "taxes_access",
+          "taxes_edit_category"
+        ],
+        "expect": {
+          "decision": "proceed",
+          "prompts": 0
+        }
+      },
+      {
+        "name": "Running something on a tax return is high risk and asks every time",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "run"
+            }
+          }
+        },
+        "grants": [
+          "taxes_access",
+          "taxes_edit_category"
+        ],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [
+            {
+              "kind": "action",
+              "reason": "consequential_action",
+              "remember": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "A medical record is high risk: grants are ignored",
+        "operation": "medical_edit",
+        "grants": [
+          "health_access",
+          "health_edit"
+        ],
+        "expect": {
+          "decision": "ask",
+          "prompts": 2,
+          "checks": [
+            {
+              "kind": "access",
+              "reason": "sensitive_access",
+              "remember": false
+            },
+            {
+              "kind": "action",
+              "reason": "consequential_action",
+              "remember": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "A medical record is high risk: the owner's request still asks",
+        "operation": "medical_edit",
+        "covered": [
+          "access",
+          "action"
+        ],
+        "expect": {
+          "decision": "ask",
+          "prompts": 2,
+          "checks": [
+            {
+              "kind": "access",
+              "reason": "sensitive_access",
+              "remember": false
+            },
+            {
+              "kind": "action",
+              "reason": "consequential_action",
+              "remember": false
+            }
+          ]
+        }
+      }
+    ]
+  },
   "replays": {
     "operation": "inbox_read",
     "scopes": {"second_mailbox": {"facts": {"account": "mail-2"}}, "other_host": {"turn": {"host": "host-b"}}}
