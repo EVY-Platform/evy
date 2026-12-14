@@ -4,7 +4,7 @@
 //! watches a [`api::HostSnapshot`] and asks for saved chats with [`api::HistoryRequest`]s, all
 //! through an [`engine::EngineHandle`] returned by [`engine::Engine::start`].
 
-pub   mod acp;
+pub mod acp;
 pub mod api;
 pub mod config;
 pub mod contracts;
