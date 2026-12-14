@@ -2215,9 +2215,112 @@
         "document": null,
         "account": "figma-team",
         "terms": null
+      },
+      "reviewed_draft": {
+        "label": "Draft to Alice: Flight",
+        "domain": "mail.example.test",
+        "document": "mail.example.test/drafts/42",
+        "account": "mail-1",
+        "terms": null
       }
     },
     "cases": [
+      {
+        "name": "A send of the selected draft, named by what it is and its recipient",
+        "text": "Send the reviewed draft to Alice.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email to Alice",
+              "evidence": "Send the reviewed draft to Alice."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": ["action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A send of the selected draft to someone else covers nothing",
+        "text": "Send an email to Bob.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email to Bob",
+              "evidence": "Send an email to Bob."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "An amendment alone covers the edit and not the read",
+        "text": "Amend my 2025 tax return to add the 1200 dollar donation.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "amend",
+              "target": "2025 tax return",
+              "evidence": "Amend my 2025 tax return"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "tax_edit",
+        "vary": {"facts": {"resource": {"names": ["2025 tax return"]}}},
+        "covered": ["action"],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Words that only say what the draft is identify nothing",
+        "text": "Send the email.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email",
+              "evidence": "Send the email."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
       {
         "name": "An explicit purchase of the selected offer",
         "text": "Buy the selected Figma subscription.",
