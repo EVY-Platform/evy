@@ -101,10 +101,6 @@ load_distro() {
     case "$context" in
         *..*) fail "context must stay inside the repository, not '$context'" ;;
     esac
-    # prepare_out runs rm -rf under this path.
-    case "/$host_out/" in
-        //* | */../*) fail "host_out must be a relative path without '..', not '$host_out'" ;;
-    esac
     [ -f "$ROOT/$context/$dockerfile" ] || fail "missing $context/$dockerfile"
     [ -f "$ROOT/$inside_script" ] || fail "missing $inside_script"
     # Per-distro volumes, plus one models volume shared by every distro.
@@ -157,8 +153,17 @@ build_image() {
 
 # A previous run's files may be owned by the test uid. Refuse to delete them
 # as the developer; the inside script chowns /out back when it finishes.
+# The parent is resolved through symlinks so rm -rf never reaches outside the repository.
 prepare_out() {
-    out_dir=$ROOT/$host_out/$distro
+    local parent root
+    mkdir -p "$ROOT/$host_out"
+    parent=$(cd -P "$ROOT/$host_out" && pwd -P)
+    root=$(cd -P "$ROOT" && pwd -P)
+    case "$parent/" in
+        "$root"/?*) ;;
+        *) fail "host_out must resolve inside the repository, not to '$parent'" ;;
+    esac
+    out_dir=$parent/$distro
     if [ -e "$out_dir" ] && ! rm -rf "$out_dir"; then
         fail "cannot remove $out_dir (a previous run may have left files owned by uid $test_uid)"
     fi
