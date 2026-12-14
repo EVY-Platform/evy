@@ -551,14 +551,15 @@ impl Core {
                 });
             }
             Some(TurnEvent::PermissionRequested(request)) => self.on_native_request(request),
+            Some(TurnEvent::PermissionOverflow) => self.overflow(),
             Some(TurnEvent::PermissionWithdrawn(key)) => self.on_native_withdrawn(key),
             Some(TurnEvent::Done(TurnOutcome::EndTurn)) => {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
                 }
-                // A reply that went on after its permission questions were cancelled is not
-                // what the owner allowed: it is not committed.
-                if turn.approvals.interrupted {
+                // An accepted Stop, or a reply that went on after its questions were
+                // cancelled, is not committed. A late normal end still loses.
+                if turn.cancelling || turn.approvals.interrupted {
                     let end = stopped(turn.approvals.end_error.take());
                     self.finish_turn(end);
                 } else {

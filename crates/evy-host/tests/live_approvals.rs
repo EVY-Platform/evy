@@ -436,6 +436,31 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
         RuntimeKind::Pi => "edit_public",
         RuntimeKind::Hermes => "patch_public",
     };
+    if kind == RuntimeKind::Hermes {
+        // The native question precedes prepare. Editing either target while the
+        // question is open must invalidate the displayed diff, even if the patch
+        // would still apply. A fresh approval is required for the changed file.
+        bench.sandbox.write(&draft.path, &public.content);
+        for (scenario, file) in [(edit, public), ("write_draft", draft)] {
+            let turn = bench
+                .run(&mut probe, scenario, |params| {
+                    bench.sandbox.write(&file.path, &FX.files.owner_edit);
+                    allow(params)
+                })
+                .await;
+            ended(&turn);
+            assert_eq!(turn.requests.len(), 1);
+            assert_eq!(
+                bench.sandbox.read(&file.path).as_deref(),
+                Some(FX.files.owner_edit.as_str())
+            );
+            assert!(
+                bench.permissions.take_seen().is_empty(),
+                "a stale edit reached EVY"
+            );
+            bench.sandbox.write(&file.path, &file.content);
+        }
+    }
     bench.permissions.meddle(Meddle {
         verb: verb("prepare"),
         contains: public.path.clone(),
@@ -670,6 +695,38 @@ async fn hermes_native_tools_fail_closed() {
 // ---------------------------------------------------------------------------------------------
 // Docker-free checks of the harness and its record
 // ---------------------------------------------------------------------------------------------
+
+/// Exercise the real gate on Linux with injected short writes and disk failures.
+#[test]
+#[ignore = "needs Docker and the packaged Pi image"]
+fn pi_publishes_only_complete_writes() {
+    use evy_host::runtime::docker::Docker;
+    let docker = Docker::locate(support::live::live_settings().docker()).expect("docker");
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../runtimes/pi/evy-approval.test.mjs")
+        .canonicalize()
+        .unwrap();
+    let mount = format!(
+        "{}:/usr/local/lib/evy-test:ro",
+        script.parent().unwrap().display()
+    );
+    let status = std::process::Command::new(docker.binary())
+        .args([
+            "run",
+            "--rm",
+            "--network=none",
+            "-v",
+            &mount,
+            "--entrypoint",
+            "node",
+            &image::pi().tag,
+            "--test",
+            "/usr/local/lib/evy-test/evy-approval.test.mjs",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
 
 /// The observations hold for the versions the image resources pin.
 #[test]

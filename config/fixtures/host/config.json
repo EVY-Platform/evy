@@ -72,6 +72,7 @@
       "rank_refresh_ms": 47,
       "approval_timeout_ms": 59,
       "intent_timeout_ms": 53,
+      "grant_lifetime_ms": 61,
       "backoff_multiplier": 3,
       "restart_attempts": 2
     },
@@ -93,6 +94,7 @@
       "rank_refresh_ms": 147,
       "approval_timeout_ms": 159,
       "intent_timeout_ms": 153,
+      "grant_lifetime_ms": 163,
       "backoff_multiplier": 1,
       "restart_attempts": 4
     },

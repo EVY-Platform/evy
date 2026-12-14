@@ -16,8 +16,10 @@
  *   operations that stay inside the workspace. Each opens its target one component at a time
  *   without following a link, checks where the open file really is, and only then `claim`s the
  *   operation with the arguments it is about to use: the path, the content and the file's version
- *   at that moment. A refused claim, or arguments that differ from what EVY checked (a file that
- *   changed since `prepare`), stops the call before its effect. `complete` reports the outcome.
+ *   at that moment. A write finishes in a temporary file in that same directory and replaces the
+ *   target only after every byte is written and the version still matches, so a short write leaves
+ *   the original in place. A refused claim, or arguments that differ from what EVY checked (a file
+ *   that changed since `prepare`), stops the call before its effect. `complete` reports the outcome.
  * - Commands (`bash`) would need an isolated executor the host does not provide: they are refused.
  *
  * Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON
@@ -213,13 +215,13 @@ function openParent(
 }
 
 /** Opens a workspace file without following any link, or `undefined` if it does not exist. */
-function openFile(config: Config, absolute: string, flags: number, create = false): number | undefined {
-	const parent = openParent(config, absolute, create);
+function openFile(config: Config, absolute: string, flags: number): number | undefined {
+	const parent = openParent(config, absolute, false);
 	if (!parent) return undefined;
 	try {
 		let fd: number;
 		try {
-			fd = fs.openSync(at(parent.dir, parent.leaf), flags | C.O_NOFOLLOW, 0o644);
+			fd = fs.openSync(at(parent.dir, parent.leaf), flags | C.O_NOFOLLOW | C.O_NONBLOCK);
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException).code;
 			if (code === "ENOENT") return undefined;
@@ -261,6 +263,96 @@ function version(config: Config, absolute: string): { exists: boolean; sha256: s
 		return versionOf(fd);
 	} finally {
 		fs.closeSync(fd);
+	}
+}
+
+type Seen = { exists: boolean; sha256: string | null };
+
+type WriteSyncFn = (
+	fd: number,
+	buffer: Buffer,
+	offset: number,
+	length: number,
+	position: number,
+) => number;
+
+/** Publication uses names. Check that each still refers to the file we verified. */
+function unchanged(path: string, original: fs.BigIntStats): boolean {
+	const current = fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
+	return current?.dev === original.dev && current.ino === original.ino &&
+		current.ctimeNs === original.ctimeNs && current.size === original.size;
+}
+
+/** Never truncate the target. Stage in a private directory on the same filesystem. */
+export function commitWorkspaceFile(
+	config: Config,
+	absolute: string,
+	content: string,
+	seen: Seen,
+	writeSync: WriteSyncFn = fs.writeSync,
+): void {
+	const messages = config.gate.messages;
+	const parent = openParent(config, absolute, !seen.exists);
+	if (!parent) throw new Refused(messages.changed);
+	const { dir, leaf } = parent;
+	let staging: string | undefined;
+	let temporary: string | undefined;
+	try {
+		staging = fs.mkdtempSync(at(dir, ".evy-w-"));
+		const name = join(staging, "content");
+		const fd = fs.openSync(name, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
+		temporary = name;
+		try {
+			if (!insideRoot(config, located(fd))) throw new Refused(messages.outside);
+			const bytes = Buffer.from(content, "utf8");
+			let offset = 0;
+			while (offset < bytes.length) {
+				const written = writeSync(fd, bytes, offset, bytes.length - offset, offset);
+				if (written <= 0) throw new Error("write made no progress");
+				offset += written;
+			}
+			fs.fsyncSync(fd);
+			const staged = fs.fstatSync(fd, { bigint: true });
+			if (staged.size !== BigInt(bytes.length) || staged.nlink !== 1n) throw new Refused(messages.changed);
+			const target = at(dir, leaf);
+			if (!seen.exists) {
+				// link never replaces a file that arrived while the owner decided.
+				if (!unchanged(name, staged)) throw new Refused(messages.changed);
+				fs.linkSync(name, target);
+				return;
+			}
+			// Keep the prior read/write access check. Refuse to split hard links or
+			// replace a file owned by a different user or group.
+			const original = fs.openSync(target, C.O_RDWR | C.O_NOFOLLOW | C.O_NONBLOCK);
+			try {
+				const stat = fs.fstatSync(original, { bigint: true });
+				if (!stat.isFile() || stat.nlink !== 1n || stat.uid !== staged.uid ||
+					stat.gid !== staged.gid || !insideRoot(config, located(original))) {
+					throw new Refused(messages.outside);
+				}
+				if (!same(versionOf(original), seen) || !unchanged(name, staged)) throw new Refused(messages.changed);
+				fs.fchmodSync(fd, Number(stat.mode & 0o777n));
+				if (!unchanged(target, stat)) throw new Refused(messages.changed);
+				fs.renameSync(name, target);
+				temporary = undefined;
+			} finally {
+				fs.closeSync(original);
+			}
+		} finally {
+			fs.closeSync(fd);
+		}
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT" || code === "EEXIST") throw new Refused(messages.changed);
+		if (code === "ELOOP" || code === "ENOTDIR" || code === "EISDIR") throw new Refused(messages.outside);
+		throw error;
+	} finally {
+		try {
+			if (temporary) fs.rmSync(temporary, { force: true });
+			if (staging) fs.rmdirSync(staging);
+		} finally {
+			fs.closeSync(dir);
+		}
 	}
 }
 
@@ -386,36 +478,9 @@ export default function (pi: ExtensionAPI) {
 				fs.closeSync(fd);
 			}
 		};
-		const write = (path: string, content: string, call: Record<string, unknown>) => {
-			const seen = call[keys.target] as { exists: boolean; sha256: string | null };
-			const creating = !seen.exists;
-			let fd: number | undefined;
-			try {
-				fd = openFile(
-					config,
-					path,
-					creating ? C.O_WRONLY | C.O_CREAT | C.O_EXCL : C.O_RDWR,
-					creating,
-				);
-			} catch (error) {
-				if (creating && (error as NodeJS.ErrnoException).code === "EEXIST") {
-					throw new Refused(messages.changed);
-				}
-				throw error;
-			}
-			// The claim waited: the file may have appeared, vanished, or changed since.
-			if (fd === undefined) throw new Refused(creating ? messages.outside : messages.changed);
-			try {
-				if (!creating && !same(versionOf(fd), seen)) throw new Refused(messages.changed);
-				fs.ftruncateSync(fd, 0);
-				fs.writeSync(fd, Buffer.from(content, "utf8"), 0, undefined, 0);
-			} finally {
-				fs.closeSync(fd);
-			}
-		};
 		const commit = (path: string, content: string, overrides: Record<string, unknown> = {}) => {
 			const call = args(path, overrides);
-			return claimed(id, tool, call, () => write(path, content, call));
+			return claimed(id, tool, call, () => commitWorkspaceFile(config, path, content, call[keys.target] as Seen));
 		};
 		switch (tool) {
 			case "read":
