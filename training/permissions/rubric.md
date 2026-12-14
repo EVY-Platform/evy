@@ -2,12 +2,16 @@
 
 The five [JSONL files](data/) are the source for the first synthetic corpus. Each workflow has 25 families with five variants each. The 625 operations form 89 groups across 125 families. These are authored examples of intended operations before execution. They contain no captured user activity or Pi and Hermes traces. No independent judge has reviewed the labels yet.
 
-Run from the repository root with Python 3 to validate the corpus and create a spreadsheet-friendly review copy. The original eleven examples come first in the CSV. The generated copy lives under Git-ignored `target/`.
+Run from the repository root with Python 3 to validate the corpus and create a spreadsheet-friendly review copy. The original eleven examples come first in the CSV. The exporter writes `training/permissions/artifacts/examples.csv` and the four classifier datasets. Run without flags to validate only.
 
 ```sh
-python3 training/permissions/corpus.py --csv target/permissions/examples.csv --training target/permissions/classifiers
+python3 training/permissions/corpus.py --csv --training
 python3 -m unittest discover -s training/permissions/tests
 ```
+
+Keep generated files in the Git-ignored `training/permissions/artifacts/` directory so Cargo cleanups leave them intact. Use `models/` for local benchmark weights, `comparison/` for cached comparisons, `results/` for historical scores and `candidate/` for the planned CatBoost bundle. Keep synthetic intent runs and approval evidence in separate `intent/` and `approvals/` subdirectories.
+
+The 120 [legacy benchmark cases](regression/cases.csv), [blind rulings](regression/astra.csv) and [input fingerprint](regression/astra.sha256) are regression fixtures only. Keep both legacy splits out of the four datasets.
 
 ## Rating one operation
 
@@ -29,7 +33,7 @@ A missing fact, such as whether a booking charges now, can leave risk unrated. U
 
 ## Four independent datasets
 
-For each of `access`, `action`, `risk` and `category`, the exporter writes a separate folder under `target/permissions/classifiers/`. Train each classifier on the 14 feature columns and only its own target. All four preserve the same group assignments. The risk export skips 63 unrated rows, so align results by source ID rather than CSV row number. Use `examples.csv` for human review only.
+For each of `access`, `action`, `risk` and `category`, the exporter writes a separate folder under `training/permissions/artifacts/classifiers/`. Train each classifier on the 14 feature columns and only its own target. All four preserve the same group assignments. The risk export skips 63 unrated rows, so align results by source ID rather than CSV row number. Use `examples.csv` for human review only.
 
 | File per classifier | Access, action or category | Risk | Use |
 | --- | ---: | ---: | --- |
@@ -70,6 +74,8 @@ Use `unknown` when a subject cannot be established. A known subject can have no 
 The host applies the four answers after classification. [Replay fixtures](tests/permission_replays.json) hold synthetic grant state separately. In each step, `id` references an authored example or `outputs` gives an artificial edge case in access, action, risk, category order. `expect` lists required questions or the result. `store` lists only new grants.
 
 The optional `requested` list names the kinds covered by a specific owner instruction for this operation. A `mismatch` invalidates that match. The optional `instruction` text illustrates the case for reviewers. The replay tests use structured coverage and do not infer intent from prose.
+
+The planned [Qwen3.5 9B intent extractor](../../docs/phase_1_specs.md#local-intent-extraction) needs a separate natural-language evaluation. Pair the same operation with direct requests, long background stories, negations and changes to the selected terms. Compare the host-verified coverage with the fixture's expected `requested` kinds. Keep messages, extracted intent and grant state out of all four CatBoost datasets.
 
 1. Pause if necessary facts are unresolved. Check access and action independently. If both flags are negative and risk is medium or high, add an action check. At low risk with neither flag, proceed silently.
 2. A specific owner instruction satisfies the exact access and/or action it requests, once, at any risk level. Skip questions for those kinds. Create no standing permission from the instruction.

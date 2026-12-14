@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
@@ -473,6 +473,8 @@ struct Opts {
     settings: Option<evy_host::config::Settings>,
     /// Answers intent extraction (none: the packaged extractor, which proposes nothing).
     intent: Option<IntentScript>,
+    /// How a scripted extractor is applied. `None` enforces, so a script's matches count.
+    intent_mode: Option<evy_host::config::IntentMode>,
 }
 
 impl Default for Opts {
@@ -487,6 +489,7 @@ impl Default for Opts {
             peer_addrs: BTreeMap::new(),
             settings: None,
             intent: None,
+            intent_mode: None,
         }
     }
 }
@@ -524,12 +527,12 @@ impl Host {
         config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         if let Some(script) = opts.intent {
-            // A scripted extractor stands for a benchmarked one: let its matches count.
-            config.settings = Arc::new(
-                (*config.settings)
-                    .clone()
-                    .with_intent_mode(evy_host::config::IntentMode::Enforce),
-            );
+            // A scripted extractor stands for a benchmarked one. Enforce unless the test says
+            // otherwise, so its matches count.
+            let mode = opts
+                .intent_mode
+                .unwrap_or(evy_host::config::IntentMode::Enforce);
+            config.settings = Arc::new((*config.settings).clone().with_intent_mode(mode));
             parts = parts.with_intent_script(script);
         }
         parts.hooks = opts.hooks;
@@ -3463,9 +3466,13 @@ fn short_approvals() -> evy_host::config::Settings {
 /// The scripted extractor: each fixture request's candidates, matched by its text.
 fn scripted_intent() -> IntentScript {
     Arc::new(|text: &str| {
-        (FX.approvals.intents.values())
+        let answer = FX
+            .approvals
+            .intents
+            .values()
             .find(|case| case.text == text)
-            .map(|case| case.candidates.to_string())
+            .map(|case| case.candidates.to_string());
+        Box::pin(std::future::ready(answer))
     })
 }
 
@@ -3974,6 +3981,98 @@ async fn approval_paid_booking_asks_even_when_the_owner_requested_it() {
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_only_enforcement_acts_on_a_prohibition() {
+    use evy_host::config::IntentMode::{Enforce, Off, Shadow};
+
+    let case = &FX.approvals.intents["prohibited_purchase"];
+    for mode in [Off, Shadow, Enforce] {
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&called);
+        let script = scripted_intent();
+        let opts = Opts {
+            intent_mode: Some(mode),
+            intent: Some(Arc::new(move |text| {
+                flag.store(true, Ordering::SeqCst);
+                script(text)
+            })),
+            ..Opts::default()
+        };
+        let (_fixture, mut host) = approval_host(opts).await;
+        let (chat, gate) = host.streaming_request(case).await;
+        let purchase = call("figma_purchase");
+        if mode == Enforce {
+            let reply = gate.prepare("buy", purchase).await;
+            assert!(
+                denied(&reply, GATE["replies"]["deny"]["reason"].as_str().unwrap()),
+                "{reply}"
+            );
+            assert!(host.snap().pending_approvals.is_empty());
+            assert!(host.stop(&chat).await.cancelled);
+        } else {
+            let waiting = gate.ask("buy", purchase);
+            let question = host.questions(1).await;
+            assert_eq!(
+                (question.kind, question.risk),
+                (ApprovalKind::Action, ApprovalRisk::High)
+            );
+            if mode == Shadow {
+                host.wait_logged("shadow intent: 1 requests, 1 exclusions, 0 unresolved")
+                    .await;
+            }
+            assert!(host.stop(&chat).await.cancelled);
+            assert!(denied(
+                &waiting.await.unwrap().unwrap(),
+                reason("cancelled")
+            ));
+        }
+        host.shutdown().await;
+        assert_eq!(called.load(Ordering::SeqCst), mode != Off);
+    }
+}
+
+#[tokio::test]
+async fn approval_stop_cancels_an_unfinished_extraction() {
+    use evy_host::config::IntentMode::{Enforce, Shadow};
+
+    for mode in [Shadow, Enforce] {
+        let (started, mut calls) = mpsc::unbounded_channel();
+        let opts = Opts {
+            intent_mode: Some(mode),
+            intent: Some(Arc::new(move |_| {
+                let (reply, pending) = oneshot::channel();
+                started.send(reply).unwrap();
+                Box::pin(async move { pending.await.ok() })
+            })),
+            ..Opts::default()
+        };
+        let (_fixture, mut host) = approval_host(opts).await;
+        let (chat, gate) = host.streaming_request(&FX.approvals.intents["figma"]).await;
+        let mut reply = timeout(TIMING.timeout(), calls.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let waiting = gate.ask("buy", call("figma_purchase"));
+        host.wait_logged("asks to use").await;
+        if mode == Shadow {
+            host.questions(1).await;
+        } else {
+            assert!(host.snap().pending_approvals.is_empty());
+        }
+        host.send(Command::CancelTurn);
+        timeout(TIMING.timeout(), reply.closed())
+            .await
+            .expect("extractor still running");
+        assert!(denied(
+            &waiting.await.unwrap().unwrap(),
+            reason("cancelled")
+        ));
+        assert!(host.finish(&chat).await.cancelled);
+        assert!(host.snap().pending_approvals.is_empty());
+        host.shutdown().await;
+    }
 }
 
 #[tokio::test]
