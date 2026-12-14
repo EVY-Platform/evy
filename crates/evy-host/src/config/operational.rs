@@ -13,6 +13,7 @@ pub use super::limits::Limits;
 use super::limits::{
     AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, PermissionLimits, SchedulerLimits,
 };
+use super::os::Os;
 pub use super::timing::Timing;
 
 /// The packaged operational inputs.
@@ -81,26 +82,56 @@ pub fn millis_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Duration>, D::
     Vec::<u64>::deserialize(d).map(|v| v.into_iter().map(Duration::from_millis).collect())
 }
 
-/// Reads whether the host runs on mains power.
+/// How this host's mains state is read. The macOS command was calibrated against `pmset`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PowerProbe {
-    pub program: String,
-    pub args: Vec<String>,
-    /// Text in the output when plugged in.
-    pub plugged_in_marker: String,
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PowerProbe {
+    Command {
+        program: String,
+        args: Vec<String>,
+        /// Text in the output when plugged in.
+        plugged_in_marker: String,
+    },
+    /// A sysfs `power_supply` class. Tests point `root` at a temporary tree.
+    PowerSupply { root: String },
 }
 
-/// Reads the host's available memory.
+/// How this host's available memory is read. The macOS command was calibrated against `vm_stat`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryProbe {
-    pub program: String,
-    pub args: Vec<String>,
-    /// Precedes the page size on the first output line.
-    pub page_size_marker: String,
-    /// Lines whose page counts add up to the available memory.
-    pub available_labels: Vec<String>,
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryProbe {
+    Command {
+        program: String,
+        args: Vec<String>,
+        /// Precedes the page size on the first output line.
+        page_size_marker: String,
+        /// Lines whose page counts add up to the available memory.
+        available_labels: Vec<String>,
+    },
+    /// `sysinfo`: refresh the monitor's [`sysinfo::System`], then `available_memory`.
+    /// Zero is unknown.
+    System {},
+}
+
+/// How this host's default route is read. The macOS probe is frust-connectivity.
+///
+/// A [`Self::DefaultRoute`] reading never yields metered: the route table has no expensive or
+/// constrained flag.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConnectivityProbe {
+    System {},
+    /// IPv4 route table and the sysfs net class. Tests point both at a temporary tree.
+    DefaultRoute {
+        routes: String,
+        interfaces: String,
+        /// `RTF_UP` (`linux/route.h`): the bit of the hexadecimal `Flags` column that marks a
+        /// usable route.
+        up_flag: u32,
+        /// `RTF_REJECT` (`linux/route.h`): unreachable and prohibit routes, which the kernel also
+        /// marks up.
+        reject_flag: u32,
+    },
 }
 
 /// What the engine reads.
@@ -173,6 +204,7 @@ pub struct HostRankSettings {
     pub probe_timeout: Duration,
     pub power_probe: PowerProbe,
     pub memory_probe: MemoryProbe,
+    pub connectivity_probe: ConnectivityProbe,
 }
 
 /// What an ACP connection reads.
@@ -263,8 +295,8 @@ pub(crate) struct Views {
 }
 
 impl Operational {
-    /// The component views of these inputs.
-    pub(crate) fn views(&self) -> Views {
+    /// The component views of these inputs. Host-rank probes are the `os` side of their dictionaries.
+    pub(crate) fn views(&self, os: Os) -> Views {
         let t = &self.timing;
         let l = &self.limits;
         let host = &super::defaults::HOST;
@@ -288,8 +320,9 @@ impl Operational {
                     low_memory_bytes: l.low_memory_bytes(),
                     enough_memory_bytes: l.host_rank.enough_memory_bytes,
                     probe_timeout: t.connect_timeout,
-                    power_probe: probes.power_probe.clone(),
-                    memory_probe: probes.memory_probe.clone(),
+                    power_probe: probes.power_probe.get(os).clone(),
+                    memory_probe: probes.memory_probe.get(os).clone(),
+                    connectivity_probe: probes.connectivity_probe.get(os).clone(),
                 },
                 acp: AcpSettings {
                     initialize_timeout: t.operation_timeout,
