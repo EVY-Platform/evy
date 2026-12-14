@@ -16,6 +16,7 @@ use crate::contracts::{fill, wire_name};
 use crate::record::now_ms;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::LazyLock;
 use tokio::time::Instant;
 
@@ -46,6 +47,7 @@ pub(super) struct Questions {
     pub send: QuestionText,
     pub pay: QuestionText,
     pub command: QuestionText,
+    pub overwrite: QuestionText,
     pub access: QuestionText,
     pub action: QuestionText,
 }
@@ -113,6 +115,15 @@ pub(super) static TEXT: LazyLock<ApprovalText> = LazyLock::new(|| {
         include_str!("../../../../../config/contracts/approval-text.json"),
     )
 });
+
+/// The file's own name, as the overwrite question shows it.
+fn file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}
 
 fn approval_risk(risk: Risk) -> ApprovalRisk {
     match risk {
@@ -239,6 +250,14 @@ impl Core {
                     vec![("site", site.clone())],
                     vec![fact(&labels.site, site.clone())],
                 ),
+                (Shown::File { path }, Kind::Action) if gate.op.target_version().is_some() => {
+                    let file = file_name(path).to_owned();
+                    (
+                        &text.questions.overwrite,
+                        vec![("file", file.clone())],
+                        vec![fact(&labels.file, path.clone())],
+                    )
+                }
                 (Shown::Command { command, folder }, _) => (
                     &text.questions.command,
                     vec![("folder", folder.clone())],

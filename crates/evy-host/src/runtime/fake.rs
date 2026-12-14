@@ -313,6 +313,8 @@ struct Knobs {
     corrupt_import: usize,
     prepare_gate: Option<Arc<Notify>>,
     stop_gate: Option<Arc<Notify>>,
+    /// Agents started from now on finish a cancelled prompt with `end_turn`.
+    end_turn_after_cancel: bool,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
     discarded: Vec<String>,
@@ -402,6 +404,11 @@ impl FakeAdapter {
         let gate = Arc::new(Notify::new());
         self.knobs().prepare_gate = Some(gate.clone());
         gate
+    }
+
+    /// Agents started from now on answer `session/cancel` with a normal `end_turn`.
+    pub fn end_turn_after_cancel(&self) {
+        self.knobs().end_turn_after_cancel = true;
     }
 
     /// The next `stop` waits until the returned gate is notified (`notify_one`).
@@ -513,6 +520,9 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.agent_name())
             .arg("--chunk-delay-ms")
             .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string());
+        if self.knobs().end_turn_after_cancel {
+            cmd.arg("--end-turn-after-cancel");
+        }
         let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
         Ok(StartedRuntime { conn, info })
     }

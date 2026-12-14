@@ -573,7 +573,7 @@ impl PermissionStore {
                 let Authority::Grant(id) = held else {
                     continue;
                 };
-                match grant_in(tx, id.as_str())? {
+                match grant_in(tx, id.as_str(), now_ms)? {
                     Err(code) => return Ok(Err(code)),
                     Ok(grant) if !grant.covers(op, category, *kind) => {
                         return Ok(Err(Code::GrantMismatch));
@@ -715,7 +715,7 @@ impl PermissionStore {
             let held = authorities_in(tx, id)?;
             for h in &held {
                 let failed = match (h.source, &h.grant) {
-                    (Source::Grant, Some(grant)) => grant_in(tx, grant)?.err(),
+                    (Source::Grant, Some(grant)) => grant_in(tx, grant, now_ms)?.err(),
                     (Source::Grant, None) => Some(Code::UnknownGrant),
                     _ if h.spent => Some(Code::AuthorityConsumed),
                     _ if h.expires_at_ms.is_some_and(|at| at <= now_ms) => {
@@ -726,7 +726,8 @@ impl PermissionStore {
                 let Some(code) = failed else {
                     continue;
                 };
-                return if h.source == Source::Grant {
+                let expired = code == Code::AuthorityExpired;
+                return if h.source == Source::Grant && !expired {
                     stop(Some(State::Revoked), h.source, AuditOutcome::Revoked, code)
                 } else {
                     stop(Some(State::Expired), h.source, AuditOutcome::Expired, code)
@@ -1254,6 +1255,105 @@ mod tests {
         assert_eq!(code(stale), Code::AuthorityExpired);
     }
 
+    /// A saved grant that still counts when the operation is prepared has expired by the claim.
+    /// The same id cannot be begun again after that. The clock is the timestamp each call is
+    /// given.
+    #[test]
+    fn operations_grant_expires_between_begin_and_claim() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let life = i64::try_from(settings().grant_lifetime.as_millis()).unwrap();
+        let grant = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
+        let early = op("send-1", "send");
+        store
+            .begin(
+                &early,
+                &category(&early),
+                &[(Kind::Action, Authority::Grant(grant.clone()))],
+                store.policy_version(),
+                FX.now_ms,
+            )
+            .unwrap();
+        let still = FX.now_ms + life - 1;
+        store
+            .claim_dispatch(early.id(), early.digest(), still)
+            .unwrap();
+
+        let late = op("send-2", "send");
+        store
+            .begin(
+                &late,
+                &category(&late),
+                &[(Kind::Action, Authority::Grant(grant.clone()))],
+                store.policy_version(),
+                still,
+            )
+            .unwrap();
+        let expired_at = FX.now_ms + life;
+        assert_eq!(
+            code(store.claim_dispatch(late.id(), late.digest(), expired_at)),
+            Code::AuthorityExpired
+        );
+        assert_eq!(store.state(late.id()).unwrap(), Some(State::Expired));
+        let stale = store.begin(
+            &op("send-3", "send"),
+            &category(&late),
+            &[(Kind::Action, Authority::Grant(grant))],
+            store.policy_version(),
+            expired_at,
+        );
+        assert_eq!(code(stale), Code::AuthorityExpired);
+    }
+
+    /// Saving the same grant after it expires records a new id. An operation prepared on the
+    /// old id stays expired, and that id never authorizes anything again.
+    #[test]
+    fn operations_reissue_does_not_resurrect_expired_authority() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let life = i64::try_from(settings().grant_lifetime.as_millis()).unwrap();
+        let old = store.grant(&new_grant("email_action"), FX.now_ms).unwrap();
+        let send = op("send-1", "send");
+        store
+            .begin(
+                &send,
+                &category(&send),
+                &[(Kind::Action, Authority::Grant(old.clone()))],
+                store.policy_version(),
+                FX.now_ms,
+            )
+            .unwrap();
+        let later = FX.now_ms + life;
+        let renewed = store.grant(&new_grant("email_action"), later).unwrap();
+        assert_ne!(old, renewed);
+        assert_eq!(
+            code(store.claim_dispatch(send.id(), send.digest(), later)),
+            Code::AuthorityExpired
+        );
+        assert_eq!(store.state(send.id()).unwrap(), Some(State::Expired));
+        let on_old = store.begin(
+            &op("send-2", "send"),
+            &category(&send),
+            &[(Kind::Action, Authority::Grant(old))],
+            store.policy_version(),
+            later,
+        );
+        assert_eq!(code(on_old), Code::AuthorityExpired);
+        let fresh = op("send-3", "send");
+        store
+            .begin(
+                &fresh,
+                &category(&fresh),
+                &[(Kind::Action, Authority::Grant(renewed))],
+                store.policy_version(),
+                later,
+            )
+            .unwrap();
+        store
+            .claim_dispatch(fresh.id(), fresh.digest(), later)
+            .unwrap();
+    }
+
     #[test]
     fn operations_policy_version_change_invalidates() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1405,7 +1505,10 @@ mod tests {
         assert_eq!(code(claim(&store, &sent)), Code::AlreadyDispatched);
         assert_eq!(store.unresolved().unwrap(), [sent.id()]);
         assert_eq!(
-            store.lookup(&FX.turn.owner, &FX.turn.host).unwrap().len(),
+            store
+                .lookup(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+                .unwrap()
+                .len(),
             1
         );
         let recent: Vec<_> = (store.history(usize::MAX).unwrap().into_iter())

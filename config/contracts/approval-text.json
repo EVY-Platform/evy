@@ -30,6 +30,12 @@
       "approve": "Run this command",
       "remembers": "Running commands"
     },
+    "overwrite": {
+      "question": "Can EVY overwrite {file}?",
+      "explanation": "This replaces the file that is already there. Approving covers this one overwrite of {file}.",
+      "approve": "Overwrite",
+      "remembers": "Overwriting {file}"
+    },
     "access": {
       "question": "Can EVY look at {subject}?",
       "explanation": "EVY wants to read this to carry on with my request. Approving lets it read this once.",
@@ -75,7 +81,7 @@
     "remember": "Allow and remember",
     "decline": "Don't allow"
   },
-  "remember_explanation": "I can also let EVY do this from now on, and withdraw that at any time.",
+  "remember_explanation": "EVY saves this permission only after I approve the whole operation. It expires automatically, and I can withdraw it sooner.",
   "clipped_explanation": "This step is too long to show in full, so it cannot be approved here.",
   "labels": {
     "site": "Site",

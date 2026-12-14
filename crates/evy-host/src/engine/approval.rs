@@ -12,8 +12,10 @@
 //!   `claim` spends the permit against the final arguments (any change is refused) and
 //!   `complete` records what happened, even after the turn ended.
 //! - **Questions.** One question per check, access before action. Approve counts once for this
-//!   operation; Remember (offered only when the decision table allows remembering) also saves a
-//!   grant; Decline denies. A shell command other than the contract's read-only ones is asked
+//!   operation; Remember (offered only when the decision table allows remembering) stages a
+//!   grant and saves the batch only after every check is approved, the operation is recorded
+//!   and the gate claims its permit. This call uses one-time prompt authority. Decline denies.
+//!   A shell command other than the contract's read-only ones is asked
 //!   about every time and never remembered. Questions are display data ([`ApprovalView`]); the
 //!   reply handles stay here. At most the configured number wait at once: one more stops the
 //!   turn and denies everything still waiting, granting nothing.
@@ -52,8 +54,8 @@ use crate::contracts::wire_name;
 use crate::record::{new_id, now_ms};
 use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{
-    ClaimReply, ClaimRequest, CompleteRequest, ExecutorRequest, Outcome, PreflightRequest,
-    PrepareReply,
+    ClaimReply, ClaimRequest, CompleteRequest, ExecutorRequest, Observed as GateObserved, Outcome,
+    PreflightRequest, PrepareReply,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -140,6 +142,8 @@ impl Approvals {
 /// One gate call of this turn. Its facts live in `op`.
 struct GateOp {
     op: Operation,
+    observed: Option<GateObserved>,
+    staged: Vec<NewGrant>,
     tool: String,
     tool_call_id: String,
     assessment: policy::Assessment,
@@ -327,7 +331,9 @@ impl Core {
     /// The owner's saved grants in plain words, for the snapshot.
     pub(super) fn refresh_grants(&mut self) {
         let owner = self.owner();
-        let views = self.store().map(|store| store.views(&owner, &self.host_id));
+        let views = self
+            .store()
+            .map(|store| store.views(&owner, &self.host_id, now_ms()));
         match views {
             Some(Ok(views)) => self.snap.grants = views,
             Some(Err(e)) => self.log.warn(Component::Engine, format!("{e}")),
@@ -354,8 +360,19 @@ impl Core {
                 request,
                 reply,
             } => {
+                if reply.is_closed() {
+                    return;
+                }
+                let id = request.operation.clone();
                 let answer = self.on_claim(runtime, generation, request);
-                let _ = reply.send(answer);
+                let claimed = matches!(answer, ClaimReply::Claimed { .. });
+                if reply.send(answer).is_ok()
+                    && claimed
+                    && let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(&id))
+                {
+                    let staged = std::mem::take(&mut gate.staged);
+                    self.save_staged(&staged);
+                }
             }
             ExecutorRequest::Complete { request, reply, .. } => {
                 if self.on_complete(request) {
@@ -445,7 +462,9 @@ impl Core {
         // A retry of the same call with the same arguments is the same operation: the digest
         // leaves out the id and the turn.
         let retry = (turn.approvals.ops.iter_mut().rev()).find(|existing| {
-            existing.tool_call_id == request.tool_call_id && existing.op.digest() == op.digest()
+            existing.tool_call_id == request.tool_call_id
+                && existing.op.digest() == op.digest()
+                && existing.observed == request.observed
         });
         if let Some(existing) = retry {
             match &mut existing.state {
@@ -482,6 +501,8 @@ impl Core {
         turn.approvals.ops.push(GateOp {
             assessment,
             op,
+            observed: request.observed,
+            staged: Vec::new(),
             tool: request.tool,
             tool_call_id: request.tool_call_id,
             shown,
@@ -537,7 +558,9 @@ impl Core {
             }
             _ => Coverage::none(op),
         };
-        let saved = self.store().map(|s| s.list(&owner, &self.host_id));
+        let saved = self
+            .store()
+            .map(|s| s.list(&owner, &self.host_id, now_ms()));
         let (saved, store_ok) = match saved {
             Some(Ok(saved)) => (saved, true),
             Some(Err(e)) => {
@@ -674,6 +697,9 @@ impl Core {
     }
 
     /// Record `id` as pending on `authority` and let the gate proceed once.
+    ///
+    /// Grants staged by Remember are saved only when that record commits and the gate claims
+    /// the permit. A refusal, a store failure, a dropped receiver or no reply saves nothing.
     fn begin_operation(&mut self, id: &str, authority: Vec<(Kind, Authority)>, store_ok: bool) {
         if !self.gate_waiting(id) {
             return;
@@ -722,13 +748,33 @@ impl Core {
                 memory_only,
             },
         );
-        if let OpState::Held { reply } | OpState::Asking { reply, .. } = previous {
-            let _ = reply.send(PrepareReply::Proceed {
-                operation: id.to_owned(),
-                permit,
-            });
-        }
         self.drop_questions_of(id);
+        if let OpState::Held { reply } | OpState::Asking { reply, .. } = previous
+            && reply
+                .send(PrepareReply::Proceed {
+                    operation: id.to_owned(),
+                    permit,
+                })
+                .is_err()
+        {
+            self.close_operation(id, Refuse::Deny(TOOL_FACTS.reasons.withdrawn.clone()), None);
+        }
+    }
+
+    /// A successful claim proves the runtime received the permit for this exact operation.
+    fn save_staged(&mut self, staged: &[NewGrant]) {
+        if staged.is_empty() {
+            return;
+        }
+        let Some(store) = self.store() else {
+            return;
+        };
+        if let Err(e) = store.remember(staged, now_ms()) {
+            self.log
+                .warn(Component::Engine, format!("permission not saved: {e}"));
+            return;
+        }
+        self.refresh_grants();
     }
 
     fn drop_questions_of(&mut self, id: &str) {
@@ -827,6 +873,9 @@ impl Core {
             OpState::Claimed => return refused(&wire_name(&Code::AlreadyDispatched)),
             _ => return refused(&reasons.wrong_permit),
         };
+        if gate.observed != request.observed {
+            return refused(&wire_name(&Code::DigestChanged));
+        }
         let digest = match gate.op.digest_of(&request.arguments) {
             Ok(digest) => digest,
             Err(error) => {
@@ -1046,9 +1095,6 @@ impl Core {
             return;
         }
         let reasons = &TOOL_FACTS.reasons;
-        let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
-            return;
-        };
         if decision == OwnerDecision::Decline {
             self.close_operation(
                 id,
@@ -1063,29 +1109,36 @@ impl Core {
             );
             return;
         }
-        if decision == OwnerDecision::Remember && check.remember {
-            let op = &gate.op;
-            let new = NewGrant {
-                owner: self.owner(),
-                host: self.host_id.clone(),
-                account: op.account().map(str::to_owned),
-                account_label: op.resource().domain.clone(),
-                category: check.category.clone(),
-                kind: check.kind,
-                selector: op.resource().domain.clone().map(policy::Selector::Domain),
-                operation: (check.kind == Kind::Action).then(|| op.effect().kind()),
-                risk: check.risk,
-            };
-            if let Some(store) = self.store() {
-                match store.grant(&new, now_ms()) {
-                    Ok(_) => {}
-                    Err(e) => self
-                        .log
-                        .warn(Component::Engine, format!("permission not saved: {e}")),
-                }
-            }
-            self.refresh_grants();
-        }
+        // Prompt authority is one-time for this call. A remembered grant stays staged until the
+        // whole operation is approved, recorded and claimed.
+        let remembered = if decision == OwnerDecision::Remember && check.remember {
+            let owner = self.owner();
+            let host = self.host_id.clone();
+            self.turn
+                .as_ref()
+                .and_then(|t| t.approvals.op(id))
+                .map(|gate| {
+                    let op = &gate.op;
+                    NewGrant {
+                        owner,
+                        host,
+                        account: op.account().map(str::to_owned),
+                        account_label: gate
+                            .observed
+                            .as_ref()
+                            .and_then(|seen| seen.browser.as_ref())
+                            .and_then(|page| page.account_id.clone())
+                            .or_else(|| op.resource().domain.clone()),
+                        category: check.category.clone(),
+                        kind: check.kind,
+                        selector: op.resource().domain.clone().map(policy::Selector::Domain),
+                        operation: (check.kind == Kind::Action).then(|| op.effect().kind()),
+                        risk: check.risk,
+                    }
+                })
+        } else {
+            None
+        };
         let done = {
             let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(id)) else {
                 return;
@@ -1096,6 +1149,9 @@ impl Core {
             else {
                 return;
             };
+            if let Some(grant) = remembered {
+                gate.staged.push(grant);
+            }
             pending.pop_front();
             authority.push((
                 check.kind,
@@ -1261,7 +1317,7 @@ impl Core {
     // -----------------------------------------------------------------------------------------
 
     /// Too many questions at once: stop the turn and deny everything still waiting.
-    fn overflow(&mut self) {
+    pub(super) fn overflow(&mut self) {
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.interrupted = true;
             turn.approvals
@@ -1319,6 +1375,14 @@ impl Core {
             })
             .unwrap_or_default();
         for id in left {
+            if let Some(turn) = self.turn.as_mut()
+                && turn
+                    .approvals
+                    .op(&id)
+                    .is_some_and(|op| matches!(op.state, OpState::Asking { .. }))
+            {
+                turn.approvals.interrupted = true;
+            }
             let category = self
                 .turn
                 .as_ref()
