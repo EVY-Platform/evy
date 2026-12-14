@@ -350,10 +350,15 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[test]
 fn every_resource_and_fixture_has_a_reader() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let readers: String = ["crates", "scripts"]
+    let readers: String = ["crates", "scripts", "training/permissions/tests"]
         .iter()
         .flat_map(|dir| files(&root.join(dir)))
-        .filter(|p| p.extension().is_some_and(|e| e == "rs" || e == "sh"))
+        .filter(|p| {
+            matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("rs" | "sh" | "py")
+            )
+        })
         .map(|p| std::fs::read_to_string(p).unwrap())
         .collect();
     let contracts = root.join("config/contracts");
