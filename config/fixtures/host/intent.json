@@ -116,6 +116,11 @@
     "artifacts": "training/permissions/artifacts/intent",
     "file": "{os}-{arch}-{digest}.jsonl",
     "digest_prefix": 12,
+    "capture": {
+      "variable": "EVY_INTENT_CAPTURE",
+      "file": "rejected/{os}-{arch}-{digest}.jsonl"
+    },
+    "split_variable": "EVY_INTENT_SPLIT",
     "warm_up": "Please open my calendar for tomorrow.",
     "unload": {
       "path": "/api/generate",

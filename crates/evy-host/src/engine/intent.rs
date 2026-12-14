@@ -223,34 +223,40 @@ pub mod benchmark {
         (INTENT.prompt_version.clone(), INTENT.schema_version.clone())
     }
 
-    /// Whether the configured intent model is installed and runnable here.
-    pub async fn probe(settings: &Settings) -> Probe {
-        OllamaExtractor::new(settings).probe().await
+    /// Whether `model` is installed and runnable on the host's Ollama.
+    pub async fn probe(settings: &Settings, model: &str) -> Probe {
+        OllamaExtractor::new(settings).on_model(model).probe().await
     }
 
     /// One extraction.
     pub struct Extraction {
         /// The validated candidates, as JSON, or why there are none.
         pub candidates: Result<Value, Failure>,
+        /// The model's reply text when it arrived and was rejected, for the benchmark's opt-in
+        /// debug capture. `None` for accepted replies and for calls that got no reply.
+        pub rejected_reply: Option<String>,
         /// From sending the request to the parsed reply.
         pub elapsed: Duration,
     }
 
-    /// Run the host's extractor once on `message` with `selections` (a JSON list of trusted
-    /// selections). Fails only when the selections are malformed.
+    /// Run the host's extractor once with `model` on `message` with `selections` (a JSON list
+    /// of trusted selections). Fails only when the selections are malformed.
     pub async fn extract(
         settings: &Settings,
+        model: &str,
         message: &str,
         selections: &Value,
     ) -> Result<Extraction> {
         let input = owner_input(message, selections)?;
-        let extractor = OllamaExtractor::new(settings);
+        let extractor = OllamaExtractor::new(settings).on_model(model);
         let started = Instant::now();
-        let result = extractor.run(&input).await;
+        let (result, reply) = extractor.run_keeping_reply(&input).await;
         let elapsed = started.elapsed();
+        let rejected_reply = reply.filter(|_| result.is_err());
         let candidates = result.map(|c| serde_json::to_value(c).expect("candidates serialize"));
         Ok(Extraction {
             candidates,
+            rejected_reply,
             elapsed,
         })
     }

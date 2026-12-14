@@ -247,9 +247,38 @@ impl OllamaExtractor {
             .await?)
     }
 
+    /// The same extractor on another installed model. Only the intent benchmark uses this, to
+    /// run the platform's agent model.
+    pub(crate) fn on_model(self, model: &str) -> OllamaExtractor {
+        OllamaExtractor {
+            model: model.to_owned(),
+            ..self
+        }
+    }
+
     /// Extract the owner's request. A message that cannot be sent whole gives an unresolved
     /// choice; every other failure is its reason code.
     pub(crate) async fn run(&self, input: &OwnerInput) -> Result<Candidates, Failure> {
+        self.run_keeping_reply(input).await.0
+    }
+
+    /// [`run`](Self::run), also returning the model's reply text whenever one arrived. Only the
+    /// intent benchmark's opt-in capture of rejected replies keeps it: the engine drops it with
+    /// the turn.
+    pub(crate) async fn run_keeping_reply(
+        &self,
+        input: &OwnerInput,
+    ) -> (Result<Candidates, Failure>, Option<String>) {
+        let mut kept = None;
+        let result = self.extract_into(input, &mut kept).await;
+        (result, kept)
+    }
+
+    async fn extract_into(
+        &self,
+        input: &OwnerInput,
+        kept: &mut Option<String>,
+    ) -> Result<Candidates, Failure> {
         if !self.verified_loopback() {
             return Err(Failure::NotLoopback);
         }
@@ -287,13 +316,13 @@ impl OllamaExtractor {
             .await
             .map_err(|_| Failure::Timeout)??;
         let reply: ChatReply = serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)?;
+        let content = &*kept.insert(reply.message.content);
         let used =
             reply.prompt_eval_count.unwrap_or_default() + reply.eval_count.unwrap_or_default();
         if used >= options.num_ctx {
             return Err(Failure::Truncated);
         }
-        let candidates =
-            Candidates::parse(&reply.message.content).map_err(|_| Failure::InvalidReply)?;
+        let candidates = Candidates::parse(content).map_err(|_| Failure::InvalidReply)?;
         candidates
             .validate(input)
             .map_err(|_| Failure::InvalidEvidence)?;
