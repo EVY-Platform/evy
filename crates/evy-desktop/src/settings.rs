@@ -618,9 +618,9 @@ impl DesktopSettings {
     }
 
     /// Each binding's keys in the canonical spelling for the OS these settings were parsed for,
-    /// with its action. GPUI installs a binding by parsing its keys without an OS, which refuses
-    /// `secondary-`; the canonical spelling never contains it. Fails on keys that do not parse
-    /// ([`Self::validate`] refuses them).
+    /// with its action. GPUI would resolve `secondary-` for the OS it runs on; the canonical
+    /// spelling never contains it, so the binding matches the keys [`Self::shortcut_hint`] prints
+    /// for the settings' OS. Fails on keys that do not parse ([`Self::validate`] refuses them).
     pub fn installed_keybindings(&self) -> Result<Vec<(String, AppAction)>> {
         let os = self.host_os();
         self.keybindings

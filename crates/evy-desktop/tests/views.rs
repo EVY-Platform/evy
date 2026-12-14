@@ -2051,8 +2051,8 @@ fn a_theme_override_restyles_every_view(
 }
 
 /// Remapped bindings drive both the shortcut and the hint the views print for it, including a
-/// multi-key chord. Each OS is parsed on its own: the chords are that OS's bindings, and a
-/// `secondary-` binding installs as that OS's modifier.
+/// multi-key chord. Each OS is parsed on its own and runs as that OS's application: the chords
+/// are that OS's bindings, and a `secondary-` binding installs as that OS's modifier.
 #[gpui::test]
 fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(
     macos: &mut TestAppContext,
@@ -2063,6 +2063,14 @@ fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(
 }
 
 fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
+    let platform = cx.read(|cx| cx.platform_info());
+    cx.set_platform_info(gpui::PlatformInfo {
+        os: match os {
+            Os::Macos => gpui::OperatingSystem::Mac,
+            Os::Linux => gpui::OperatingSystem::Linux,
+        },
+        ..platform
+    });
     let keys = FX.remapped_keys.get(os);
     let settings = settings_with(os, |doc| {
         let bindings = doc["keybindings"][os.as_str()].as_array_mut().unwrap();
