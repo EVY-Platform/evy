@@ -76,8 +76,12 @@ load_distro() {
         fail "unknown distro '$distro' (expected a key of .distros)"
     need image ".distros[\"$distro\"].image"
     need dockerfile ".distros[\"$distro\"].dockerfile"
-    # Absent platform means the native architecture (Ubuntu). Arch sets linux/amd64.
+    # Absent platform means DOCKER_DEFAULT_PLATFORM, else the native architecture (Ubuntu). Arch
+    # sets linux/amd64. Passing it explicitly puts it in the image inputs hash.
     platform=$(jq -r --arg distro "$distro" '.distros[$distro].platform // empty' "$CONFIG")
+    if [ -z "$platform" ] && [ -n "${DOCKER_DEFAULT_PLATFORM-}" ]; then
+        platform=$DOCKER_DEFAULT_PLATFORM
+    fi
     plain_name dockerfile "$dockerfile"
     need image_repository .image_repository
     need context .context
@@ -156,9 +160,13 @@ build_image() {
         echo "=== reuse $tag ==="
         return 0
     fi
-    args+=(--label "evy.inputs=${inputs}" "$ROOT/$context")
+    # A builder that does not load its result would leave the old image under the tag.
+    args+=(--load --label "evy.inputs=${inputs}" "$ROOT/$context")
     echo "=== build $tag ==="
     "${args[@]}"
+    current=$(docker image inspect --format '{{ index .Config.Labels "evy.inputs" }}' "$tag" 2>/dev/null || true)
+    [ "$current" = "$inputs" ] ||
+        fail "the build did not load $tag into the local image store (it does not carry evy.inputs=${inputs})"
 }
 
 # A previous run's files may be owned by the test uid. Refuse to delete them
