@@ -40,6 +40,9 @@
 //!   resolves.
 
 mod approval;
+// The offline classifier has no caller in the turn loop.
+#[cfg_attr(not(test), allow(dead_code))]
+mod classifier;
 pub(crate) mod facts;
 pub(crate) mod grants;
 mod history;
@@ -149,7 +152,8 @@ impl EngineParts {
 }
 
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
-pub type IntentScript = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub type IntentScript =
+    Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// Test-only knobs. The defaults change nothing.
 #[derive(Clone, Debug, Default)]
@@ -213,6 +217,11 @@ impl Engine {
                 ))),
                 SyncConfig::from_host_config(config),
             )
+            // The one place a local intent extractor is chosen: Ollama on this machine only.
+            // `IntentSettings::mode` decides whether its result may cover anything.
+            .with_intent(Arc::new(intent::ollama::OllamaExtractor::new(
+                &config.settings,
+            )))
         })
     }
 
@@ -481,11 +490,11 @@ enum TaskMsg {
         conn_id: u64,
         result: Result<SessionReady>,
     },
-    /// What the owner asked for in the turn `generation` (`None`: no coverage).
+    /// What the owner asked for in the turn `generation`. Errors provide no coverage.
     Intent {
         generation: u64,
         conn_id: Option<u64>,
-        result: Option<(intent::OwnerInput, intent::Candidates)>,
+        result: Result<(intent::OwnerInput, intent::Candidates), &'static str>,
     },
 }
 
@@ -1014,7 +1023,7 @@ impl Core {
         &mut self,
         work: impl Future<Output = TaskMsg> + Send + 'static,
         on_panic: impl FnOnce(String) -> TaskMsg + Send + 'static,
-    ) {
+    ) -> tokio::task::AbortHandle {
         let tx = self.tasks_tx.clone();
         self.tasks.spawn(async move {
             let msg = match AssertUnwindSafe(work).catch_unwind().await {
@@ -1022,7 +1031,7 @@ impl Core {
                 Err(panic) => on_panic(panic_message(panic.as_ref())),
             };
             let _ = tx.send(msg);
-        });
+        })
     }
 
     fn on_started(&mut self, op: u64, result: Result<StartedRuntime>) {
