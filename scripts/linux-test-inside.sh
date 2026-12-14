@@ -126,11 +126,9 @@ clippy_all() {
 
 # The README's macOS command is `cargo test -p evy-host` with no `--locked`. The same
 # ignored binaries run here under `--workspace --locked`, like every other cargo command
-# in this harness, and `--no-fail-fast` so one failure does not hide the rest. The model
-# is the small one from config.
+# in this harness, and `--no-fail-fast` so one failure does not hide the rest.
 live_tests() {
-    run_as_user env "EVY_MODEL=${LIVE_MODEL}" \
-        cargo test --workspace --locked --no-fail-fast --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
+    run_as_user cargo test --workspace --locked --no-fail-fast --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
 }
 
 live_screenshots() {
@@ -289,6 +287,9 @@ run_root() {
     chown_mounts
     run_step "git safe.directory" trust_checkout
     if [ "$tier" = live ]; then
+        # Every live step starts real hosts; without this they pull the packaged Linux model,
+        # which neither fits the disk nor answers within the tests' timeouts on a CPU.
+        export EVY_MODEL=$LIVE_MODEL
         run_step "start dockerd" start_dockerd
         if [ "$dockerd_ready" = 1 ]; then
             run_step "live tests" live_tests
