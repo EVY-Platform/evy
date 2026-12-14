@@ -23,6 +23,7 @@ fail() {
 require_tools() {
     command -v docker >/dev/null || fail "docker is required"
     command -v jq >/dev/null || fail "jq is required"
+    command -v git >/dev/null || fail "git is required"
     docker info >/dev/null 2>&1 || fail "docker is not running"
 }
 
@@ -145,8 +146,17 @@ build_image() {
         --build-arg "OLLAMA_VERSION=${ollama_version}"
         --build-arg "TEST_USER=${test_user}"
         --build-arg "TEST_UID=${test_uid}"
-        "$ROOT/$context"
     )
+    # Docker Desktop evicts the build cache when its disk fills, and a rebuild needs several
+    # GB. Reuse the image when its Dockerfile and build arguments are unchanged.
+    local inputs current
+    inputs=$({ cat "$ROOT/$context/$dockerfile"; printf '%s\n' "${args[@]}"; } | git hash-object --stdin)
+    current=$(docker image inspect --format '{{ index .Config.Labels "evy.inputs" }}' "$tag" 2>/dev/null || true)
+    if [ "$current" = "$inputs" ]; then
+        echo "=== reuse $tag ==="
+        return 0
+    fi
+    args+=(--label "evy.inputs=${inputs}" "$ROOT/$context")
     echo "=== build $tag ==="
     "${args[@]}"
 }
