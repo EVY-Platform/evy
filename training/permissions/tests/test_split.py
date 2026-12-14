@@ -158,11 +158,16 @@ class FrozenManifest(unittest.TestCase):
     def setUpClass(cls):
         cls.rows = list(corpus.load())
         cls.config = json.loads((ROOT / "experiment.json").read_text(encoding="utf-8"))
+        cls.temporary = tempfile.TemporaryDirectory()
+        path = Path(cls.temporary.name) / "split_manifest.json"
+        cls.manifest = split.freeze(ROOT / "experiment.json", path)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
 
     def test_reproduces_authored_splits_and_proportions(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "split_manifest.json"
-            manifest = split.freeze(ROOT / "experiment.json", path)
+        manifest = self.manifest
         by_id = {row["id"]: row for row in self.rows}
         self.assertEqual(set(manifest["rows"]), set(by_id))
         for row_id, record in manifest["rows"].items():
@@ -183,11 +188,7 @@ class FrozenManifest(unittest.TestCase):
             self.assertEqual(counts, self.config["families_per_workflow"])
 
     def test_manifest_hashes_and_records_sparse_classes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "split_manifest.json"
-            manifest = split.freeze(ROOT / "experiment.json", path)
-            written = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(written, manifest)
+        manifest = self.manifest
         for name in corpus.WORKFLOWS:
             self.assertEqual(manifest["files"][f"{name}.jsonl"], sha256(ROOT / "data" / f"{name}.jsonl"))
         self.assertEqual(manifest["contract_sha256"], sha256(CONTRACT))

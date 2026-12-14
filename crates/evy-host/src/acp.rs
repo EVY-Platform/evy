@@ -51,7 +51,7 @@
 //! (`Done(Failed)`), unknown notifications and update variants (logged). Our own request ids are
 //! numbers; a response whose id is the same number as a string is accepted too.
 
-pub mod permission;
+mod permission;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -194,6 +194,24 @@ impl State {
         self.pending
             .values()
             .any(|p| matches!(p, Pending::Load { .. }))
+    }
+
+    /// The in-flight, uncancelled prompt of `session`, when the connection is not loading or
+    /// closing. The sender is that prompt's ordered stream: registration and retirement both
+    /// push on it while this state is locked.
+    fn live_prompt(&self, session: &str) -> Option<(u64, mpsc::UnboundedSender<TurnEvent>)> {
+        if self.loading() || self.closing {
+            return None;
+        }
+        self.pending.iter().find_map(|(id, pending)| match pending {
+            Pending::Prompt {
+                session_id,
+                tx,
+                cancelled: false,
+                ..
+            } if session_id == session => Some((*id, tx.clone())),
+            _ => None,
+        })
     }
 
     /// Answers every waiting permission request of `prompt` with `cancelled` and tells the
@@ -1050,19 +1068,9 @@ impl Dispatcher {
                 .send(Outgoing::Line(permission::cancelled(&id).to_string()));
         };
 
-        // Decided, registered and pushed with the lock held, in wire order.
+        // Registration, the stream event and retirement share this lock and the prompt's stream.
         let mut state = self.shared.lock();
-        let prompt = state.pending.iter().find_map(|(key, p)| match p {
-            Pending::Prompt {
-                session_id,
-                tx,
-                cancelled: false,
-                ..
-            } if session_id == session => Some((*key, tx.clone())),
-            _ => None,
-        });
-        let eligible = prompt.filter(|_| !state.loading() && !state.closing);
-        let Some((prompt, tx)) = eligible else {
+        let Some((prompt, tx)) = state.live_prompt(session) else {
             drop(state);
             refuse();
             self.log.warn(
@@ -1134,29 +1142,35 @@ impl Dispatcher {
             );
             return;
         }
-        if let Some(Pending::Prompt { watch, .. }) = state.pending.get_mut(&prompt)
-            && watch.is_none()
-        {
-            let (ended_tx, ended) = oneshot::channel();
-            *watch = Some(ended_tx);
-            tokio::spawn(watch_reader(
-                self.shared.clone(),
-                self.out.clone(),
-                self.log.clone(),
-                prompt,
-                tx.clone(),
-                ended,
-            ));
-        }
-        self.log.info(
-            Component::Acp,
-            format!(
-                "{method} {key} in {session} ({}) waits for a reply",
-                request.kind_label()
-            ),
-        );
+        self.watch_reader_once(&mut state, prompt, &tx);
         state.inbound.insert(prompt, request.clone());
         let _ = tx.send(TurnEvent::PermissionRequested(request));
+    }
+
+    /// The first request that waits on `prompt` starts [`watch_reader`]. Later requests of the
+    /// same prompt share that watch. Dropping the prompt's registration ends it.
+    fn watch_reader_once(
+        &self,
+        state: &mut State,
+        prompt: u64,
+        stream: &mpsc::UnboundedSender<TurnEvent>,
+    ) {
+        let Some(Pending::Prompt { watch, .. }) = state.pending.get_mut(&prompt) else {
+            return;
+        };
+        if watch.is_some() {
+            return;
+        }
+        let (ended_tx, ended) = oneshot::channel();
+        *watch = Some(ended_tx);
+        tokio::spawn(watch_reader(
+            self.shared.clone(),
+            self.out.clone(),
+            self.log.clone(),
+            prompt,
+            stream.clone(),
+            ended,
+        ));
     }
 
     fn handle_notification(&self, method: &str, message: &Value) {

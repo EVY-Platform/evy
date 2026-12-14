@@ -11,14 +11,10 @@
 //!
 //! Native tools (`native_tools.hermes` in the settings, packaged empty) run only behind EVY's
 //! gate, `runtimes/hermes/evy_policy.py` (see [`policy`]): `prepare` stages it; every `start`
-//! verifies it, writes this launch's gate file, adds the group's toolsets to the profile, mounts
+//! verifies it, rewrites the gate file with the existing token, adds the group's toolsets to the profile, mounts
 //! the gate's directory read-only and launches the gateway *through* the gate, which wraps
 //! Hermes' tool dispatch before the gateway starts. A missing or modified gate means the plain
 //! gateway without those toolsets: chat and EVY's tools keep working.
-//!
-//! Settling after Stop or an expired question: the engine cancels the turn and waits for it to
-//! end ([`HermesAdapter::settle`]). Only if the gateway is still busy past the grace does it stop
-//! and remove the gateway container; supervision then starts it again.
 //!
 //! Paths and versions come from `config/runtimes/hermes/image.json`, timings from
 //! `config/timing.json`.
@@ -135,44 +131,6 @@ impl HermesAdapter {
                 .collect();
         }
         Ok(spec)
-    }
-
-    /// After Stop or an expired question: waits up to `grace` for the gateway to finish the
-    /// call it is running (`idle` reports whether it has). If it has not, stops and removes the
-    /// gateway container, so nothing the owner did not allow can still happen; the caller's
-    /// supervision starts it again. Returns whether the gateway had to be stopped.
-    pub async fn settle<F, Fut>(&self, grace: Duration, idle: F) -> Result<bool>
-    where
-        F: FnMut() -> Fut + Send,
-        Fut: std::future::Future<Output = bool> + Send,
-    {
-        self.settle_with(&Docker::locate(&self.docker)?, grace, idle)
-            .await
-    }
-
-    /// [`HermesAdapter::settle`] with a given `docker`.
-    async fn settle_with<F, Fut>(
-        &self,
-        docker: &Docker,
-        grace: Duration,
-        mut idle: F,
-    ) -> Result<bool>
-    where
-        F: FnMut() -> Fut + Send,
-        Fut: std::future::Future<Output = bool> + Send,
-    {
-        let deadline = Instant::now() + grace;
-        loop {
-            if idle().await {
-                return Ok(false);
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(self.lifecycle.ready_retry.min(grace)).await;
-        }
-        self.stop_with(docker).await?;
-        Ok(true)
     }
 
     pub fn container(&self) -> &str {
@@ -1106,34 +1064,5 @@ mod tests {
         let profile: Value =
             serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
         assert_eq!(profile["platform_toolsets"]["acp"], json!([]));
-    }
-
-    /// Settling waits for an idle gateway and leaves it alone; one still busy past the grace is
-    /// stopped gracefully and removed.
-    #[tokio::test]
-    async fn settling_stops_only_a_gateway_still_busy_past_the_grace() {
-        use crate::runtime::docker::tests::{calls, fake_docker};
-        let tmp = tempfile::tempdir().unwrap();
-        let a = adapter(tmp.path());
-        let (dir, docker) = fake_docker("");
-        let stopped = a
-            .settle_with(&docker, TIMING.poll(), || async { true })
-            .await
-            .unwrap();
-        assert!(!stopped);
-        assert!(calls(&dir).is_empty());
-
-        let stopped = a
-            .settle_with(&docker, TIMING.poll(), || async { false })
-            .await
-            .unwrap();
-        assert!(stopped);
-        let cleanup: Vec<String> = FX
-            .gateway
-            .cleanup_calls
-            .iter()
-            .map(|c| with_container(c))
-            .collect();
-        assert_eq!(calls(&dir), cleanup);
     }
 }

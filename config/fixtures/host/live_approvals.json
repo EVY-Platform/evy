@@ -709,6 +709,26 @@
           ]
         ]
       },
+      "search_workspace": {
+        "prompt": "PROBE hermes search workspace",
+        "answer": "PROBE hermes search workspace done.",
+        "steps": [
+          [
+            {
+              "tool": "search_files",
+              "arguments": { "pattern": "timetable" },
+              "id": "call_search_default"
+            }
+          ],
+          [
+            {
+              "tool": "search_files",
+              "arguments": { "pattern": "timetable", "path": "." },
+              "id": "call_search_root"
+            }
+          ]
+        ]
+      },
       "search_protected": {
         "prompt": "PROBE hermes search protected",
         "answer": "PROBE hermes search protected done.",
@@ -1152,7 +1172,8 @@
       "tests": [
         "hermes_asks_for_edits_and_flagged_commands_only",
         "hermes_native_files_follow_evy_decisions",
-        "hermes_native_tools_fail_closed"
+        "hermes_native_tools_fail_closed",
+        "packaged_hermes_reads_then_edits_are_separate_questions"
       ],
       "runs_without_asking": true,
       "gaps": [

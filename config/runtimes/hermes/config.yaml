@@ -12,8 +12,8 @@ agent:
   disabled_toolsets: [mobile_device, cronjob]
 platform_toolsets:
   acp: []
-# Hermes' own questions stay on (EVY's gate decides first). The timeout, in seconds, must outlast
-# EVY's approval timeout plus grace (checked when the settings load).
+# Hermes asks about edits first; EVY's gate decides after that. The timeout, in seconds, must
+# outlast EVY's approval timeout plus grace (checked when the settings load).
 approvals:
   mode: manual
   timeout: 300

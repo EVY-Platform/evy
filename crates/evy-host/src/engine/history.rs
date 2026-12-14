@@ -7,7 +7,11 @@
 //!   already running is awaited: the engine must not release its lock while one uses the
 //!   database. If every history sender is dropped first, only the worker ends.
 
+use super::grants::PermissionStore;
+use rusqlite::{Connection, OpenFlags};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::Result;
 use tokio::sync::{mpsc, oneshot};
@@ -21,6 +25,14 @@ use crate::store::Store;
 /// for its sender to be dropped).
 pub type HistoryGate = Arc<Mutex<std::sync::mpsc::Receiver<()>>>;
 
+/// Published only after recovery succeeds. A read never takes the writer's mutex.
+#[derive(Clone)]
+struct PermissionHistory {
+    path: PathBuf,
+    timeout: Duration,
+    limit: usize,
+}
+
 /// The running worker, owned by the engine loop.
 pub(super) struct HistoryWorker {
     stop: Option<oneshot::Sender<()>>,
@@ -32,12 +44,25 @@ impl HistoryWorker {
     /// Spawn the worker on the current tokio runtime.
     pub fn start(
         store: Arc<Store>,
+        permissions: Option<&PermissionStore>,
         gate: Option<HistoryGate>,
         requests: mpsc::UnboundedReceiver<HistoryRequest>,
         log: LogSink,
     ) -> Self {
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(run(store, gate, requests, stopped, log.clone()));
+        let permissions = permissions.map(|store| PermissionHistory {
+            path: store.path().to_owned(),
+            timeout: store.settings().busy_timeout,
+            limit: store.settings().limits.history_rows,
+        });
+        let task = tokio::spawn(run(
+            store,
+            gate,
+            requests,
+            stopped,
+            log.clone(),
+            permissions,
+        ));
         HistoryWorker {
             stop: Some(stop),
             task: Some(task),
@@ -72,6 +97,7 @@ async fn run(
     mut requests: mpsc::UnboundedReceiver<HistoryRequest>,
     mut stop: oneshot::Receiver<()>,
     log: LogSink,
+    permissions: Option<PermissionHistory>,
 ) {
     loop {
         let request = tokio::select! {
@@ -84,6 +110,27 @@ async fn run(
         };
         let (store, gate) = (store.clone(), gate.clone());
         match request {
+            HistoryRequest::Permissions { reply } => {
+                let permissions = permissions.clone();
+                answer(
+                    reply,
+                    &log,
+                    gate,
+                    "permission history".to_owned(),
+                    "EVY couldn't load what it has done.",
+                    move || {
+                        let reader = permissions
+                            .ok_or_else(|| anyhow::anyhow!("permission store unavailable"))?;
+                        let conn = Connection::open_with_flags(
+                            &reader.path,
+                            OpenFlags::SQLITE_OPEN_READ_ONLY,
+                        )?;
+                        conn.busy_timeout(reader.timeout)?;
+                        Ok(PermissionStore::history_from(&conn, reader.limit)?)
+                    },
+                )
+                .await
+            }
             HistoryRequest::List { reply } => {
                 let failed = "EVY couldn't load the chat list.";
                 answer(

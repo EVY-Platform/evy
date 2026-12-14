@@ -62,7 +62,7 @@ pub struct BankSite {
 }
 
 pub static SITES: LazyLock<Sites> = LazyLock::new(|| {
-    let fixture: Value = super::live::fixture(
+    let fixture: Value = crate::support::live::fixture(
         "live_approvals.json",
         include_str!("../../../../config/fixtures/host/live_approvals.json"),
     );
