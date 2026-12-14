@@ -256,6 +256,19 @@
       }
     },
     {
+      "why": "linux: localhost in both overrides is normalised before the same-origin check",
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "http://localhost:11500",
+        "EVY_DOCKER_OLLAMA_URL": "http://localhost:11500/v1"
+      },
+      "expect": {
+        "ollama": "http://127.0.0.1:11500",
+        "management": "local",
+        "container_base": "http://127.0.0.1:11500/v1"
+      }
+    },
+    {
       "why": "linux: containers reach an IPv6 loopback origin at that origin, not through the gateway",
       "os": "linux",
       "env": {

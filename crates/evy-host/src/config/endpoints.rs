@@ -109,6 +109,17 @@ fn parse_http(name: &str, value: &str, shape: &str) -> Result<Url> {
     Ok(url)
 }
 
+/// `localhost` becomes 127.0.0.1, so URLs naming this machine compare equal however they spell it.
+fn normalise_localhost(url: &mut Url) {
+    if url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
+    {
+        url.set_ip_host(IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .expect("http URLs accept an IP host");
+    }
+}
+
 /// Parse the host Ollama origin (packaged default or `EVY_OLLAMA_URL`).
 pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
     let shape = format!("an origin such as {}", MODEL.ollama_url);
@@ -117,14 +128,7 @@ pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
         bail!("{name} must be an origin without a path ({shape})");
     }
     let local = is_loopback(&url.host().expect("checked"));
-    if local
-        && url
-            .host_str()
-            .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
-    {
-        url.set_ip_host(IpAddr::V4(Ipv4Addr::LOCALHOST))
-            .expect("http URLs accept an IP host");
-    }
+    normalise_localhost(&mut url);
     let management = match (local, url.scheme()) {
         (true, "http") => OllamaManagement::Local,
         (true, _) => OllamaManagement::External,
@@ -281,6 +285,7 @@ pub fn parse_container_base(
         bail!("{name} must end in {api_path} ({shape})");
     }
     url.set_path(api_path);
+    normalise_localhost(&mut url);
     if network == DockerNetwork::Host {
         let same_origin = url.scheme() == origin.url.scheme()
             && url.host() == origin.url.host()
