@@ -79,6 +79,7 @@
   "clipped_explanation": "This step is too long to show in full, so it cannot be approved here.",
   "labels": {
     "site": "Site",
+    "receiver": "Receiver",
     "page": "Page",
     "recipients": "Recipients",
     "amount": "Amount",

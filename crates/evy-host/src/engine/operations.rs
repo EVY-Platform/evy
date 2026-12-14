@@ -189,6 +189,7 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
+    #[cfg(test)]
     pub(crate) fn code(&self) -> Option<Code> {
         match self {
             Refusal::Refused(code) => Some(*code),
@@ -230,6 +231,7 @@ pub(crate) struct DispatchPermit {
 }
 
 impl DispatchPermit {
+    #[cfg(test)]
     pub(crate) fn operation(&self) -> &str {
         &self.operation
     }
@@ -491,6 +493,26 @@ fn class(op: &Operation) -> Kind {
     }
 }
 
+/// What a second [`PermissionStore::begin`] may do with a row that already has this id.
+enum Prior {
+    /// Same digest, still pending: leave the recorded authority in place.
+    Pending,
+    /// Retired, or a failure confirmed to have had no effect: begin again.
+    Restart,
+}
+
+fn prior(record: &Record, digest: &str) -> Result<Prior, Code> {
+    if record.digest != digest {
+        return Err(Code::DigestChanged);
+    }
+    match record.state {
+        State::Pending => Ok(Prior::Pending),
+        State::Expired | State::Cancelled | State::Revoked => Ok(Prior::Restart),
+        State::Failed if record.no_effect => Ok(Prior::Restart),
+        _ => Err(Code::AlreadyDispatched),
+    }
+}
+
 impl PermissionStore {
     /// [`PermissionStore::transact`] for work that appends audit events: the oldest beyond the
     /// newest `audit_rows` are dropped once, just before the commit.
@@ -559,6 +581,8 @@ impl PermissionStore {
                     Ok(_) => {}
                 }
             }
+            // A refusal is `Ok(Err)`: the transaction commits, including any audit it wrote.
+            // A database error is `Err` and rolls the transaction back.
             match record_in(tx, op.id())? {
                 None => {
                     tx.execute(
@@ -580,38 +604,32 @@ impl PermissionStore {
                         ],
                     )?;
                 }
-                Some(record) if record.digest != op.digest() => {
-                    return Ok(Err(Code::DigestChanged));
-                }
-                Some(record) if record.state == State::Pending => {
-                    return Ok(Ok(Begun {
-                        id: record.id,
-                        fresh: false,
-                    }));
-                }
-                Some(record)
-                    if matches!(
-                        record.state,
-                        State::Expired | State::Cancelled | State::Revoked
-                    ) || (record.state == State::Failed && record.no_effect) =>
-                {
-                    tx.execute(
-                        "UPDATE operations SET generation = ?2, category = ?3,
-                            policy_version = ?4, state = ?5, no_effect = 0, provider_ref = NULL,
-                            updated_at_ms = ?6
-                         WHERE id = ?1",
-                        params![
-                            op.id(),
-                            generation,
-                            category.as_str(),
-                            policy_version,
-                            word(&State::Pending),
-                            now_ms
-                        ],
-                    )?;
-                    tx.execute("DELETE FROM authorities WHERE operation = ?1", [op.id()])?;
-                }
-                Some(_) => return Ok(Err(Code::AlreadyDispatched)),
+                Some(record) => match prior(&record, op.digest()) {
+                    Ok(Prior::Pending) => {
+                        return Ok(Ok(Begun {
+                            id: record.id,
+                            fresh: false,
+                        }));
+                    }
+                    Ok(Prior::Restart) => {
+                        tx.execute(
+                            "UPDATE operations SET generation = ?2, category = ?3,
+                                policy_version = ?4, state = ?5, no_effect = 0, provider_ref = NULL,
+                                updated_at_ms = ?6
+                             WHERE id = ?1",
+                            params![
+                                op.id(),
+                                generation,
+                                category.as_str(),
+                                policy_version,
+                                word(&State::Pending),
+                                now_ms
+                            ],
+                        )?;
+                        tx.execute("DELETE FROM authorities WHERE operation = ?1", [op.id()])?;
+                    }
+                    Err(code) => return Ok(Err(code)),
+                },
             }
             for (kind, held) in authority {
                 let (grant, expires_at_ms) = match held {
@@ -883,11 +901,13 @@ impl PermissionStore {
     }
 
     /// Where `id` is in its life, if it was ever begun.
+    #[cfg(test)]
     pub(crate) fn state(&self, id: &str) -> Result<Option<State>, StoreUnavailable> {
         Ok(record_in(&self.lock(), id)?.map(|record| record.state))
     }
 
     /// Operations whose result is still unknown, oldest first: the owner must be told.
+    #[cfg(test)]
     pub(crate) fn unresolved(&self) -> Result<Vec<String>, StoreUnavailable> {
         Ok(ids_in(&self.lock(), State::Unknown)?)
     }
@@ -927,7 +947,9 @@ impl PermissionStore {
     }
 
     /// Delete audit events older than `before_ms`. Operation records stay, so a pruned history
-    /// never lets an operation run again. Returns how many events were deleted.
+    /// never lets an operation run again. Returns how many events were deleted. The row limit
+    /// is separate and runs on every audited commit.
+    #[cfg(test)]
     pub(crate) fn prune_audit(&self, before_ms: i64) -> Result<usize, StoreUnavailable> {
         self.transact(|tx| Ok(tx.execute("DELETE FROM audit WHERE ts_ms < ?1", [before_ms])?))
     }

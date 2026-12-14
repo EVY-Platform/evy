@@ -164,6 +164,7 @@ impl PermissionStore {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -280,6 +281,7 @@ impl PermissionStore {
     }
 
     /// The grants in force for `owner` on `host`, as [`super::policy::decide`] takes them.
+    #[cfg(test)]
     pub(crate) fn lookup(&self, owner: &str, host: &str) -> Result<Vec<Grant>, StoreUnavailable> {
         Ok((self.list(owner, host)?.into_iter())
             .map(|saved| saved.grant)
@@ -328,6 +330,7 @@ impl PermissionStore {
 
     /// The owner disconnected `account`: every grant for it stops counting, and every
     /// operation waiting on one is invalidated. Returns how many grants were in force.
+    #[cfg(test)]
     pub(crate) fn disconnect(&self, account: &str, now_ms: i64) -> Result<usize, StoreUnavailable> {
         let policy_version = self.policy_version;
         self.audited(|tx| {

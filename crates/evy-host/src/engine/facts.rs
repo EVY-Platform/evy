@@ -8,7 +8,7 @@
 //! | Route | Facts |
 //! | --- | --- |
 //! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path resolved against the call's directory. Inside the runtime's workspace it is an ordinary EVY workspace file; anywhere else nothing is established, so the operation pauses. |
-//! | Shell (`bash`, `terminal`) | A read-only command from the contract's list, with every path inside the workspace and no shell syntax, runs quietly. Any other command is a [`Shell::Command`]: the engine asks about that exact command and directory every time and never remembers the answer. |
+//! | Shell (`bash`, `terminal`) | A read-only command from the contract's list, with every path inside the workspace and no shell syntax, runs quietly. Any other command is a run operation: the engine asks about that exact command and directory every time and never remembers the answer. |
 //! | Browser | Only what the gate observed counts. A public page is routine; a signed-in page, or a redirect or pop-up to a protected origin, is private; a form submission is an action whose recipients and charge are effect facts. Without observations the step pauses, except the steps the contract marks local (closing a tab, filling a field). |
 //! | Any other tool | Nothing is established: the operation pauses. |
 //!
@@ -118,18 +118,6 @@ pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
     )
 });
 
-/// What a shell call is.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) enum Shell {
-    /// Not a shell call.
-    None,
-    /// A read-only command confined to the workspace: routine.
-    ReadOnly,
-    /// Anything else: asked about every time, never remembered. [`Shown::Command`] holds what
-    /// it runs.
-    Command,
-}
-
 /// What the owner is shown about an operation, besides its details.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Shown {
@@ -149,10 +137,12 @@ pub(crate) enum Shown {
     /// A form submission, with who receives it.
     Form {
         site: String,
+        receiver: String,
         recipients: Vec<String>,
     },
     Payment {
         site: String,
+        receiver: String,
         terms: Terms,
     },
     /// Nothing could be established.
@@ -163,10 +153,7 @@ pub(crate) enum Shown {
 #[derive(Clone)]
 pub(crate) struct Derived {
     pub facts: Facts,
-    pub shell: Shell,
     pub shown: Shown,
-    /// Text a native challenge for the same effect would carry (a command, a path, an address).
-    pub fingerprints: Vec<String>,
 }
 
 /// Payloads and paths stay out of logs.
@@ -236,6 +223,7 @@ fn unresolved(route: Route, shown: Shown) -> Derived {
                 visibility: Visibility::Unknown,
                 document: None,
                 domain: None,
+                form_receiver: None,
                 scope: Scope::Single,
                 names: Vec::new(),
             },
@@ -244,9 +232,7 @@ fn unresolved(route: Route, shown: Shown) -> Derived {
             audience: Audience::Unknown,
             target_version: None,
         },
-        shell: Shell::None,
         shown,
-        fingerprints: Vec::new(),
     }
 }
 
@@ -264,6 +250,7 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
             visibility: Visibility::Private,
             document,
             domain: None,
+            form_receiver: None,
             scope: Scope::Single,
             names: Vec::new(),
         },
@@ -285,21 +272,13 @@ fn file(
     let shown = Shown::File {
         path: resolved.clone().unwrap_or_else(|| path.to_owned()),
     };
-    let fingerprints = [Some(path.to_owned()), resolved.clone()]
-        .into_iter()
-        .flatten()
-        .collect();
     let Some(resolved) = resolved.filter(|p| inside(p, workspace)) else {
         // Outside the workspace nothing is known about it.
-        let mut derived = unresolved(Route::File, shown);
-        derived.fingerprints = fingerprints;
-        return derived;
+        return unresolved(Route::File, shown);
     };
     Derived {
         facts: local(&table.files.nature, Route::File, Some(resolved), effect),
-        shell: Shell::None,
         shown,
-        fingerprints,
     }
 }
 
@@ -320,19 +299,17 @@ fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str
             word.starts_with(&rules.option_prefix)
                 || resolve(word, Some(&folder), workspace).is_some_and(|p| inside(&p, workspace))
         });
-    let (effect, shell) = if read_only {
-        (EffectKind::Read, Shell::ReadOnly)
+    let effect = if read_only {
+        EffectKind::Read
     } else {
-        (EffectKind::Run, Shell::Command)
+        EffectKind::Run
     };
     Derived {
         facts: local(&rules.nature, Route::Shell, Some(folder.clone()), effect),
-        shell,
         shown: Shown::Command {
             command: command.to_owned(),
             folder,
         },
-        fingerprints: vec![command.to_owned()],
     }
 }
 
@@ -347,9 +324,7 @@ fn local_browser(table: &ToolFacts) -> Derived {
     facts.resource.visibility = Visibility::Public;
     Derived {
         facts,
-        shell: Shell::None,
         shown: Shown::Unknown,
-        fingerprints: Vec::new(),
     }
 }
 
@@ -392,10 +367,11 @@ fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
         visibility,
         document: Some(format!("{host}{}", page.path())),
         domain: Some(host.clone()),
+        form_receiver: None,
         scope: Scope::Single,
         names: Vec::new(),
     };
-    let fingerprints = vec![url.clone()];
+
     let mut facts = Facts {
         route: Route::Browser,
         account,
@@ -408,19 +384,16 @@ fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
     let Some(form) = &observed.form else {
         return Derived {
             facts,
-            shell: Shell::None,
             shown: Shown::Page { site, url },
-            fingerprints,
         };
     };
     let receiver = url::Url::parse(&form.action)
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
     let Some(receiver) = receiver else {
-        let mut derived = unresolved(Route::Browser, Shown::Unknown);
-        derived.fingerprints = fingerprints;
-        return derived;
+        return unresolved(Route::Browser, Shown::Unknown);
     };
+    facts.resource.form_receiver = Some(receiver.clone());
     let recipients: Vec<String> = (form.recipients.iter())
         .map(|field| field.value.trim().to_owned())
         .filter(|value| !value.is_empty())
@@ -432,20 +405,25 @@ fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
             recurrence: charge.recurrence,
         });
         let Some(terms) = terms else {
-            let mut derived = unresolved(Route::Browser, Shown::Unknown);
-            derived.fingerprints = fingerprints;
-            return derived;
+            return unresolved(Route::Browser, Shown::Unknown);
         };
         facts.effect = Effect::new(EffectKind::Pay, Some(terms.clone())).expect("a payment");
-        facts.destination = Destination::new(Place::External, Some(receiver)).expect("an identity");
+        facts.destination =
+            Destination::new(Place::External, Some(receiver.clone())).expect("an identity");
         facts.audience = Audience::Provider;
-        Shown::Payment { site, terms }
+        Shown::Payment {
+            site,
+            receiver,
+            terms,
+        }
     } else if recipients.is_empty() {
         facts.effect = Effect::new(EffectKind::Submit, None).expect("not a payment");
-        facts.destination = Destination::new(Place::External, Some(receiver)).expect("an identity");
+        facts.destination =
+            Destination::new(Place::External, Some(receiver.clone())).expect("an identity");
         facts.audience = Audience::Provider;
         Shown::Form {
             site,
+            receiver,
             recipients: Vec::new(),
         }
     } else {
@@ -453,14 +431,13 @@ fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
         let identity = recipients.join(", ");
         facts.destination = Destination::new(Place::External, Some(identity)).expect("an identity");
         facts.audience = Audience::New;
-        Shown::Form { site, recipients }
+        Shown::Form {
+            site,
+            receiver,
+            recipients,
+        }
     };
-    Derived {
-        facts,
-        shell: Shell::None,
-        shown,
-        fingerprints,
-    }
+    Derived { facts, shown }
 }
 
 /// `path` resolved against `cwd` (or the workspace), lexically, as an absolute path. `None` when
@@ -611,7 +588,7 @@ mod tests {
                 case.name
             );
             assert_eq!(
-                derived.shell == Shell::Command,
+                op.route() == Route::Shell && op.effect().kind() == EffectKind::Run,
                 expect.command,
                 "{}",
                 case.name

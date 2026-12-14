@@ -274,6 +274,16 @@ impl Tokens {
                     == 0
         })
     }
+
+    /// Only native clients can call either route. Reject browser origins before checking
+    /// the credential against this route's own token set.
+    fn native_caller(&self, headers: &HeaderMap, scheme: &str) -> Result<RuntimeKind, StatusCode> {
+        if headers.contains_key(header::ORIGIN) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        self.authenticate(headers, scheme)
+            .ok_or(StatusCode::UNAUTHORIZED)
+    }
 }
 
 #[derive(Clone)]
@@ -285,15 +295,12 @@ struct RpcState {
 }
 
 async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
-    // These native clients never need an Origin or CORS. Reject cross-origin browser requests.
-    if request.headers().contains_key(header::ORIGIN) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(runtime) = state
+    let runtime = match state
         .tokens
-        .authenticate(request.headers(), &MCP.authorization_scheme)
-    else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        .native_caller(request.headers(), &MCP.authorization_scheme)
+    {
+        Ok(runtime) => runtime,
+        Err(status) => return status.into_response(),
     };
     let active_turn = *state.active_turn.lock().expect("tool turn lock");
     let limit = state.tools.limits.max_request_bytes;
