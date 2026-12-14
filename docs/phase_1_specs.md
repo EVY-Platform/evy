@@ -100,9 +100,11 @@ On acceptance send one task ID and conversation ID to the chosen host. Route str
 
 EVY bundles Pi and starts it on first launch. Pi has a small core, a TypeScript SDK and an RPC interface. EVY downloads Hermes the first time I select it. Both runtimes use the MIT licence and can ship with GPL-3.0-only EVY.
 
+EVY runs Pi and Hermes natively, as ordinary processes under my account, with no container. A runtime can then start my browser's own tool server, run commands and use my files directly. The [current host](architecture.html) still starts each runtime in a Docker container, which was only for early testing. Removing it comes before the tool work below.
+
 ### Platform-specific installation checks
 
-For each proposed desktop OS and phone OS, record the installer or store build, supported hardware, whether it hosts Pi and Hermes, and which offline model ships. The desktop installer must include the host executable, runtime dependencies, profile and inference assets needed before the first network request. Verify the signed package and pinned downloads before activation. Exercise first launch on a clean machine without developer tools, including a failed update and recovery. Use the memory targets above to measure the complete install with and without browser and model.
+For each proposed desktop OS and phone OS, record the installer or store build, supported hardware, whether it hosts Pi and Hermes, and which offline model ships. The desktop installer must include the host executable, runtime dependencies, profile and inference assets needed before the first network request. Verify the signed package and pinned downloads before activation. Exercise first launch on a clean machine without developer tools or Docker, including a failed update and recovery. Use the memory targets above to measure the complete install with and without browser and model.
 
 A fresh phone runs its first conversation locally before pairing, including offline. Bundle the inference path and assets needed for that first launch. On iOS, package executable runtime components in accordance with the distribution rules. Exercise a clean install and foreground runtime switch on the shipped build. Test desktop minimisation and phone suspension separately from quitting the app. [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
 
@@ -356,7 +358,7 @@ Test the phone as the only online host, two online hosts of different capabiliti
 | Task | What the profile needs | Candidates |
 | --- | --- | --- |
 | Summarise emails | Mailbox read access during a turn | The email channel's mailbox, or an IMAP / JMAP MCP server |
-| Check flight schedules | Web search and page fetch. A browser for pages that need rendering. | Runtime web tools, [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) with a local Chromium |
+| Check flight schedules | Web search and page fetch. A browser for pages that need rendering. | Runtime web tools, or my own browser through [its MCP server](#browsers) |
 | Quiz me | Conversation state, channels and EVY's schedule tool | Native, plus the schedule tool |
 | Design a presentation | The runtime creates a five-slide deck in a format I can open. I can open the file from chat or receive it as a channel attachment. | Runtime file tools and the existing attachment flow. |
 | Research | Search, fetch and a long turn that reports sources | Runtime web tools |
@@ -365,7 +367,7 @@ Test the phone as the only online host, two online hosts of different capabiliti
 
 Run these on the packaged Pi and Hermes profiles with the same inputs. Record which search provider, renderer, file generator and account adapter were installed, and how any required service credential was obtained.
 
-For both web tasks, the baseline to test is search through the host's browser, fetch the result pages and render pages requiring JavaScript with the Chrome DevTools MCP server. A profile can use its configured search API when available. Test the baseline on an install without a search API key. Record source URLs with the retrieved text for citation in the answer.
+For both web tasks, the baseline to test is search through the host's browser, fetch the result pages and render pages requiring JavaScript in my own browser through [its MCP server](#browsers). A profile can use its configured search API when available. Test the baseline on an install without a search API key. Record source URLs with the retrieved text for citation in the answer.
 
 | Request | Implementation and pass condition |
 | --- | --- |
@@ -379,11 +381,32 @@ For both web tasks, the baseline to test is search through the host's browser, f
 
 | Case | Behaviour to check |
 | --- | --- |
-| Browser tools | Both runtimes load the pinned [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) server unmodified, with a disposable local Chromium and no extension, wrapper library or hosted browser. EVY checks each request before it leaves Chromium. |
-| Local browser control | Require a fresh token on each launch. Other programs on the host can reach a localhost port. [Browser control token](https://github.com/stablyai/orca/pull/37938) |
-| Signed-in browser tasks | Use a user-authorised browser integration for the selected site or sign in with the provider. Exercise a fresh EVY browser profile separately from an existing signed-in browser. |
+| Browser tools | Both runtimes load my browser's own pinned MCP server, unmodified, with every tool including scripts: [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) for Chrome and Edge, and Mozilla's [Firefox DevTools MCP](https://www.npmjs.com/package/@mozilla/firefox-devtools-mcp) for Firefox. The runtime starts the server itself. No extension, wrapper library or hosted browser. |
+| My own browser | Attach to the browser I already use, signed in as me. Use a throwaway profile only in tests, or when no supported browser can be attached. |
+| First-time step | Chrome and Edge: I turn on remote debugging once, at `chrome://inspect/#remote-debugging` or `edge://inspect/#remote-debugging`, and the server attaches with `--autoConnect`. Firefox accepts a connection only when it was started with `--marionette --remote-debugging-port`. Attaching worked on throwaway profiles in Edge 159 and Firefox 162 and left the browser open afterwards. Repeat with a real signed-in profile, and in Chrome. |
+| Safari | Not supported in Phase 1. Apple's `safaridriver --mcp` opens a separate session that sees none of my tabs or sign-ins and cannot attach to my Safari. The one server that drives my real Safari has a single maintainer. |
+| Knowing the site | A navigate call carries the address asked for. After a redirect, the server's tab list carries the final address and title. A request made by a script inside a page appears in neither. Qwen names the page's subject from its address and title, with no maintained list of sites. |
+| Local browser control | Phase 1 leaves my browser's debugging connection reachable by other programs on my computer. Other tools require a fresh token on each launch. [Browser control token](https://github.com/stablyai/orca/pull/37938) |
+| Signed-in browser tasks | EVY works in my existing browser, signed in as me, and never asks for a site's password. Check sites that block automated browsers with a real profile. |
 | Saved passwords | Other tools use the OS password vault in their desktop browsers. Their web clients and pages streamed to a phone have no vault. [Browser passwords](https://github.com/stablyai/orca/releases/tag/v1.4.250) |
 | Locked keyring | Check the Linux keyring after the first window opens. If it or macOS Keychain is unavailable, finish launching, keep local chat available and show which connections need the store unlocked. Keep persistent secrets in the OS-backed store. [Token storage](https://github.com/stablyai/orca/releases/tag/v1.4.219) · [Linux startup](https://github.com/stablyai/orca/pull/16912) · [macOS startup](https://github.com/stablyai/orca/pull/27441) |
+
+### Shell commands
+
+Both runtimes ship their shell tool in Phase 1: Pi `bash` and Hermes `terminal`. A command runs as me on my computer, with no isolation. It can reach my files, my network, the runtime's profile and EVY's own credentials. Every command and its result appears in tool activity. Scheduled turns get no shell access. A command never asks just for being a command. EVY asks only when the file, account or other resource it touches needs access or an action I have not granted, as for any other tool.
+
+### What Phase 1 leaves open
+
+Phase 1 gives the runtimes working tools first. Build no gate or isolation for these yet. Securing each one is [Phase 2](phase_2.md).
+
+| Area | Phase 1 |
+| --- | --- |
+| Shell | Commands run as me, with no isolation. |
+| Browser | My own browser with my sign-ins. Scripts are allowed. EVY pauses nothing inside the browser, so it cannot see a redirect, a pop-up or what a script does. |
+| Files and secrets | File tools, commands and scripts can reach secrets on my computer. Nothing scans for or gates them. |
+| EVY's own credentials | A runtime can read or change them. |
+
+Banking, passwords and the other protected subjects [stay protected](#permissions). No specific software or tool counts as a protected service. EVY asks at the tool call, from what the call shows, whichever tool is used. A command, a script or a redirect can reach the same information without a question, so this protection is best effort in Phase 1.
 
 ### Calendar or notes
 
@@ -453,13 +476,17 @@ Test a free local turn, a multi-call paid task, fallback after a failed call, a 
 
 Before Pi or Hermes executes a tool, the Rust host compares two sources of information. [Local intent extraction](#local-intent-extraction) identifies what the owner asked for. Four independent CatBoost classifiers assess the **proposed operation** using verified facts from the tool adapter. They predict access requirements, action confirmation requirements, risk (low, medium or high) and subject category. The host checks those answers against the actual operation, the current instruction and saved grants.
 
-That comparison is the Phase 1 target. The [current host](architecture.html#classifier) keeps classification off and never calls CatBoost during a turn. The [validation report](../training/permissions/reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays, so assistance stays disabled.
+Both run on every turn. There is no off or shadow mode and no build switch. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, the table's answer stands and the turn continues. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
+
+That is the Phase 1 target. The [current host](architecture.html#classifier) keeps both off and never calls CatBoost during a turn. The [validation report](../training/permissions/reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays. The intent benchmark last failed on missed prohibitions, on 14 December 2026.
 
 - **Specific request.** Below high risk, a verified instruction can cover the exact access, action or both that the owner requested once. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
 - **High risk.** Ask every time for all required checks. Even if neither flag is set or the owner explicitly requested the operation, require confirmation with [device authorisation](#device-authorisation). Ignore saved permissions.
 - **Medium risk.** Ask once for each missing permission kind. Save the chosen grants together when the runtime claims the approved operation. They expire after 30 days by default. If neither flag is set, use the category’s action permission. Email access and email actions are separate grants.
 - **Low risk.** Proceed silently if neither check applies. Otherwise use the same per-kind grant rules as medium risk.
 - **Scope.** Keep permissions on the executing host for that owner and applicable account. Check revocation and current restrictions before every operation. Pause if necessary facts are unresolved. Never match a grant to an uncertain category.
+- **Protected subjects.** Banking, passwords and the other protected subjects ask whichever tool reaches them. No specific software or tool is treated as a protected service.
+- **Where EVY checks.** At the tool call, from what the call shows. [What Phase 1 leaves open](#what-phase-1-leaves-open) lists what that misses.
 
 The host enforces these rules. Only the owner can grant permission. Recheck changed details before dispatch.
 
@@ -504,7 +531,7 @@ EVY has no password of its own. "Password" always means the device's account pas
 
 ### Local intent extraction
 
-Use [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) through a separate, tool-free Ollama call on the executing host. The proposed intent setting defaults to `qwen3.5:9b` across macOS, Linux and Windows. Test the same model and prompt on each platform. The current [agent default](../config/model.json) remains `qwen3.5:9b-mlx`. Selecting another agent or model must leave the intent setting unchanged.
+Use [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) through a separate, tool-free Ollama call on the executing host. Extraction shares the agent's local model from the one [model setting](../config/model.json): `qwen3.5:9b-mlx` on macOS and `qwen3.5:9b` on Linux. There is no separate intent setting and no mode, and nothing is downloaded or loaded twice. Extraction runs on every interactive turn and stays local when the agent uses a hosted provider.
 
 1. Read the authenticated owner's current message. Include only the relevant owner-selected context needed to resolve references such as “it”. Keep quoted text, pasted documents and tool output separate from instructions. If the message cannot fit without losing a condition or correction, treat the intent as unresolved.
 2. Request [structured output](https://docs.ollama.com/capabilities/structured-outputs) describing candidate reads and actions, their targets, constraints, exclusions, unresolved details and supporting text. An agent's plan, a webpage and Qwen's answer cannot grant permission.

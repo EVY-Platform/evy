@@ -26,6 +26,8 @@ I confirm the same way before EVY deletes a lot of files or gives someone access
 
 When EVY proposes archiving my entire inbox, it asks for approval. If I choose to remember it, EVY saves it for that account for 30 days by default. Reading my mail is a separate permission. I can withdraw either grant at any time.
 
+EVY asks before it reads my banking or uses my passwords, whichever way it gets there. In Phase 1 EVY works in my own browser, files and commands, and these are not yet walled off, so it can miss a case. Stronger protection comes in [Phase 2](phase_2.md).
+
 ### Pair another device
 
 I install EVY on a second device the same way:
@@ -73,6 +75,8 @@ On a new device or phone, or sometimes on my computer, EVY has no signed-in acco
 | "Quiz me on chapter 4 for my biology test." | It asks one question at a time, marks each answer and keeps the score wherever I answer from. |
 | "Make a five-slide presentation about our surf trip." | It produces a presentation I can open or receive as an attachment. |
 | "Research the best e-bikes under $2,000." | It searches, reads several sources and replies with a comparison and links. |
+
+EVY uses the browser I already use, signed in as me: Chrome, Edge or Firefox. Safari is not supported yet. The first time, EVY shows me the one step my browser needs. EVY can also run commands and work with files on my computer.
 
 ### Schedule recurring tasks
 
