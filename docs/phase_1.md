@@ -18,9 +18,11 @@ EVY works while it is open. When I close EVY on a device, its channel connection
 
 ### When EVY asks me
 
-If I ask EVY to reserve a restaurant with my credit card, it shows me the payment details and waits for my confirmation. That approval covers one payment.
+If I ask EVY to reserve a restaurant with my credit card, it shows me the payment details. I tap **Pay** and confirm with my fingerprint, face, passkey or device password. That covers one payment.
 
 I can explain the project I'm working on and then ask EVY to buy a Figma subscription. EVY [checks what I asked for locally](phase_1_specs.md#local-intent-extraction). If I already chose a plan and billing period, it shows me that choice before asking me to confirm the payment. If I left the choice open, it asks which subscription I want.
+
+I confirm the same way before EVY deletes a lot of files or gives someone access to one of my accounts. I confirm in EVY, even if I asked on WhatsApp or by email. If I can't confirm, I finish that step myself.
 
 When EVY proposes archiving my entire inbox, it asks for approval. If I choose to remember it, EVY saves it for that account for 30 days by default. Reading my mail is a separate permission. I can withdraw either grant at any time.
 

@@ -27,7 +27,7 @@
 //! which is why the shell group is unavailable (below).
 //!
 //! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
-//! empty. A group listed under `unavailable` in `config/runtimes/native_tools.json` is refused when
+//! with `files` for both. A group listed under `unavailable` in `config/runtimes/native_tools.json` is refused when
 //! the settings load: `shell` needs an executor isolated from the runtime's home, credentials and
 //! the gate credential, which the host does not provide yet.
 
@@ -638,17 +638,15 @@ mod tests {
         }
     }
 
-    /// The packaged settings enable nothing; validation refuses duplicates and the shell.
+    /// The packaged settings enable the file tools; validation refuses duplicates and the shell,
+    /// and an empty list turns native tools off.
     #[test]
-    fn groups_are_off_by_default_and_the_shell_cannot_be_enabled() {
+    fn files_are_on_by_default_and_the_shell_cannot_be_enabled() {
         let settings = Settings::defaults();
         for kind in RuntimeKind::ALL {
-            assert!(settings.native_tools(kind).is_empty(), "{kind}");
-            let files = settings
-                .clone()
-                .with_native_tools(kind, &[ToolGroup::Files])
-                .unwrap();
-            assert_eq!(files.native_tools(kind), [ToolGroup::Files]);
+            assert_eq!(settings.native_tools(kind), [ToolGroup::Files], "{kind}");
+            let off = settings.clone().with_native_tools(kind, &[]).unwrap();
+            assert!(off.native_tools(kind).is_empty(), "{kind}");
             assert!(
                 settings
                     .clone()

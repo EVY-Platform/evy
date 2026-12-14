@@ -603,11 +603,12 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// Renders the production profile of `kind` into a fresh data dir, pointing at `model`.
+    /// Renders the production profile of `kind` into a fresh data dir, pointing at `model`, with
+    /// native tools off until [`Sandbox::enable_native`] (the packaged settings turn files on).
     pub async fn new(kind: RuntimeKind, model: &ModelFixture) -> Sandbox {
         let dir = Dir::new();
-        let mut config =
-            HostConfig::new(&PROBE.host_name, &dir.path).with_settings(model.settings.clone());
+        let settings = model.settings.clone().with_native_tools(kind, &[]).unwrap();
+        let mut config = HostConfig::new(&PROBE.host_name, &dir.path).with_settings(settings);
         config.runtime = Some(kind);
         config.no_relay = true;
         let docker = Docker::locate(model.settings.docker()).expect("docker");

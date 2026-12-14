@@ -7,7 +7,7 @@ The [current desktop host](architecture.html) runs Pi or Hermes, syncs conversat
 | User journey | Implementation and acceptance evidence still needed |
 | --- | --- |
 | Install and chat immediately | Bundle Pi and usable offline inference. Install on a clean device, disconnect before first launch and show a reply and a tool event. [Host and installation](#evy-host) |
-| [When EVY asks me](phase_1.md#when-evy-asks-me) | Verify silent browsing, revocable sensitive access and confirmation before sending. [Permissions](#permissions) |
+| [When EVY asks me](phase_1.md#when-evy-asks-me) | Verify silent browsing, revocable sensitive access, confirmation before sending and device authorisation before high-risk actions. [Permissions](#permissions) · [Device authorisation](#device-authorisation) |
 | Pair, continue a chat and remove a device | Exercise discovery, remembered refusal, internet pairing, catch-up and live revocation. Recall the ferry code in both directions after restarting. [Pairing](#device-pairing-remote-access-and-revocation) · [Chat sync](#syncing-chats) |
 | Ask another device to work | Advertise live capabilities, explain the suggestion, dispatch to the chosen host and return activity to the original conversation. [Host selection](#host-selection) · [Session protocol](#session-protocol) |
 | Link WhatsApp or email | Link from a signed-in computer and a fresh phone, send the welcome message, answer only the owner after reopening, then unlink each channel independently. [Channel linking and delivery](#channel-linking-and-delivery) |
@@ -81,7 +81,7 @@ On launch the host starts the saved runtime and checks that its native interface
 
 | Host workload | Target RAM, excluding the model and its weights | Target CPU |
 | --- | --- | --- |
-| Native tools or a remote browser | 1 GB | 0.5 CPU |
+| Native tools without a browser | 1 GB | 0.5 CPU |
 | Local browser | 2 GB | 1 CPU |
 
 With local Chromium and one CPU, a short lookup fit in 1 GB. Multi-page research ran out of memory at that limit. With low-memory flags and a 1.5 GB limit, it peaked near 1.2 GB.
@@ -188,7 +188,8 @@ I can pair two hosts, or a client with a host, on my Wi-Fi or over the internet 
 
 - Nearby discovery uses mDNS / DNS-SD. The first device shows a pairing notification when the new device requests pairing. Remember a declined nearby device locally across restart until I initiate pairing. If local network access is denied, or the devices are on different networks, conversation on the new device directs me to open pairing on the first one.
 - The first device shows a short-lived, single-use QR invitation containing its public key and a random pairing secret. The scanning device authenticates the host key over Iroh and proves possession of the invitation. Bind approval to the requesting device key before saving the pair on both devices. Reject expired and reused invitations. Iroh connects directly when possible and otherwise uses a relay. Exercise both paths and relay outage. On an internet pairing refusal, stop the current request.
-- Removing a device closes its active streams, invalidates outstanding invitations for it and rejects reconnects. Sync the revocation with remaining paired hosts before they resume serving that peer after reconnect. Record the limit that an isolated host learns of revocation only when it reconnects. Existing copies of chat history on the removed device remain there.
+- During pairing, a client that will answer high-risk questions enrols its [device authorisation](#device-authorisation) key. It can approve only after the owner verifies on an already enrolled device.
+- Removing a device closes its active streams, revokes its device authorisation key on the host, invalidates outstanding invitations for it and rejects reconnects. Sync the revocation with remaining paired hosts before they resume serving that peer after reconnect. Record the limit that an isolated host learns of revocation only when it reconnects. Existing copies of chat history on the removed device remain there.
 
 In a test with a corporate laptop, the phone came online in 1 s and connected in 0.6 s. A round trip took 247 ms through the relay and 43 ms on a direct connection.
 
@@ -355,7 +356,7 @@ Test the phone as the only online host, two online hosts of different capabiliti
 | Task | What the profile needs | Candidates |
 | --- | --- | --- |
 | Summarise emails | Mailbox read access during a turn | The email channel's mailbox, or an IMAP / JMAP MCP server |
-| Check flight schedules | Web search and page fetch. A browser for pages that need rendering. | Runtime web tools, [Playwright](https://playwright.dev/) locally, [Browserless](https://github.com/browserless/browserless) remotely |
+| Check flight schedules | Web search and page fetch. A browser for pages that need rendering. | Runtime web tools, [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) with a local Chromium |
 | Quiz me | Conversation state, channels and EVY's schedule tool | Native, plus the schedule tool |
 | Design a presentation | The runtime creates a five-slide deck in a format I can open. I can open the file from chat or receive it as a channel attachment. | Runtime file tools and the existing attachment flow. |
 | Research | Search, fetch and a long turn that reports sources | Runtime web tools |
@@ -364,7 +365,7 @@ Test the phone as the only online host, two online hosts of different capabiliti
 
 Run these on the packaged Pi and Hermes profiles with the same inputs. Record which search provider, renderer, file generator and account adapter were installed, and how any required service credential was obtained.
 
-For both web tasks, the baseline to test is search through the host's browser, fetch the result pages and render pages requiring JavaScript with Playwright. A profile can use its configured search API when available. Test the baseline on an install without a search API key. Record source URLs with the retrieved text for citation in the answer.
+For both web tasks, the baseline to test is search through the host's browser, fetch the result pages and render pages requiring JavaScript with the Chrome DevTools MCP server. A profile can use its configured search API when available. Test the baseline on an install without a search API key. Record source URLs with the retrieved text for citation in the answer.
 
 | Request | Implementation and pass condition |
 | --- | --- |
@@ -378,8 +379,9 @@ For both web tasks, the baseline to test is search through the host's browser, f
 
 | Case | Behaviour to check |
 | --- | --- |
+| Browser tools | Both runtimes load the pinned [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) server unmodified, with a disposable local Chromium and no extension, wrapper library or hosted browser. EVY checks each request before it leaves Chromium. |
 | Local browser control | Require a fresh token on each launch. Other programs on the host can reach a localhost port. [Browser control token](https://github.com/stablyai/orca/pull/37938) |
-| Signed-in browser tasks | Use a user-authorised browser integration for the selected site or sign in with the provider. Exercise a fresh EVY browser profile separately from an existing signed-in browser. Remote rendering has its own session. |
+| Signed-in browser tasks | Use a user-authorised browser integration for the selected site or sign in with the provider. Exercise a fresh EVY browser profile separately from an existing signed-in browser. |
 | Saved passwords | Other tools use the OS password vault in their desktop browsers. Their web clients and pages streamed to a phone have no vault. [Browser passwords](https://github.com/stablyai/orca/releases/tag/v1.4.250) |
 | Locked keyring | Check the Linux keyring after the first window opens. If it or macOS Keychain is unavailable, finish launching, keep local chat available and show which connections need the store unlocked. Keep persistent secrets in the OS-backed store. [Token storage](https://github.com/stablyai/orca/releases/tag/v1.4.219) · [Linux startup](https://github.com/stablyai/orca/pull/16912) · [macOS startup](https://github.com/stablyai/orca/pull/27441) |
 
@@ -454,12 +456,51 @@ Before Pi or Hermes executes a tool, the Rust host compares two sources of infor
 That comparison is the Phase 1 target. The [current host](architecture.html#classifier) keeps classification off and never calls CatBoost during a turn. The [validation report](../training/permissions/reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays, so assistance stays disabled.
 
 - **Specific request.** Below high risk, a verified instruction can cover the exact access, action or both that the owner requested once. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
-- **High risk.** Ask every time for all required checks. Even if neither flag is set or the owner explicitly requested the operation, require confirmation. Ignore saved permissions.
+- **High risk.** Ask every time for all required checks. Even if neither flag is set or the owner explicitly requested the operation, require confirmation with [device authorisation](#device-authorisation). Ignore saved permissions.
 - **Medium risk.** Ask once for each missing permission kind. Save the chosen grants together when the runtime claims the approved operation. They expire after 30 days by default. If neither flag is set, use the category’s action permission. Email access and email actions are separate grants.
 - **Low risk.** Proceed silently if neither check applies. Otherwise use the same per-kind grant rules as medium risk.
 - **Scope.** Keep permissions on the executing host for that owner and applicable account. Check revocation and current restrictions before every operation. Pause if necessary facts are unresolved. Never match a grant to an uncertain category.
 
 The host enforces these rules. Only the owner can grant permission. Recheck changed details before dispatch.
+
+
+### Device authorisation
+
+A high-risk confirmation must come from the owner, present on an enrolled EVY client, at that moment. A plain click could come from someone at an unlocked computer, a stray tap or a replayed answer. Pressing the action button, such as **Pay**, starts the platform's own user verification. There is no separate EVY prompt. One verification covers every check the operation needs, so a payment that needs both account access and action approval is reviewed and verified once. Medium and low-risk questions keep a plain click.
+
+| Client | Key and verification | Without biometrics |
+| --- | --- | --- |
+| macOS | Secure Enclave key with `SecAccessControl` `.userPresence`, verified with Touch ID or a paired Apple Watch | Login password |
+| Windows | Windows Hello key from [`KeyCredentialManager`](https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.keycredentialmanager), verified with fingerprint or face. Check key attestation for TPM backing. A software-backed key counts as no hardware key | Windows Hello PIN |
+| Linux | A FIDO2 security key, or the in-process check below | Account password |
+| iOS | Secure Enclave key with `.userPresence`, verified with Face ID or Touch ID | Device passcode |
+| Android | Android Keystore key requiring authentication for every use, unlocked through [BiometricPrompt with a CryptoObject](https://developer.android.com/reference/android/hardware/biometrics/BiometricPrompt.CryptoObject) allowing strong biometrics or the device credential | PIN, pattern or password |
+| Web | A [passkey](https://www.w3.org/TR/webauthn-3/) with `userVerification: "required"` | The passkey provider's own unlock |
+
+EVY has no password of its own. "Password" always means the device's account password, passcode or PIN. Biometric data stays with the OS. EVY learns only that verification succeeded. `.userPresence` keeps the key valid when fingerprints or faces change, so the device password always remains a fallback.
+
+- **First device.** On first launch the EVY app on the host's own device, desktop or phone, creates its key after OS verification. A device without a usable key can still chat and handle medium and low-risk questions.
+- **More devices.** A new device creates its key during [pairing](#device-pairing-remote-access-and-revocation) and proves possession by signing the pairing challenge. It can approve only after the owner verifies on an already enrolled device. A synced passkey can exist on several devices under one credential ID, so the host enrols and revokes it as one credential. Revoking it stops every copy. The key itself may remain with the passkey provider.
+- **Recovery.** If every enrolled key is lost, the owner re-enrols in the EVY app on the host's own device after OS verification there. Remote clients cannot recover approval rights.
+- **Challenge.** For each operation the host issues a fresh, single-use challenge. The client signs the challenge, decision, owner, executing host, client device, account, operation ID, a digest of the displayed effect and final parameters, and expiry. The client shows the exact effect, for example "Pay $84 to Café Rosa", before the OS prompt. Where the platform accepts a custom reason (LocalAuthentication, BiometricPrompt, polkit), repeat it there. Windows Hello and passkey prompts show their own text. Questions and signed answers travel only over the authenticated paired session, never through [conversation sync](#syncing-chats).
+- **Verification.** The host checks the signature, enrolled device, freshness and digest. For passkeys it also checks origin, relying party ID, challenge and the user verification flag. It consumes the challenge in the same transaction as the [dispatch record](#permissions), so the first valid answer wins and every other client's answer is rejected. Expiry, Stop, revocation, disconnecting the client, removing the device and restarting the host invalidate outstanding challenges. A changed amount, payee, recipient or attachment needs a new challenge. Record the decision source as device authorisation in the audit history, without the signature.
+- **No hardware key.** On Linux without a security key, or Windows with a software-backed key, the host accepts an unsigned result only from its own desktop client, in the same process. On Linux, run a dedicated polkit action with `auth_self` on every request. Reject retained authorisations (`_keep`) and administrator authentication. A remote client can confirm only with its own enrolled key.
+- **Failure.** Cancelling or failing verification does nothing. The question stays open until its deadline. Never fall back to a plain click. If no enrolled client can verify, because the passcode was removed, the browser lacks passkeys or the key was deleted, hand the operation back for the owner to complete manually and offer re-enrolment from a verified device.
+- **No one present.** Scheduled runs and channel messages cannot confirm. "Yes" on WhatsApp or by email is not an approval. The run waits for a bounded time for an enrolled client, then reports what it left undone.
+- **Providers.** Device authorisation adds no step to the provider's own checks. A bank's 3-D Secure challenge or banking app approval still applies. [Secure Payment Confirmation](tools.md#payments) could later combine the two for card payments.
+
+#### Device authorisation checks
+
+- On each platform, confirm a mock payment with biometrics where the platform offers them, and again with the device password. Verify one charge each time.
+- Confirm a payment that needs both access and action approval. Verify one OS prompt and one charge.
+- Cancel the OS prompt, let it time out and fail verification three times. Verify zero charges and that the question stays answerable until its deadline.
+- Change the amount after verification, replay an old signature, sign for another host or account and use a removed device's key. Verify that the host rejects each and the provider sees nothing.
+- Confirm from a paired phone and the desktop at the same moment. Verify that exactly one answer is accepted. Restart the host with a challenge outstanding and verify it cannot be used.
+- Pair a new device from an unlocked computer without verifying. Verify that the new device cannot approve. Delete every key and re-enrol at the host.
+- On Linux without a security key, try a retained polkit authorisation, administrator authentication and a remote client without its own key. Verify that each is refused.
+- Answer "yes" on WhatsApp and by email, and let a high-risk step come due in a schedule with nobody present. Verify zero effects and a report of what was left undone.
+- Change enrolled fingerprints, remove the device passcode and use a browser without passkeys. Verify the password fallback in the first case. In the others, verify a manual handoff when no other enrolled device can verify, and never a plain-click fallback.
+- Search logs, audit records, synced history and exports for signatures and challenges. Verify they are absent.
 
 ### Local intent extraction
 

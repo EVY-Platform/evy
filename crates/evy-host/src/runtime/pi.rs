@@ -9,15 +9,17 @@
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | wait, within the stop timeout, for `--rm` to remove the container after the client exited, then `docker rm -f` |
 //!
-//! Native tools (`native_tools.pi` in the settings, packaged empty) run only behind EVY's gate,
+//! Native tools (`native_tools.pi` in the settings, packaged with `files`) run only behind EVY's gate,
 //! `runtimes/pi/evy-approval.ts` (see [`policy`]): `prepare` stages it, every `start` verifies it,
 //! writes this launch's gate file, mounts its directory read-only and names the extension in
 //! `settings.json`. A missing or modified gate leaves the extension out: Pi then runs with EVY's
 //! tools only.
 //!
-//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` excludes native
-//! tools and the managed `mcp.json` supplies EVY's tools. `samplingParams.reasoning_effort: "none"`
-//! turns thinking off; the provider needs a placeholder `apiKey`. Capabilities: `loadSession`,
+//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` keeps Pi's
+//! built-in tools off by themselves; EVY's gate extension activates the file tools once its hook
+//! is installed, and the managed `mcp.json` supplies EVY's tools.
+//! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
+//! `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any
 //! `*.jsonl` under `agent/sessions/` by the id in its header and replays history as message chunks.
 //! Stop: `session/cancel` and wait for `stopReason: "cancelled"` before closing stdin (closing

@@ -67,7 +67,7 @@ On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Lin
 
 ### Permissions
 
-Pi and Hermes start with EVY's time and schedule tools. To enable [native file tools](docs/architecture.html#native-tools), set `native_tools.pi` or `native_tools.hermes` to `["files"]` in [config/host.json](config/host.json). Restart with `cargo run -p evy-desktop` to pick up the change.
+Pi and Hermes start with EVY's time and schedule tools and their [native file tools](docs/architecture.html#native-tools), which run behind EVY's gate. `native_tools.pi` and `native_tools.hermes` in [config/host.json](config/host.json) are `["files"]` by default.
 
 Scheduled turns have read-only workspace access. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
 
@@ -77,7 +77,7 @@ Intent extraction is off by default. In `shadow` mode, neither inferred requests
 
 **Permissions** in the chat header lists grants saved on this computer and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
 
-**To turn file tools off**, quit EVY, set both lists to `[]` and restart with the same command. [Disabling file tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
+**To turn file tools off**, quit EVY, set both lists to `[]` and restart with `cargo run -p evy-desktop`. [Disabling file tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
 
 ### Try syncing two hosts
 

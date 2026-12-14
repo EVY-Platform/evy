@@ -10,8 +10,8 @@
   },
   "runtime_fallback": "pi",
   "native_tools": {
-    "pi": [],
-    "hermes": []
+    "pi": ["files"],
+    "hermes": ["files"]
   },
   "loopback": "127.0.0.1",
   "install_dirs": {

@@ -9,7 +9,7 @@
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | `docker stop -t <stop timeout> <name>`, then `docker rm -f` |
 //!
-//! Native tools (`native_tools.hermes` in the settings, packaged empty) run only behind EVY's
+//! Native tools (`native_tools.hermes` in the settings, packaged with `files`) run only behind EVY's
 //! gate, `runtimes/hermes/evy_policy.py` (see [`policy`]): `prepare` stages it; every `start`
 //! verifies it, rewrites the gate file with the existing token, adds the group's toolsets to the profile, mounts
 //! the gate's directory read-only and launches the gateway *through* the gate, which wraps

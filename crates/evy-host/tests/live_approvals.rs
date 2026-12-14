@@ -1,8 +1,8 @@
 //! What the packaged Pi and Hermes images do with native tools, and where EVY can stop them
 //! (approvals plan, step 1). Every runtime runs in Docker on a disposable profile; the scripted
 //! model decides each tool call and the test answers each permission request itself over raw
-//! ACP ([`support::approval_probe`]). Production profiles keep native tools off: only these
-//! tests switch them on, in a temp data dir.
+//! ACP ([`support::approval_probe`]). Each sandbox starts with native tools off, although the
+//! packaged settings turn the file tools on, and switches them on itself, in a temp data dir.
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_approvals -- --ignored --nocapture --test-threads=1`.
@@ -309,7 +309,7 @@ fn marker_bytes(bench: &Bench) -> usize {
         .map_or(0, |text| text.len())
 }
 
-/// Native tools off (the packaged default), then the files group on behind the packaged gate:
+/// Native tools switched off, then the files group on (the packaged default) behind the packaged gate:
 /// only the file tools appear; a denied marker write leaves zero bytes; a permitted write
 /// happens exactly once; a file changed between `prepare` and `claim` is not overwritten; links
 /// out of the workspace are refused; the gate credential never reaches the model, by a file tool

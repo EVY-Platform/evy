@@ -109,7 +109,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 <header class="top">
   <p class="meta">EVY · Desktop host · Source snapshot · 14 December 2026</p>
   <h1>EVY Host Architecture</h1>
-  <p class="lede">One Mac process runs the GPUI window, the engine, a local tool server and a SQLite store. The engine sends chat and scheduled prompts to Pi or Hermes in Docker. Paired hosts share history and choose which host runs a due prompt. When a runtime's own file tools are turned on, an EVY gate inside its container asks the engine before each call, and a separate local store holds saved permissions and audit history.</p>
+  <p class="lede">One Mac process runs the GPUI window, the engine, a local tool server and a SQLite store. The engine sends chat and scheduled prompts to Pi or Hermes in Docker. Paired hosts share history and choose which host runs a due prompt. Each runtime's own file tools run behind an EVY gate inside its container that asks the engine before each call, and a separate local store holds saved permissions and audit history.</p>
   <nav class="toc" aria-label="Sections">
     <a href="#components">Components</a>
     <a href="#boundaries">Boundaries</a>
@@ -133,10 +133,10 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 
 <section id="components">
   <h2>Components</h2>
-  <p>The workspace has two crates. <code>evy-host</code> is the headless engine. <code>evy-desktop</code> is the window. The window sends commands to the engine, receives events and watches the latest snapshot. It asks for saved chats through history requests, and the engine's history worker reads the store and replies. The window never opens the database. The host handles Docker, Ollama and peer connections. The diagram shows the default local setup and the optional file gates.</p>
+  <p>The workspace has two crates. <code>evy-host</code> is the headless engine. <code>evy-desktop</code> is the window. The window sends commands to the engine, receives events and watches the latest snapshot. It asks for saved chats through history requests, and the engine's history worker reads the store and replies. The window never opens the database. The host handles Docker, Ollama and peer connections. The diagram shows the default local setup with the file gates.</p>
   <figure>
     <div class="scroll diagram">
-      <svg viewBox="0 0 1030 590" role="img" aria-label="Component diagram. Inside the evy process, the desktop app talks to the engine loop through commands, events and a snapshot, and sends history requests that the engine's history worker answers with one reply each. The engine schedules turns, decides permissions and drives the store, sync service, model manager and runtime adapters. Intent extraction is off unless shadow or enforce is selected. Runtimes use MCP for time and schedules. Optional file gates call the private permissions route. Outside the process are Docker with the Pi and Hermes containers and their optional read-only gates, Ollama, the data folder with the chat store and the permission store, and another EVY host.">
+      <svg viewBox="0 0 1030 590" role="img" aria-label="Component diagram. Inside the evy process, the desktop app talks to the engine loop through commands, events and a snapshot, and sends history requests that the engine's history worker answers with one reply each. The engine schedules turns, decides permissions and drives the store, sync service, model manager and runtime adapters. Intent extraction is off unless shadow or enforce is selected. Runtimes use MCP for time and schedules. File gates call the private permissions route. Outside the process are Docker with the Pi and Hermes containers and their read-only gates, Ollama, the data folder with the chat store and the permission store, and another EVY host.">
         <defs>
           <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
         </defs>
@@ -244,11 +244,11 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <rect x="734" y="214" width="262" height="72" rx="8" class="bx"/>
         <text x="746" y="236" class="t">Pi container</text>
         <text x="746" y="255" class="ts">docker run -i · pi-acp · pi 1.8.0</text>
-        <text x="746" y="273" class="ts">optional gate · evy-approval.ts</text>
+        <text x="746" y="273" class="ts">gate · evy-approval.ts</text>
         <rect x="734" y="292" width="262" height="72" rx="8" class="bx"/>
         <text x="746" y="314" class="t">Hermes container</text>
         <text x="746" y="333" class="ts">gateway + docker exec hermes acp</text>
-        <text x="746" y="351" class="ts">optional gate · evy_policy.py</text>
+        <text x="746" y="351" class="ts">gate · evy_policy.py</text>
 
         <!-- docker to ollama -->
         <line x1="865" y1="370" x2="865" y2="410" class="ln" marker-end="url(#arr)"/>
@@ -385,7 +385,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     <table>
       <thead><tr><th>Settings</th><th>What they control</th></tr></thead>
       <tbody>
-        <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>Data layout, runtime fallback, native tool groups per runtime (<code>native_tools</code>, empty), local tool port, host rank probes, sync defaults and the optional permission classifier (<code>classifier</code>, <code>off</code>).</td></tr>
+        <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>Data layout, runtime fallback, native tool groups per runtime (<code>native_tools</code>, <code>files</code> for both), local tool port, host rank probes, sync defaults and the optional permission classifier (<code>classifier</code>, <code>off</code>).</td></tr>
         <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model, reasoning effort, the intent model and mode (<code>intent</code>, <code>off</code> by default), context sizes and executable lookup.</td></tr>
         <tr><td><a href="../config/docker.json"><code>config/docker.json</code></a></td><td>Gateway policy, container workspace, image rendering and Docker CLI defaults.</td></tr>
         <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Shared durations and backoff parameters, including how long a permission question waits and how long intent extraction may take. Each host derives its own <a href="#limits">timeouts and retry delays</a>.</td></tr>
@@ -598,7 +598,7 @@ sequenceDiagram
 
 <section id="permissions">
   <h2>Permissions</h2>
-  <p>Pi and Hermes have their own tools besides EVY's. They stay off unless <code>native_tools</code> in <a href="../config/host.json"><code>config/host.json</code></a> turns on a group for that runtime. Both lists are empty in the packaged settings. With a group on, an EVY gate inside the runtime asks the engine before, at and after every call. Nothing allows by default: a gate goes ahead only on a <code>proceed</code> decision followed by a successful <code>claim</code>.</p>
+  <p>Pi and Hermes have their own tools besides EVY's. Each runtime gets the groups <code>native_tools</code> in <a href="../config/host.json"><code>config/host.json</code></a> turns on for it. The packaged settings turn on <code>files</code> for both. With a group on, an EVY gate inside the runtime asks the engine before, at and after every call. Nothing allows by default: a gate goes ahead only on a <code>proceed</code> decision followed by a successful <code>claim</code>.</p>
   <h3 id="permission-protocols">Interfaces</h3>
   <div class="scroll">
     <table>
@@ -673,7 +673,7 @@ sequenceDiagram
     <table>
       <thead><tr><th>Group</th><th>Pi</th><th>Hermes</th><th>Status</th></tr></thead>
       <tbody>
-        <tr><td class="k"><code>files</code></td><td><code>read</code>, <code>write</code>, <code>edit</code></td><td><code>read_file</code>, <code>write_file</code>, <code>patch</code>, <code>search_files</code></td><td>Can be turned on.</td></tr>
+        <tr><td class="k"><code>files</code></td><td><code>read</code>, <code>write</code>, <code>edit</code></td><td><code>read_file</code>, <code>write_file</code>, <code>patch</code>, <code>search_files</code></td><td>On by default.</td></tr>
         <tr><td class="k"><code>shell</code></td><td><code>bash</code></td><td><code>terminal</code></td><td>Refused by settings validation. Commands would run in the runtime's own container, beside its profile, its credentials and EVY's gate credential.</td></tr>
         <tr><td class="k">None</td><td>Other built-in tools</td><td><code>process_manage</code> and any other registry tool</td><td>In no group. The gate refuses them without asking. EVY's MCP tools pass through and are checked by the tool server.</td></tr>
       </tbody>
@@ -722,6 +722,8 @@ sequenceDiagram
     <li>Hermes' multi-file (V4A) patches and cross-profile writes are refused, not decided.</li>
     <li>The gate's files are owner-only. On macOS, Docker Desktop maps their owner to the container user. On Linux, EVY uses the host user and group IDs with native Docker Engine and host networking. Both mount the policy directory read-only. Rootless Docker, user namespace remapping and Docker Desktop for Linux are unsupported.</li>
     <li>The Hermes wrapper is patched in at launch. It is not a Hermes extension point, so a Hermes update can move the method.</li>
+    <li>EVY treats every file in a runtime's workspace as ordinary, so it reads any file there without asking, including private documents I put there.</li>
+    <li>The one exception to “before each call”: a turn Hermes hands to its managed worker process does not pass through the gate. This path is not tested.</li>
   </ul>
 
   <h3 id="permission-rollback">Turning native tools off</h3>
@@ -850,7 +852,7 @@ stateDiagram-v2
         <tr><td class="k">Stop</td><td>Wait up to 5 s for <code>--rm</code> to remove it, then <code>docker rm -f</code>.</td><td><code>docker stop -t 10</code>, then <code>docker rm -f</code>. The gateway owns the turn. A hard kill during a turn can leave a stale lock.</td></tr>
         <tr><td class="k">Model config</td><td><a href="../config/runtimes/pi/models.json"><code>models.json</code></a>, <a href="../config/runtimes/pi/settings.json"><code>settings.json</code></a> and <a href="../config/runtimes/pi/SYSTEM.md"><code>SYSTEM.md</code></a> configure the Ollama model, agent and instructions.</td><td><a href="../config/runtimes/hermes/config.yaml"><code>config.yaml</code></a> selects the custom provider and sets the model and context. Both agents use the <a href="#model">shared model settings</a>.</td></tr>
         <tr><td class="k">Tool config</td><td>Pi loads <a href="../config/runtimes/pi/mcp.json"><code>agent/mcp.json</code></a> through its built-in MCP client. <code>defaultTools</code> is empty.</td><td>The adapter adds <code>mcp_servers</code> to <code>profiles/evy/config.yaml</code> and selects <code>evy-schedule</code> for ACP. Native cron is disabled.</td></tr>
-        <tr><td class="k">Native tools</td><td><code>native_tools.pi</code>, empty by default. The <code>files</code> group enables <code>read</code>, <code>write</code> and <code>edit</code>.</td><td><code>native_tools.hermes</code>, empty by default. The <code>files</code> group enables <code>read_file</code>, <code>write_file</code>, <code>patch</code> and <code>search_files</code> through Hermes' <code>file</code> toolset.</td></tr>
+        <tr><td class="k">Native tools</td><td><code>native_tools.pi</code>, <code>["files"]</code> by default. The <code>files</code> group enables <code>read</code>, <code>write</code> and <code>edit</code>.</td><td><code>native_tools.hermes</code>, <code>["files"]</code> by default. The <code>files</code> group enables <code>read_file</code>, <code>write_file</code>, <code>patch</code> and <code>search_files</code> through Hermes' <code>file</code> toolset.</td></tr>
         <tr><td class="k">EVY gate</td><td><a href="../runtimes/pi/evy-approval.ts"><code>evy-approval.ts</code></a>, an extension named in <code>settings.json</code>. It activates EVY's copies of Pi's file tools, which open the target without following links.</td><td><a href="../runtimes/hermes/evy_policy.py"><code>evy_policy.py</code></a> launches the gateway and wraps <code>ToolRegistry.dispatch</code>. Hermes then opens the file itself after the claim.</td></tr>
         <tr><td class="k">Own questions</td><td>None. With its built-in tools on and no gate, Pi reads, writes and runs commands without asking.</td><td>An edit question before each <code>write_file</code> or <code>patch</code>, asked of the owner before EVY's gate. EVY does not answer it, even when the tool-call ID matches. Its command questions cannot arise while <code>terminal</code> is off. Saved command exceptions are emptied at every start.</td></tr>
       </tbody>

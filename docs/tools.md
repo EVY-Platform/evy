@@ -263,7 +263,7 @@ Can one app complete the same task with two independent providers? A marketplace
 | [OpenRPC](https://spec.open-rpc.org/) | Complement | Interface spec for JSON-RPC 2.0 (v1.4.1, Feb 2026), which EVY's gateway uses. Arazzo cannot reference it. | Generate a spec from the gateway's methods and validate requests and replies against it. |
 | [Open Data Contract Standard (ODCS)](https://bitol.io/odcs/) | Complement | Bitol Apache-2.0 v3.2.0 YAML contract (Radar Vol. 35, Adopt) defining field meanings, feed ownership, quality rules and refresh schedules. | Test whether it adds useful guarantees to a marketplace feed using EVY's item schema for field definitions. |
 | [Schema.org](https://schema.org/) | Complement | v30.1 (`CC BY-SA 3.0`) structured markup for products, offers and actions. Static discovery only. | Parse merchant pages for structured prices, hours and availability before falling back to browser workflows. |
-| [Playwright](https://playwright.dev/) | Fallback | Phase 3 browser automation fallback when no structured API exists. | Use only where the provider permits automation. |
+| [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | Fallback | Local MCP server for browser automation. Both runtimes browse with it in Phase 1. In Phase 3 it is the fallback when no structured API exists. | Use only where the provider permits automation. |
 | [Appium](https://appium.io/) | Fallback | Phase 3 mobile UI fallback when no other permitted route works. | Run on a supported device with the provider's permission. |
 
 ### Vertical booking and domain protocols

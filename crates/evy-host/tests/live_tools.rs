@@ -258,8 +258,8 @@ fn log_warnings(event: Event) {
     if let Event::Log(line) = event
         && line.level >= LogLevel::Warn
     {
-        // The engine does not grant anything yet, so a runtime that starts asking before it
-        // calls an EVY tool would lose scheduling without any other sign.
+        // This test's schedule and time tools need no permission question, so a runtime that
+        // starts asking before it calls an EVY tool would lose scheduling without any other sign.
         refuse_approval_log(&line);
         eprintln!("{line}");
     }

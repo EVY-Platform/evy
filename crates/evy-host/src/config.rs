@@ -134,7 +134,7 @@ pub struct Settings {
     classifier: ClassifierSettings,
     live_scenes: bool,
     /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
-    /// `config/host.json`, packaged empty).
+    /// `config/host.json`, packaged with `files`).
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
     warnings: Vec<String>,
 }
@@ -696,13 +696,14 @@ impl Settings {
         self.live_scenes
     }
 
-    /// The native tool groups `kind` may use, behind EVY's gate. Empty unless configured.
+    /// The native tool groups `kind` may use, behind EVY's gate. The packaged settings give
+    /// `files`; an empty list means the runtime's native tools are off.
     pub fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
     }
 
     /// The same settings with `kind`'s native tool groups replaced, validated. How a test or a
-    /// release check switches a group on without changing the packaged default.
+    /// release check switches a group on or off without changing the packaged default.
     pub fn with_native_tools(
         mut self,
         kind: RuntimeKind,
