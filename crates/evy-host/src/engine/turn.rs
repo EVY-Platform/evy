@@ -553,12 +553,20 @@ impl Core {
                 );
             }
             // Nothing is kept per request until approvals are connected.
+            Some(TurnEvent::PermissionOverflow) => self.cancel_turn(),
             Some(TurnEvent::PermissionWithdrawn(_)) => {}
             Some(TurnEvent::Done(TurnOutcome::EndTurn)) => {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
                 }
-                self.commit();
+                if turn.cancelling {
+                    self.finish_turn(TurnEnd::Failed {
+                        error: "Stopped.".to_owned(),
+                        cancelled: true,
+                    });
+                } else {
+                    self.commit();
+                }
             }
             Some(TurnEvent::Done(TurnOutcome::Cancelled)) => self.finish_turn(TurnEnd::Failed {
                 error: "Stopped.".to_owned(),

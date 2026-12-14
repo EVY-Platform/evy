@@ -1,6 +1,6 @@
-//! Shared timing: `config/timing.json`. Every duration EVY waits, polls or retries with comes from
-//! one of these values; each is shared by every consumer that makes the same decision, so tuning
-//! one changes all of them together. Each field lists its consumers.
+//! Shared timing: `config/timing.json`. Every duration EVY waits, polls, retries or expires with
+//! comes from one of these values; each is shared by every consumer that makes the same decision,
+//! so tuning one changes all of them together. Each field lists its consumers.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -80,6 +80,11 @@ pub struct Timing {
     /// timeout, so a question never expires while the request is still being read.
     #[serde(rename = "intent_timeout_ms", deserialize_with = "millis")]
     pub intent_timeout: Duration,
+    /// How long a saved grant stays in force, from `issued_at_ms`. The permission store uses it
+    /// for the owner's list, for treating a repeat save as the grant already in force, and for
+    /// the checks when an operation is begun and claimed.
+    #[serde(rename = "grant_lifetime_ms", deserialize_with = "millis")]
+    pub grant_lifetime: Duration,
     /// Growth factor of the engine's restart delays and of sync's reconnect delays.
     pub backoff_multiplier: u32,
     /// Supervised restarts of a runtime that keeps stopping, before it is marked failed.
@@ -125,6 +130,7 @@ impl Timing {
             ("rank refresh", self.rank_refresh),
             ("approval timeout", self.approval_timeout),
             ("intent timeout", self.intent_timeout),
+            ("grant lifetime", self.grant_lifetime),
         ];
         for (what, value) in durations {
             if value.is_zero() {

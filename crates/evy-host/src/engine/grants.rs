@@ -13,8 +13,10 @@
 //!   proceed.
 //! - **Grants.** A grant is a category-level permission for one owner on one host, optionally
 //!   narrowed to an account, a document, folder or site, and one effect. A high-risk approval is
-//!   never stored as a grant. Revoking a grant, or disconnecting its account, takes effect in the
-//!   same transaction for every operation still waiting on it.
+//!   never stored as a grant. It counts for the configured lifetime from `issued_at_ms`; saving
+//!   it again after that records a new grant and leaves the old id expired. Revoking a grant, or
+//!   disconnecting its account, takes effect in the same transaction for every operation still
+//!   waiting on it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -96,7 +98,9 @@ pub(crate) struct SavedGrant {
     pub id: GrantId,
     pub grant: Grant,
     pub account_label: Option<String>,
+    /// When it was saved. It stops counting once the configured lifetime has passed.
     pub issued_at_ms: i64,
+    pub expires_at_ms: i64,
 }
 
 pub(crate) struct PermissionStore {
@@ -155,6 +159,14 @@ impl PermissionStore {
             conn.pragma_update(None, pragma, value)?;
         }
         migrate(&mut conn, migrations)?;
+        // Freeze each legacy grant's expiry on upgrade. Future changes to the default
+        // only affect new grants, even if a previously expired permission was reissued.
+        let lifetime = i64::try_from(settings.grant_lifetime.as_millis()).unwrap_or(i64::MAX);
+        conn.execute(
+            "UPDATE grants SET expires_at_ms = CAST(issued_at_ms + ?1 AS INTEGER)
+                     WHERE expires_at_ms IS NULL",
+            [lifetime],
+        )?;
         tighten(path)?;
         Ok(PermissionStore {
             conn: Mutex::new(conn),
@@ -177,6 +189,10 @@ impl PermissionStore {
         &self.settings
     }
 
+    pub(super) fn grant_lifetime_ms(&self) -> i64 {
+        i64::try_from(self.settings.grant_lifetime.as_millis()).unwrap_or(i64::MAX)
+    }
+
     pub(super) fn lock(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave a half-applied transaction (it rolls back
         // on drop), so a poisoned lock is still safe to use.
@@ -196,73 +212,56 @@ impl PermissionStore {
     }
 
     /// Remember a grant. A high-risk approval, an unknown subject or a selector that names
-    /// another category is refused. Saving one that is already in force returns its id.
+    /// another category is refused. Saving one that is already in force returns its id. One
+    /// that has expired is saved again under a new id; the expired id stays expired.
+    #[cfg(test)]
     pub(crate) fn grant(&self, new: &NewGrant, now_ms: i64) -> Result<GrantId, Refusal> {
-        if new.risk >= Risk::High {
-            return Err(Refusal::Refused(Code::HighRisk));
-        }
-        if !valid(new) {
-            return Err(Refusal::Refused(Code::InvalidGrant));
-        }
-        let selector = new.selector.as_ref().map(serde_json::to_string).transpose();
-        let selector = selector.map_err(|e| StoreUnavailable(e.into()))?;
-        let operation = new.operation.as_ref().map(wire_name);
-        let policy_version = self.policy_version;
-        let id = self.transact(|tx| {
-            let existing: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM grants WHERE owner = ?1 AND host = ?2 AND account IS ?3
-                        AND category = ?4 AND kind = ?5 AND selector IS ?6 AND operation IS ?7
-                        AND revoked_at_ms IS NULL AND disconnected_at_ms IS NULL",
-                    params![
-                        new.owner,
-                        new.host,
-                        new.account,
-                        new.category.as_str(),
-                        new.kind.as_str(),
-                        selector,
-                        operation
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(id) = existing {
-                return Ok(id);
-            }
-            let id = crate::record::new_id();
-            tx.execute(
-                "INSERT INTO grants(id, owner, host, account, account_label, category, kind,
-                                    selector, operation, policy_version, issued_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    id,
-                    new.owner,
-                    new.host,
-                    new.account,
-                    new.account_label,
-                    new.category.as_str(),
-                    new.kind.as_str(),
-                    selector,
-                    operation,
-                    policy_version,
-                    now_ms
-                ],
-            )?;
-            Ok(id)
-        })?;
-        Ok(GrantId(id))
+        let mut ids = self.remember(std::slice::from_ref(new), now_ms)?;
+        Ok(ids.swap_remove(0))
     }
 
-    /// The grants in force for `owner` on `host`, oldest first.
+    /// Remember every grant in one transaction, or none of them. An empty batch writes nothing.
+    /// One high-risk or malformed grant refuses the batch. A grant already in force keeps its id.
+    pub(crate) fn remember(&self, new: &[NewGrant], now_ms: i64) -> Result<Vec<GrantId>, Refusal> {
+        for grant in new {
+            if grant.risk >= Risk::High {
+                return Err(Refusal::Refused(Code::HighRisk));
+            }
+            if !valid(grant) {
+                return Err(Refusal::Refused(Code::InvalidGrant));
+            }
+        }
+        if new.is_empty() {
+            return Ok(Vec::new());
+        }
+        let policy_version = self.policy_version;
+        let ids = self.transact(|tx| {
+            let mut ids = Vec::with_capacity(new.len());
+            for grant in new {
+                ids.push(insert_grant(
+                    tx,
+                    grant,
+                    policy_version,
+                    now_ms,
+                    self.grant_lifetime_ms(),
+                )?);
+            }
+            Ok(ids)
+        })?;
+        Ok(ids.into_iter().map(GrantId).collect())
+    }
+
+    /// The grants in force for `owner` on `host` at `now_ms`, oldest first.
     pub(crate) fn list(
         &self,
         owner: &str,
         host: &str,
+        now_ms: i64,
     ) -> Result<Vec<SavedGrant>, StoreUnavailable> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT id, owner, host, account, account_label, category, kind, selector, operation,
-                    issued_at_ms
+                    issued_at_ms, expires_at_ms
              FROM grants
              WHERE owner = ?1 AND host = ?2
                AND revoked_at_ms IS NULL AND disconnected_at_ms IS NULL
@@ -271,29 +270,40 @@ impl PermissionStore {
         let rows = stmt.query_map(params![owner, host], StoredGrant::read)?;
         let mut out = Vec::new();
         for row in rows {
+            let stored = row?;
             // A grant whose words the current vocabulary no longer has covers nothing.
-            if let Some(saved) = row?.decode() {
+            if stored.issued_at_ms <= now_ms
+                && now_ms < stored.expires_at_ms
+                && let Some(saved) = stored.decode()
+            {
                 out.push(saved);
             }
         }
         Ok(out)
     }
 
-    /// The grants in force for `owner` on `host`, as [`super::policy::decide`] takes them.
+    /// The grants in force for `owner` on `host` at `now_ms`, as [`super::policy::decide`] takes
+    /// them.
     #[cfg(test)]
-    pub(crate) fn lookup(&self, owner: &str, host: &str) -> Result<Vec<Grant>, StoreUnavailable> {
-        Ok((self.list(owner, host)?.into_iter())
+    pub(crate) fn lookup(
+        &self,
+        owner: &str,
+        host: &str,
+        now_ms: i64,
+    ) -> Result<Vec<Grant>, StoreUnavailable> {
+        Ok((self.list(owner, host, now_ms)?.into_iter())
             .map(|saved| saved.grant)
             .collect())
     }
 
-    /// The owner's list of grants in force, in plain words.
+    /// The owner's list of grants in force at `now_ms`, in plain words.
     pub(crate) fn views(
         &self,
         owner: &str,
         host: &str,
+        now_ms: i64,
     ) -> Result<Vec<GrantView>, StoreUnavailable> {
-        Ok((self.list(owner, host)?.iter()).map(view).collect())
+        Ok((self.list(owner, host, now_ms)?.iter()).map(view).collect())
     }
 
     /// Withdraw a grant. Every operation still waiting on it is invalidated in the same
@@ -365,24 +375,37 @@ impl PermissionStore {
     }
 }
 
-/// The grant `id` as [`super::policy::decide`] would see it, or why it no longer counts.
-pub(super) fn grant_in(conn: &Connection, id: &str) -> anyhow::Result<Result<Grant, Code>> {
+/// The grant `id` as [`super::policy::decide`] would see it at `now_ms`, or why it no longer
+/// counts.
+pub(super) fn grant_in(
+    conn: &Connection,
+    id: &str,
+    now_ms: i64,
+) -> anyhow::Result<Result<Grant, Code>> {
     let row = conn
         .query_row(
             "SELECT id, owner, host, account, account_label, category, kind, selector, operation,
-                    issued_at_ms, revoked_at_ms IS NOT NULL, disconnected_at_ms IS NOT NULL
+                    issued_at_ms, expires_at_ms, revoked_at_ms IS NOT NULL, disconnected_at_ms IS NOT NULL
              FROM grants WHERE id = ?1",
             [id],
-            |row| Ok((StoredGrant::read(row)?, row.get(10)?, row.get(11)?)),
+            |row| Ok((StoredGrant::read(row)?, row.get(11)?, row.get(12)?)),
         )
         .optional()?;
     Ok(match row {
         None => Err(Code::UnknownGrant),
         Some((_, _, true)) => Err(Code::AccountDisconnected),
+        Some((stored, ..)) if now_ms >= stored.expires_at_ms => Err(Code::AuthorityExpired),
         Some((_, true, _)) => Err(Code::GrantRevoked),
-        Some((stored, ..)) => (stored.decode())
-            .map(|saved| saved.grant)
-            .ok_or(Code::GrantMismatch),
+        Some((stored, ..)) => {
+            if now_ms < stored.issued_at_ms {
+                Err(Code::AuthorityExpired)
+            } else {
+                stored
+                    .decode()
+                    .map(|saved| saved.grant)
+                    .ok_or(Code::GrantMismatch)
+            }
+        }
     })
 }
 
@@ -415,6 +438,71 @@ impl Ended<'_> {
     }
 }
 
+/// Insert `new`, or return the id of the same grant already in force. `new` is valid.
+fn insert_grant(
+    tx: &Transaction<'_>,
+    new: &NewGrant,
+    policy_version: u32,
+    now_ms: i64,
+    lifetime_ms: i64,
+) -> anyhow::Result<String> {
+    let selector = new
+        .selector
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let operation = new.operation.as_ref().map(wire_name);
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT id FROM grants WHERE owner = ?1 AND host = ?2 AND account IS ?3
+                AND category = ?4 AND kind = ?5 AND selector IS ?6 AND operation IS ?7
+                AND revoked_at_ms IS NULL AND disconnected_at_ms IS NULL
+                AND issued_at_ms <= ?8 AND expires_at_ms > ?8",
+            params![
+                new.owner,
+                new.host,
+                new.account,
+                new.category.as_str(),
+                new.kind.as_str(),
+                selector,
+                operation,
+                now_ms
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    // A later clock correction cannot make a superseded grant valid again.
+    tx.execute(
+        "UPDATE grants SET revoked_at_ms = ?1 WHERE owner = ?2 AND host = ?3
+                AND expires_at_ms <= ?1 AND revoked_at_ms IS NULL AND disconnected_at_ms IS NULL",
+        params![now_ms, new.owner, new.host],
+    )?;
+    let id = crate::record::new_id();
+    tx.execute(
+        "INSERT INTO grants(id, owner, host, account, account_label, category, kind,
+                            selector, operation, policy_version, issued_at_ms, expires_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            id,
+            new.owner,
+            new.host,
+            new.account,
+            new.account_label,
+            new.category.as_str(),
+            new.kind.as_str(),
+            selector,
+            operation,
+            policy_version,
+            now_ms,
+            now_ms.saturating_add(lifetime_ms)
+        ],
+    )?;
+    Ok(id)
+}
+
 /// Every constraint of a new grant names something real.
 fn valid(new: &NewGrant) -> bool {
     let named = |text: &str| !text.trim().is_empty();
@@ -443,11 +531,12 @@ struct StoredGrant {
     selector: Option<String>,
     operation: Option<String>,
     issued_at_ms: i64,
+    expires_at_ms: i64,
 }
 
 impl StoredGrant {
     /// The row's first ten columns: id, owner, host, account, account_label, category, kind,
-    /// selector, operation and issued_at_ms, in that order.
+    /// selector, operation, issued_at_ms and expires_at_ms, in that order.
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredGrant> {
         Ok(StoredGrant {
             id: row.get(0)?,
@@ -460,6 +549,7 @@ impl StoredGrant {
             selector: row.get(7)?,
             operation: row.get(8)?,
             issued_at_ms: row.get(9)?,
+            expires_at_ms: row.get(10)?,
         })
     }
 
@@ -486,6 +576,7 @@ impl StoredGrant {
             },
             account_label: self.account_label,
             issued_at_ms: self.issued_at_ms,
+            expires_at_ms: self.expires_at_ms,
         })
     }
 }
@@ -522,6 +613,7 @@ fn view(saved: &SavedGrant) -> GrantView {
         account,
         scope: effect.or(scope),
         granted_at_ms: saved.issued_at_ms,
+        expires_at_ms: saved.expires_at_ms,
     }
 }
 
@@ -792,7 +884,7 @@ pub(super) mod tests {
         assert_eq!(store.path(), layout.permissions_db());
         assert!(
             store
-                .list(&FX.turn.owner, &FX.turn.host)
+                .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
                 .unwrap()
                 .is_empty()
         );
@@ -838,6 +930,32 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn grants_upgrade_freezes_expiry_from_the_original_issue_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("legacy.db");
+        let mut db = Connection::open(&path).unwrap();
+        let (old, _) = PERMISSIONS_SQL.split_once("-- version: 2").unwrap();
+        migrate(&mut db, old).unwrap();
+        db.execute(
+            "INSERT INTO grants(id, owner, host, category, kind, policy_version, issued_at_ms)
+             VALUES ('legacy', ?1, ?2, 'email', 'access', 1, ?3)",
+            params![FX.turn.owner, FX.turn.host, FX.now_ms],
+        )
+        .unwrap();
+        drop(db);
+        let store = PermissionStore::open_at(&path, &settings()).unwrap();
+        let expiry: i64 = store
+            .lock()
+            .query_row(
+                "SELECT expires_at_ms FROM grants WHERE id = 'legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(expiry, FX.now_ms + store.grant_lifetime_ms());
+    }
+
+    #[test]
     fn grants_migrate_from_an_older_schema_keeping_rows() {
         let tmp = tempfile::tempdir().unwrap();
         let path = DataLayout::new(tmp.path()).permissions_db();
@@ -876,10 +994,12 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(added, 1);
         drop(conn);
-        let ids: Vec<_> = (store.list(&FX.turn.owner, &FX.turn.host).unwrap())
-            .into_iter()
-            .map(|g| g.id)
-            .collect();
+        let ids: Vec<_> = (store
+            .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+            .unwrap())
+        .into_iter()
+        .map(|g| g.id)
+        .collect();
         assert_eq!(ids, [id]);
     }
 
@@ -946,7 +1066,7 @@ pub(super) mod tests {
         );
         assert!(
             store
-                .list(&FX.turn.owner, &FX.turn.host)
+                .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
                 .unwrap()
                 .is_empty()
         );
@@ -963,21 +1083,59 @@ pub(super) mod tests {
             .grant(&new_grant("documents_edit"), FX.now_ms)
             .unwrap();
         assert_ne!(first, other);
-        let saved = store.list(&FX.turn.owner, &FX.turn.host).unwrap();
+        let saved = store
+            .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+            .unwrap();
         assert_eq!(saved.len(), 2);
         assert!(saved.iter().all(|g| !g.grant.revoked));
         assert!(
             store
-                .list(&FX.turn.owner, "another-host")
+                .list(&FX.turn.owner, "another-host", FX.now_ms)
                 .unwrap()
                 .is_empty()
         );
         assert!(
             store
-                .list("another-owner", &FX.turn.host)
+                .list("another-owner", &FX.turn.host, FX.now_ms)
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn grants_remember_a_batch_or_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let access = new_grant("email_access");
+        let action = new_grant("email_action");
+        let ids = store
+            .remember(&[access.clone(), action, access.clone()], FX.now_ms)
+            .unwrap();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], ids[2]);
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(
+            store
+                .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let mut high = new_grant("documents_edit");
+        high.risk = Risk::High;
+        assert_eq!(
+            refused(store.remember(&[new_grant("documents_edit"), high], FX.now_ms)),
+            Code::HighRisk
+        );
+        assert_eq!(
+            store
+                .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(store.remember(&[], FX.now_ms).unwrap().is_empty());
     }
 
     #[test]
@@ -989,7 +1147,9 @@ pub(super) mod tests {
             let id = store.grant(&new_grant(&shown.grant), FX.now_ms).unwrap();
             ids.insert(id.as_str().to_owned(), shown);
         }
-        let views = store.views(&FX.turn.owner, &FX.turn.host).unwrap();
+        let views = store
+            .views(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+            .unwrap();
         assert_eq!(views.len(), FX.views.len());
         for view in views {
             let shown = ids[&view.id];
@@ -1000,6 +1160,73 @@ pub(super) mod tests {
             assert_eq!(view.scope, shown.scope, "{}", shown.grant);
             assert_eq!(view.granted_at_ms, FX.now_ms);
         }
+    }
+
+    /// A saved grant counts for the configured lifetime from when it was issued. Saving it
+    /// again while it is in force returns the same id. At the end of that lifetime the list
+    /// drops it, and saving it again records a new grant.
+    #[test]
+    fn grants_expire_after_their_configured_lifetime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = open(tmp.path());
+        let life = i64::try_from(settings().grant_lifetime.as_millis()).unwrap();
+        let first = store.grant(&new_grant("email_access"), FX.now_ms).unwrap();
+        let still = FX.now_ms + life - 1;
+        assert_eq!(
+            store.grant(&new_grant("email_access"), still).unwrap(),
+            first
+        );
+        assert_eq!(
+            store
+                .list(&FX.turn.owner, &FX.turn.host, still)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .views(&FX.turn.owner, &FX.turn.host, still)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let expired = FX.now_ms + life;
+        drop(store);
+        let mut longer = settings();
+        longer.grant_lifetime *= 2;
+        let store = PermissionStore::open(&DataLayout::new(tmp.path()), &longer).unwrap();
+        assert!(
+            store
+                .list(&FX.turn.owner, &FX.turn.host, expired)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .views(&FX.turn.owner, &FX.turn.host, expired)
+                .unwrap()
+                .is_empty()
+        );
+        let renewed = store.grant(&new_grant("email_access"), expired).unwrap();
+        assert_ne!(first, renewed);
+        let saved = store.list(&FX.turn.owner, &FX.turn.host, expired).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, renewed);
+        assert_eq!(saved[0].issued_at_ms, expired);
+        let views = store.views(&FX.turn.owner, &FX.turn.host, expired).unwrap();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].id.as_str(), renewed.as_str());
+        assert_eq!(views[0].granted_at_ms, expired);
+        assert_eq!(views[0].expires_at_ms, expired + 2 * life);
+        assert!(store.revoke(&renewed, expired).unwrap());
+        // A clock correction must not restore the superseded permission.
+        assert!(
+            store
+                .list(&FX.turn.owner, &FX.turn.host, still)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// Only grants still in force survive a restart; a revoked or disconnected one never comes
@@ -1021,10 +1248,15 @@ pub(super) mod tests {
         drop(store);
 
         let store = open(tmp.path());
-        let saved = store.list(&FX.turn.owner, &FX.turn.host).unwrap();
+        let saved = store
+            .list(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+            .unwrap();
         assert_eq!(saved.iter().map(|g| &g.id).collect::<Vec<_>>(), [&kept]);
         assert_eq!(
-            store.lookup(&FX.turn.owner, &FX.turn.host).unwrap().len(),
+            store
+                .lookup(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -1038,7 +1270,9 @@ pub(super) mod tests {
         let read = store.grant(&new_grant("taxes_read"), FX.now_ms).unwrap();
         let edit = op("tax-edit", "tax_edit");
         let assessment = assess(&edit);
-        let grants = store.lookup(&FX.turn.owner, &FX.turn.host).unwrap();
+        let grants = store
+            .lookup(&FX.turn.owner, &FX.turn.host, FX.now_ms)
+            .unwrap();
         let Decision::Ask(checks) =
             decide(&edit, &assessment, &Coverage::none(&edit), &grants).decision
         else {

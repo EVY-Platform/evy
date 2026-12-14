@@ -255,7 +255,8 @@ async fn ask(conn: &AcpConnection, session_id: &str, text: &str) -> (String, Tur
                 TurnEvent::Done(outcome) => return outcome,
                 TurnEvent::ThoughtChunk(_)
                 | TurnEvent::ToolActivity(_)
-                | TurnEvent::Usage { .. } => {}
+                | TurnEvent::Usage { .. }
+                | TurnEvent::PermissionOverflow => {}
                 approval @ (TurnEvent::PermissionRequested(_)
                 | TurnEvent::PermissionWithdrawn(_)) => refuse_approval(&approval),
             }
@@ -477,7 +478,9 @@ async fn g_prompt_beyond_the_former_window() {
                 TurnEvent::MessageChunk(s) => reply.push_str(&s),
                 TurnEvent::Usage { used, size } => usage = Some((used, size)),
                 TurnEvent::Done(outcome) => return outcome,
-                TurnEvent::ThoughtChunk(_) | TurnEvent::ToolActivity(_) => {}
+                TurnEvent::ThoughtChunk(_)
+                | TurnEvent::ToolActivity(_)
+                | TurnEvent::PermissionOverflow => {}
                 approval @ (TurnEvent::PermissionRequested(_)
                 | TurnEvent::PermissionWithdrawn(_)) => refuse_approval(&approval),
             }

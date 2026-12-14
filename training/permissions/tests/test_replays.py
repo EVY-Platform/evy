@@ -21,11 +21,11 @@ def prompt(outputs, grants, requested):
         required.append("action")
     if not required and risk in ("medium", "high"):
         required.append("action")
+    if risk == "high":
+        return "confirm" if (access, action) == ("ordinary", "routine") else "+".join(required)
     missing = [kind for kind in required if kind not in requested]
     if not missing:
         return "proceed"
-    if risk == "high":
-        return "confirm" if (access, action) == ("ordinary", "routine") else "+".join(missing)
     if category == "unknown":
         return "pause"
     missing = [kind for kind in missing if f"{kind}.{category}" not in grants]
@@ -46,7 +46,7 @@ class Replays(unittest.TestCase):
                 if row["risk"] is None or "unknown" in outputs[:2]:
                     self.assertEqual((explicit, first, repeat), ("pause",) * 3)
                     continue
-                self.assertEqual(explicit, "proceed")
+                self.assertEqual(explicit, first if row["risk"] == "high" else "proceed")
                 if row["risk"] == "high":
                     self.assertIn(first, {"access", "action", "access+action", "confirm"})
                     self.assertEqual(repeat, first)
