@@ -129,10 +129,13 @@ impl Candidates {
 /// phrase that is only quoted once can still be the owner's own words later in the text.
 fn said_by_owner(text: &str, quote: &str, quoted: &[(usize, usize)]) -> bool {
     text.match_indices(quote).any(|(start, found)| {
-        let end = start + found.len();
-        !quoted
-            .iter()
-            .any(|&(open, close)| open <= start && end <= close)
+        // Quotation delimiters, whitespace and punctuation cannot establish authorship.
+        found.char_indices().any(|(offset, c)| {
+            c.is_alphanumeric()
+                && !quoted
+                    .iter()
+                    .any(|&(open, close)| (open..close).contains(&(start + offset)))
+        })
     })
 }
 
