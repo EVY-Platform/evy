@@ -10,7 +10,9 @@ use anyhow::Result;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub use super::limits::Limits;
-use super::limits::{AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, SchedulerLimits};
+use super::limits::{
+    AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, PermissionLimits, SchedulerLimits,
+};
 pub use super::timing::Timing;
 
 /// The packaged operational inputs.
@@ -118,6 +120,7 @@ pub struct EngineSettings {
     pub acp: AcpSettings,
     pub store: StoreSettings,
     pub approvals: ApprovalSettings,
+    pub permissions: PermissionSettings,
     pub intent: IntentSettings,
 }
 
@@ -127,6 +130,13 @@ pub struct ApprovalSettings {
     /// How long one question waits, from its receipt, before it expires unanswered.
     pub timeout: Duration,
     pub limits: ApprovalLimits,
+}
+
+/// What the permission store reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionSettings {
+    pub busy_timeout: Duration,
+    pub limits: PermissionLimits,
 }
 
 /// How the owner's request is extracted locally.
@@ -295,6 +305,10 @@ impl Operational {
                     timeout: t.approval_timeout,
                     limits: l.approvals,
                 },
+                permissions: PermissionSettings {
+                    busy_timeout: t.request_timeout,
+                    limits: l.permissions,
+                },
                 intent: IntentSettings {
                     model: super::defaults::MODEL.intent.model.clone(),
                     timeout: t.intent_timeout,
@@ -411,6 +425,7 @@ mod tests {
         assert_eq!(engine.acp.kill_wait, timing.grace);
         assert_eq!(engine.store.busy_timeout, timing.request_timeout);
         assert_eq!(engine.approvals.timeout, timing.approval_timeout);
+        assert_eq!(engine.permissions.busy_timeout, timing.request_timeout);
         assert_eq!(engine.intent.timeout, timing.intent_timeout);
         assert_eq!(
             Some(engine.restart_backoff.clone()),
@@ -427,6 +442,10 @@ mod tests {
         assert_eq!(sync.shutdown_grace, timing.cleanup_retry);
         assert_eq!(settings.tools().body_wait, timing.bounded_wait);
         assert_eq!(settings.tools().tool_wait, timing.operation_timeout);
+        assert_eq!(
+            settings.tools().prepare_wait,
+            timing.approval_timeout + timing.grace
+        );
 
         let model = settings.model().timing();
         assert_eq!(model.request_timeout, timing.request_timeout);
@@ -510,6 +529,9 @@ mod tests {
         let approvals = s.engine().approvals.limits;
         assert_eq!(approvals.max_pending, count("approval_max_pending"));
         assert_eq!(approvals.preview_bytes, count("approval_preview_bytes"));
+        let permissions = s.engine().permissions.limits;
+        assert_eq!(permissions.audit_rows, count("permission_audit_rows"));
+        assert_eq!(permissions.history_rows, count("permission_history_rows"));
         let intent = &s.engine().intent;
         assert_eq!(intent.model, want["intent_model"]);
         assert_eq!(
@@ -638,6 +660,14 @@ mod tests {
             (
                 "approval preview budget",
                 Box::new(|o| o.limits.approvals.preview_bytes = 0),
+            ),
+            (
+                "permission audit retention",
+                Box::new(|o| o.limits.permissions.audit_rows = 0),
+            ),
+            (
+                "permission history page",
+                Box::new(|o| o.limits.permissions.history_rows = 0),
             ),
             (
                 "intent request limit",

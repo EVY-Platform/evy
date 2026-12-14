@@ -12,6 +12,8 @@ use data_encoding::HEXLOWER;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::api::AuditOutcome;
+use crate::engine::operations::{Code, Source, State};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, Audience, EffectKind, Kind, Reason, Risk, Sensitivity,
 };
@@ -42,6 +44,8 @@ pub static RPC: LazyLock<RpcContract> = LazyLock::new(|| load(resource!("rpc.jso
 pub static ACP: LazyLock<AcpContract> = LazyLock::new(|| load(resource!("acp.json"), valid));
 pub static MCP: LazyLock<McpContract> =
     LazyLock::new(|| load(resource!("mcp.json"), McpContract::validate));
+pub static PREFLIGHT: LazyLock<PreflightContract> =
+    LazyLock::new(|| load(resource!("preflight.json"), PreflightContract::validate));
 pub static OLLAMA: LazyLock<OllamaContract> =
     LazyLock::new(|| load(resource!("ollama.json"), valid));
 pub static SESSIONS: LazyLock<SessionsContract> =
@@ -68,6 +72,14 @@ pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
 pub static FILES: LazyLock<FilesContract> = LazyLock::new(|| load(resource!("files.json"), valid));
 pub(crate) static PERMISSIONS: LazyLock<PermissionsContract> =
     LazyLock::new(|| load(resource!("permissions.json"), PermissionsContract::validate));
+pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock::new(|| {
+    load(
+        resource!("permission-store.json"),
+        PermissionStoreContract::validate,
+    )
+});
+/// `config/contracts/permissions.sql`: the permission store's versioned migrations.
+pub(crate) const PERMISSIONS_SQL: &str = resource!("permissions.sql").1;
 
 /// `config/contracts/store.sql`: the local store schema, applied on every open.
 pub const STORE_SQL: &str = resource!("store.sql").1;
@@ -310,6 +322,150 @@ impl PermissionsContract {
     }
 }
 
+/// `config/contracts/permission-store.json`: the permission store's stored words, side files and
+/// the owner-facing text of its grant list and history.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionStoreContract {
+    pub pragmas: Vec<(String, String)>,
+    /// What `PRAGMA quick_check` answers for an intact database.
+    pub healthy: String,
+    /// Starts the line that opens each migration in `permissions.sql`, followed by its version.
+    pub migration_marker: String,
+    /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
+    pub side_files: Vec<String>,
+    pub states: Vec<State>,
+    pub sources: Vec<Source>,
+    pub outcomes: Vec<AuditOutcome>,
+    /// The store's own reason codes, beside the policy's.
+    pub reasons: Vec<Code>,
+    pub history: HistoryText,
+    pub grants: GrantText,
+}
+
+/// How one audit event reads in the owner's history.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistoryText {
+    /// Each category, and the unknown one, as the owner would name it.
+    pub subjects: BTreeMap<String, String>,
+    /// The first sentence whose outcome matches, and whose source and kind match or are `null`,
+    /// describes an event.
+    pub sentences: Vec<HistorySentence>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistorySentence {
+    pub outcome: AuditOutcome,
+    pub source: Option<Source>,
+    pub kind: Option<Kind>,
+    /// Mentions `{subject}`.
+    pub text: String,
+}
+
+/// How a saved grant reads in the owner's list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantText {
+    /// An account the integration gave no name for.
+    pub unnamed_account: String,
+    pub scopes: ScopeText,
+    /// Each effect a grant can be limited to, as a gerund.
+    pub effects: BTreeMap<EffectKind, String>,
+    /// Mentions `{effect}`.
+    pub effect_only: String,
+    /// Mentions `{scope}` and `{effect}`.
+    pub scope_and_effect: String,
+}
+
+/// Each mentions `{target}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScopeText {
+    pub document: String,
+    pub folder: String,
+    pub domain: String,
+}
+
+impl PermissionStoreContract {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.pragmas.is_empty()
+                && !self.healthy.is_empty()
+                && !self.migration_marker.is_empty()
+                && !self.side_files.is_empty(),
+            "pragmas, the health answer, the migration marker and side files are required"
+        );
+        ensure!(
+            self.states == State::ALL,
+            "states must list every state in order"
+        );
+        ensure!(
+            self.sources == Source::ALL,
+            "sources must list every source in order"
+        );
+        ensure!(
+            self.outcomes == AUDIT_OUTCOMES,
+            "outcomes must list every audit outcome in order"
+        );
+        ensure!(
+            self.reasons == Code::ALL,
+            "reasons must list every code in order"
+        );
+        let vocabulary = &PERMISSIONS.vocabulary;
+        let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();
+        wanted.insert(&vocabulary.unknown_category);
+        ensure!(
+            self.history.subjects.keys().collect::<BTreeSet<_>>() == wanted,
+            "history must name every category and the unknown one"
+        );
+        for sentence in &self.history.sentences {
+            placeholders(&sentence.text, &["subject"])?;
+        }
+        for outcome in AUDIT_OUTCOMES {
+            ensure!(
+                self.history
+                    .sentences
+                    .iter()
+                    .any(|s| s.outcome == outcome && s.source.is_none() && s.kind.is_none()),
+                "the {} outcome needs a sentence for any source and kind",
+                wire_name(&outcome)
+            );
+        }
+        let text = &self.grants;
+        for scope in [
+            &text.scopes.document,
+            &text.scopes.folder,
+            &text.scopes.domain,
+        ] {
+            placeholders(scope, &["target"])?;
+        }
+        placeholders(&text.effect_only, &["effect"])?;
+        placeholders(&text.scope_and_effect, &["scope", "effect"])?;
+        for effect in EffectKind::ALL {
+            ensure!(
+                text.effects.contains_key(&effect) == (effect != EffectKind::Unknown),
+                "grant text must name every known effect"
+            );
+        }
+        Ok(())
+    }
+}
+
+const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
+    AuditOutcome::Requested,
+    AuditOutcome::Allowed,
+    AuditOutcome::Denied,
+    AuditOutcome::Expired,
+    AuditOutcome::Cancelled,
+    AuditOutcome::Revoked,
+    AuditOutcome::Dispatched,
+    AuditOutcome::Completed,
+    AuditOutcome::Failed,
+    AuditOutcome::Unknown,
+];
+
 /// `config/contracts/rpc.json`: JSON-RPC 2.0 values shared by ACP, MCP and the fake agent.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -444,6 +600,83 @@ impl McpContract {
         }
         Ok(())
     }
+}
+
+/// `config/contracts/preflight.json`: the private route a managed adapter's gate calls before a
+/// native tool runs (`tools/permissions.rs`). It shares the MCP listener and nothing else: its own
+/// route, its own credentials and no entry in the MCP tool list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightContract {
+    /// The protocol version every request states. Any other version is refused.
+    pub version: u32,
+    pub scheme: String,
+    pub route: String,
+    pub authorization_scheme: String,
+    pub envelope: PreflightEnvelope,
+    /// What a gate may ask, in order: before a tool runs, immediately before its effect and
+    /// after it.
+    pub verbs: Vec<String>,
+    /// What a gate reports about an effect it was allowed to attempt.
+    pub outcomes: Vec<String>,
+    /// How a browser came to load a page.
+    pub navigations: Vec<String>,
+    pub reasons: PreflightReasons,
+}
+
+/// The fields beside a request's own that every request carries.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightEnvelope {
+    pub version: String,
+    pub verb: String,
+}
+
+/// Why the route itself refuses a call before the engine decided anything.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightReasons {
+    /// No turn is streaming, so the call belongs to nothing the owner asked for.
+    pub no_active_turn: String,
+    /// The engine cannot take the call: its queue is full or it is shutting down.
+    pub unavailable: String,
+    /// The engine took the call and did not answer in time.
+    pub no_answer: String,
+}
+
+impl PreflightContract {
+    fn validate(&self) -> Result<()> {
+        use crate::tools::permissions::{Navigation, Outcome, Verb};
+        ensure!(
+            self.route.starts_with('/') && self.route != MCP.route,
+            "the preflight route must be a path of its own"
+        );
+        ensure!(
+            self.envelope.version != self.envelope.verb,
+            "the envelope fields must differ"
+        );
+        every_name("verbs", &self.verbs, Verb::ALL)?;
+        every_name("outcomes", &self.outcomes, Outcome::ALL)?;
+        every_name("navigations", &self.navigations, Navigation::ALL)?;
+        let reasons = [
+            &self.reasons.no_active_turn,
+            &self.reasons.unavailable,
+            &self.reasons.no_answer,
+        ];
+        ensure!(
+            reasons.iter().all(|reason| !reason.is_empty())
+                && reasons.iter().collect::<BTreeSet<_>>().len() == reasons.len(),
+            "the refusal reasons must be distinct words"
+        );
+        Ok(())
+    }
+}
+
+/// A contract's list of words is exactly the wire names of `all`, in order.
+fn every_name<T: Serialize, const N: usize>(what: &str, got: &[String], all: [T; N]) -> Result<()> {
+    let want: Vec<String> = all.iter().map(wire_name).collect();
+    ensure!(got == want, "{what} must list every wire name in order");
+    Ok(())
 }
 
 /// `config/contracts/ollama.json`: the parts of Ollama's native API EVY uses.
@@ -931,6 +1164,7 @@ mod tests {
         LazyLock::force(&RPC);
         LazyLock::force(&ACP);
         LazyLock::force(&MCP);
+        LazyLock::force(&PREFLIGHT);
         LazyLock::force(&OLLAMA);
         LazyLock::force(&SESSIONS);
         LazyLock::force(&RECORDS);
@@ -943,6 +1177,7 @@ mod tests {
         LazyLock::force(&SCHEDULE_QUERIES);
         LazyLock::force(&FILES);
         LazyLock::force(&PERMISSIONS);
+        LazyLock::force(&PERMISSION_STORE);
     }
 
     fn permissions_json() -> serde_json::Value {

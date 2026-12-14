@@ -1,10 +1,18 @@
-//! EVY's local streamable HTTP MCP server, used by both runtime profiles.
+//! EVY's local streamable HTTP MCP server, used by both runtime profiles, and the private
+//! permission route beside it ([`permissions`]). The two share one loopback listener and the
+//! active turn, and nothing else: each has its own route and its own credentials.
+
+// The route is complete on its own. The engine refuses every call until the approval state
+// decides them, so what only a decision uses is not read yet.
+#[allow(dead_code)]
+pub(crate) mod permissions;
 
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::body::to_bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -13,7 +21,10 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::config::endpoints::{Gateway, mcp_local_url, mcp_url};
+use self::permissions::{PermissionEndpoint, PermissionReceiver, PermissionState};
+use crate::config::endpoints::{
+    Gateway, mcp_local_url, mcp_url, permission_local_url, permission_url,
+};
 use crate::config::{Settings, ToolSettings};
 use crate::contracts::{MCP, McpTool, RPC, ToolAction};
 use crate::runtime::RuntimeKind;
@@ -98,7 +109,11 @@ pub(crate) struct ToolServer {
     local: SocketAddr,
     /// How a container reaches this machine.
     gateway: Gateway,
+    /// What a runtime's MCP client presents. The model can use it, so it opens the MCP route
+    /// only.
     tokens: Tokens,
+    /// What a runtime's gate presents on the permission route. Never the same as `tokens`.
+    adapter_tokens: Tokens,
     active_turn: ActiveGeneration,
     _shutdown: oneshot::Sender<()>,
 }
@@ -108,12 +123,23 @@ type ActiveGeneration = Arc<Mutex<Option<u64>>>;
 
 impl ToolServer {
     /// Bind `bind` (loopback only) before the runtime profiles start. The gateway forwards to
-    /// the host's loopback (Docker Desktop's host.docker.internal by default). The endpoint
-    /// requires separate credentials for Pi and Hermes.
-    pub(crate) fn start(settings: &Settings) -> Result<(Self, mpsc::Receiver<ToolRequest>)> {
-        let bind = settings.host().tool_bind();
-        let gateway = settings.docker().gateway().clone();
-        let tools = settings.tools();
+    /// the host's loopback (Docker Desktop's host.docker.internal by default). Each route
+    /// requires separate credentials for Pi and Hermes, new on every launch.
+    pub(crate) fn start(
+        settings: &Settings,
+    ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {
+        Self::bind(
+            settings.host().tool_bind(),
+            settings.docker().gateway().clone(),
+            settings.tools(),
+        )
+    }
+
+    fn bind(
+        bind: SocketAddr,
+        gateway: Gateway,
+        tools: ToolSettings,
+    ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {
         anyhow::ensure!(
             bind.ip().is_loopback(),
             "the EVY tool server must bind a loopback address"
@@ -123,11 +149,11 @@ impl ToolServer {
         let local = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        let tokens = Tokens {
-            pi: Uuid::new_v4().simple().to_string(),
-            hermes: Uuid::new_v4().simple().to_string(),
-        };
+        let tokens = Tokens::fresh();
+        let adapter_tokens = Tokens::fresh();
         let (requests, receiver) = mpsc::channel(tools.limits.pending_requests);
+        let (permission_requests, permission_receiver) =
+            mpsc::channel(tools.limits.pending_permissions);
         let active_turn = ActiveGeneration::default();
         let router = Router::new()
             .route(&MCP.route, post(rpc))
@@ -136,7 +162,13 @@ impl ToolServer {
                 tokens: tokens.clone(),
                 requests,
                 active_turn: active_turn.clone(),
-            });
+            })
+            .merge(permissions::router(PermissionState {
+                tools,
+                tokens: adapter_tokens.clone(),
+                requests: permission_requests,
+                active_turn: active_turn.clone(),
+            }));
         let (shutdown, closed) = oneshot::channel();
         tokio::spawn(async move {
             let _ = axum::serve(listener, router)
@@ -150,10 +182,12 @@ impl ToolServer {
                 local,
                 gateway,
                 tokens,
+                adapter_tokens,
                 active_turn,
                 _shutdown: shutdown,
             },
             receiver,
+            permission_receiver,
         ))
     }
 
@@ -173,6 +207,25 @@ impl ToolServer {
         }
     }
 
+    /// The permission route as a runtime container's gate reaches it: the gateway on the
+    /// listener's port, with the adapter credential of `runtime`.
+    // Delivered to the gates by the runtime profiles, which the adapter integration writes.
+    #[allow(dead_code)]
+    pub(crate) fn permission_endpoint(&self, runtime: RuntimeKind) -> PermissionEndpoint {
+        PermissionEndpoint::new(
+            permission_url(&self.gateway, self.local.port()).into(),
+            self.adapter_tokens.get(runtime).to_owned(),
+        )
+    }
+
+    /// The permission route as a process on this machine reaches it: the listener itself.
+    pub(crate) fn local_permission_endpoint(&self, runtime: RuntimeKind) -> PermissionEndpoint {
+        PermissionEndpoint::new(
+            permission_local_url(self.local).into(),
+            self.adapter_tokens.get(runtime).to_owned(),
+        )
+    }
+
     /// Each request captures the generation that is active when it arrives. The actor compares
     /// it with the turn it then holds, so a call queued by an ended turn cannot reach the next.
     pub(crate) fn set_turn(&self, generation: Option<u64>) {
@@ -187,6 +240,14 @@ struct Tokens {
 }
 
 impl Tokens {
+    /// New random credentials, one per runtime.
+    fn fresh() -> Tokens {
+        Tokens {
+            pi: Uuid::new_v4().simple().to_string(),
+            hermes: Uuid::new_v4().simple().to_string(),
+        }
+    }
+
     fn get(&self, runtime: RuntimeKind) -> &str {
         match runtime {
             RuntimeKind::Pi => &self.pi,
@@ -194,12 +255,14 @@ impl Tokens {
         }
     }
 
-    fn authenticate(&self, headers: &HeaderMap) -> Option<RuntimeKind> {
+    /// The runtime whose credential the `Authorization` header carries under `scheme`, compared
+    /// without stopping at the first difference.
+    fn authenticate(&self, headers: &HeaderMap, scheme: &str) -> Option<RuntimeKind> {
         let candidate = headers
             .get(header::AUTHORIZATION)?
             .to_str()
             .ok()?
-            .strip_prefix(MCP.authorization_scheme.as_str())?
+            .strip_prefix(scheme)?
             .strip_prefix(' ')?;
         RuntimeKind::ALL.into_iter().find(|kind| {
             let expected = self.get(*kind);
@@ -226,19 +289,17 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
     if request.headers().contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(runtime) = state.tokens.authenticate(request.headers()) else {
+    let Some(runtime) = state
+        .tokens
+        .authenticate(request.headers(), &MCP.authorization_scheme)
+    else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let active_turn = *state.active_turn.lock().expect("tool turn lock");
-    let body = match tokio::time::timeout(
-        state.tools.body_wait,
-        to_bytes(request.into_body(), state.tools.limits.max_request_bytes),
-    )
-    .await
-    {
-        Ok(Ok(body)) => body,
-        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    let limit = state.tools.limits.max_request_bytes;
+    let body = match read_body(request, limit, state.tools.body_wait).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
     };
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return rpc_error(Value::Null, RPC.codes.parse_error, "Invalid JSON");
@@ -301,6 +362,15 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
         _ => return rpc_error(id, RPC.codes.method_not_found, "Method not supported"),
     };
     Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})).into_response()
+}
+
+/// The whole request body, within `limit` bytes and `wait`. `Err` is the status that refuses it.
+async fn read_body(request: Request, limit: usize, wait: Duration) -> Result<Bytes, StatusCode> {
+    match tokio::time::timeout(wait, to_bytes(request.into_body(), limit)).await {
+        Ok(Ok(body)) => Ok(body),
+        Ok(Err(_)) => Err(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(_) => Err(StatusCode::REQUEST_TIMEOUT),
+    }
 }
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Response {
@@ -385,6 +455,9 @@ mod tests {
         _url: serde::de::IgnoredAny,
         #[serde(rename = "tokens")]
         _tokens: serde::de::IgnoredAny,
+        /// The private route's fixtures (`tools/permissions.rs`).
+        #[serde(rename = "permissions")]
+        _permissions: serde::de::IgnoredAny,
         /// An `Origin` header from a browser page, which the server refuses.
         foreign_origin: String,
         request_id: u64,
@@ -427,7 +500,7 @@ mod tests {
     #[tokio::test]
     async fn lists_tools_only_for_an_authenticated_native_client() {
         let settings = crate::config::Settings::defaults();
-        let (server, _requests) = ToolServer::start(&settings).unwrap();
+        let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
         let url = server.local_endpoint(RuntimeKind::Pi).url().to_owned();
         let list = list_request();
@@ -473,7 +546,7 @@ mod tests {
         ))
         .unwrap();
         let settings = crate::config::Settings::defaults();
-        let (server, _requests) = ToolServer::start(&settings).unwrap();
+        let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
         let url = server.local_endpoint(RuntimeKind::Pi).url().to_owned();
         let requests = golden["inputs"]["requests"].as_object().unwrap();
