@@ -1,25 +1,45 @@
 {
   "mcp_port": 4321,
   "defaults": {
-    "name": "EVY",
-    "runtime_fallback": "pi",
-    "gateway": "host.docker.internal",
-    "ollama": "http://127.0.0.1:11434",
-    "management": "local",
-    "container_base": "http://host.docker.internal:11434/v1",
-    "mcp": "http://host.docker.internal:4321/mcp",
-    "model": "qwen3.5:9b-mlx",
-    "label": "qwen3.5:9b-mlx",
-    "intent_model": "qwen3.5:9b",
-    "classifier_mode": "off",
-    "ollama_context": 65536,
-    "pi_context": 65536,
-    "data_dir_under_home": "Library/Application Support/EVY/default",
-    "warnings": 0
+    "macos": {
+      "name": "EVY",
+      "runtime_fallback": "pi",
+      "gateway": "host.docker.internal",
+      "ollama": "http://127.0.0.1:11434",
+      "management": "local",
+      "container_base": "http://host.docker.internal:11434/v1",
+      "mcp": "http://host.docker.internal:4321/mcp",
+      "model": "qwen3.5:9b-mlx",
+      "label": "qwen3.5:9b-mlx",
+      "intent_model": "qwen3.5:9b",
+      "classifier_mode": "off",
+      "ollama_context": 65536,
+      "pi_context": 65536,
+      "data_dir_under_home": "Library/Application Support/EVY/default",
+      "warnings": 0
+    },
+    "linux": {
+      "name": "EVY",
+      "runtime_fallback": "pi",
+      "gateway": "127.0.0.1",
+      "ollama": "http://127.0.0.1:11434",
+      "management": "local",
+      "container_base": "http://127.0.0.1:11434/v1",
+      "mcp": "http://127.0.0.1:4321/mcp",
+      "model": "qwen3.5:9b",
+      "label": "qwen3.5:9b",
+      "intent_model": "qwen3.5:9b",
+      "classifier_mode": "off",
+      "ollama_context": 65536,
+      "pi_context": 65536,
+      "data_dir_under_home": ".local/share/EVY/default",
+      "warnings": 0
+    }
   },
   "accepted": [
     {
       "why": "the acceptance example: alternate gateway and local port",
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "host.containers.internal",
         "EVY_OLLAMA_URL": "http://127.0.0.1:21434"
@@ -34,6 +54,7 @@
     },
     {
       "why": "an explicit container URL leaves MCP and the host origin alone",
+      "os": "macos",
       "env": {
         "EVY_DOCKER_OLLAMA_URL": "http://host.docker.internal:31434/v1"
       },
@@ -45,6 +66,7 @@
     },
     {
       "why": "a trailing slash on the explicit container URL",
+      "os": "macos",
       "env": {
         "EVY_DOCKER_OLLAMA_URL": "https://models.example.test/v1/"
       },
@@ -54,6 +76,7 @@
     },
     {
       "why": "localhost is loopback, normalised to IPv4",
+      "os": "macos",
       "env": {
         "EVY_OLLAMA_URL": "http://localhost:11500/"
       },
@@ -65,6 +88,7 @@
     },
     {
       "why": "IPv6 loopback origin",
+      "os": "macos",
       "env": {
         "EVY_OLLAMA_URL": "http://[::1]:11434"
       },
@@ -76,6 +100,7 @@
     },
     {
       "why": "IPv6 unique-local gateway, bracketed in URLs",
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "fd00::1"
       },
@@ -87,6 +112,7 @@
     },
     {
       "why": "bracketed IPv6 gateway",
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "[fd12:3456::2]"
       },
@@ -96,6 +122,7 @@
     },
     {
       "why": "private IPv4 gateway",
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "192.168.65.254"
       },
@@ -118,6 +145,7 @@
     },
     {
       "why": "a custom gateway with the explicit opt-in, with a warning",
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "gateway.lan",
         "EVY_ALLOW_CUSTOM_GATEWAY": "1"
@@ -172,6 +200,7 @@
     },
     {
       "why": "names outside the allowlist are ignored",
+      "os": "macos",
       "env": {
         "EVY_SURPRISE": "1",
         "DOCKER_HOST": "tcp://10.0.0.1:2375"
@@ -182,12 +211,167 @@
       }
     },
     {
+      "why": "linux: a loopback gateway and a local ollama port",
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "127.0.0.1",
+        "EVY_OLLAMA_URL": "http://127.0.0.1:21434"
+      },
+      "expect": {
+        "gateway": "127.0.0.1",
+        "ollama": "http://127.0.0.1:21434",
+        "management": "local",
+        "container_base": "http://127.0.0.1:21434/v1",
+        "mcp": "http://127.0.0.1:4321/mcp"
+      }
+    },
+    {
+      "why": "linux: an explicit loopback container URL leaves MCP and the host origin alone",
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_OLLAMA_URL": "http://127.0.0.1:11434/v1"
+      },
+      "expect": {
+        "container_base": "http://127.0.0.1:11434/v1",
+        "mcp": "http://127.0.0.1:4321/mcp",
+        "ollama": "http://127.0.0.1:11434"
+      }
+    },
+    {
+      "why": "linux: a trailing slash on a container URL with the origin's IPv6 loopback host",
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "http://[::1]:11434",
+        "EVY_DOCKER_OLLAMA_URL": "http://[::1]:11434/v1/"
+      },
+      "expect": {
+        "container_base": "http://[::1]:11434/v1"
+      }
+    },
+    {
+      "why": "linux: localhost is loopback, normalised to IPv4, and the container uses loopback",
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "http://localhost:11500/"
+      },
+      "expect": {
+        "ollama": "http://127.0.0.1:11500",
+        "management": "local",
+        "container_base": "http://127.0.0.1:11500/v1"
+      }
+    },
+    {
+      "why": "linux: localhost in both overrides is normalised before the same-origin check",
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "http://localhost:11500",
+        "EVY_DOCKER_OLLAMA_URL": "http://localhost:11500/v1"
+      },
+      "expect": {
+        "ollama": "http://127.0.0.1:11500",
+        "management": "local",
+        "container_base": "http://127.0.0.1:11500/v1"
+      }
+    },
+    {
+      "why": "linux: containers reach an IPv6 loopback origin at that origin, not through the gateway",
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "http://[::1]:11434"
+      },
+      "expect": {
+        "ollama": "http://[::1]:11434",
+        "management": "local",
+        "gateway": "127.0.0.1",
+        "container_base": "http://[::1]:11434/v1",
+        "mcp": "http://127.0.0.1:4321/mcp"
+      }
+    },
+    {
+      "why": "linux: an explicit container URL on the scheme, host and port of an external origin",
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://models.example.test",
+        "EVY_DOCKER_OLLAMA_URL": "https://models.example.test:443/v1"
+      },
+      "expect": {
+        "ollama": "https://models.example.test",
+        "management": "external",
+        "container_base": "https://models.example.test/v1"
+      }
+    },
+    {
+      "why": "names outside the allowlist are ignored on linux",
+      "os": "linux",
+      "env": {
+        "EVY_SURPRISE": "1",
+        "DOCKER_HOST": "tcp://10.0.0.1:2375"
+      },
+      "expect": {
+        "gateway": "127.0.0.1",
+        "ollama": "http://127.0.0.1:11434"
+      }
+    },
+    {
       "why": "the data directory override",
       "env": {
         "EVY_DATA_DIR": "/tmp/evy-config-test"
       },
       "expect": {
         "data_dir": "/tmp/evy-config-test"
+      }
+    },
+    {
+      "why": "the macOS default data directory is under home",
+      "os": "macos",
+      "env": {
+        "HOME": "/Users/me"
+      },
+      "expect": {
+        "data_dir": "/Users/me/Library/Application Support/EVY/default"
+      }
+    },
+    {
+      "why": "the Linux default data directory is under home",
+      "os": "linux",
+      "env": {
+        "HOME": "/home/me"
+      },
+      "expect": {
+        "data_dir": "/home/me/.local/share/EVY/default"
+      }
+    },
+    {
+      "why": "Linux uses an absolute XDG_DATA_HOME",
+      "os": "linux",
+      "env": {
+        "HOME": "/home/me",
+        "XDG_DATA_HOME": "/srv/xdg"
+      },
+      "expect": {
+        "data_dir": "/srv/xdg/EVY/default"
+      }
+    },
+    {
+      "why": "a relative XDG_DATA_HOME is ignored on Linux",
+      "os": "linux",
+      "env": {
+        "HOME": "/home/me",
+        "XDG_DATA_HOME": "relative/xdg"
+      },
+      "expect": {
+        "data_dir": "/home/me/.local/share/EVY/default"
+      }
+    },
+    {
+      "why": "macOS ignores XDG_DATA_HOME",
+      "os": "macos",
+      "env": {
+        "HOME": "/Users/me",
+        "XDG_DATA_HOME": "/srv/xdg"
+      },
+      "expect": {
+        "data_dir": "/Users/me/Library/Application Support/EVY/default"
       }
     }
   ],
@@ -285,18 +469,21 @@
       "names": "EVY_OLLAMA_URL"
     },
     {
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "localhost"
       },
       "names": "EVY_DOCKER_HOSTNAME"
     },
     {
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "127.0.0.1"
       },
       "names": "EVY_DOCKER_HOSTNAME"
     },
     {
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "::1"
       },
@@ -333,12 +520,14 @@
       "names": "EVY_DOCKER_HOSTNAME"
     },
     {
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "gateway.lan"
       },
       "names": "EVY_ALLOW_CUSTOM_GATEWAY"
     },
     {
+      "os": "macos",
       "env": {
         "EVY_DOCKER_HOSTNAME": "8.8.8.8"
       },
@@ -369,6 +558,7 @@
       "names": "EVY_DOCKER_OLLAMA_URL"
     },
     {
+      "os": "macos",
       "env": {
         "EVY_DOCKER_OLLAMA_URL": "http://127.0.0.1:11434/v1"
       },
@@ -470,6 +660,125 @@
         "EVY_OLLAMA": ""
       },
       "names": "EVY_OLLAMA"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "host.docker.internal"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "containers share the machine's network"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "gateway.lan",
+        "EVY_ALLOW_CUSTOM_GATEWAY": "1"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "containers share the machine's network"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "192.168.65.254"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "containers share the machine's network"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "::1"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "the address the tool server listens on"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "127.0.0.2"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "the address the tool server listens on"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_HOSTNAME": "localhost"
+      },
+      "names": "EVY_DOCKER_HOSTNAME",
+      "says": "the address the tool server listens on"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_OLLAMA_URL": "http://host.docker.internal:11434/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "containers share the machine's network"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_OLLAMA_URL": "https://models.example.test/v1",
+        "EVY_ALLOW_CUSTOM_GATEWAY": "true"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "containers share the machine's network"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_OLLAMA_URL": "http://[::1]:11434/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_OLLAMA_URL": "http://127.0.0.1:31434/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://models.example.test",
+        "EVY_DOCKER_OLLAMA_URL": "https://models.example.test:8443/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://models.example.test",
+        "EVY_DOCKER_OLLAMA_URL": "http://models.example.test/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://10.0.0.5",
+        "EVY_DOCKER_OLLAMA_URL": "http://10.0.0.5/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://10.0.0.5",
+        "EVY_DOCKER_OLLAMA_URL": "http://10.0.0.5:443/v1",
+        "EVY_ALLOW_CUSTOM_GATEWAY": "true"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
     }
   ],
   "non_unicode": {

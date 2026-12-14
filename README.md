@@ -10,16 +10,37 @@ Later milestones build on that assistant. You could share a surf forecast app th
 
 ## Run EVY
 
-The macOS app lets you chat with a local model, switch between Pi and Hermes mid-conversation, schedule prompts and sync chats between hosts.
+The desktop app lets you chat with a local model, switch between Pi and Hermes mid-conversation, schedule prompts and sync chats between hosts.
 
 ### Prerequisites
+
+On macOS:
 
 - A Mac with Apple silicon.
 - Rust via `rustup`. The repository pins the toolchain.
 - Docker running with access to macOS loopback through `host.docker.internal` or [another gateway](#configuration).
 - Ollama (`brew install ollama`).
 
-EVY starts Ollama, downloads `qwen3.5:9b-mlx` (about 8.9 GB) and builds the runtime images as needed. If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+On Linux:
+
+- Docker Engine running as the system service, with your user in the `docker` group.
+- Ollama.
+- Rust via `rustup`. The repository pins the toolchain.
+- The system libraries GPUI needs, and a Vulkan driver. Mesa is fine.
+
+Ubuntu:
+
+```sh
+sudo apt install clang cmake pkg-config gcc libc6-dev make git curl ca-certificates zstd libzstd-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev libasound2-dev libssl-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
+```
+
+Arch:
+
+```sh
+sudo pacman -S clang cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig freetype2 alsa-lib openssl vulkan-icd-loader vulkan-headers vulkan-swrast ttf-dejavu
+```
+
+EVY starts Ollama, downloads the model for this computer and builds the runtime images as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
 
 ### Start the app
 
@@ -27,7 +48,7 @@ EVY starts Ollama, downloads `qwen3.5:9b-mlx` (about 8.9 GB) and builds the runt
 cargo run -p evy-desktop
 ```
 
-Wait for **Ready** before sending a message. Press ⌘D to inspect the runtime, model, peers and logs.
+Wait for **Ready** before sending a message. Press ⌘D (Ctrl+D on Linux) to inspect the runtime, model, peers and logs.
 
 ### Configuration
 
@@ -35,7 +56,14 @@ EVY works out of the box and never reads a `.env` file. To change the model (`EV
 
 Only set `EVY_ALLOW_CUSTOM_GATEWAY=1` for a gateway you trust. Runtime containers send the MCP access token to it over plain HTTP.
 
-EVY stores data in `~/Library/Application Support/EVY/default`. The `--data-dir` flag takes precedence over `EVY_DATA_DIR`. Run `cargo run -p evy-desktop -- --help` for all options.
+On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Linux it uses `$XDG_DATA_HOME/EVY/default` when `XDG_DATA_HOME` is an absolute path, and `~/.local/share/EVY/default` otherwise. The `--data-dir` flag takes precedence over `EVY_DATA_DIR`. Run `cargo run -p evy-desktop -- --help` for all options.
+
+### On Linux
+
+- Runtime containers use this computer's network and run as your user, so the data directory stays yours.
+- An Ollama that is already running as a system service keeps its own context length. Set `OLLAMA_CONTEXT_LENGTH=65536` for that service, or stop it and let EVY start Ollama.
+- If a firewall blocks local discovery, use the relay or pass `--peer-addr`.
+- Not supported yet: Docker Desktop for Linux, rootless Docker, Podman, and SELinux-enforcing hosts.
 
 ### Permissions
 
@@ -47,7 +75,7 @@ Intent extraction is off by default. In `shadow` mode, neither inferred requests
 
 **When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the gate's prepare budget](docs/architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](docs/architecture.html#questions). **Stop** declines the question, cancels approvals that haven't been claimed and cancels in-flight intent extraction. EVY can offer **Allow and remember** below high risk. Hermes' own questions never offer it.
 
-**Permissions** in the chat header lists grants saved on this Mac and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
+**Permissions** in the chat header lists grants saved on this computer and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
 
 **To turn file tools off**, quit EVY, set both lists to `[]` and restart with the same command. [Disabling file tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
 
@@ -57,20 +85,30 @@ Intent extraction is off by default. In `shadow` mode, neither inferred requests
 scripts/dev-two-hosts.sh
 ```
 
-This starts two connected hosts on the same Mac with separate data directories. Start a conversation in one window and continue it in the other. Press Ctrl-C to stop both.
+This starts two connected hosts on the same computer with separate data directories. You need `jq`. Start a conversation in one window and continue it in the other. Press Ctrl-C to stop both.
 
 ### Run tests
 
-The default tests run without Docker or Ollama.
+[GitHub Actions](.github/workflows/ci.yml) checks every pull request and push to `dev`.
+Run the same checks from the repository root with Rust, Python 3 and `jq` installed.
+Activate the [Python 3.12 training environment](training/permissions/README.md) for
+the CatBoost tests. The default tests run without Docker or Ollama.
 
 ```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+python3 -m unittest discover -s training/permissions/tests
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked --no-fail-fast
 ```
+
+**EVY Formatting** and **EVY Permission tests** run on Ubuntu. CI fails if Python
+discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
+run Clippy and the workspace tests. The desktop tests render seven scenes in
+`target/screenshots/` using Mesa on Ubuntu and Metal on macOS.
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-Run each live suite serially. The runtime and engine tests need Docker and Ollama serving `qwen3.5:9b-mlx`.
+Run each live suite serially. The runtime and engine tests need Docker and Ollama serving the configured model for your platform.
 
 ```sh
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
@@ -88,11 +126,36 @@ The intent benchmark uses a separate Ollama model. Install it with `ollama pull 
 cargo test --locked -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture
 ```
 
+`--no-fail-fast` runs every live binary even when one fails.
+
+### Test on Linux
+
+`scripts/linux-test.sh <ubuntu|arch> [--live] [--clean]` builds EVY in an Ubuntu or Arch container and runs the tests there. You only need Docker and `jq` on your machine.
+
+```sh
+scripts/linux-test.sh ubuntu
+scripts/linux-test.sh arch
+```
+
+The default run is `cargo test` and `cargo clippy` inside the container. It needs about 15 GB of disk per distro. Results land in `target/linux-test/<distro>/`. On Apple silicon, Arch runs under emulation, so it is slow.
+
+```sh
+scripts/linux-test.sh ubuntu --live
+```
+
+`--live` also runs the live tests and checks that the window opens. It adds the runtime images and a 2 GB model.
+
+```sh
+scripts/linux-test.sh ubuntu --clean
+```
+
+`--clean` removes that distro's volumes and image, then exits. The shared model volume stays. It cannot be combined with `--live`.
+
 ## Explore the design
 
 - [Vision](docs/vision.md) explains what people should be able to do with EVY and what they control.
 - [Roadmap](docs/roadmap.md) sets out the seven milestones and how to tell when each is complete.
 - [Phase 1 user experience](docs/phase_1.md) walks through installation, device pairing and everyday requests.
 - [Phase 1 technical design](docs/phase_1_specs.md) describes how devices run tasks and keep conversations in sync.
-- [Desktop architecture](docs/architecture.html) explains how the macOS app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [optional classifier](docs/architecture.html#classifier).
+- [Desktop architecture](docs/architecture.html) explains how the desktop app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [optional classifier](docs/architecture.html#classifier).
 - [Tools and protocols](docs/tools.md) records the options under consideration and the questions still open.

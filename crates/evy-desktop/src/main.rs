@@ -2,7 +2,7 @@
 //!
 //! - The engine runs on a tokio runtime that lives for the whole process; GPUI owns the main
 //!   thread. The window talks to the engine only through the `EngineHandle`.
-//! - Quitting: Cmd-Q, closing the last window, SIGINT and SIGTERM all go through
+//! - Quitting: the quit shortcut, closing the last window, SIGINT and SIGTERM all go through
 //!   `AppView::begin_shutdown`: `Command::Shutdown`, "Closing…", wait for the engine's `done`
 //!   (capped), then quit. The `commands` sender stays alive until then (dropping every sender
 //!   counts as host death).
@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 #[derive(Debug, Parser)]
 #[command(name = "evy", version, about = "EVY desktop host")]
 struct Cli {
-    /// Data directory (default: EVY_DATA_DIR, else ~/Library/Application Support/EVY/default).
+    /// Data directory (default: EVY_DATA_DIR, else the per-user data directory).
     #[arg(long)]
     data_dir: Option<PathBuf>,
     /// Display name of this host (window title, shown to peers; default: EVY).
@@ -47,7 +47,7 @@ struct Cli {
     /// No relays and no n0 DNS: mDNS and static addresses only.
     #[arg(long)]
     no_relay: bool,
-    /// Open in native macOS full screen.
+    /// Open in native full screen.
     #[arg(long)]
     fullscreen: bool,
     /// Create the key if needed, print the host ID and exit.
