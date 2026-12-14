@@ -44,6 +44,10 @@ pub struct RuntimeImage<C> {
     pub digest: String,
     /// Shown in the debug panel.
     pub versions: BTreeMap<String, String>,
+    /// The image's `ENTRYPOINT`: the shared init prefix, then the runtime's executable.
+    pub entrypoint: Vec<String>,
+    /// The image's `CMD`.
+    pub command: Vec<String>,
     /// Paths and commands the adapter uses inside the container.
     pub container: C,
 }
@@ -203,6 +207,7 @@ impl<C: DeserializeOwned> RuntimeImage<C> {
             .chain([resource.executable])
             .collect();
         let dockerfile = render_template(template, &entrypoint, &resource.command)?;
+        let command = resource.command;
         let digest = build_digest(&dockerfile, &build_args);
         let descriptor = if digest == resource.baseline_digest {
             resource.tag
@@ -215,6 +220,8 @@ impl<C: DeserializeOwned> RuntimeImage<C> {
             build_args,
             digest,
             versions: resource.versions,
+            entrypoint,
+            command,
             container: resource.container,
         })
     }

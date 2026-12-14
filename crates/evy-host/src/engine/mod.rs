@@ -197,14 +197,17 @@ impl Engine {
                 (
                     RuntimeKind::Pi,
                     Arc::new(
-                        PiAdapter::new(config, host_id).with_tools(tools.endpoint(RuntimeKind::Pi)),
+                        PiAdapter::new(config, host_id)
+                            .with_tools(tools.endpoint(RuntimeKind::Pi))
+                            .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
                     ) as Arc<dyn RuntimeAdapter>,
                 ),
                 (
                     RuntimeKind::Hermes,
                     Arc::new(
                         HermesAdapter::new(config, host_id)
-                            .with_tools(tools.endpoint(RuntimeKind::Hermes)),
+                            .with_tools(tools.endpoint(RuntimeKind::Hermes))
+                            .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
                     ) as Arc<dyn RuntimeAdapter>,
                 ),
             ]);

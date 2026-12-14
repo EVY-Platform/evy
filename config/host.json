@@ -5,6 +5,10 @@
     "relative_to_home": "Library/Application Support/EVY/default"
   },
   "runtime_fallback": "pi",
+  "native_tools": {
+    "pi": [],
+    "hermes": []
+  },
   "loopback": "127.0.0.1",
   "install_dirs": {
     "homebrew": "/opt/homebrew/bin",
@@ -23,7 +27,8 @@
     "hermes_data": "data",
     "workspace": "workspace",
     "permissions": "permissions",
-    "permissions_db": "permissions.sqlite3"
+    "permissions_db": "permissions.sqlite3",
+    "policies": "policies"
   },
   "tool_server": {
     "port": 0

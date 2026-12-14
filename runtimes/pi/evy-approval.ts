@@ -1,0 +1,485 @@
+/**
+ * EVY's gate for Pi's native tools. The host stages this file read-only, outside both of Pi's
+ * writable mounts, and names it in the managed profile only while a native tool group is on and
+ * the staged copy matches the digest EVY packaged.
+ *
+ * Fail closed by construction:
+ *
+ * - The profile keeps `defaultTools: []`. Native tools exist only because this extension
+ *   activates them on `session_start`, after its `tool_call` hook is installed. A missing or
+ *   unreadable gate file, or a policy directory Pi could write to, leaves Pi with EVY's MCP tools
+ *   alone: the extension then activates nothing (a throw at load would stop Pi, and chat with it).
+ * - Every call of an enabled tool asks EVY first (`prepare`, with the resolved absolute path, the
+ *   working directory and, for a change, the version of the file it would change). Anything but
+ *   `proceed` blocks the call. A built-in tool that is not enabled is blocked without asking.
+ * - The enabled tools are EVY's own copies of Pi's tools: the same definitions with file
+ *   operations that stay inside the workspace. Each opens its target one component at a time
+ *   without following a link, checks where the open file really is, and only then `claim`s the
+ *   operation with the arguments it is about to use: the path, the content and the file's version
+ *   at that moment. A refused claim, or arguments that differ from what EVY checked (a file that
+ *   changed since `prepare`), stops the call before its effect. `complete` reports the outcome.
+ * - Commands (`bash`) would need an isolated executor the host does not provide: they are refused.
+ *
+ * Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON
+ * file the host writes beside it for this launch; `EVY_GATE_CONFIG` names that file.
+ */
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve, sep } from "node:path";
+
+import {
+	createEditToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
+	type ExtensionAPI,
+} from "@earendil-works/pi-coding-agent";
+
+type Messages = Record<
+	"denied" | "unavailable" | "outside" | "changed" | "different" | "not_enabled",
+	string
+>;
+
+type Config = {
+	runtime: string;
+	url: string;
+	authorization: string;
+	protocol: {
+		version: number;
+		version_field: string;
+		verb_field: string;
+		verbs: { prepare: string; claim: string; complete: string };
+		outcomes: { completed: string; failed: string; unknown: string };
+		unavailable_reasons: string[];
+	};
+	timeouts_ms: { prepare: number; call: number };
+	workspace: string;
+	policy_dir: string;
+	tools: string[];
+	blocked: string[];
+	gate: {
+		decision_field: string;
+		proceed: string;
+		claimed_field: string;
+		reason_field: string;
+		operation_field: string;
+		permit_field: string;
+		argument_keys: { path: string; cwd: string; target: string };
+		messages: Messages;
+	};
+};
+
+/** A call EVY let through `prepare`: what it checked, and the permit to claim it with. */
+type Prepared = { tool: string; arguments: Record<string, unknown>; operation: string; permit: string };
+
+/** A refusal whose text the model sees as the call's result. */
+class Refused extends Error {}
+
+function loadConfig(): Config {
+	const path = process.env.EVY_GATE_CONFIG;
+	if (!path) throw new Error("EVY_GATE_CONFIG is not set");
+	const config = JSON.parse(fs.readFileSync(path, "utf8")) as Config;
+	// The gate and its credential must be out of reach of everything the gate checks.
+	let writable = true;
+	try {
+		fs.accessSync(config.policy_dir, fs.constants.W_OK);
+	} catch {
+		writable = false;
+	}
+	if (writable) throw new Error(`${config.policy_dir} is writable`);
+	return config;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The permission route
+// ---------------------------------------------------------------------------------------------
+
+async function ask(
+	config: Config,
+	verb: string,
+	fields: Record<string, unknown>,
+	timeout: number,
+	signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+	const p = config.protocol;
+	const limit = AbortSignal.timeout(timeout);
+	const response = await fetch(config.url, {
+		method: "POST",
+		headers: { "content-type": "application/json", authorization: config.authorization },
+		body: JSON.stringify({ [p.version_field]: p.version, [p.verb_field]: verb, ...fields }),
+		signal: signal ? AbortSignal.any([signal, limit]) : limit,
+	});
+	if (!response.ok) throw new Error(`EVY answered ${response.status}`);
+	const answer = (await response.json()) as unknown;
+	if (typeof answer !== "object" || answer === null) throw new Error("EVY sent no answer");
+	return answer as Record<string, unknown>;
+}
+
+/** The text for a refusal EVY explained with `reason`. */
+function refusal(config: Config, reason: unknown): string {
+	const m = config.gate.messages;
+	return typeof reason === "string" && config.protocol.unavailable_reasons.includes(reason)
+		? m.unavailable
+		: m.denied;
+}
+
+/** Arguments compared as EVY compares them: the same JSON. */
+function same(a: unknown, b: unknown): boolean {
+	return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Workspace confinement
+// ---------------------------------------------------------------------------------------------
+
+const C = fs.constants;
+
+/** The path Pi's own tools resolve: `@` and `~` handled, relative to `cwd`. */
+function resolveLike(raw: string, cwd: string): string {
+	let path = raw.trim();
+	if (path.startsWith("@")) path = path.slice(1);
+	if (path === "~") path = homedir();
+	else if (path.startsWith("~/")) path = join(homedir(), path.slice(2));
+	return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
+}
+
+/** Path components of `absolute` below the workspace root, or a refusal if it is not inside. */
+function components(config: Config, absolute: string): string[] {
+	const root = resolve(config.workspace);
+	const path = resolve(absolute);
+	if (path === root) return [];
+	if (!path.startsWith(root + sep)) throw new Refused(config.gate.messages.outside);
+	return path.slice(root.length + 1).split(sep);
+}
+
+/** Where an open descriptor really is. */
+function located(fd: number): string {
+	return fs.readlinkSync(`/proc/self/fd/${fd}`);
+}
+
+function insideRoot(config: Config, actual: string): boolean {
+	const root = fs.realpathSync(config.workspace);
+	return actual === root || actual.startsWith(root + sep);
+}
+
+/** `name` inside the open directory `dir`, never through a link in the last component. */
+function at(dir: number, name: string): string {
+	return `/proc/self/fd/${dir}/${name}`;
+}
+
+/**
+ * Opens the directory that holds `absolute` inside the workspace, walking one component at a time
+ * without following links. With `create`, missing directories are made on the way.
+ * Returns the directory and the last component, or `undefined` when a parent is missing.
+ */
+function openParent(
+	config: Config,
+	absolute: string,
+	create: boolean,
+): { dir: number; leaf: string } | undefined {
+	const parts = components(config, absolute);
+	const leaf = parts.pop();
+	if (leaf === undefined) throw new Refused(config.gate.messages.outside);
+	let dir = fs.openSync(config.workspace, C.O_RDONLY | C.O_DIRECTORY);
+	try {
+		for (const part of parts) {
+			if (part === "" || part === "." || part === "..") throw new Refused(config.gate.messages.outside);
+			let next: number;
+			try {
+				next = fs.openSync(at(dir, part), C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW);
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code === "ENOENT" && create) {
+					fs.mkdirSync(at(dir, part));
+					next = fs.openSync(at(dir, part), C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW);
+				} else if (code === "ENOENT") {
+					fs.closeSync(dir);
+					return undefined;
+				} else {
+					throw new Refused(config.gate.messages.outside);
+				}
+			}
+			fs.closeSync(dir);
+			dir = next;
+		}
+		if (!insideRoot(config, located(dir))) throw new Refused(config.gate.messages.outside);
+		return { dir, leaf };
+	} catch (error) {
+		try {
+			fs.closeSync(dir);
+		} catch {}
+		throw error;
+	}
+}
+
+/** Opens a workspace file without following any link, or `undefined` if it does not exist. */
+function openFile(config: Config, absolute: string, flags: number, create = false): number | undefined {
+	const parent = openParent(config, absolute, create);
+	if (!parent) return undefined;
+	try {
+		let fd: number;
+		try {
+			fd = fs.openSync(at(parent.dir, parent.leaf), flags | C.O_NOFOLLOW, 0o644);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "ENOENT") return undefined;
+			if (code === "ELOOP") throw new Refused(config.gate.messages.outside);
+			throw error;
+		}
+		if (!fs.fstatSync(fd).isFile() || !insideRoot(config, located(fd))) {
+			fs.closeSync(fd);
+			throw new Refused(config.gate.messages.outside);
+		}
+		return fd;
+	} finally {
+		fs.closeSync(parent.dir);
+	}
+}
+
+function readAll(fd: number): Buffer {
+	const chunks: Buffer[] = [];
+	const chunk = Buffer.alloc(1 << 16);
+	let position = 0;
+	for (;;) {
+		const n = fs.readSync(fd, chunk, 0, chunk.length, position);
+		if (n === 0) return Buffer.concat(chunks);
+		chunks.push(Buffer.from(chunk.subarray(0, n)));
+		position += n;
+	}
+}
+
+/** The version of a workspace file EVY compares at claim: whether it exists, and its digest. */
+function version(config: Config, absolute: string): { exists: boolean; sha256: string | null } {
+	const fd = openFile(config, absolute, C.O_RDONLY);
+	if (fd === undefined) return { exists: false, sha256: null };
+	try {
+		return { exists: true, sha256: createHash("sha256").update(readAll(fd)).digest("hex") };
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// The gate
+// ---------------------------------------------------------------------------------------------
+
+export default function (pi: ExtensionAPI) {
+	let config: Config;
+	try {
+		config = loadConfig();
+	} catch (error) {
+		// No usable gate: activate nothing. Pi keeps `defaultTools: []`, so no native tool runs.
+		console.error(`EVY's gate keeps native tools off: ${(error as Error).message}`);
+		return;
+	}
+	const keys = config.gate.argument_keys;
+	const messages = config.gate.messages;
+	const enabled = new Set(config.tools);
+	const blocked = new Set(config.blocked);
+	const prepared = new Map<string, Prepared>();
+
+	/** The arguments EVY decides on: the call's own, the resolved path and, for a change, the
+	 * version of the file it changes. The same shape is rebuilt at claim from what really runs. */
+	function decided(tool: string, input: Record<string, unknown>, cwd: string): Record<string, unknown> {
+		const raw = input[keys.path];
+		if (typeof raw !== "string") throw new Refused(messages.outside);
+		const path = resolveLike(raw, cwd);
+		components(config, path);
+		const args: Record<string, unknown> = { ...input, [keys.path]: path };
+		if (tool !== "read") args[keys.target] = version(config, path);
+		return args;
+	}
+
+	async function claim(id: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Prepared> {
+		const entry = prepared.get(id);
+		prepared.delete(id);
+		if (!entry) throw new Refused(messages.different);
+		if (!same(entry.arguments, args)) {
+			throw new Refused(
+				same({ ...entry.arguments, [keys.target]: null }, { ...args, [keys.target]: null })
+					? messages.changed
+					: messages.different,
+			);
+		}
+		let answer: Record<string, unknown>;
+		try {
+			answer = await ask(
+				config,
+				config.protocol.verbs.claim,
+				{ operation: entry.operation, permit: entry.permit, arguments: args },
+				config.timeouts_ms.call,
+				signal,
+			);
+		} catch {
+			throw new Refused(messages.unavailable);
+		}
+		if (answer[config.gate.claimed_field] !== true) {
+			throw new Refused(refusal(config, answer[config.gate.reason_field]));
+		}
+		return entry;
+	}
+
+	/** Reports the outcome; EVY records it even when the turn has ended. Never throws. */
+	async function complete(entry: Prepared, outcome: string, noEffect?: boolean): Promise<void> {
+		const fields: Record<string, unknown> = { operation: entry.operation, outcome };
+		if (noEffect !== undefined) fields.no_effect = noEffect;
+		try {
+			await ask(config, config.protocol.verbs.complete, fields, config.timeouts_ms.call);
+		} catch {}
+	}
+
+	/** Runs `effect` once EVY confirmed the claim, and reports what happened. */
+	async function claimed<T>(
+		id: string,
+		args: Record<string, unknown>,
+		effect: () => T,
+	): Promise<T> {
+		const entry = await claim(id, args);
+		const o = config.protocol.outcomes;
+		let result: T;
+		try {
+			result = effect();
+		} catch (error) {
+			await complete(entry, o.unknown);
+			throw error;
+		}
+		await complete(entry, o.completed);
+		return result;
+	}
+
+	/** Pi's operations for one call, confined to the workspace and claimed at their effect. */
+	function operations(id: string, tool: string, input: Record<string, unknown>) {
+		const args = (path: string, extra: Record<string, unknown> = {}) => {
+			const base: Record<string, unknown> = { ...input, ...extra, [keys.path]: path };
+			if (tool !== "read") base[keys.target] = version(config, path);
+			return base;
+		};
+		const access = async (path: string) => {
+			const fd = openFile(config, path, C.O_RDONLY);
+			if (fd === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+			fs.closeSync(fd);
+		};
+		const readExisting = (path: string) => {
+			const fd = openFile(config, path, C.O_RDONLY);
+			if (fd === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+			try {
+				return readAll(fd);
+			} finally {
+				fs.closeSync(fd);
+			}
+		};
+		const write = (path: string, content: string) => {
+			const fd = openFile(config, path, C.O_WRONLY | C.O_CREAT, true);
+			if (fd === undefined) throw new Refused(messages.outside);
+			try {
+				fs.ftruncateSync(fd, 0);
+				fs.writeSync(fd, Buffer.from(content, "utf8"), 0, undefined, 0);
+			} finally {
+				fs.closeSync(fd);
+			}
+		};
+		switch (tool) {
+			case "read":
+				return {
+					access,
+					readFile: (path: string) => claimed(id, args(path), () => readExisting(path)),
+				};
+			case "write":
+				return {
+					// Directories are made with the file, after the claim.
+					mkdir: async (_dir: string) => {},
+					writeFile: (path: string, content: string) =>
+						claimed(id, args(path, { content }), () => write(path, content)),
+				};
+			default:
+				return {
+					access,
+					// Reading the file to edit is part of the checked operation: it must still be
+					// the version EVY saw.
+					readFile: async (path: string) => {
+						const entry = prepared.get(id);
+						if (!entry || !same(entry.arguments[keys.target], version(config, path))) {
+							throw new Refused(messages.changed);
+						}
+						return readExisting(path);
+					},
+					writeFile: (path: string, content: string) =>
+						claimed(id, args(path), () => write(path, content)),
+				};
+		}
+	}
+
+	const definitions = {
+		read: createReadToolDefinition,
+		write: createWriteToolDefinition,
+		edit: createEditToolDefinition,
+	} as const;
+
+	for (const tool of config.tools) {
+		const create = definitions[tool as keyof typeof definitions];
+		if (!create) continue;
+		const base = create(config.workspace);
+		pi.registerTool({
+			...base,
+			defaultActive: false,
+			async execute(id, params, signal, onUpdate, ctx) {
+				const input = params as Record<string, unknown>;
+				const ops = operations(id, tool, input) as never;
+				const own = create(config.workspace, { operations: ops });
+				try {
+					return await own.execute(id, params as never, signal, onUpdate as never, ctx);
+				} finally {
+					prepared.delete(id);
+				}
+			},
+		} as never);
+	}
+
+	pi.on("tool_call", async (event, ctx) => {
+		const tool = event.toolName;
+		if (!enabled.has(tool) || !(tool in definitions)) {
+			return blocked.has(tool) || enabled.has(tool) ? { block: true, reason: messages.not_enabled } : undefined;
+		}
+		const input = event.input as Record<string, unknown>;
+		let args: Record<string, unknown>;
+		try {
+			args = decided(tool, input, ctx.cwd);
+		} catch (error) {
+			return { block: true, reason: error instanceof Refused ? error.message : messages.outside };
+		}
+		let answer: Record<string, unknown>;
+		try {
+			answer = await ask(
+				config,
+				config.protocol.verbs.prepare,
+				{
+					session_id: ctx.sessionManager.getSessionId(),
+					tool_call_id: event.toolCallId,
+					tool,
+					arguments: args,
+					cwd: ctx.cwd,
+				},
+				config.timeouts_ms.prepare,
+				ctx.signal,
+			);
+		} catch {
+			return { block: true, reason: messages.unavailable };
+		}
+		const g = config.gate;
+		const operation = answer[g.operation_field];
+		const permit = answer[g.permit_field];
+		if (answer[g.decision_field] !== g.proceed || typeof operation !== "string" || typeof permit !== "string") {
+			return { block: true, reason: refusal(config, answer[g.reason_field]) };
+		}
+		prepared.set(event.toolCallId, { tool, arguments: args, operation, permit });
+		return undefined;
+	});
+
+	pi.on("session_start", async () => {
+		// The hook above is in place: only now may the enabled tools appear, beside whatever is
+		// already active (EVY's MCP tools).
+		const active = pi.getActiveTools().filter((name) => !blocked.has(name) || enabled.has(name));
+		const gated = config.tools.filter((tool) => tool in definitions);
+		pi.setActiveTools([...new Set([...active, ...gated])]);
+	});
+}

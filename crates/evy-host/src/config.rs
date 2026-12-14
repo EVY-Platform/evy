@@ -18,6 +18,7 @@
 //! runtimes/hermes/workspace/    → /workspace
 //! permissions/                  owner-only (0700), never mounted into a runtime
 //! permissions/permissions.sqlite3   grants, operation records and audit history
+//! policies/<runtime>-<digest>/  a staged runtime gate, mounted read-only into its runtime only
 //! ```
 //!
 //! The names above come from `config/host.json`.
@@ -43,6 +44,7 @@ use iroh::SecretKey;
 use url::Url;
 
 use crate::runtime::RuntimeKind;
+use crate::runtime::policy::ToolGroup;
 use defaults::{EnvTarget, HOST, MODEL};
 use endpoints::{Gateway, OllamaOrigin};
 pub use environment::Environment;
@@ -126,6 +128,9 @@ pub struct Settings {
     timing: Timing,
     views: operational::Views,
     live_scenes: bool,
+    /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
+    /// `config/host.json`, packaged empty).
+    native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
     warnings: Vec<String>,
 }
 
@@ -483,6 +488,7 @@ impl Settings {
             timing: operational.timing,
             views,
             live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
+            native_tools: HOST.native_tools.clone(),
             warnings,
         };
         settings.validate().map_err(|e| {
@@ -496,9 +502,14 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Check the tool bind address, the intent model name and the model context budgets.
+    /// Check the tool bind address, the intent model name, the native tool groups and the model
+    /// context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
+        for (kind, groups) in &self.native_tools {
+            crate::runtime::policy::check_groups(*kind, groups)?;
+        }
+        crate::runtime::profiles::check_hermes_approvals(self.tools.prepare_wait)?;
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
         }
@@ -577,6 +588,23 @@ impl Settings {
     /// Whether the screenshot harness should start real engines.
     pub fn live_scenes(&self) -> bool {
         self.live_scenes
+    }
+
+    /// The native tool groups `kind` may use, behind EVY's gate. Empty unless configured.
+    pub fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
+        self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
+    }
+
+    /// The same settings with `kind`'s native tool groups replaced, validated. How a test or a
+    /// release check switches a group on without changing the packaged default.
+    pub fn with_native_tools(
+        mut self,
+        kind: RuntimeKind,
+        groups: &[ToolGroup],
+    ) -> Result<Settings> {
+        self.native_tools.insert(kind, groups.to_vec());
+        self.validate()?;
+        Ok(self)
     }
 
     pub fn tools(&self) -> ToolSettings {
@@ -747,6 +775,12 @@ impl DataLayout {
     /// `permissions/permissions.sqlite3`: grants, operation records and audit history.
     pub fn permissions_db(&self) -> PathBuf {
         self.permissions_dir().join(&HOST.layout.permissions_db)
+    }
+
+    /// `policies/`: the staged runtime gates, one digest-named directory per gate version. Never
+    /// mounted as a whole: a launch mounts only its own gate's directory, read-only.
+    pub fn policies_dir(&self) -> PathBuf {
+        self.root.join(&HOST.layout.policies)
     }
 
     /// Create the root, `logs/`, every runtime mount directory and the owner-only permission
