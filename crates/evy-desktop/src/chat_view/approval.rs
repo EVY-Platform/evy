@@ -814,7 +814,7 @@ impl ChatView {
                             div()
                                 .text_size(t.text.small)
                                 .text_color(t.palette.muted_foreground)
-                                .child(format!("Since {}", short_date(grant.granted_at_ms))),
+                                .child(format!("Expires {}", short_date(grant.expires_at_ms))),
                         )
                         .when_some(error, |el, message| {
                             el.child(

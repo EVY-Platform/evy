@@ -72,7 +72,10 @@
     }
   },
   "files": {
-    "nature": "workspace"
+    "nature": "workspace",
+    "target": "evy_target",
+    "exists": "exists",
+    "version": "sha256"
   },
   "shell": {
     "nature": "workspace",
