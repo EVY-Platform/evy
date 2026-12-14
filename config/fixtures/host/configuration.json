@@ -224,10 +224,10 @@
       "why": "linux: an explicit loopback container URL leaves MCP and the host origin alone",
       "os": "linux",
       "env": {
-        "EVY_DOCKER_OLLAMA_URL": "http://127.0.0.1:31434/v1"
+        "EVY_DOCKER_OLLAMA_URL": "http://127.0.0.1:11434/v1"
       },
       "expect": {
-        "container_base": "http://127.0.0.1:31434/v1",
+        "container_base": "http://127.0.0.1:11434/v1",
         "mcp": "http://127.0.0.1:4321/mcp",
         "ollama": "http://127.0.0.1:11434"
       }
@@ -237,10 +237,10 @@
       "os": "linux",
       "env": {
         "EVY_OLLAMA_URL": "http://[::1]:11434",
-        "EVY_DOCKER_OLLAMA_URL": "http://[::1]:31434/v1/"
+        "EVY_DOCKER_OLLAMA_URL": "http://[::1]:11434/v1/"
       },
       "expect": {
-        "container_base": "http://[::1]:31434/v1"
+        "container_base": "http://[::1]:11434/v1"
       }
     },
     {
@@ -270,16 +270,16 @@
       }
     },
     {
-      "why": "linux: an explicit container URL on the host of an external origin",
+      "why": "linux: an explicit container URL on the scheme, host and port of an external origin",
       "os": "linux",
       "env": {
         "EVY_OLLAMA_URL": "https://models.example.test",
-        "EVY_DOCKER_OLLAMA_URL": "https://models.example.test:8443/v1"
+        "EVY_DOCKER_OLLAMA_URL": "https://models.example.test:443/v1"
       },
       "expect": {
         "ollama": "https://models.example.test",
         "management": "external",
-        "container_base": "https://models.example.test:8443/v1"
+        "container_base": "https://models.example.test/v1"
       }
     },
     {
@@ -715,7 +715,24 @@
         "EVY_DOCKER_OLLAMA_URL": "http://[::1]:11434/v1"
       },
       "names": "EVY_DOCKER_OLLAMA_URL",
-      "says": "the same host as EVY_OLLAMA_URL"
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_DOCKER_OLLAMA_URL": "http://127.0.0.1:31434/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://models.example.test",
+        "EVY_DOCKER_OLLAMA_URL": "https://models.example.test:8443/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
     },
     {
       "os": "linux",
@@ -724,7 +741,26 @@
         "EVY_DOCKER_OLLAMA_URL": "http://models.example.test/v1"
       },
       "names": "EVY_DOCKER_OLLAMA_URL",
-      "says": "https"
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://10.0.0.5",
+        "EVY_DOCKER_OLLAMA_URL": "http://10.0.0.5/v1"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
+    },
+    {
+      "os": "linux",
+      "env": {
+        "EVY_OLLAMA_URL": "https://10.0.0.5",
+        "EVY_DOCKER_OLLAMA_URL": "http://10.0.0.5:443/v1",
+        "EVY_ALLOW_CUSTOM_GATEWAY": "true"
+      },
+      "names": "EVY_DOCKER_OLLAMA_URL",
+      "says": "the same scheme, host and port as EVY_OLLAMA_URL"
     }
   ],
   "non_unicode": {

@@ -258,9 +258,10 @@ fn example_container_base(api_path: &str, default_gateway: &str) -> String {
 }
 
 /// Parse `EVY_DOCKER_OLLAMA_URL`: a complete base ending in the API path. On the host network the
-/// container shares this machine's network, so the URL must name the host of `origin`, the Ollama
-/// EVY probes. On a bridge network loopback is the container itself. Plain http to a host other
-/// than loopback is accepted only towards a gateway the policy trusts.
+/// container shares this machine's network, so it reaches exactly what EVY reaches: the URL must
+/// have the scheme, host and port of `origin`, the Ollama EVY probes, and no gateway is trusted.
+/// On a bridge network loopback is the container itself, and plain http to a host other than
+/// loopback is accepted only towards a gateway the policy trusts.
 pub fn parse_container_base(
     name: &str,
     value: &str,
@@ -280,20 +281,20 @@ pub fn parse_container_base(
         bail!("{name} must end in {api_path} ({shape})");
     }
     url.set_path(api_path);
-    let host = url.host().expect("checked");
-    match network {
-        DockerNetwork::Host
-            if host != origin.url.host().expect("validated origins have a host") =>
-        {
+    if network == DockerNetwork::Host {
+        let same_origin = url.scheme() == origin.url.scheme()
+            && url.host() == origin.url.host()
+            && url.port_or_known_default() == origin.url.port_or_known_default();
+        if !same_origin {
             bail!(
-                "{name} must name the same host as {}, because on this system containers share the machine's network ({shape})",
+                "{name} must use the same scheme, host and port as {}, because on this system containers share the machine's network ({shape})",
                 super::environment::name(super::defaults::EnvTarget::OllamaUrl)
-            )
+            );
         }
-        DockerNetwork::Host if is_loopback(&host) => return Ok(url),
-        DockerNetwork::Host => {}
-        DockerNetwork::Bridge => reject_bridge_loopback(name, &host, &shape)?,
+        return Ok(url);
     }
+    let host = url.host().expect("checked");
+    reject_bridge_loopback(name, &host, &shape)?;
     if url.scheme() == "http" && !allowed_by_policy(&host, &default_gateway) && !allow_custom {
         bail!("{name} must use https, or http towards a trusted Docker gateway ({shape})");
     }
