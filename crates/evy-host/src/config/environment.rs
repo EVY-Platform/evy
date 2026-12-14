@@ -218,7 +218,8 @@ pub(crate) fn model(env: &Environment, target: EnvTarget) -> Result<Option<Strin
 /// `config/env.json` and the resolved defaults (a test keeps the checked-in copy in step).
 ///
 /// A default that is the same on every OS stays one line. A default that differs is one line per
-/// OS, labelled from `os_labels`, so the file can show both without naming an OS in code.
+/// OS, each after its own `os_labels` comment line, so the file can show both without naming an OS
+/// in code and every assignment is valid shell once uncommented.
 pub fn env_example() -> String {
     let resolved = super::Os::ALL.map(|os| (os, super::Settings::defaults_for(os)));
     let mut out = String::new();
@@ -241,17 +242,10 @@ pub fn env_example() -> String {
             values.as_slice()
         };
         for (os, value) in rows {
-            let suffix = if same {
-                String::new()
-            } else {
-                format!("  ({})", ENV.os_labels.get(*os))
-            };
-            let _ = writeln!(
-                out,
-                "# {}={}{suffix}",
-                v.name,
-                value.as_deref().unwrap_or("")
-            );
+            if !same {
+                let _ = writeln!(out, "# {}:", ENV.os_labels.get(*os));
+            }
+            let _ = writeln!(out, "# {}={}", v.name, value.as_deref().unwrap_or(""));
         }
     }
     out
