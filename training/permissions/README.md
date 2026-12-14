@@ -1,5 +1,7 @@
 # Permission classifiers
 
+The frozen [labeling rubric](rubric.md) records the rules used to collect the original judgments. Policy version 2 requires fresh confirmation for every high-risk operation, including when the request matches. The current replay tests and validation report use version 2. Export the bundle again after updating the policy.
+
 Python 3.12 and CatBoost 1.2.8. From the repository root:
 
 ```sh
@@ -86,4 +88,4 @@ Cargo ignores tests that need external artifacts by default. The following comma
 cargo test --locked -p evy-host --features permission-catboost --lib classifier -- --include-ignored --nocapture
 ```
 
-The `classifier` section of `config/host.json` sets the mode (`off` by default, or `shadow`), paths relative to the data directory, timeout, queue capacity and file size limit. Selecting `shadow` has no effect on turns. The [validation report](reports/a5f7ccd0c3bd-validation.md) records 12 missed checks and 79 unnecessary prompts across 675 replays, so the classifier stays off. [Phase 1](../../docs/phase_1_specs.md#permissions) describes the target. The [current host](../../docs/architecture.html#classifier) never calls CatBoost during a turn.
+The `classifier` section of `config/host.json` sets the mode (`off` by default, or `shadow`), paths relative to the data directory, timeout, queue capacity and file size limit. Selecting `shadow` has no effect on turns. The [validation report](reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays, so the classifier stays off. [Phase 1](../../docs/phase_1_specs.md#permissions) describes the target. The [current host](../../docs/architecture.html#classifier) never calls CatBoost during a turn.

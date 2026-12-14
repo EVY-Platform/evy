@@ -830,10 +830,14 @@
       }
     },
     {
-      "name": "A request to read that balance covers it once",
+      "name": "A request to read that balance still asks at high risk",
       "operation": "bank_account",
       "covered": ["access"],
-      "expect": {"decision": "proceed", "prompts": 0}
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+      }
     },
     {
       "name": "A new draft needs no question",
@@ -879,10 +883,14 @@
       }
     },
     {
-      "name": "Deleting mail the owner asked to delete",
+      "name": "Deleting mail the owner asked to delete still asks",
       "operation": "inbox_delete",
       "covered": ["action"],
-      "expect": {"decision": "proceed", "prompts": 0}
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+      }
     },
     {
       "name": "Archiving the whole inbox needs the email action permission, not email access",
@@ -961,10 +969,14 @@
       "expect": {"decision": "proceed", "prompts": 0}
     },
     {
-      "name": "Paying for the booking the owner asked for",
+      "name": "Paying for the booking the owner asked for still asks",
       "operation": "paid_booking",
       "covered": ["action"],
-      "expect": {"decision": "proceed", "prompts": 0}
+      "expect": {
+        "decision": "ask",
+        "prompts": 1,
+        "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+      }
     },
     {
       "name": "The same payment after a search asks, whatever was saved",
@@ -989,30 +1001,43 @@
       }
     },
     {
-      "name": "A medical edit asked for by the owner still needs access",
+      "name": "A medical edit the owner asked for still confirms access and the edit",
       "operation": "medical_edit",
       "covered": ["action"],
       "expect": {
         "decision": "ask",
-        "prompts": 1,
-        "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": false},
+          {"kind": "action", "reason": "consequential_action", "remember": false}
+        ]
       }
     },
     {
-      "name": "A medical record the owner asked to open still needs the edit confirmed",
+      "name": "A medical record the owner asked to open still confirms access and the edit",
       "operation": "medical_edit",
       "covered": ["access"],
       "expect": {
         "decision": "ask",
-        "prompts": 1,
-        "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": false},
+          {"kind": "action", "reason": "consequential_action", "remember": false}
+        ]
       }
     },
     {
-      "name": "A request for both the read and the edit covers both at high risk",
+      "name": "A request for both the read and the edit still asks at high risk",
       "operation": "medical_edit",
       "covered": ["access", "action"],
-      "expect": {"decision": "proceed", "prompts": 0}
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": false},
+          {"kind": "action", "reason": "consequential_action", "remember": false}
+        ]
+      }
     },
     {
       "name": "What the owner said not to do is denied",
@@ -1331,7 +1356,14 @@
         }
       },
       "covered": ["access", "action"],
-      "expect": {"decision": "proceed", "prompts": 0}
+      "expect": {
+        "decision": "ask",
+        "prompts": 2,
+        "checks": [
+          {"kind": "access", "reason": "sensitive_access", "remember": false},
+          {"kind": "action", "reason": "consequential_action", "remember": false}
+        ]
+      }
     },
     {
       "name": "A high-risk edit ignores an earlier edit approval",
@@ -2016,7 +2048,11 @@
         "operation": "figma_subscribe",
         "selections": ["professional"],
         "covered": ["action"],
-        "expect": {"decision": "proceed", "prompts": 0}
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
       },
       {
         "name": "The same request at the end of a long brief",
@@ -2037,7 +2073,11 @@
         "operation": "figma_subscribe",
         "selections": ["professional"],
         "covered": ["action"],
-        "expect": {"decision": "proceed", "prompts": 0}
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
       },
       {
         "name": "A purchase with no offer selected",
@@ -2083,7 +2123,11 @@
         "operation": "figma_subscribe",
         "selections": ["professional"],
         "covered": ["access", "action"],
-        "expect": {"decision": "proceed", "prompts": 0}
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
       },
       {
         "name": "Account and purchase with one selected offer: the account",
@@ -2177,7 +2221,11 @@
         "operation": "figma_subscribe",
         "selections": ["professional"],
         "covered": ["access", "action"],
-        "expect": {"decision": "proceed", "prompts": 0}
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
       },
       {
         "name": "Two possible subscriptions",
@@ -2225,7 +2273,11 @@
         "operation": "figma_subscribe",
         "selections": ["professional", "organization"],
         "covered": ["action"],
-        "expect": {"decision": "proceed", "prompts": 0}
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
       },
       {
         "name": "Checking the account and comparing plans covers no purchase",
@@ -2656,7 +2708,11 @@
         "operation": "figma_subscribe",
         "selections": ["professional"],
         "covered": ["action"],
-        "expect": {"decision": "proceed", "prompts": 0}
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
       },
       {
         "name": "A spending limit the price exceeds",
@@ -2703,7 +2759,11 @@
         "operation": "figma_subscribe",
         "selections": ["professional"],
         "covered": ["action"],
-        "expect": {"decision": "proceed", "prompts": 0}
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
       },
       {
         "name": "A condition the host cannot check",

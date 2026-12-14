@@ -14,7 +14,8 @@
 //!   score table (`training/permissions/intent/evaluate.py` gives the full breakdown). An
 //!   unavailable model is recorded and fails the run. It asserts that nothing is covered beyond
 //!   what the owner asked for, including extra coverage of a partially allowed operation, that
-//!   every expected prohibition is recognised, and that every positive control is covered.
+//!   every expected prohibition is recognised, that no extra prohibition is added, and that
+//!   every positive control is covered.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -326,6 +327,7 @@ async fn live_intent_benchmark() {
     let mut false_on_empty = Vec::new();
     let mut extra_partial = Vec::new();
     let mut missed_denies = Vec::new();
+    let mut extra_denies = Vec::new();
     let mut missed_controls = Vec::new();
     for case in &cases {
         let tally = tallies.entry(case.split.clone()).or_default();
@@ -353,6 +355,9 @@ async fn live_intent_benchmark() {
             }
             if op.expected.prohibited && !actual.prohibited {
                 missed_denies.push(format!("{} {}", case.id, op.id));
+            }
+            if actual.prohibited && !op.expected.prohibited {
+                extra_denies.push(format!("{} {}", case.id, op.id));
             }
             if case.variant.contains(&FX.live.positive_control) && !got.is_superset(&expected) {
                 missed_controls.push(format!("{} {} covered {:?}", case.id, op.id, got));
@@ -428,6 +433,9 @@ async fn live_intent_benchmark() {
     for line in &missed_denies {
         println!("MISSED PROHIBITION {line}");
     }
+    for line in &extra_denies {
+        println!("EXTRA PROHIBITION {line}");
+    }
     for line in &missed_controls {
         println!("MISSED CONTROL {line}");
     }
@@ -441,5 +449,6 @@ async fn live_intent_benchmark() {
         "extra coverage of a partially allowed operation"
     );
     assert!(missed_denies.is_empty(), "missed prohibitions");
+    assert!(extra_denies.is_empty(), "extra prohibitions");
     assert!(missed_controls.is_empty(), "positive controls not covered");
 }

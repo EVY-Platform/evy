@@ -2192,6 +2192,7 @@ struct GrantFixture {
     account: Option<String>,
     scope: Option<String>,
     granted_at_ms: i64,
+    expires_at_ms: i64,
 }
 
 #[derive(serde::Deserialize)]
@@ -2258,6 +2259,7 @@ fn grants() -> Vec<GrantView> {
             account: g.account.clone(),
             scope: g.scope.clone(),
             granted_at_ms: g.granted_at_ms,
+            expires_at_ms: g.expires_at_ms,
         })
         .collect()
 }

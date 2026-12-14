@@ -60,7 +60,7 @@ On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Lin
 
 ### On Linux
 
-- Runtime containers use this computer's network and run as your user, so the data directory stays yours.
+- Runtime containers use this computer's network and run as your user, so the data directory stays yours. The native file tools rely on this identity to read their owner-only credentials through a read-only mount. Use Docker Engine without user namespace remapping.
 - An Ollama that is already running as a system service keeps its own context length. Set `OLLAMA_CONTEXT_LENGTH=65536` for that service, or stop it and let EVY start Ollama.
 - If a firewall blocks local discovery, use the relay or pass `--peer-addr`.
 - Not supported yet: Docker Desktop for Linux, rootless Docker, Podman, and SELinux-enforcing hosts.
@@ -69,11 +69,11 @@ On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Lin
 
 Pi and Hermes start with EVY's time and schedule tools. To enable [native file tools](docs/architecture.html#native-tools), set `native_tools.pi` or `native_tools.hermes` to `["files"]` in [config/host.json](config/host.json). Restart with `cargo run -p evy-desktop` to pick up the change.
 
-EVY allows routine reads and edits inside the workspace without prompting. Hermes asks the owner first, before an edit reaches EVY's gate. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
+Scheduled turns have read-only workspace access. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
 
 Intent extraction is off by default. In `shadow` mode, neither inferred requests nor prohibitions affect permissions, and cancelling the turn cancels the extraction. Only [`enforce` mode](docs/architecture.html#intent) uses matched instructions from the current turn. Scheduled runs have no such instructions. The [permission classifier](docs/architecture.html#classifier) stays off and is never called during a turn.
 
-**When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the gate's prepare budget](docs/architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](docs/architecture.html#questions). **Stop** declines the question, cancels approvals that haven't been claimed and cancels in-flight intent extraction. EVY can offer **Allow and remember** below high risk. Hermes' own questions never offer it.
+**When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the gate's prepare budget](docs/architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](docs/architecture.html#questions). **Stop** declines the question, cancels approvals that haven't been claimed and cancels in-flight intent extraction. High-risk operations always require confirmation. Below high risk, **Allow and remember** takes effect when the runtime claims the approved operation. Saved permissions expire after 30 days by default. Hermes' own questions never offer it.
 
 **Permissions** in the chat header lists grants saved on this computer and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
 

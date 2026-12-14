@@ -40,7 +40,7 @@ class Replays(unittest.TestCase):
                 if row["risk"] is None or "unknown" in outputs[:2]:
                     self.assertEqual((explicit, first, repeat), ("pause",) * 3)
                     continue
-                self.assertEqual(explicit, "proceed")
+                self.assertEqual(explicit, first if row["risk"] == "high" else "proceed")
                 if row["risk"] == "high":
                     self.assertIn(first, {"access", "action", "access+action", "confirm"})
                     self.assertEqual(repeat, first)

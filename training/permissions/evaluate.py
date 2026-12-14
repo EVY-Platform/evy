@@ -33,11 +33,11 @@ def prompt(outputs, grants, requested):
         required.append("action")
     if not required and risk in ("medium", "high"):
         required.append("action")
+    if risk == "high":
+        return "confirm" if (access, action) == ("ordinary", "routine") else "+".join(required)
     missing = [kind for kind in required if kind not in requested]
     if not missing:
         return "proceed"
-    if risk == "high":
-        return "confirm" if (access, action) == ("ordinary", "routine") else "+".join(missing)
     if category == "unknown":
         return "pause"
     missing = [kind for kind in missing if f"{kind}.{category}" not in grants]
@@ -576,8 +576,7 @@ def render_markdown(report):
         )
     _slice_sections(lines, "Workflow", report.get("by_workflow", {}))
     _slice_sections(lines, "Route", report.get("by_route", {}))
-    lines.append("")
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def _slice_sections(lines, title, mapping):

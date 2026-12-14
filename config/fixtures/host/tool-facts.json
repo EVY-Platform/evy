@@ -21,6 +21,7 @@
         "tool_call_id": "call-1",
         "tool": "write",
         "arguments": {
+          "evy_target": {"exists": false, "sha256": null},
           "path": "notes/draft.txt",
           "content": "Trip draft\n"
         },
@@ -41,6 +42,7 @@
         "tool_call_id": "call-1",
         "tool": "write_file",
         "arguments": {
+          "evy_target": {"exists": false, "sha256": null},
           "path": "/workspace/notes/draft.txt",
           "content": "Trip draft\n"
         },

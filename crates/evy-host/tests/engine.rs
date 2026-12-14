@@ -3330,13 +3330,14 @@ impl Gate {
         tokio::spawn(async move { gate.send(body).await })
     }
 
-    async fn claim(&self, proceed: &Value, arguments: &Value) -> Value {
+    async fn claim(&self, proceed: &Value, call: &Value) -> Value {
         self.send(json!({
             "version": GATE["claim"]["version"],
             "verb": GATE["claim"]["verb"],
             "operation": proceed["operation"],
             "permit": proceed["permit"],
-            "arguments": arguments,
+            "arguments": call["arguments"],
+            "observed": call["observed"],
         }))
         .await
         .expect("claim answered")
@@ -3356,7 +3357,7 @@ impl Gate {
     async fn run(&self, call_id: &str, call: &Value) -> Value {
         let reply = self.prepare(call_id, call).await;
         assert!(proceeds(&reply), "{call_id}: {reply}");
-        assert!(claimed(&self.claim(&reply, &call["arguments"]).await));
+        assert!(claimed(&self.claim(&reply, call).await));
         assert!(self.complete(&reply).await.is_some());
         reply
     }
@@ -3499,6 +3500,34 @@ async fn approval_ordinary_research_asks_nothing() {
 }
 
 #[tokio::test]
+async fn approval_pi_replacements_require_one_decision_each() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let mut write = call("workspace_write").clone();
+    let args = write["arguments"].as_object_mut().unwrap();
+    args.remove("evy_target");
+    assert!(pauses(&gate.prepare("unknown-version", &write).await));
+    write["arguments"]["evy_target"] = json!({"exists": true, "sha256": "a".repeat(64)});
+    for tool in ["write", "edit"] {
+        write["tool"] = json!(tool);
+        let waiting = gate.ask(tool, &write);
+        let question = host.questions(1).await;
+        assert_eq!(question.kind, ApprovalKind::Action);
+        assert!(question.question.contains("plan.txt"));
+        assert!(question.remembers.is_none());
+        assert!(!decisions(&question).contains(&OwnerDecision::Remember));
+        host.answer(&question, OwnerDecision::Approve);
+        let reply = waiting.await.unwrap().unwrap();
+        assert!(proceeds(&reply));
+        assert!(claimed(&gate.claim(&reply, &write).await));
+        assert!(!claimed(&gate.claim(&reply, &write).await));
+    }
+    assert!(host.snap().grants.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn approval_sensitive_read_asks_once_and_the_answer_decides_it() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
@@ -3522,7 +3551,7 @@ async fn approval_sensitive_read_asks_once_and_the_answer_decides_it() {
     host.answer(&question, OwnerDecision::Approve);
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(proceeds(&reply), "{reply}");
-    assert!(claimed(&gate.claim(&reply, &page["arguments"]).await));
+    assert!(claimed(&gate.claim(&reply, page).await));
     host.wait_snap("no question", |s| s.pending_approvals.is_empty())
         .await;
 
@@ -3568,6 +3597,44 @@ async fn approval_a_slow_history_read_does_not_block_stop() {
 }
 
 #[tokio::test]
+async fn approval_remember_then_decline_saves_nothing() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let form = call("form_send");
+
+    let waiting = gate.ask("first", form);
+    let access = host.questions(1).await;
+    assert_eq!(access.kind, ApprovalKind::Access);
+    host.answer(&access, OwnerDecision::Remember);
+    let action = host.next_question(&access).await;
+    assert_eq!(action.kind, ApprovalKind::Action);
+    assert!(host.snap().grants.is_empty());
+    host.answer(&action, OwnerDecision::Decline);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(denied(&reply, reason("declined")), "{reply}");
+    assert!(host.snap().grants.is_empty());
+
+    // Nothing was saved, so the same step can still be remembered from the start.
+    let waiting = gate.ask("second", form);
+    let access = host.questions(1).await;
+    assert_eq!(access.kind, ApprovalKind::Access);
+    host.answer(&access, OwnerDecision::Remember);
+    let action = host.next_question(&access).await;
+    assert!(host.snap().grants.is_empty());
+    host.answer(&action, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(proceeds(&reply), "{reply}");
+    assert!(host.snap().grants.is_empty());
+    assert!(claimed(&gate.claim(&reply, form).await));
+    host.wait_snap("two saved grants", |s| s.grants.len() == 2)
+        .await;
+    assert!(proceeds(&gate.prepare("covered", form).await));
+
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
@@ -3590,7 +3657,7 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     host.answer(&action, OwnerDecision::Remember);
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(proceeds(&reply), "{reply}");
-    assert!(claimed(&gate.claim(&reply, &form["arguments"]).await));
+    assert!(claimed(&gate.claim(&reply, form).await));
     host.wait_snap("two saved grants", |s| s.grants.len() == 2)
         .await;
 
@@ -3652,7 +3719,7 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert_eq!(revoke(&mut host, second).await, RevokeOutcome::Revoked);
     host.wait_snap("no saved grants", |s| s.grants.is_empty())
         .await;
-    let refused = gate.claim(&covered, &form["arguments"]).await;
+    let refused = gate.claim(&covered, form).await;
     assert_eq!(refused["ok"], GATE["replies"]["refused"]["ok"], "{refused}");
 
     // And the next one asks again.
@@ -3661,6 +3728,50 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(host.stop(&chat).await.cancelled);
     let reply = waiting.await.unwrap().expect("an answer");
     assert!(denied(&reply, reason("cancelled")), "{reply}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_signed_in_grants_require_a_stable_account_on_the_same_site() {
+    let (_fixture, mut host) = approval_host(Opts::default()).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let page = call("signed_in_page");
+    let waiting = gate.ask("first", page);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(proceeds(&reply));
+    let mut switched = page.clone();
+    switched["observed"]["browser"]["account_id"] = json!("owner-02");
+    assert!(!claimed(&gate.claim(&reply, &switched).await));
+    assert!(host.snap().grants.is_empty());
+    assert!(claimed(&gate.claim(&reply, page).await));
+    assert!(proceeds(&gate.prepare("same", page).await));
+
+    let mut other_origin = page.clone();
+    let url = &mut other_origin["observed"]["browser"]["final_url"];
+    let mut origin = url::Url::parse(url.as_str().unwrap()).unwrap();
+    origin.set_port(Some(8443)).unwrap();
+    *url = json!(origin.as_str());
+    let waiting = gate.ask("another-port", &other_origin);
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+
+    let mut changed = page.clone();
+    for (call_id, account, remember) in [
+        ("switched", json!("owner-02"), true),
+        ("missing", Value::Null, false),
+        ("empty", json!(" "), false),
+    ] {
+        changed["observed"]["browser"]["account_id"] = account;
+        let waiting = gate.ask(call_id, &changed);
+        let question = host.questions(1).await;
+        assert_eq!(question.remembers.is_some(), remember);
+        host.answer(&question, OwnerDecision::Decline);
+        assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    }
+    assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 
@@ -3674,7 +3785,9 @@ async fn approval_remembering_one_public_form_does_not_authorize_another_site() 
     let waiting = gate.ask("form", &form);
     let question = host.questions(1).await;
     host.answer(&question, OwnerDecision::Remember);
-    assert!(proceeds(&waiting.await.unwrap().unwrap()));
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(proceeds(&reply));
+    assert!(claimed(&gate.claim(&reply, &form).await));
     assert!(proceeds(&gate.prepare("again", &form).await));
 
     let other = &call("figma_purchase")["observed"]["browser"];
@@ -3700,8 +3813,14 @@ async fn approval_remembering_one_public_form_does_not_authorize_another_site() 
         "{question:?}"
     );
     let origin = url::Url::parse(other["final_url"].as_str().unwrap()).unwrap();
-    assert_eq!(question.effect[0].value, origin.host_str().unwrap());
-    assert_eq!(question.effect[1].value, target.host_str().unwrap());
+    assert_eq!(
+        question.effect[0].value,
+        origin.origin().ascii_serialization()
+    );
+    assert_eq!(
+        question.effect[1].value,
+        target.origin().ascii_serialization()
+    );
     host.answer(&question, OwnerDecision::Decline);
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
     assert!(host.stop(&chat).await.cancelled);
@@ -3720,7 +3839,9 @@ async fn approval_high_risk_never_offers_remember_and_ignores_grants() {
     host.answer(&access, OwnerDecision::Remember);
     let action = host.next_question(&access).await;
     host.answer(&action, OwnerDecision::Remember);
-    assert!(proceeds(&waiting.await.unwrap().unwrap()));
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(proceeds(&reply));
+    assert!(claimed(&gate.claim(&reply, form).await));
     host.wait_snap("two saved grants", |s| s.grants.len() == 2)
         .await;
 
@@ -3765,7 +3886,7 @@ async fn approval_shell_commands_are_asked_every_time_and_never_remembered() {
 }
 
 #[tokio::test]
-async fn approval_an_owner_request_covers_one_selected_purchase() {
+async fn approval_high_risk_purchase_asks_even_when_requested() {
     let opts = Opts {
         intent: Some(scripted_intent()),
         ..Opts::default()
@@ -3774,25 +3895,40 @@ async fn approval_an_owner_request_covers_one_selected_purchase() {
     let (chat, gate) = host.streaming_request(&FX.approvals.intents["figma"]).await;
     let purchase = call("figma_purchase");
 
-    let reply = gate.prepare("buy", purchase).await;
+    let waiting = gate.ask("buy", purchase);
+    let question = host.questions(1).await;
+    assert_eq!(
+        (question.kind, question.risk),
+        (ApprovalKind::Action, ApprovalRisk::High)
+    );
+    assert!(question.remembers.is_none());
+    assert!(!decisions(&question).contains(&OwnerDecision::Remember));
+    host.answer(&question, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().expect("an answer");
     assert!(proceeds(&reply), "{reply}");
     assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.snap().grants.is_empty());
     // Other arguments at claim are refused without spending the permit.
-    let changed = gate.claim(&reply, &FX.approvals.changed_arguments).await;
+    let changed = gate
+        .claim(
+            &reply,
+            &json!({"arguments": FX.approvals.changed_arguments}),
+        )
+        .await;
     assert_eq!(changed["ok"], GATE["replies"]["refused"]["ok"], "{changed}");
     // A wrong permit is refused.
     let mut forged = reply.clone();
     forged["permit"] = GATE["claim"]["permit"].clone();
     assert!(claim_refused(
-        &gate.claim(&forged, &purchase["arguments"]).await,
+        &gate.claim(&forged, purchase).await,
         reason("wrong_permit")
     ));
-    assert!(claimed(&gate.claim(&reply, &purchase["arguments"]).await));
+    assert!(claimed(&gate.claim(&reply, purchase).await));
     // One permit, one dispatch.
-    let twice = gate.claim(&reply, &purchase["arguments"]).await;
+    let twice = gate.claim(&reply, purchase).await;
     assert_eq!(twice["ok"], GATE["replies"]["refused"]["ok"], "{twice}");
 
-    // The request covered one charge: a second one asks, at high risk.
+    // Confirming one charge does not cover the next. That one asks again, at high risk.
     let waiting = gate.ask("buy-again", purchase);
     let question = host.questions(1).await;
     assert_eq!(question.risk, ApprovalRisk::High);
@@ -3807,7 +3943,7 @@ async fn approval_an_owner_request_covers_one_selected_purchase() {
 }
 
 #[tokio::test]
-async fn approval_a_paid_booking_is_covered_only_when_the_owner_asked_for_it() {
+async fn approval_paid_booking_asks_even_when_the_owner_requested_it() {
     let opts = Opts {
         intent: Some(scripted_intent()),
         ..Opts::default()
@@ -3818,8 +3954,19 @@ async fn approval_a_paid_booking_is_covered_only_when_the_owner_asked_for_it() {
     let (chat, gate) = host
         .streaming_request(&FX.approvals.intents["booking"])
         .await;
-    gate.run("book", booking).await;
-    assert!(host.snap().pending_approvals.is_empty());
+    let waiting = gate.ask("book", booking);
+    let question = host.questions(1).await;
+    assert_eq!(
+        (question.kind, question.risk),
+        (ApprovalKind::Action, ApprovalRisk::High)
+    );
+    assert!(question.remembers.is_none());
+    host.answer(&question, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().expect("an answer");
+    assert!(proceeds(&reply), "{reply}");
+    assert!(claimed(&gate.claim(&reply, booking).await));
+    assert!(gate.complete(&reply).await.is_some());
+    assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
 
     // "Find a restaurant" asks before paying anything.
@@ -3967,7 +4114,7 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
     assert!(host.stop(&chat).await.cancelled);
     // The turn is over: its permits are void.
     assert!(claim_refused(
-        &gate.claim(&permitted, &write["arguments"]).await,
+        &gate.claim(&permitted, write).await,
         reason("no_active_turn")
     ));
     host.shutdown().await;
@@ -4002,10 +4149,15 @@ async fn approval_two_questions_share_the_original_prepare_deadline() {
 }
 
 async fn claim_original_once(gate: &Gate, permit: &Value, call: &Value) {
-    let changed = gate.claim(permit, &FX.approvals.changed_arguments).await;
+    let changed = gate
+        .claim(
+            permit,
+            &json!({"arguments": FX.approvals.changed_arguments}),
+        )
+        .await;
     assert_eq!(changed["ok"], GATE["replies"]["refused"]["ok"]);
-    assert!(claimed(&gate.claim(permit, &call["arguments"]).await));
-    let repeated = gate.claim(permit, &call["arguments"]).await;
+    assert!(claimed(&gate.claim(permit, call).await));
+    let repeated = gate.claim(permit, call).await;
     assert_eq!(repeated["ok"], GATE["replies"]["refused"]["ok"]);
 }
 
@@ -4077,7 +4229,7 @@ async fn approval_an_unclaimed_permit_expires() {
     assert!(proceeds(&permitted));
     tokio::time::sleep(FX.approvals.short.approval_timeout_ms).await;
     assert!(claim_refused(
-        &gate.claim(&permitted, &write["arguments"]).await,
+        &gate.claim(&permitted, write).await,
         reason("expired")
     ));
     assert!(host.stop(&chat).await.cancelled);
@@ -4268,6 +4420,56 @@ async fn approval_a_withdrawn_native_question_cannot_commit_the_turn() {
     let reply = host.prompt(None, &FAKE.keywords.permission_withdraw).await;
     assert!(reply.cancelled && reply.turn_id.is_none(), "{reply:?}");
     assert!(host.snap().pending_approvals.is_empty());
+    host.shutdown().await;
+}
+
+/// A second native request past the ACP limit: Core overflows, retires what was waiting,
+/// rejects new tool work, and ends with the too-many error.
+#[tokio::test]
+async fn approval_native_overflow_stops_the_turn_and_rejects_new_work() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let chat = host.begin(None, &FAKE.keywords.permission_two).await;
+    let snap = host
+        .wait_snap("native overflow cancels the turn", |s| {
+            s.active_turn
+                .as_ref()
+                .is_some_and(|turn| turn.cancelling && turn.conversation_id == chat)
+                && s.pending_approvals.is_empty()
+        })
+        .await;
+    let session = snap.runtime.session_id.expect("a native session");
+    let gate = host.gate(session);
+    let prepared = gate
+        .prepare("during-overflow", call("signed_in_page"))
+        .await;
+    assert!(denied(&prepared, reason("no_active_turn")), "{prepared}");
+    let bogus = json!({"operation": chat, "permit": chat});
+    assert!(claim_refused(
+        &gate.claim(&bogus, call("signed_in_page")).await,
+        reason("no_active_turn")
+    ));
+    let failed = host.finish(&chat).await;
+    let too_many = TEXT["turn_errors"]["too_many_questions"].as_str().unwrap();
+    assert_eq!(failed.error.as_deref(), Some(too_many));
+    assert!(!failed.cancelled && failed.turn_id.is_none(), "{failed:?}");
+    assert!(host.turn_ids(&chat).is_empty());
+    assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.snap().grants.is_empty());
+    host.shutdown().await;
+}
+
+/// Core accepted Stop before the agent reported a normal end, and nothing was waiting.
+#[tokio::test]
+async fn approval_a_stop_accepted_before_a_late_normal_end_is_not_committed() {
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.end_turn_after_cancel();
+    let mut host = fixture.ready().await;
+    let chat = host.begin(None, &FX.prompts.greeting).await;
+    host.wait_chunk(&chat).await;
+    let reply = host.stop(&chat).await;
+    assert!(reply.cancelled && reply.turn_id.is_none(), "{reply:?}");
+    assert!(host.turn_ids(&chat).is_empty());
     host.shutdown().await;
 }
 

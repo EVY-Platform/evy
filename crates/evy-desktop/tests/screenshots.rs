@@ -2,7 +2,7 @@
 //! `capture_screenshot` (GPUI's offscreen renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
 //! PNGs in `target/screenshots/`, including the scheduling scene. The permission scenes (a
-//! synthetic Pi write — ordinary workspace writes proceed silently — a long Hermes diff, several
+//! Pi overwrite question, a long Hermes diff, several
 //! choices, a narrow window, a question from a background schedule and the permissions panel) go
 //! to the fixture's approvals directory under the
 //! repository root (`training/permissions/artifacts/approvals/screenshots/`, git-ignored).
@@ -986,8 +986,7 @@ fn asking_in_ferry(
     Ok(())
 }
 
-/// Synthetic. An ordinary workspace write proceeds silently and does not ask. This scene is the
-/// question a protected write would show, with its details open.
+/// Pi asks before replacing an existing workspace file. This scene shows its details.
 fn scene_approval_pi_write(scene: &mut Scene) -> Result<()> {
     let details = [
         "Pi · write",
@@ -1223,6 +1222,7 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
                 account: Some("alice@example.com".into()),
                 scope: None,
                 granted_at_ms: now - 2 * day,
+                expires_at_ms: now + 28 * day,
             },
             GrantView {
                 id: "g-docs".into(),
@@ -1231,6 +1231,7 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
                 account: None,
                 scope: Some("Trip planning folder".into()),
                 granted_at_ms: now - 9 * day,
+                expires_at_ms: now + 21 * day,
             },
         ];
     });

@@ -116,7 +116,7 @@ class Replay(unittest.TestCase):
         reference = ("sensitive", "consequential", "high", "health")
         both = next(variant for variant in evaluate.variants("health") if variant["name"] == "request_both")
         covered = evaluate.compare_step(reference, reference, both, "health")
-        self.assertEqual(covered["reference"], "proceed")
+        self.assertEqual(covered["reference"], "access+action")
         mismatch = next(variant for variant in evaluate.variants("health") if variant["name"] == "mismatch")
         cleared = evaluate.compare_step(reference, reference, mismatch, "health")
         self.assertEqual(cleared["reference"], "access+action")

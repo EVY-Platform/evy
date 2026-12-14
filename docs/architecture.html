@@ -615,7 +615,7 @@ sequenceDiagram
       <thead><tr><th>Verb</th><th>When</th><th>The gate sends</th><th>EVY answers</th></tr></thead>
       <tbody>
         <tr><td class="k"><code>prepare</code></td><td>Before the tool runs.</td><td>Session and tool call IDs, the runtime's tool name, the resolved arguments, the working directory and, for a change, the file's version.</td><td><code>proceed</code> with an operation ID and a one-time permit, <code>deny</code> or <code>pause</code>. Extraction and all questions share 120 seconds. The host reserves the remaining five seconds of the 125-second wait to return its reply. A retry keeps the original deadline.</td></tr>
-        <tr><td class="k"><code>claim</code></td><td>Immediately before the effect.</td><td>The operation ID, the permit and the arguments rebuilt from the file as it is now.</td><td><code>ok</code> with an idempotency key, once. Different arguments, a wrong or spent permit, an expired approval, a revoked grant, a changed policy version or a turn that has ended are refused.</td></tr>
+        <tr><td class="k"><code>claim</code></td><td>Immediately before the effect.</td><td>The operation ID, permit and final arguments including the current file version for changes. Browser claims must supply fresh observations matching the approved origin, account and form.</td><td><code>ok</code> with an idempotency key, once. Different arguments, a wrong or spent permit, an expired approval, a revoked grant, a changed policy version or a turn that has ended are refused.</td></tr>
         <tr><td class="k"><code>complete</code></td><td>After the attempt.</td><td>The outcome: <code>completed</code>, <code>failed</code> or <code>unknown</code>.</td><td>The store can record the outcome after the turn ends. An in-memory operation leaves no audit row.</td></tr>
       </tbody>
     </table>
@@ -662,11 +662,11 @@ sequenceDiagram
   <ol>
     <li>In <code>enforce</code> mode, a matching prohibition denies the operation. An unknown access or action label, or no risk, pauses the step without a question.</li>
     <li>Sensitive access needs an access check. A consequential action needs an action check. Medium or high risk with neither needs an action check.</li>
-    <li>In <code>enforce</code> mode, a matching request covers the named checks once, at any risk. It never creates a grant.</li>
-    <li>At high risk every remaining check is asked, grants are ignored and nothing can be remembered.</li>
+    <li>In <code>enforce</code> mode, below high risk a matching request can cover the named checks once. It never creates a grant.</li>
+    <li>At high risk EVY always asks for each required check. Inferred intent and grants cannot replace confirmation. Nothing can be remembered.</li>
     <li>Otherwise a grant must match every constraint: owner, host, account, category, kind and, if set, its effect and selector. An unknown category pauses. Whatever is left is asked, access before action, and may be remembered.</li>
   </ol>
-  <p>EVY allows routine workspace reads, listings and writes without an EVY question. <a href="#permission-limits">Hermes asks the owner first</a> before an edit, and that question is not shared with the gate. The gates refuse paths outside the workspace and tools outside the enabled groups.</p>
+  <p>Scheduled turns can only read or list workspace files. During an interactive turn Pi may also create new files, but editing or replacing an existing file requires a one-time decision. <a href="#permission-limits">Hermes asks the owner first</a> before an edit, and that question is not shared with the gate. The gates refuse paths outside the workspace and tools outside the enabled groups.</p>
 
   <h3 id="native-tools">Native tools and the gate</h3>
   <div class="scroll">
@@ -700,7 +700,7 @@ sequenceDiagram
       <thead><tr><th>What happens</th><th>Result</th></tr></thead>
       <tbody>
         <tr><td class="k">I approve once</td><td>Counts for this operation only. If the gate does not claim it within 2 minutes, it expires.</td></tr>
-        <tr><td class="k">I choose Allow and remember</td><td>Saves a grant for the category on this host, scoped to the account and domain when available. Only EVY questions below high risk can offer this choice. Forms that post to a different domain require a fresh decision. Grants last until revoked and survive restarts and runtime switches.</td></tr>
+        <tr><td class="k">I choose Allow and remember</td><td>EVY saves the selected permissions together when the runtime claims the approved operation. Declining the next question discards earlier choices for that operation. Only eligible EVY questions below high risk can offer this choice. Signed-in browser permissions require a verified adapter account ID and the same origin (scheme, host and port). A domain alone cannot identify the user. Cross-site submissions need a fresh decision. Grants survive restarts and runtime switches until revoked or expired, by default 30 days after issue. The lifetime in <code>config/timing.json</code> (<code>grant_lifetime_ms</code>) applies at issue. Changing it cannot revive expired grants. EVY rechecks expiry at claim.</td></tr>
         <tr><td class="k">I decline</td><td>The gate is told <code>deny</code>. The model sees "EVY did not allow this."</td></tr>
         <tr><td class="k">Nobody answers before the countdown ends</td><td>Each question waits at most 2 minutes, and never longer than the time left in the gate's prepare budget. The turn ends with "A permission question was not answered in time, so EVY stopped this reply." Scheduled runs too. No chat turn is saved.</td></tr>
         <tr><td class="k">A second question arrives while one waits</td><td>The turn stops. The extra question fails closed: everything waiting is denied and nothing is granted. The chat says "EVY needed too many permission answers at once, so it stopped this reply."</td></tr>
@@ -717,10 +717,10 @@ sequenceDiagram
   <h3 id="permission-limits">Known limitations</h3>
   <ul>
     <li>Hermes asks the owner before an edit reaches the gate. EVY shows that question and does not answer it from a matching tool-call ID, a path in the title or preview, or an earlier read. The gate then checks the edit on its own, so I may be asked twice. Pi asks no questions of its own.</li>
-    <li>Hermes captures the file version when its gate receives the approved edit. An owner edit made while the earlier Hermes question is open can become that baseline. Both gates reject detected changes during preparation or claim. Neither gate locks the file against concurrent writers.</li>
+    <li>Hermes binds the proposed edit to the file version shown for approval. If it changes while the question is open, the edit must be requested again. Both gates reject detected changes during preparation or claim. Pi writes a complete temporary file in the same directory before publishing it. Neither gate locks the file against concurrent writers.</li>
     <li>A read is not compared at <code>claim</code>. A file that changes between <code>prepare</code> and the read is returned as it is then.</li>
     <li>Hermes' multi-file (V4A) patches and cross-profile writes are refused, not decided.</li>
-    <li>The gate's files are owner-only. Docker Desktop maps their owner to the container user. A Linux Docker host would not, so native tools would stay off.</li>
+    <li>The gate's files are owner-only. On macOS, Docker Desktop maps their owner to the container user. On Linux, EVY uses the host user and group IDs with native Docker Engine and host networking. Both mount the policy directory read-only. Rootless Docker, user namespace remapping and Docker Desktop for Linux are unsupported.</li>
     <li>The Hermes wrapper is patched in at launch. It is not a Hermes extension point, so a Hermes update can move the method.</li>
   </ul>
 
@@ -779,7 +779,7 @@ sequenceDiagram
     end
 </pre>
     </div>
-    <figcaption>The claim checks the active revision, due time and existing run state after session preparation. If session setup fails, the engine retries once after three seconds. Once EVY records <code>Started</code>, it treats the prompt as potentially sent. On restart it marks unfinished local attempts <code>Interrupted</code> and never replays them. A scheduled turn carries no request from me, so only saved grants below high risk can spare a <a href="#questions">permission question</a>.</figcaption>
+    <figcaption>The claim checks the active revision, due time and existing run state after session preparation. If session setup fails, the engine retries once after three seconds. Once EVY records <code>Started</code>, it treats the prompt as potentially sent. On restart it marks unfinished local attempts <code>Interrupted</code> and never replays them. A scheduled turn carries no request from me. It cannot change workspace files. For other operations, only saved grants below high risk can spare a <a href="#questions">permission question</a>.</figcaption>
   </figure>
 </section>
 
@@ -923,7 +923,7 @@ sequenceDiagram
     <table>
       <thead><tr><th>What happens</th><th>What the engine does</th><th>What is stored</th><th>What I see</th></tr></thead>
       <tbody>
-        <tr><td class="k">I press Stop</td><td>Sends <code>session/cancel</code> and waits for the runtime to end the turn. Denies a waiting permission question, cancels permits not yet claimed and cancels in-flight intent extraction.</td><td>No chat turn on cancellation. Completed tool changes survive. A claimed run records <code>Failed</code> and the session stays dirty.</td><td>The partial reply with "I stopped this reply."</td></tr>
+        <tr><td class="k">I press Stop</td><td>Sends <code>session/cancel</code> and waits for the runtime to end the turn. Denies a waiting permission question, cancels permits not yet claimed and cancels in-flight intent extraction.</td><td>Once the engine accepts Stop, a late normal end cannot commit the reply. Completed tool changes survive. A claimed run records <code>Failed</code> and the session stays dirty.</td><td>The partial reply with "I stopped this reply."</td></tr>
         <tr><td class="k">A question expires or a second one would wait</td><td>Ends the turn and denies everything waiting.</td><td>No chat turn. Nothing is granted.</td><td>The chat explains <a href="#questions">which limit ended the turn</a>.</td></tr>
         <tr><td class="k">The permission store cannot open, or recovery fails</td><td>Logs the error. Steps that need my authority pause. Routine work continues. A failed recovery does not treat pending operations as settled.</td><td>The database is left as it was.</td><td>A paused tool call returns "EVY did not allow this." to the model.</td></tr>
         <tr><td class="k">The runtime reports an error</td><td>Ends the turn.</td><td>No chat turn. A claimed scheduled run records <code>Failed</code>.</td><td>"EVY couldn't finish this reply: …"</td></tr>
@@ -1028,9 +1028,9 @@ stateDiagram-v2
       </tbody>
     </table>
   </div>
-  <p>The extractor missed positive controls in the <a href="#intent-benchmark">intent benchmark</a>. Enforcement remains opt-in.</p>
+  <p>The extractor missed prohibitions and positive controls and inferred an extra prohibition in the <a href="#intent-benchmark">intent benchmark</a>. Enforcement remains opt-in.</p>
   <h3 id="classifier">Permission classifier</h3>
-  <p>Turns use the permission rules and never call CatBoost. <code>classifier.mode</code> defaults to <code>off</code>, and classification stays outside turns. Bundle verification and feature extraction compile by default. The <code>permission-catboost</code> feature enables the native bindings. The worker checks the library's SHA-256 against the <a href="../config/contracts/permission-classifier.json">pinned digest</a> before loading it. The <a href="phase_1_specs.md#permissions">Phase 1 permission design</a> is a target. A <a href="../training/permissions/reports/a5f7ccd0c3bd-validation.md">validation replay</a> recorded 12 missed checks and 79 unnecessary prompts across 675 replays, so assistance stays disabled.</p>
+  <p>Turns use the permission rules and never call CatBoost. <code>classifier.mode</code> defaults to <code>off</code>, and classification stays outside turns. Bundle verification and feature extraction compile by default. The <code>permission-catboost</code> feature enables the native bindings. The worker checks the library's SHA-256 against the <a href="../config/contracts/permission-classifier.json">pinned digest</a> before loading it. The <a href="phase_1_specs.md#permissions">Phase 1 permission design</a> is a target. A <a href="../training/permissions/reports/d4c8e1f63a12-validation.md">validation replay</a> recorded 20 missed checks and 91 unnecessary prompts across 675 replays, so assistance stays disabled.</p>
   <p>For each golden vector, the worker compares native probabilities with the Python export. It rejects excessive drift or a change in the label or decision when Rust evaluates both sets of scores. For a shadow-only head, Rust can retain a label for comparison while abstaining. See <a href="../training/permissions/README.md#rust-parity">Rust parity</a> for the independent label checks.</p>
 </section>
 
