@@ -101,6 +101,10 @@ load_distro() {
     case "$context" in
         *..*) fail "context must stay inside the repository, not '$context'" ;;
     esac
+    # prepare_out runs rm -rf under this path.
+    case "/$host_out/" in
+        //* | */../*) fail "host_out must be a relative path without '..', not '$host_out'" ;;
+    esac
     [ -f "$ROOT/$context/$dockerfile" ] || fail "missing $context/$dockerfile"
     [ -f "$ROOT/$inside_script" ] || fail "missing $inside_script"
     # Per-distro volumes, plus one models volume shared by every distro.
