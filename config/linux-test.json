@@ -12,6 +12,7 @@
   "window_title": "EVY",
   "evy_bin": "debug/evy",
   "screenshots_dir": "screenshots",
+  "live_screenshots_dir": "live",
   "window_data_dir": "tmp/window-data",
   "wait": {
     "dockerd_seconds": 60,

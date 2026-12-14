@@ -25,6 +25,13 @@ need() {
     printf -v "$var" '%s' "$value"
 }
 
+# A relative path with no `.`, `..` or empty parts, so it stays below the directory it is joined to.
+relative_path() {
+    case "/$2/" in
+        *//* | */./* | */../*) fail "$1 must be a relative path without . or .. parts, not '$2'" ;;
+    esac
+}
+
 seconds() {
     [[ "$2" =~ ^[0-9]+$ ]] && [ "$2" -ge 1 ] ||
         fail "$1 must be a positive number of seconds, not '$2'"
@@ -38,6 +45,7 @@ load_config() {
     need WINDOW_TITLE .window_title
     need EVY_BIN .evy_bin
     need SCREENSHOTS_DIR .screenshots_dir
+    need LIVE_SCREENSHOTS_DIR .live_screenshots_dir
     need WINDOW_DATA_DIR .window_data_dir
     need DOCKERD_WAIT .wait.dockerd_seconds
     need WINDOW_WAIT .wait.window_seconds
@@ -48,6 +56,8 @@ load_config() {
     need CARGO_HOME .paths.cargo_home
     need TARGET .paths.target
     need OLLAMA_MODELS .paths.ollama_models
+    relative_path screenshots_dir "$SCREENSHOTS_DIR"
+    relative_path live_screenshots_dir "$LIVE_SCREENSHOTS_DIR"
     seconds wait.dockerd_seconds "$DOCKERD_WAIT"
     seconds wait.window_seconds "$WINDOW_WAIT"
     seconds wait.shutdown_seconds "$SHUTDOWN_WAIT"
@@ -137,16 +147,26 @@ live_screenshots() {
 
 # Screenshots land in $CARGO_TARGET_DIR/screenshots (live scenes under live/).
 # CARGO_TARGET_TMPDIR is <target>/tmp and the test joins its parent with "screenshots".
+# The target volume outlives the run, so run_root clears this before either tier.
+clear_screenshots() {
+    rm -rf "${TARGET}/${SCREENSHOTS_DIR}"
+}
+
+has_png() {
+    [ -d "$1" ] && find "$1" -name '*.png' -print -quit | grep -q .
+}
+
+# An argument names a subdirectory that must also hold a PNG (the live scenes).
 copy_screenshots() {
-    local src="${TARGET}/${SCREENSHOTS_DIR}"
-    if [ ! -d "$src" ]; then
-        echo "screenshot directory $src does not exist" >&2
-        return 1
-    fi
-    find "$src" -name '*.png' -print -quit | grep -q . || {
+    local src="${TARGET}/${SCREENSHOTS_DIR}" required=${1-}
+    if ! has_png "$src"; then
         echo "no PNGs under $src" >&2
         return 1
-    }
+    fi
+    if [ -n "$required" ] && ! has_png "$src/$required"; then
+        echo "no PNGs under $src/$required" >&2
+        return 1
+    fi
     (cd "$src" && find . -name '*.png' -exec cp --parents -t "$OUT" {} +)
 }
 
@@ -307,6 +327,7 @@ run_root() {
     trap on_exit EXIT
     cd "$ROOT" || fail "cannot enter $ROOT"
     chown_mounts
+    clear_screenshots
     run_step "git safe.directory" trust_checkout
     if [ "$tier" = live ]; then
         # Every live step starts real hosts; without this they pull the packaged Linux model,
@@ -316,7 +337,7 @@ run_root() {
         if [ "$dockerd_ready" = 1 ]; then
             run_step "live tests" live_tests
             run_step "live screenshots" live_screenshots
-            run_step "copy screenshots" copy_screenshots
+            run_step "copy screenshots" copy_screenshots "$LIVE_SCREENSHOTS_DIR"
         else
             skip_step "live tests" "dockerd is not ready"
             skip_step "live screenshots" "dockerd is not ready"
