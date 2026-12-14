@@ -50,8 +50,8 @@ pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
     AcpSettings, ApprovalSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings,
-    IntentSettings, Operational, PermissionSettings, PiLifecycle, SchedulerSettings, StoreSettings,
-    SyncSettings,
+    IntentMode, IntentSettings, Operational, PermissionSettings, PiLifecycle, SchedulerSettings,
+    StoreSettings, SyncSettings,
 };
 pub use timing::Timing;
 
@@ -320,6 +320,12 @@ impl Settings {
     /// Packaged defaults with no environment at all. Unit tests and programmatic hosts.
     pub fn defaults() -> Settings {
         Settings::resolve(&Environment::empty()).expect("packaged defaults are valid")
+    }
+
+    /// The same settings with another intent mode (tests and benchmarks of covered requests).
+    pub fn with_intent_mode(mut self, mode: IntentMode) -> Self {
+        self.views.engine.intent.mode = mode;
+        self
     }
 
     /// Packaged defaults with per-host timings and limits.

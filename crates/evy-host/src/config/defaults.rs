@@ -157,6 +157,7 @@ pub(crate) struct ModelIdentityResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct IntentModelResource {
     pub model: String,
+    pub mode: super::operational::IntentMode,
 }
 
 #[derive(Debug, Deserialize)]

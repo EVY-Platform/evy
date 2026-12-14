@@ -186,6 +186,19 @@ pub(crate) struct FormObserved {
     /// The fields that say who receives the submission, with their current values.
     #[serde(default)]
     pub recipients: Vec<FormField>,
+    /// What submitting it charges, as the page states it at submission.
+    pub charge: Option<Box<ChargeObserved>>,
+}
+
+/// A charge a form commits the owner to: an exact amount, its currency and how often.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChargeObserved {
+    /// A plain decimal, such as `15.00`.
+    pub amount: String,
+    /// ISO 4217 code.
+    pub currency: String,
+    pub recurrence: crate::engine::policy::Recurrence,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]

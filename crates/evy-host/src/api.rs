@@ -31,6 +31,13 @@ pub enum Command {
         conversation_id: Option<String>,
         text: String,
     },
+    /// Like `SendPrompt`, with what I selected in the app (an offer, an account, a document) as
+    /// the host verified it. A selection is how "buy this" is tied to exact terms.
+    SendPromptWithSelections {
+        conversation_id: Option<String>,
+        text: String,
+        selections: Vec<PromptSelection>,
+    },
     /// Cancel the active turn, if any.
     CancelTurn,
     /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
@@ -199,6 +206,44 @@ pub struct MissedSchedule {
 /// Names one pending question. Issued by the engine; the UI only echoes it back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApprovalKey(pub String);
+
+/// Something I selected when sending a prompt, with the facts the app verified for it. Shown
+/// in `Debug` by label only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSelection {
+    /// The name shown to me.
+    pub label: String,
+    /// Verified host of the service.
+    pub domain: Option<String>,
+    /// Canonical identity of the exact item, when the selection is that specific.
+    pub document: Option<String>,
+    pub account: Option<String>,
+    /// The exact payment terms of a selected offer.
+    pub terms: Option<PromptTerms>,
+}
+
+impl fmt::Debug for PromptSelection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PromptSelection")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Payment terms of a selected offer: a decimal amount, an ISO currency code and how often it
+/// is charged (`once`, `weekly`, `monthly` or `yearly`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptTerms {
+    pub amount: String,
+    pub currency: String,
+    pub recurrence: String,
+}
+
+impl fmt::Debug for PromptTerms {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PromptTerms").finish_non_exhaustive()
+    }
+}
 
 /// The two questions EVY can ask: may it see something, and may it change something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
