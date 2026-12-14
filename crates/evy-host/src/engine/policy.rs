@@ -595,6 +595,7 @@ impl Operation {
         self.turn.runtime
     }
 
+    #[cfg(test)]
     pub(crate) fn connection(&self) -> u64 {
         self.turn.connection
     }
@@ -611,6 +612,7 @@ impl Operation {
         self.turn.source
     }
 
+    #[cfg(test)]
     pub(crate) fn route(&self) -> Route {
         self.facts.route
     }
@@ -635,6 +637,7 @@ impl Operation {
         self.facts.audience
     }
 
+    #[cfg(test)]
     pub(crate) fn target_version(&self) -> Option<&str> {
         self.facts.target_version.as_deref()
     }
@@ -867,33 +870,42 @@ pub(crate) enum Decision {
     Deny(Reason),
 }
 
-/// Label an operation from its verified facts and the decision table.
-pub(crate) fn assess(op: &Operation) -> Assessment {
-    let table = &*PERMISSIONS;
-    let resource = op.resource();
-    let rule_of = |name: &Option<String>| name.as_deref().map(|name| table.resources.get(name));
-    // The more sensitive verified signal decides, the resource itself on a tie: a generic file
-    // in a banking folder is banking, a password backup in Downloads is credentials.
-    let nature = rule_of(&resource.nature).flatten();
-    let established = match (nature, rule_of(&resource.container)) {
-        (Some(nature), None) => Some(nature),
-        (Some(nature), Some(Some(container))) => {
-            Some(if container.sensitivity > nature.sensitivity {
+/// Category and sensitivity of a resource.
+///
+/// An absent container lets a known nature decide. An explicitly unknown container leaves
+/// sensitivity unknown, while a known nature still names the category. Of two known signals
+/// the stronger one is kept, and the nature is preferred on a tie: a generic file in a banking
+/// folder is banking, a password backup in Downloads is credentials.
+fn category_and_sensitivity(resource: &Resource) -> (Category, Option<Sensitivity>) {
+    let rules = &PERMISSIONS.resources;
+    let Some(nature) = resource.nature.as_ref().and_then(|name| rules.get(name)) else {
+        return (Category::unknown(), None);
+    };
+    let established = match &resource.container {
+        None => Some(nature),
+        Some(name) => rules.get(name).map(|container| {
+            if container.sensitivity > nature.sensitivity {
                 container
             } else {
                 nature
-            })
-        }
-        _ => None,
+            }
+        }),
     };
-    let category = (established.or(nature))
-        .and_then(|rule| Category::try_from(rule.category.clone()).ok())
-        .unwrap_or_else(Category::unknown);
+    let category = Category::try_from(established.unwrap_or(nature).category.clone())
+        .unwrap_or_else(|_| Category::unknown());
     let sensitivity = match (established, resource.visibility) {
         (Some(rule), Visibility::Private) => Some(rule.sensitivity),
         (Some(_), Visibility::Public) => Some(Sensitivity::None),
         _ => None,
     };
+    (category, sensitivity)
+}
+
+/// Label an operation from its verified facts and the decision table.
+pub(crate) fn assess(op: &Operation) -> Assessment {
+    let table = &*PERMISSIONS;
+    let resource = op.resource();
+    let (category, sensitivity) = category_and_sensitivity(resource);
     let effect = table.effects.get(&op.effect().kind());
     let audience = table.audiences.get(&op.audience());
 
@@ -1486,14 +1498,22 @@ mod tests {
     #[test]
     fn policy_ignores_the_route_and_the_runtime() {
         for name in FX.operations.keys() {
-            let reference = assess(&base(name));
+            let baseline = base(name);
+            let reference = assess(&baseline);
+            let ruling = decide(&baseline, &reference, &Coverage::none(&baseline), &[]);
             for route in Route::ALL {
                 for runtime in RuntimeKind::ALL {
                     let vary = serde_json::json!({"facts": {"route": route}});
                     let op = operation(name, name, &vary, runtime);
                     assert_eq!(op.route(), route);
                     assert_eq!(op.runtime(), runtime);
-                    assert_eq!(assess(&op), reference, "{name} by {route:?} on {runtime}");
+                    let assessment = assess(&op);
+                    assert_eq!(assessment, reference, "{name} by {route:?} on {runtime}");
+                    assert_eq!(
+                        decide(&op, &assessment, &Coverage::none(&op), &[]),
+                        ruling,
+                        "{name} by {route:?} on {runtime}"
+                    );
                 }
             }
         }

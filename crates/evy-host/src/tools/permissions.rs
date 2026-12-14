@@ -38,7 +38,7 @@ use std::fmt;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use serde::{Deserialize, Serialize};
@@ -401,15 +401,12 @@ impl Call {
 }
 
 async fn preflight(State(state): State<PermissionState>, request: Request) -> Response {
-    // A gate is a native client: it never sends an Origin. Reject cross-origin browser requests.
-    if request.headers().contains_key(header::ORIGIN) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(runtime) = state
+    let runtime = match state
         .tokens
-        .authenticate(request.headers(), &PREFLIGHT.authorization_scheme)
-    else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        .native_caller(request.headers(), &PREFLIGHT.authorization_scheme)
+    {
+        Ok(runtime) => runtime,
+        Err(status) => return status.into_response(),
     };
     let generation = *state.active_turn.lock().expect("tool turn lock");
     let limit = state.tools.limits.max_permission_bytes;
@@ -498,6 +495,7 @@ impl PermissionState {
 mod tests {
     use std::sync::LazyLock;
 
+    use axum::http::header;
     use serde::de::IgnoredAny;
 
     use super::*;

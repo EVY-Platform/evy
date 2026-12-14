@@ -280,6 +280,7 @@ impl PermissionStore {
     }
 
     /// The grants in force for `owner` on `host`, as [`super::policy::decide`] takes them.
+    #[cfg(test)]
     pub(crate) fn lookup(&self, owner: &str, host: &str) -> Result<Vec<Grant>, StoreUnavailable> {
         Ok((self.list(owner, host)?.into_iter())
             .map(|saved| saved.grant)
