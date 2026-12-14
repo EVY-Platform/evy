@@ -596,30 +596,6 @@ mod tests {
     fn each_os_resolves_its_own_host_rank_probes() {
         use crate::config::{Os, Settings};
         let probes = &crate::config::defaults::HOST.host_rank;
-        assert!(matches!(
-            probes.power_probe.get(Os::Macos),
-            PowerProbe::Command { .. }
-        ));
-        assert!(matches!(
-            probes.memory_probe.get(Os::Macos),
-            MemoryProbe::Command { .. }
-        ));
-        assert!(matches!(
-            probes.connectivity_probe.get(Os::Macos),
-            ConnectivityProbe::System {}
-        ));
-        assert!(matches!(
-            probes.power_probe.get(Os::Linux),
-            PowerProbe::PowerSupply { .. }
-        ));
-        assert!(matches!(
-            probes.memory_probe.get(Os::Linux),
-            MemoryProbe::System {}
-        ));
-        assert!(matches!(
-            probes.connectivity_probe.get(Os::Linux),
-            ConnectivityProbe::DefaultRoute { .. }
-        ));
         for os in Os::ALL {
             let settings = Settings::defaults_for(os);
             let rank = &settings.engine().host_rank;

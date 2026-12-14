@@ -707,20 +707,20 @@ mod tests {
         use crate::runtime::docker::tests::fake_docker;
         let w = &FX.wait_gone;
         let a = adapter();
-        let (_dir, stalled) = fake_docker(&w.stalled_script);
+        let (_dir, stalled) = fake_docker(&w.stalled_script, crate::config::Os::current().unwrap());
         let started = Instant::now();
         let gone = a.wait_gone(&stalled, w.stalled_limit_ms).await.unwrap();
         assert!(!gone);
         assert!(started.elapsed() < w.stalled_bound_ms);
 
-        let (_dir, down) = fake_docker(&w.down_script);
+        let (_dir, down) = fake_docker(&w.down_script, crate::config::Os::current().unwrap());
         let err = a.wait_gone(&down, w.down_limit_ms).await.unwrap_err();
         assert!(err.to_string().contains("Cannot connect"), "{err:#}");
 
         let listed_script = fill(&w.listed_script, &[("container", &FX.container)]);
-        let (_dir, listed) = fake_docker(&listed_script);
+        let (_dir, listed) = fake_docker(&listed_script, crate::config::Os::current().unwrap());
         assert!(!a.wait_gone(&listed, w.listed_limit_ms).await.unwrap());
-        let (_dir, empty) = fake_docker(&w.empty_script);
+        let (_dir, empty) = fake_docker(&w.empty_script, crate::config::Os::current().unwrap());
         assert!(a.wait_gone(&empty, w.empty_limit_ms).await.unwrap());
     }
 
@@ -772,7 +772,7 @@ mod tests {
                 &h.id,
             );
             assert_eq!(a.lifecycle.stop_poll, poll);
-            let (dir, docker) = fake_docker(&script);
+            let (dir, docker) = fake_docker(&script, crate::config::Os::current().unwrap());
             let marker = dir.path().join(&w.marker);
             std::fs::write(&marker, "").unwrap();
             let started = Instant::now();

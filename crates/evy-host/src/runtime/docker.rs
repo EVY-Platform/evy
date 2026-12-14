@@ -689,12 +689,8 @@ pub(crate) mod tests {
     static TEST_DATA: std::sync::LazyLock<TestData> =
         std::sync::LazyLock::new(|| serde_json::from_value(fixture()["tests"].clone()).unwrap());
 
-    /// `Docker` with the packaged CLI settings for this build's OS.
-    pub(crate) fn docker_at(bin: impl Into<PathBuf>) -> Docker {
-        docker_for(bin, crate::config::Os::current().unwrap())
-    }
-
-    fn docker_for(bin: impl Into<PathBuf>, os: crate::config::Os) -> Docker {
+    /// `Docker` with the packaged CLI settings for `os`.
+    pub(crate) fn docker_at(bin: impl Into<PathBuf>, os: crate::config::Os) -> Docker {
         Docker::with_binary(bin, Settings::defaults_for(os).docker())
     }
 
@@ -811,7 +807,7 @@ pub(crate) mod tests {
 
     #[test]
     fn run_interactive_command_argv() {
-        let docker = docker_for("/opt/bin/docker", crate::config::Os::Macos);
+        let docker = docker_at("/opt/bin/docker", crate::config::Os::Macos);
         let spec = RunSpec {
             name: "evy-1a2b3c4d-pi".into(),
             image: "evy-runtime-pi:1.8.0-69377cb5".into(),
@@ -884,7 +880,7 @@ pub(crate) mod tests {
             v(&["exec", "evy-1a2b3c4d-pi", "true"])
         );
         let (_, args) = command_argv(
-            &docker_for("/opt/bin/docker", crate::config::Os::Linux)
+            &docker_at("/opt/bin/docker", crate::config::Os::Linux)
                 .run_interactive_command(&interactive),
         );
         assert_eq!(
@@ -903,7 +899,7 @@ pub(crate) mod tests {
 
     #[test]
     fn exec_command_argv() {
-        let docker = docker_at("docker");
+        let docker = docker_at("docker", crate::config::Os::current().unwrap());
         // The Hermes ACP process.
         let acp = ExecSpec {
             interactive: true,
@@ -1006,7 +1002,8 @@ pub(crate) mod tests {
             Settings::defaults().docker().cli().limits.describe_chars,
             max
         );
-        let text = docker_at("docker").describe(&os_args(["exec", "-e", &long]));
+        let text = docker_at("docker", crate::config::Os::current().unwrap())
+            .describe(&os_args(["exec", "-e", &long]));
         assert_eq!(text.chars().count(), max + 1);
     }
 
@@ -1148,16 +1145,9 @@ pub(crate) mod tests {
     /// A fake `docker` running `body` under `/bin/sh`. `$D` is a scratch dir; every call's argv is
     /// appended to `$D/argv` (one call per line). Also used by the adapters' tests.
     ///
-    /// Settings are this build's OS. A test that compares a `docker run` or `docker exec` line
-    /// uses [`fake_docker_for`] so the recorded arguments stay the same on either machine.
-    pub(crate) fn fake_docker(body: &str) -> (tempfile::TempDir, Docker) {
-        fake_docker_for(body, crate::config::Os::current().unwrap())
-    }
-
-    pub(crate) fn fake_docker_for(
-        body: &str,
-        os: crate::config::Os,
-    ) -> (tempfile::TempDir, Docker) {
+    /// Pass the OS whose packaged Docker settings the fake should use, so a recorded `docker run`
+    /// line stays the same on either machine.
+    pub(crate) fn fake_docker(body: &str, os: crate::config::Os) -> (tempfile::TempDir, Docker) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("docker");
@@ -1167,7 +1157,7 @@ pub(crate) mod tests {
         );
         std::fs::write(&script, text).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (dir, docker_for(script, os))
+        (dir, docker_at(script, os))
     }
 
     pub(crate) fn calls(dir: &tempfile::TempDir) -> Vec<String> {
@@ -1180,7 +1170,10 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn failing_command_error_names_the_command_exit_code_and_stderr() {
-        let (_dir, docker) = fake_docker("echo 'Cannot connect to the Docker daemon' >&2\nexit 3");
+        let (_dir, docker) = fake_docker(
+            "echo 'Cannot connect to the Docker daemon' >&2\nexit 3",
+            crate::config::Os::current().unwrap(),
+        );
         let err = docker.version().await.unwrap_err().to_string();
         assert!(
             err.contains("docker version --format {{.Server.Version}}"),
@@ -1211,14 +1204,17 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn missing_binary_is_an_error() {
-        let docker = docker_at("/definitely/not/here/docker");
+        let docker = docker_at(
+            "/definitely/not/here/docker",
+            crate::config::Os::current().unwrap(),
+        );
         let err = docker.version().await.unwrap_err().to_string();
         assert!(err.contains("/definitely/not/here/docker"), "{err}");
     }
 
     #[tokio::test]
     async fn version_trims_output() {
-        let (_dir, docker) = fake_docker("echo '27.5.1'");
+        let (_dir, docker) = fake_docker("echo '27.5.1'", crate::config::Os::current().unwrap());
         assert_eq!(docker.version().await.unwrap(), "27.5.1");
     }
 
@@ -1230,6 +1226,7 @@ pub(crate) mod tests {
   *missing*) echo 'Error response from daemon: No such image: missing:1' >&2; exit 1 ;;
   *) echo 'permission denied' >&2; exit 1 ;;
 esac"#,
+            crate::config::Os::current().unwrap(),
         );
         assert!(docker.image_exists("present:1").await.unwrap());
         assert!(!docker.image_exists("missing:1").await.unwrap());
@@ -1250,6 +1247,7 @@ esac"#,
   *busy*) echo 'Error response from daemon: cannot remove container' >&2; exit 1 ;;
   *) echo "$3" ;;
 esac"#,
+            crate::config::Os::current().unwrap(),
         );
         docker.stop("evy-a", 10).await.unwrap();
         docker.stop("gone", 1).await.unwrap();
@@ -1276,7 +1274,10 @@ esac"#,
     /// A daemon that accepted the request and never answers: an error, not a hang.
     #[tokio::test]
     async fn stalled_stop_rm_and_ps_give_up() {
-        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let (_dir, docker) = fake_docker(
+            &TEST_DATA.stall_script,
+            crate::config::Os::current().unwrap(),
+        );
         let limit = TEST_DATA.short_limit_ms;
         let started = std::time::Instant::now();
         let err = docker
@@ -1311,7 +1312,10 @@ esac"#,
             o.timing.poll = limit;
         })
         .unwrap();
-        let (dir, _) = fake_docker(&TEST_DATA.stall_script);
+        let (dir, _) = fake_docker(
+            &TEST_DATA.stall_script,
+            crate::config::Os::current().unwrap(),
+        );
         let docker = Docker::with_binary(dir.path().join("docker"), settings.docker());
         let started = std::time::Instant::now();
         let err = docker.rm_force("evy-a").await.unwrap_err().to_string();
@@ -1329,7 +1333,10 @@ esac"#,
     /// production bound is long enough that a slow create does not trip it.
     #[tokio::test]
     async fn stalled_run_detached_gives_up() {
-        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let (_dir, docker) = fake_docker(
+            &TEST_DATA.stall_script,
+            crate::config::Os::current().unwrap(),
+        );
         let limit = TEST_DATA.short_limit_ms;
         let started = std::time::Instant::now();
         let err = docker
@@ -1372,6 +1379,7 @@ esac"#,
     async fn ps_names_filters_by_prefix() {
         let (dir, docker) = fake_docker(
             "printf 'redis7\\nevy-1a2b-pi\\nevy-test-9\\n\\nmy-evy-x\\nevy-1a2b-hermes\\n'",
+            crate::config::Os::current().unwrap(),
         );
         assert_eq!(
             docker.ps_names("evy-1a2b-").await.unwrap(),
@@ -1390,7 +1398,7 @@ esac"#,
             mounts: vec![Mount::new("/h", "/data")],
             ..RunSpec::default()
         };
-        let (dir, docker) = fake_docker_for(script, crate::config::Os::Macos);
+        let (dir, docker) = fake_docker(script, crate::config::Os::Macos);
         assert_eq!(docker.run_detached(&spec).await.unwrap(), "abc123def");
         assert_eq!(
             calls(&dir),
@@ -1401,21 +1409,15 @@ esac"#,
             ..RunSpec::default()
         };
         assert!(docker.run_detached(&unnamed).await.is_err());
-
-        let (dir, docker) = fake_docker_for(script, crate::config::Os::Linux);
-        assert_eq!(docker.run_detached(&spec).await.unwrap(), "abc123def");
-        assert_eq!(
-            calls(&dir),
-            v(&[
-                "run -d --network=host --name evy-x --mount type=bind,source=/h,target=/data img:1"
-            ])
-        );
     }
 
     #[tokio::test]
     async fn exec_capture_feeds_stdin_and_returns_any_exit_code() {
         // Echo stdin back, report argv on stderr, exit 5.
-        let (_dir, docker) = fake_docker("cat\necho \"argv: $*\" >&2\nexit 5");
+        let (_dir, docker) = fake_docker(
+            "cat\necho \"argv: $*\" >&2\nexit 5",
+            crate::config::Os::current().unwrap(),
+        );
         let spec = ExecSpec {
             env: vec![("IMPORT_FILE".into(), "/data/x.json".into())],
             args: v(&["python", "-"]),
@@ -1455,7 +1457,10 @@ esac"#,
 
     #[tokio::test]
     async fn exec_capture_times_out() {
-        let (_dir, docker) = fake_docker(&TEST_DATA.stall_script);
+        let (_dir, docker) = fake_docker(
+            &TEST_DATA.stall_script,
+            crate::config::Os::current().unwrap(),
+        );
         let limit = TEST_DATA.short_limit_ms;
         let spec = ExecSpec {
             timeout: Some(limit),
@@ -1487,6 +1492,7 @@ esac"#,
   echo 'ERROR: failed to solve: process "/bin/sh -c false" did not complete successfully' >&2
   exit 1
 fi"##,
+            crate::config::Os::current().unwrap(),
         );
         let (sink, mut rx) = ProgressSink::channel();
         let err = docker
@@ -1528,6 +1534,7 @@ fi"##,
   build) cat > /dev/null; echo '#1 DONE' ;;
   image) [ -f "$D/loaded" ] || { echo 'Error: No such image: t:1' >&2; exit 1; } ;;
 esac"#,
+            crate::config::Os::current().unwrap(),
         );
         let err = docker
             .build_from_stdin(

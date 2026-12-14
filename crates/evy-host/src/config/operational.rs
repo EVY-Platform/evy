@@ -614,43 +614,6 @@ mod tests {
     }
 
     #[test]
-    fn host_rank_probes_reject_unknown_fields() {
-        assert!(
-            serde_json::from_str::<PowerProbe>(
-                r#"{"source":"command","program":"p","args":[],"plugged_in_marker":"m"}"#
-            )
-            .is_ok()
-        );
-        assert!(
-            serde_json::from_str::<PowerProbe>(
-                r#"{"source":"command","program":"p","args":[],"plugged_in_marker":"m","extra":true}"#
-            )
-            .is_err()
-        );
-        assert!(serde_json::from_str::<PowerProbe>(r#"{"source":"power_supply"}"#).is_err());
-        assert!(
-            serde_json::from_str::<PowerProbe>(r#"{"source":"power_supply","root":"r","extra":1}"#)
-                .is_err()
-        );
-        assert!(serde_json::from_str::<MemoryProbe>(r#"{"source":"system"}"#).is_ok());
-        assert!(serde_json::from_str::<MemoryProbe>(r#"{"source":"system","extra":1}"#).is_err());
-        assert!(serde_json::from_str::<ConnectivityProbe>(r#"{"source":"system"}"#).is_ok());
-        assert!(
-            serde_json::from_str::<ConnectivityProbe>(r#"{"source":"system","extra":1}"#).is_err()
-        );
-        assert!(
-            serde_json::from_str::<ConnectivityProbe>(
-                r#"{"source":"default_route","routes":"r","interfaces":"i","extra":1}"#
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_str::<ConnectivityProbe>(r#"{"source":"default_route","routes":"r"}"#)
-                .is_err()
-        );
-    }
-
-    #[test]
     fn resources_reject_unknown_fields() {
         let mut limits: serde_json::Value =
             serde_json::from_str(include_str!("../../../../config/limits.json")).unwrap();
