@@ -168,6 +168,8 @@ pub struct ApprovalSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermissionSettings {
     pub busy_timeout: Duration,
+    /// How long a saved grant stays in force, from the instant it was issued.
+    pub grant_lifetime: Duration,
     pub limits: PermissionLimits,
 }
 
@@ -355,6 +357,7 @@ impl Operational {
                 },
                 permissions: PermissionSettings {
                     busy_timeout: t.request_timeout,
+                    grant_lifetime: t.grant_lifetime,
                     limits: l.permissions,
                 },
                 intent: IntentSettings {
@@ -475,6 +478,7 @@ mod tests {
         assert_eq!(engine.store.busy_timeout, timing.request_timeout);
         assert_eq!(engine.approvals.timeout, timing.approval_timeout);
         assert_eq!(engine.permissions.busy_timeout, timing.request_timeout);
+        assert_eq!(engine.permissions.grant_lifetime, timing.grant_lifetime);
         assert_eq!(engine.intent.timeout, timing.intent_timeout);
         assert_eq!(
             Some(engine.restart_backoff.clone()),

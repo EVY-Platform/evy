@@ -68,3 +68,7 @@ CREATE TABLE audit (
     outcome TEXT NOT NULL
 ) STRICT;
 CREATE INDEX audit_by_time ON audit(ts_ms);
+
+-- version: 2
+-- Set once at issue. The store backfills legacy grants from their original issue time.
+ALTER TABLE grants ADD COLUMN expires_at_ms INTEGER;

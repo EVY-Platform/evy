@@ -733,30 +733,47 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_gate_and_its_credential_are_owner_only() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let (_dir, layout) = layout();
-        let policy = stage(&layout, RuntimeKind::Pi).unwrap();
-        let activation = activate_with(
-            &layout,
-            RuntimeKind::Pi,
-            &[ToolGroup::Files],
-            Some(&endpoint()),
-        )
-        .unwrap();
-        let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
-        let files = &crate::contracts::FILES;
-        assert_eq!(mode(policy.dir()), files.private_dir_mode);
-        assert_eq!(mode(&layout.policies_dir()), files.private_dir_mode);
-        for entry in std::fs::read_dir(policy.dir()).unwrap() {
-            assert_eq!(mode(&entry.unwrap().path()), files.private_mode);
+        use crate::config::Os;
+        use crate::runtime::docker::Docker;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        for kind in RuntimeKind::ALL {
+            let (_dir, layout) = layout();
+            let policy = stage(&layout, kind).unwrap();
+            let activation =
+                activate_with(&layout, kind, &[ToolGroup::Files], Some(&endpoint())).unwrap();
+            let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+            let files = &crate::contracts::FILES;
+            assert_eq!(mode(policy.dir()), files.private_dir_mode);
+            assert_eq!(mode(&layout.policies_dir()), files.private_dir_mode);
+            for entry in std::fs::read_dir(policy.dir()).unwrap() {
+                assert_eq!(mode(&entry.unwrap().path()), files.private_mode);
+            }
+            let mut spec = RunSpec::default();
+            activation.apply_to(&mut spec);
+            let mount = &spec.mounts[0];
+            assert!(mount.read_only);
+            assert_eq!(mount.container, container_dir());
+            assert_eq!(mount.host, policy.dir());
+            assert_eq!(spec.env, vec![policy.env()]);
+
+            // Native Docker on Linux preserves the host IDs. Its runtime user must be
+            // able to read the private credential through the read-only mount.
+            let credential = policy
+                .dir()
+                .join(&CATALOG.staging.credential)
+                .metadata()
+                .unwrap();
+            let user = format!("{}:{}", credential.uid(), credential.gid());
+            let settings = Settings::defaults_for(Os::Linux);
+            let command =
+                Docker::with_binary("docker", settings.docker()).run_interactive_command(&spec);
+            let args: Vec<_> = command.as_std().get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair[0] == "-u" && pair[1] == user.as_str())
+            );
         }
-        let mut spec = RunSpec::default();
-        activation.apply_to(&mut spec);
-        let mount = &spec.mounts[0];
-        assert!(mount.read_only);
-        assert_eq!(mount.container, container_dir());
-        assert_eq!(mount.host, policy.dir());
-        assert_eq!(spec.env, vec![policy.env()]);
     }
 
     /// A modified, extended, replaced or missing gate is never activated, and staging again

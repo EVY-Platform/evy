@@ -204,6 +204,7 @@
       "workspace_write": {
         "tool": "write",
         "arguments": {
+          "evy_target": {"exists": false, "sha256": null},
           "path": "notes/plan.txt",
           "content": "Fictional ferry plan\n"
         }
@@ -258,6 +259,7 @@
           "browser": {
             "final_url": "https://mail.example.test/inbox",
             "navigation": "direct",
+            "account_id": "owner-01",
             "authenticated": true
           }
         }
@@ -271,6 +273,7 @@
           "browser": {
             "final_url": "https://pay.example.test/transfer",
             "navigation": "direct",
+            "account_id": "owner-01",
             "authenticated": true,
             "form": {
               "action": "https://pay.example.test/transfer",
@@ -294,6 +297,7 @@
           "browser": {
             "final_url": "https://pay.example.test/plans/family",
             "navigation": "direct",
+            "account_id": "owner-01",
             "authenticated": true,
             "form": {
               "action": "https://pay.example.test/checkout",
