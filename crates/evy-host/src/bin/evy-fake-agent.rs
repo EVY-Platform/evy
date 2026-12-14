@@ -108,6 +108,9 @@ struct Args {
     /// Keep running after stdin closes.
     #[arg(long, env = FAKE.agent.env.ignore_eof.as_str())]
     ignore_eof: bool,
+    /// After `session/cancel`, finish the prompt with `end_turn`. Tests only.
+    #[arg(long)]
+    end_turn_after_cancel: bool,
 }
 
 /// The session file format shared with `evy_host::runtime::fake`.
@@ -446,6 +449,11 @@ impl Agent {
         let keyword = words.next().unwrap_or_default().to_ascii_lowercase();
         let rest: Vec<&str> = words.collect();
 
+        if self.args.end_turn_after_cancel {
+            self.end_turn_after_cancel(&id, &session_id, &cancel).await;
+            return;
+        }
+
         let (keywords, replies) = (&FAKE.keywords, &FAKE.replies);
         let reply = if keyword == keywords.slow {
             let mut i = 1u64;
@@ -579,6 +587,21 @@ impl Agent {
                 SessionUpdate::AgentMessageChunk(text_chunk(&replies.late)),
             );
         }
+    }
+
+    /// One chunk so the turn is streaming, then a normal `end_turn` once cancel arrives.
+    async fn end_turn_after_cancel(&self, id: &Value, session_id: &str, cancel: &AtomicBool) {
+        notify_update(
+            session_id,
+            SessionUpdate::AgentMessageChunk(text_chunk(&FAKE.replies.thought)),
+        );
+        let pause = self
+            .delay()
+            .max(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms));
+        while !cancel.load(Ordering::SeqCst) {
+            tokio::time::sleep(pause).await;
+        }
+        respond(id, Ok(to_value(&PromptResponse::new(StopReason::EndTurn))));
     }
 
     /// Runs the permission scenario `keyword` selects and returns the reply text, or `None` if

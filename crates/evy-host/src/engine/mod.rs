@@ -839,6 +839,12 @@ impl Core {
     fn on_timer(&mut self) -> Option<Exit> {
         self.expire_approvals();
         let now = Instant::now();
+        if !self.snap.grants.is_empty() {
+            let now_ms = now_ms();
+            self.snap
+                .grants
+                .retain(|grant| grant.expires_at_ms > now_ms);
+        }
         if self.scheduler.tick_at <= now {
             self.tick_scheduler();
         }

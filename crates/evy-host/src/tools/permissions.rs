@@ -160,6 +160,9 @@ pub(crate) struct BrowserObserved {
     pub form: Option<FormObserved>,
     /// Whether the page is shown to a signed-in account.
     pub authenticated: Option<bool>,
+    /// Stable principal verified by the adapter for this origin. Never a page label or URL.
+    /// Without it a signed-in operation cannot use or create a remembered grant.
+    pub account_id: Option<String>,
 }
 
 /// How a browser came to load a page.
@@ -221,6 +224,8 @@ pub(crate) struct ClaimRequest {
     /// The arguments the effect will really use. Any difference from what was prepared is a
     /// different operation.
     pub arguments: Value,
+    /// Fresh adapter observations at dispatch. Must agree with prepare.
+    pub observed: Option<Observed>,
 }
 
 impl fmt::Debug for ClaimRequest {
