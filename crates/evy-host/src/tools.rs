@@ -124,7 +124,8 @@ type ActiveGeneration = Arc<Mutex<Option<u64>>>;
 impl ToolServer {
     /// Bind `bind` (loopback only) before the runtime profiles start. The gateway forwards to
     /// the host's loopback (Docker Desktop's host.docker.internal by default). Each route
-    /// requires separate credentials for Pi and Hermes, new on every launch.
+    /// requires separate credentials for Pi and Hermes, issued when this server starts. An
+    /// adapter restart rewrites the gate file with that existing token.
     pub(crate) fn start(
         settings: &Settings,
     ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {
@@ -274,6 +275,16 @@ impl Tokens {
                     == 0
         })
     }
+
+    /// Only native clients can call either route. Reject browser origins before checking
+    /// the credential against this route's own token set.
+    fn native_caller(&self, headers: &HeaderMap, scheme: &str) -> Result<RuntimeKind, StatusCode> {
+        if headers.contains_key(header::ORIGIN) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        self.authenticate(headers, scheme)
+            .ok_or(StatusCode::UNAUTHORIZED)
+    }
 }
 
 #[derive(Clone)]
@@ -285,15 +296,12 @@ struct RpcState {
 }
 
 async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
-    // These native clients never need an Origin or CORS. Reject cross-origin browser requests.
-    if request.headers().contains_key(header::ORIGIN) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(runtime) = state
+    let runtime = match state
         .tokens
-        .authenticate(request.headers(), &MCP.authorization_scheme)
-    else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        .native_caller(request.headers(), &MCP.authorization_scheme)
+    {
+        Ok(runtime) => runtime,
+        Err(status) => return status.into_response(),
     };
     let active_turn = *state.active_turn.lock().expect("tool turn lock");
     let limit = state.tools.limits.max_request_bytes;

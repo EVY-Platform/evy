@@ -115,7 +115,7 @@ pub struct PermissionRequest {
 
 impl PermissionRequest {
     /// Bytes of everything shown to decide: title, preview and the options' text.
-    pub fn display_bytes(&self) -> usize {
+    pub(super) fn display_bytes(&self) -> usize {
         self.title.as_ref().map_or(0, String::len)
             + self.preview.len()
             + self

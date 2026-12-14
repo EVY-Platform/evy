@@ -44,7 +44,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 mod approval;
 
-pub use approval::{ApprovalPrompt, choice_id, grant_text, outcome_label};
+pub use approval::{ApprovalPrompt, choice_id};
 
 use crate::ToggleDebugPanel;
 use crate::chrome::WindowChrome as _;
@@ -650,8 +650,7 @@ impl ChatView {
                 self.rebuild_rows(cx);
             }
             Event::StoreChanged => self.refresh(cx),
-            // Shown in the permissions panel only, never in the transcript.
-            Event::PermissionHistory(history) => self.set_permission_history(history),
+            Event::GrantRevoked { grant, outcome } => self.grant_revoked(grant, outcome, cx),
             Event::Log(_) => {}
         }
         cx.notify();

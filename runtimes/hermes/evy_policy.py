@@ -169,6 +169,14 @@ def open_file(config, absolute):
 
 def check_path(config, absolute):
     """``absolute`` stays in the workspace through directories only, and is not itself a link."""
+    if os.path.normpath(absolute) == os.path.normpath(config["workspace"]):
+        # search_files defaults to the workspace root, whose parent is outside it.
+        opened = open_dir(config, absolute)
+        if opened is None:
+            raise Refused(config["gate"]["messages"]["outside"])
+        os.close(opened)
+        check_tree(config, absolute)
+        return
     parent = open_dir(config, os.path.dirname(absolute))
     if parent is None:
         return
@@ -297,6 +305,9 @@ def install(config):
         run = {name_: value for name_, value in final.items() if name_ != keys["target"]}
         outcome = protocol["outcomes"]["unknown"]
         try:
+            # A file can change while EVY commits the claim.
+            if name in changes and version(config, run[keys["path"]]) != final[keys["target"]]:
+                raise Refused(messages["changed"])
             result = execute(self, name, run, **kwargs)
             outcome = protocol["outcomes"]["completed"]
             return result

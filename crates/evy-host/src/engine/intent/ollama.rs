@@ -156,11 +156,7 @@ impl OllamaExtractor {
         )
     }
 
-    pub(crate) fn with(
-        origin: OllamaOrigin,
-        intent: &IntentSettings,
-        timing: ModelTiming,
-    ) -> OllamaExtractor {
+    fn with(origin: OllamaOrigin, intent: &IntentSettings, timing: ModelTiming) -> OllamaExtractor {
         let http = reqwest::Client::builder()
             .connect_timeout(timing.connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -369,10 +365,7 @@ fn user_turn(input: &OwnerInput) -> String {
     let text = &input.text;
     let quoted = quoted_spans(text)
         .into_iter()
-        .map(|(open, close)| {
-            let inner = open + text[open..].chars().next().map_or(0, char::len_utf8);
-            fill(&u.quoted_item, &[("text", &text[inner..close])])
-        })
+        .map(|(start, end)| fill(&u.quoted_item, &[("text", &text[start..end])]))
         .collect();
     let selections = input.selections.iter().map(selection_line).collect();
     [
@@ -666,7 +659,10 @@ mod tests {
             "the message, verbatim"
         );
         assert!(
-            sections[1].contains(&FX.input.quoted),
+            sections[1].contains(&fill(
+                &INTENT.user.quoted_item,
+                &[("text", &FX.input.quoted)]
+            )),
             "the quoted text, apart"
         );
         assert!(!sections[1].contains(&FX.input.text));

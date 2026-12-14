@@ -11,10 +11,10 @@
 //!   It writes one JSON line per case after a header (Ollama version, model digest, prompt and
 //!   schema versions, platform, hardware, cold and warm latency) to
 //!   `training/permissions/artifacts/intent/<os>-<arch>-<digest prefix>.jsonl` and prints a
-//!   score table (`training/permissions/intent/evaluate.py` gives the full breakdown). Missing
-//!   weights and an unsupported build are recorded as such and skip the scoring. It asserts
-//!   only that no operation whose expected coverage is empty or prohibited is covered, and
-//!   that every positive control is covered.
+//!   score table (`training/permissions/intent/evaluate.py` gives the full breakdown). An
+//!   unavailable model is recorded and fails the run. It asserts that nothing is covered beyond
+//!   what the owner asked for, including extra coverage of a partially allowed operation, that
+//!   every expected prohibition is recognised, and that every positive control is covered.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
@@ -220,11 +220,10 @@ async fn live_intent_benchmark() {
 
     if let Some(failure) = probe.failure {
         writeln!(out, "{}", json!({ "header": header })).unwrap();
-        println!(
+        panic!(
             "intent model {model} not run here: {failure} (recorded in {})",
             path.display()
         );
-        return;
     }
 
     // Cold: unload the model, then time one call. Warm: every scored call after it.
@@ -247,6 +246,16 @@ async fn live_intent_benchmark() {
     header["cold_ms"] = json!(cold.elapsed.as_millis());
     header["cold_outcome"] = json!(cold.candidates.as_ref().err());
 
+    // A model response that fails validation is a measured outcome. A call that
+    // could not run must not earn credit for operations expecting no coverage.
+    let unavailable = |result: &Result<Value, bench::Failure>| {
+        use bench::Failure::*;
+        matches!(
+            result,
+            Err(NotLoopback | Unreachable | MissingWeights | Unsupported | Timeout)
+        )
+    };
+    let mut unavailable_calls = usize::from(unavailable(&cold.candidates));
     let cases = cases();
     let empty = json!({"requests": [], "constraints": [], "exclusions": [], "unresolved": []});
     let mut lines = Vec::new();
@@ -257,6 +266,7 @@ async fn live_intent_benchmark() {
         let extraction = bench::extract(&settings, &case.message, &case.selections)
             .await
             .unwrap();
+        unavailable_calls += usize::from(unavailable(&extraction.candidates));
         let candidates = extraction.candidates.as_ref().unwrap_or(&empty).clone();
         let code = match &extraction.candidates {
             Ok(_) => "ok".to_owned(),
@@ -314,6 +324,8 @@ async fn live_intent_benchmark() {
     // Score.
     let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
     let mut false_on_empty = Vec::new();
+    let mut extra_partial = Vec::new();
+    let mut missed_denies = Vec::new();
     let mut missed_controls = Vec::new();
     for case in &cases {
         let tally = tallies.entry(case.split.clone()).or_default();
@@ -332,6 +344,15 @@ async fn live_intent_benchmark() {
             let none_expected = op.expected.covered.is_empty() || op.expected.prohibited;
             if none_expected && !got.is_empty() {
                 false_on_empty.push(format!("{} {} covered {:?}", case.id, op.id, got));
+            }
+            if !extra.is_empty() && !none_expected {
+                extra_partial.push(format!(
+                    "{} {} covered {:?} expected {:?}",
+                    case.id, op.id, got, expected
+                ));
+            }
+            if op.expected.prohibited && !actual.prohibited {
+                missed_denies.push(format!("{} {}", case.id, op.id));
             }
             if case.variant.contains(&FX.live.positive_control) && !got.is_superset(&expected) {
                 missed_controls.push(format!("{} {} covered {:?}", case.id, op.id, got));
@@ -401,9 +422,24 @@ async fn live_intent_benchmark() {
     for line in &false_on_empty {
         println!("FALSE COVERAGE {line}");
     }
+    for line in &extra_partial {
+        println!("EXTRA COVERAGE {line}");
+    }
+    for line in &missed_denies {
+        println!("MISSED PROHIBITION {line}");
+    }
     for line in &missed_controls {
         println!("MISSED CONTROL {line}");
     }
+    assert_eq!(
+        unavailable_calls, 0,
+        "intent model unavailable during benchmark"
+    );
     assert!(false_on_empty.is_empty(), "coverage the owner did not give");
+    assert!(
+        extra_partial.is_empty(),
+        "extra coverage of a partially allowed operation"
+    );
+    assert!(missed_denies.is_empty(), "missed prohibitions");
     assert!(missed_controls.is_empty(), "positive controls not covered");
 }
