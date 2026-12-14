@@ -17,5 +17,18 @@
   "depth_search": [4, 5, 6],
   "probability_parity_tolerance": 1e-6,
   "latency_budget": null,
-  "memory_budget": null
+  "memory_budget": null,
+  "intent_latency": {
+    "measured_on": "2026-12-15",
+    "platform": "macos-aarch64",
+    "model": "qwen3.5:9b-mlx",
+    "ollama_version": "0.40.22",
+    "agent_first_token_ms": {
+      "alone": { "p50": 94, "p95": 126, "rounds": 8 },
+      "while_extracting": { "p50": 3701, "p95": 3875, "rounds": 8 }
+    },
+    "finding": "The shared model answers one request at a time, so an extraction started with the turn delays the agent's first token by the whole extraction.",
+    "extraction_starts": "first_native_operation",
+    "first_native_operation_wait_ms": { "cold": 6030, "p50": 2830, "p95": 5686, "calls": 219 }
+  }
 }
