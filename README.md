@@ -83,6 +83,13 @@ Intent extraction is off by default. In `shadow` mode, neither inferred requests
 
 **Permissions** in the chat header lists grants saved on this computer and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
 
+**The browser** is off by default. To turn it on for a runtime, quit EVY, add `"browser"` to its list (for example `["files", "shell", "browser"]`) and restart. EVY then uses your own browser, with your sign-ins and open tabs, through the browser maker's own tool server:
+
+- **Which browser.** Your default browser when it is Chrome or Edge. Otherwise the first of Chrome and Edge that is installed. If neither is installed, the browser tools stay off and EVY's log says why. Firefox and Safari don't work yet.
+- **First time.** The browser has to let EVY connect once. EVY tells you in the chat when it can't reach it: in Chrome, open `chrome://inspect/#remote-debugging` and turn on remote debugging; in Edge, the same at `edge://inspect/#remote-debugging`. Then ask EVY again.
+- **What EVY installs.** The first time the browser is on, EVY downloads Google's `chrome-devtools-mcp` 1.16.0 with its own copy of Node.js (about 130 MB, in `runtimes/installs/`). It runs it unchanged, without the package's install scripts, with its usage statistics, performance lookups and update checks turned off. The runtime starts it. Pi and Hermes stay the same installs.
+- **What EVY checks.** Every browser step goes through EVY's gate, like a file or a command: EVY decides before the step runs and records it. In Phase 1 EVY doesn't ask about browser steps. It knows which address a step works on from the step itself and from the list of open tabs the browser reports, but it can't see what happens inside the browser: redirects, pop-ups, form submissions and what a script does. Because it's your own browser, a step on a page where you're signed in acts as you. If the gate is missing or broken, the browser tools don't run and chat and EVY's own tools keep working. **Stop** ends a browser step.
+
 **To turn commands off**, quit EVY, remove `"shell"` from both lists and restart with `cargo run -p evy-desktop`. To turn file tools off too, set both lists to `[]`. [Disabling native tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
 
 ### Try syncing two hosts
@@ -120,7 +127,7 @@ Run each live suite serially. The first run downloads and builds Pi and Hermes o
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
 ```
 
-The tool and approval tests use a scripted model and need no Ollama. The browser test in `live_browser` is not ported yet: its disposable Chromium ran beside the runtime's Docker container, so it fails at once.
+The tool and approval tests use a scripted model and need no Ollama. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
 cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1

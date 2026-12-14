@@ -398,6 +398,7 @@ fn start_inner(
         permissions,
         intent: parts.intent,
         memory_only: HashSet::new(),
+        pages: HashMap::new(),
         history,
     };
     rt.spawn(core.run(done_tx));
@@ -585,6 +586,9 @@ pub(crate) struct Core {
     intent: Arc<dyn IntentExtractor>,
     /// Operations dispatched without a store record (ordinary work while the store is down).
     memory_only: HashSet<String>,
+    /// The last address known for each browser page, by runtime and connection (the browser's
+    /// MCP server lives as long as the runtime's process). Memory only.
+    pages: HashMap<(RuntimeKind, u64), facts::Pages>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }

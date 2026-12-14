@@ -222,7 +222,7 @@
         }
       },
       "public_page": {
-        "tool": "browser_open",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
           "url": "https://timetable.example.test/departures"
         },
@@ -263,7 +263,7 @@
         }
       },
       "signed_in_page": {
-        "tool": "browser_open",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
           "url": "https://mail.example.test/inbox"
         },
@@ -277,7 +277,7 @@
         }
       },
       "form_send": {
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#send"
         },
@@ -301,7 +301,7 @@
         }
       },
       "signed_in_payment": {
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#buy"
         },
@@ -325,7 +325,7 @@
         }
       },
       "figma_purchase": {
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#buy"
         },
@@ -348,7 +348,7 @@
         }
       },
       "paid_booking": {
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#book"
         },

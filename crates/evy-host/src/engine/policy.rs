@@ -2261,7 +2261,7 @@ mod tests {
             request["arguments"]["path"] = path.into();
         }
         let request: PreflightRequest = serde_json::from_value(request).unwrap();
-        let derived = derive(case.runtime, &request, &gate.workspace);
+        let derived = derive(case.runtime, &request, &gate.workspace, &Default::default());
         Operation::new(
             case.name.as_str(),
             TurnContext {

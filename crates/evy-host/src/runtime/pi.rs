@@ -48,6 +48,7 @@ use crate::config::{
 };
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
+use crate::runtime::browser::{self, BrowserChoice};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::policy::{Activation, CommandEnvironment, GateEndpoint, GateLaunch, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
@@ -88,6 +89,8 @@ pub struct PiAdapter {
     groups: Vec<ToolGroup>,
     /// The permission route the gate asks; without one no native tool is activated.
     gate: Option<GateEndpoint>,
+    /// The browser the browser tools attach to, when not the owner's own.
+    browser: Option<BrowserChoice>,
     timing: ToolSettings,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
     log: Mutex<LogSink>,
@@ -108,6 +111,7 @@ impl PiAdapter {
             tools: None,
             groups: config.settings.native_tools(RuntimeKind::Pi).to_vec(),
             gate: None,
+            browser: config.browser.clone(),
             timing: config.settings.tools(),
             log: Mutex::new(LogSink::discard()),
             group: Mutex::new(None),
@@ -150,10 +154,17 @@ impl PiAdapter {
 
     fn launch_from(&self, installed: &Installed, log: &LogSink) -> Result<LaunchSpec> {
         let workspace = self.workspace();
+        let (groups, browser) = browser::launch_groups(
+            RuntimeKind::Pi,
+            &self.groups,
+            &self.installer,
+            self.browser.as_ref(),
+            log,
+        );
         let activation = policy::activate(
             &self.layout,
             RuntimeKind::Pi,
-            &self.groups,
+            &groups,
             self.gate.as_ref(),
             self.timing,
             &GateLaunch {
@@ -164,6 +175,7 @@ impl PiAdapter {
                     self.installer.host(),
                     LAUNCH.env.keys(),
                 ),
+                browser,
             },
             log,
         );
@@ -395,6 +407,8 @@ impl RuntimeAdapter for PiAdapter {
         self.installer
             .ensure(install::packaged(RuntimeKind::Pi)?, progress)
             .await?;
+        // A failure shows at `start`, which then leaves the browser tools out and logs why.
+        let _ = browser::ensure(&self.groups, &self.installer, progress).await;
         progress.report("writing Pi settings…");
         if !self.groups.is_empty() && self.gate.is_some() {
             // A failure here shows at `start`, which then runs without native tools and logs why.

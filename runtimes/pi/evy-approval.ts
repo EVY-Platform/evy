@@ -26,6 +26,14 @@
  *   `PATH`, none of Pi's own variables or this gate's), never in Pi's own home. Stop ends it and
  *   everything it started. In Phase 1 a command can reach whatever the owner can: EVY's check is
  *   information about what it touches, not a boundary.
+ * - The browser tools (when their group is on) are the tools of the browser's own MCP server,
+ *   which this gate registers itself, after its hooks: without a usable gate there is no browser
+ *   server. Every call of one asks EVY (`prepare`, with the call's own arguments) and claims those
+ *   same arguments before the server runs it; a tool with the server's prefix that the group does
+ *   not list is blocked. When the result arrives the gate reports it (`complete`), with the reply
+ *   text of the tools whose reply lists the open pages, so EVY knows each page's address. When the
+ *   server could not reach the browser, the result gains the one step the owner takes, in plain
+ *   words, for the agent to pass on.
  *
  * Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON
  * file the host writes beside it for this launch; `EVY_GATE_CONFIG` names that file.
@@ -69,6 +77,21 @@ type Config = {
 	/** How a command runs: the owner's own variables, and Pi's, which it does not see. */
 	commands: { set: Record<string, string>; unset: string[]; unset_prefixes: string[] };
 	blocked: string[];
+	/** The browser tools, when their group is on. */
+	browser?: {
+		server: {
+			name: string;
+			tools_prefix: string;
+			command: string;
+			args: string[];
+			env: Record<string, string>;
+			first_step: string;
+			unreachable: string[];
+		};
+		tools: string[];
+		reply_tools: string[];
+		reply_chars: number;
+	};
 	gate: {
 		decision_field: string;
 		proceed: string;
@@ -471,9 +494,10 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/** Reports the outcome; EVY records it even when the turn has ended. Never throws. */
-	async function complete(entry: Prepared, outcome: string, noEffect?: boolean): Promise<void> {
+	async function complete(entry: Prepared, outcome: string, noEffect?: boolean, reply?: string): Promise<void> {
 		const fields: Record<string, unknown> = { operation: entry.operation, outcome };
 		if (noEffect !== undefined) fields.no_effect = noEffect;
+		if (reply !== undefined) fields.reply = reply;
 		try {
 			await ask(config, config.protocol.verbs.complete, fields, config.timeouts_ms.call);
 		} catch {}
@@ -611,8 +635,69 @@ export default function (pi: ExtensionAPI) {
 		} as never);
 	}
 
+	const browser = config.browser;
+	const browserTools = new Set(browser?.tools ?? []);
+	/** Browser calls EVY let through and claimed, until their result is reported. */
+	const browsing = new Map<string, Prepared>();
+	const isBrowserTool = (tool: string) => browser !== undefined && tool.startsWith(browser.server.tools_prefix);
+
+	/** Asks EVY before a browser tool runs, and claims the call's own arguments. Returns why not. */
+	async function gateBrowser(
+		tool: string,
+		id: string,
+		input: Record<string, unknown>,
+		ctx: { cwd: string; signal?: AbortSignal; sessionManager: { getSessionId(): string } },
+	): Promise<string | undefined> {
+		if (!browserTools.has(tool)) return messages.not_enabled;
+		const args = { ...input };
+		let answer: Record<string, unknown>;
+		try {
+			answer = await ask(
+				config,
+				config.protocol.verbs.prepare,
+				{ session_id: ctx.sessionManager.getSessionId(), tool_call_id: id, tool, arguments: args, cwd: ctx.cwd },
+				config.timeouts_ms.prepare,
+				ctx.signal,
+			);
+		} catch {
+			return messages.unavailable;
+		}
+		const g = config.gate;
+		const operation = answer[g.operation_field];
+		const permit = answer[g.permit_field];
+		if (answer[g.decision_field] !== g.proceed || typeof operation !== "string" || typeof permit !== "string") {
+			return refusal(config, answer[g.reason_field]);
+		}
+		prepared.set(id, { tool, arguments: args, operation, permit });
+		try {
+			browsing.set(id, await claim(id, tool, { ...input }, ctx.signal));
+		} catch (error) {
+			return error instanceof Refused ? error.message : messages.unavailable;
+		}
+		return undefined;
+	}
+
+	pi.on("tool_result", async (event) => {
+		const entry = browsing.get(event.toolCallId);
+		if (!browser || !entry) return undefined;
+		browsing.delete(event.toolCallId);
+		const text = event.content
+			.flatMap((part) => (part.type === "text" ? [part.text] : []))
+			.join("\n");
+		const o = config.protocol.outcomes;
+		const reply = browser.reply_tools.includes(entry.tool) ? text.slice(0, browser.reply_chars) : undefined;
+		// An error may still have done something in the page.
+		await complete(entry, event.isError ? o.unknown : o.completed, undefined, reply);
+		if (!browser.server.unreachable.some((marker) => text.includes(marker))) return undefined;
+		return { content: [...event.content, { type: "text" as const, text: browser.server.first_step }] };
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		const tool = event.toolName;
+		if (isBrowserTool(tool)) {
+			const reason = await gateBrowser(tool, event.toolCallId, event.input as Record<string, unknown>, ctx);
+			return reason === undefined ? undefined : { block: true, reason };
+		}
 		if (!enabled.has(tool) || !(tool in definitions)) {
 			return blocked.has(tool) || enabled.has(tool) ? { block: true, reason: messages.not_enabled } : undefined;
 		}
@@ -660,4 +745,15 @@ export default function (pi: ExtensionAPI) {
 		const gated = config.tools.filter((tool) => tool in definitions);
 		pi.setActiveTools([...new Set([...active, ...gated])]);
 	});
+
+	// The hooks above are in place: only now may the browser's server exist. Pi starts it on
+	// `session_start` and declares its tools directly.
+	if (browser) {
+		const { name, command, args, env } = browser.server;
+		try {
+			pi.registerMcpServer(name, { command, args, env, exposure: "direct" } as never);
+		} catch (error) {
+			console.error(`EVY's gate keeps the browser tools off: ${(error as Error).message}`);
+		}
+	}
 }

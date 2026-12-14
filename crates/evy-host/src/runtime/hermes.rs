@@ -57,6 +57,7 @@ use crate::config::{
     AcpSettings, DataLayout, HermesLifecycle, HostConfig, ModelSettings, ToolSettings,
 };
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
+use crate::runtime::browser::{self, BrowserChoice};
 use crate::runtime::install::{self, Installed, Installer};
 use crate::runtime::pi::path_text;
 use crate::runtime::policy::{Activation, CommandEnvironment, GateEndpoint, GateLaunch, ToolGroup};
@@ -150,6 +151,8 @@ pub struct HermesAdapter {
     groups: Vec<ToolGroup>,
     /// The permission route the gate asks; without one no native tool is activated.
     gate: Option<GateEndpoint>,
+    /// The browser the browser tools attach to, when not the owner's own.
+    browser: Option<BrowserChoice>,
     timing: ToolSettings,
     gateway: tokio::sync::Mutex<Option<Gateway>>,
 }
@@ -167,6 +170,7 @@ impl HermesAdapter {
             tools: None,
             groups: config.settings.native_tools(RuntimeKind::Hermes).to_vec(),
             gate: None,
+            browser: config.browser.clone(),
             timing: config.settings.tools(),
             gateway: tokio::sync::Mutex::new(None),
         }
@@ -211,10 +215,17 @@ impl HermesAdapter {
     fn launch_from(&self, installed: &Installed, log: &LogSink) -> Result<HermesLaunchSpecs> {
         let bin = installed.path(&LAUNCH.bin, &[])?;
         let hermes = bin.join(&LAUNCH.executable);
+        let (groups, browser) = browser::launch_groups(
+            RuntimeKind::Hermes,
+            &self.groups,
+            &self.installer,
+            self.browser.as_ref(),
+            log,
+        );
         let activation = policy::activate(
             &self.layout,
             RuntimeKind::Hermes,
-            &self.groups,
+            &groups,
             self.gate.as_ref(),
             self.timing,
             &GateLaunch {
@@ -225,6 +236,7 @@ impl HermesAdapter {
                     self.installer.host(),
                     LAUNCH.env.keys(),
                 ),
+                browser,
             },
             log,
         );
@@ -540,6 +552,8 @@ impl RuntimeAdapter for HermesAdapter {
         self.installer
             .ensure(install::packaged(RuntimeKind::Hermes)?, progress)
             .await?;
+        // A failure shows at `start`, which then leaves the browser tools out and logs why.
+        let _ = browser::ensure(&self.groups, &self.installer, progress).await;
         progress.report("writing Hermes config…");
         if !self.groups.is_empty() && self.gate.is_some() {
             // A failure here shows at `start`, which then runs without native tools and logs why.

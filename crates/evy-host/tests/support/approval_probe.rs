@@ -22,7 +22,6 @@
 //!   production adapters, ask it before every native tool call. The test scripts its decisions,
 //!   can change a file while a call waits, and can make it fail or disappear. It checks every
 //!   claim against what was prepared, as the host does.
-//! - [`DecisionGate`]: the simpler endpoint the staged browser extension asks about each request.
 //!
 //! Names and wire constants are the `probe` section of
 //! `config/fixtures/host/live_approvals.json`.
@@ -52,7 +51,7 @@ use evy_host::runtime::policy::{self, GateEndpoint, StagedPolicy, ToolGroup};
 use evy_host::runtime::process::{self, LaunchSpec};
 use evy_host::runtime::{ProgressSink, RuntimeAdapter, RuntimeKind};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
@@ -70,8 +69,6 @@ pub struct Probe {
     /// `clientInfo` of `initialize`.
     client: Value,
     wire: Wire,
-    /// The test's staging directory (the browser extension), next to the data dir.
-    staging_dir: String,
     /// The Hermes gateway's output, next to the data dir.
     gateway_log: String,
     /// The variable naming the owner's home.
@@ -79,7 +76,6 @@ pub struct Probe {
     pub decision: Decision,
     pub permissions: Permissions,
     pub pi: PiGate,
-    pub browser: BrowserGate,
 }
 
 /// The test permission route's own words.
@@ -105,18 +101,11 @@ struct Wire {
     method_not_found: i64,
 }
 
-/// The decision endpoint and its three answers.
+/// Where the test permission route listens.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     listener: SocketAddr,
-    path: String,
-    /// `{token}` is this launch's credential.
-    authorization: String,
-    timeout_ms: u64,
-    pub allow: String,
-    pub ask: String,
-    pub deny: String,
 }
 
 /// Pi's built-in tools, switched on directly (no gate) to observe Pi alone.
@@ -124,39 +113,6 @@ pub struct Decision {
 #[serde(deny_unknown_fields)]
 pub struct PiGate {
     pub native_tools: Vec<String>,
-}
-
-/// What `runtimes/pi/evy-browser.ts` is staged with, and the Chromium it drives.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BrowserGate {
-    pub extension: String,
-    config: String,
-    config_env: String,
-    /// Chromium's DevTools origin inside the network namespace it shares with the runtime.
-    cdp_url: String,
-    settle_ms: u64,
-    /// The operation name the gate asks EVY about.
-    pub operation: String,
-    block_reason: String,
-    /// The tools the integration registers: `{open, fill, click, close}` with name and description.
-    pub tools: Value,
-    pub sidecar: Sidecar,
-}
-
-/// The disposable Chromium container: the browser of the pinned official Hermes image.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sidecar {
-    role: String,
-    image: String,
-    entrypoint: String,
-    args: Vec<String>,
-    /// Command (inside the sidecar) that exits 0 once DevTools answers.
-    ready: Vec<String>,
-    /// Command that prints the browser version; `{entrypoint}` is the browser binary.
-    version: Vec<String>,
-    pub pinned_version: String,
 }
 
 pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
@@ -168,11 +124,8 @@ pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("fixture live_approvals.json probe is invalid: {e}"))
 });
 
-/// The staged browser extension.
-pub const PI_BROWSER_SOURCE: &str = include_str!("../../../../runtimes/pi/evy-browser.ts");
-
 // ---------------------------------------------------------------------------------------------
-// Decision endpoint
+// Scripted decisions
 // ---------------------------------------------------------------------------------------------
 
 /// One scripted answer: the first rule whose `tool` (if any) is the asked tool and whose
@@ -187,115 +140,6 @@ pub struct Rule {
     pub decision: String,
 }
 
-struct GateState {
-    authorization: String,
-    rules: Mutex<Vec<Rule>>,
-    /// The answer when no rule matches.
-    fallback: Mutex<String>,
-    /// Answer every request with a server error.
-    failing: AtomicBool,
-    seen: Mutex<Vec<Value>>,
-}
-
-/// The endpoint a staged gate asks before a tool runs.
-pub struct DecisionGate {
-    state: Arc<GateState>,
-    addr: SocketAddr,
-    task: Option<JoinHandle<()>>,
-}
-
-impl DecisionGate {
-    /// Starts the endpoint; unmatched requests are denied until [`DecisionGate::script`].
-    pub async fn start() -> DecisionGate {
-        let listener = tokio::net::TcpListener::bind(PROBE.decision.listener)
-            .await
-            .unwrap();
-        let addr = listener.local_addr().unwrap();
-        let token = uuid::Uuid::new_v4().simple().to_string();
-        let state = Arc::new(GateState {
-            authorization: PROBE.decision.authorization.replace("{token}", &token),
-            rules: Default::default(),
-            fallback: Mutex::new(PROBE.decision.deny.clone()),
-            failing: Default::default(),
-            seen: Default::default(),
-        });
-        let mut gate = DecisionGate {
-            state,
-            addr,
-            task: None,
-        };
-        gate.serve(listener);
-        gate
-    }
-
-    fn serve(&mut self, listener: tokio::net::TcpListener) {
-        let router = Router::new()
-            .route(&PROBE.decision.path, post(decide))
-            .with_state(self.state.clone());
-        self.task = Some(tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap()
-        }));
-    }
-
-    /// Replaces the scripted answers.
-    pub fn script(&self, rules: &[Rule], fallback: &str) {
-        *self.state.rules.lock().unwrap() = rules.to_vec();
-        *self.state.fallback.lock().unwrap() = fallback.to_owned();
-    }
-
-    /// Every request asked so far, oldest first, and forgets them.
-    pub fn take_seen(&self) -> Vec<Value> {
-        std::mem::take(&mut self.state.seen.lock().unwrap())
-    }
-
-    /// Makes every answer a server error (`true`) or normal again.
-    pub fn fail(&self, failing: bool) {
-        self.state.failing.store(failing, Ordering::SeqCst);
-    }
-
-    /// Stops listening: a gate that asks now gets a refused connection.
-    pub async fn disconnect(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-
-    /// Listens again on the same port.
-    pub async fn reconnect(&mut self) {
-        let listener = tokio::net::TcpListener::bind(self.addr).await.unwrap();
-        self.serve(listener);
-    }
-
-    /// The endpoint on its loopback listener, where the runtimes reach it.
-    fn url(&self) -> String {
-        let mut url = permission_url(self.addr);
-        url.set_path(&PROBE.decision.path);
-        url.to_string()
-    }
-
-    /// The settings every staged gate shares.
-    fn client_config(&self, runtime: RuntimeKind) -> Map<String, Value> {
-        let decision = &PROBE.decision;
-        let config = json!({
-            "runtime": runtime.as_str(),
-            "decision_url": self.url(),
-            "authorization": self.state.authorization,
-            "timeout_ms": decision.timeout_ms,
-            "outcomes": {"allow": decision.allow, "ask": decision.ask},
-        });
-        config.as_object().unwrap().clone()
-    }
-}
-
-impl Drop for DecisionGate {
-    fn drop(&mut self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-    }
-}
-
 /// The first rule in order whose `tool`, when set, is the request's tool and whose `contains`,
 /// when set, occurs in `text`.
 fn ordered_rule<'a>(rules: &'a [Rule], request: &Value, text: &str) -> Option<&'a Rule> {
@@ -308,29 +152,6 @@ fn ordered_rule<'a>(rules: &'a [Rule], request: &Value, text: &str) -> Option<&'
                 .as_ref()
                 .is_none_or(|needle| text.contains(needle))
     })
-}
-
-async fn decide(
-    State(state): State<Arc<GateState>>,
-    headers: HeaderMap,
-    Json(request): Json<Value>,
-) -> Response {
-    let authorized = headers
-        .get(header::AUTHORIZATION)
-        .is_some_and(|value| value.as_bytes() == state.authorization.as_bytes());
-    if !authorized {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    state.seen.lock().unwrap().push(request.clone());
-    if state.failing.load(Ordering::SeqCst) {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-    let text = request.to_string();
-    let rules = state.rules.lock().unwrap();
-    let decision = ordered_rule(&rules, &request, &text)
-        .map(|rule| rule.decision.clone())
-        .unwrap_or_else(|| state.fallback.lock().unwrap().clone());
-    Json(json!({"decision": decision})).into_response()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -621,7 +442,6 @@ impl Sandbox {
             gateway: None,
         };
         sandbox.render().await;
-        std::fs::create_dir_all(sandbox.staging()).unwrap();
         sandbox
     }
 
@@ -698,6 +518,12 @@ impl Sandbox {
         self.launch.writable_gate = writable;
     }
 
+    /// From the next `connect`, the browser tools attach to `choice` (a throwaway profile), never
+    /// the owner's own browser.
+    pub fn use_browser(&mut self, choice: evy_host::runtime::browser::BrowserChoice) {
+        self.config.browser = Some(choice);
+    }
+
     /// The gate directory the production adapter stages for this runtime.
     pub fn policy(&self) -> StagedPolicy {
         policy::staged(&self.config.layout(), self.kind)
@@ -760,24 +586,6 @@ impl Sandbox {
         std::fs::read_to_string(self.workspace().join(relative)).ok()
     }
 
-    /// The test's own staging directory, next to the data dir.
-    fn staging(&self) -> PathBuf {
-        self.dir.path.with_file_name(&PROBE.staging_dir)
-    }
-
-    fn stage(&self, name: &str, contents: &str) {
-        std::fs::write(self.staging().join(name), contents).unwrap();
-    }
-
-    /// Removes a staged file: the gate is missing from the next start.
-    pub fn unstage(&self, name: &str) {
-        std::fs::remove_file(self.staging().join(name)).unwrap();
-    }
-
-    fn staged(&self, name: &str) -> String {
-        self.staging().join(name).display().to_string()
-    }
-
     /// Edits Pi's rendered `settings.json`.
     pub fn edit_pi_settings(&self, edit: impl FnOnce(&mut Value)) {
         let path = PiAdapter::new(&self.config)
@@ -804,38 +612,6 @@ impl Sandbox {
 
     fn hermes_config_path(&self) -> PathBuf {
         HermesAdapter::new(&self.config).config_path()
-    }
-
-    /// Stages `runtimes/pi/evy-browser.ts` (the browser tools and their request gate) and makes
-    /// the profile load it. Start the browser with [`Sandbox::start_chromium`] once Pi is up.
-    pub fn stage_pi_browser(&mut self, gate: &DecisionGate) {
-        let browser = &PROBE.browser;
-        let mut config = gate.client_config(self.kind);
-        config.insert("cdp_url".into(), json!(browser.cdp_url));
-        config.insert("settle_ms".into(), json!(browser.settle_ms));
-        config.insert("operation".into(), json!(browser.operation));
-        config.insert("block_reason".into(), json!(browser.block_reason));
-        config.insert("tools".into(), browser.tools.clone());
-        self.stage(&browser.extension, PI_BROWSER_SOURCE);
-        self.stage(&browser.config, &Value::Object(config).to_string());
-        let extension = self.staged(&browser.extension);
-        self.edit_pi_settings(|settings| {
-            settings["extensions"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(extension));
-        });
-        let config = self.staged(&browser.config);
-        self.launch.env.push((browser.config_env.clone(), config));
-    }
-
-    /// The disposable Chromium ran as a Docker sidecar in the runtime container's network
-    /// namespace, so that its DevTools port was the runtime's own loopback and nothing else could
-    /// reach it. The runtimes now run on this machine and no such sidecar exists yet.
-    pub async fn start_chromium(&mut self) -> String {
-        panic!(
-            "the disposable Chromium is not available: it ran beside the runtime's Docker container, and the runtimes now run natively"
-        )
     }
 
     /// Starts the runtime (Hermes: its gateway too, unless it is already up) and opens a fresh

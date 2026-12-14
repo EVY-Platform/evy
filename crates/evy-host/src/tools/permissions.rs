@@ -237,7 +237,7 @@ impl fmt::Debug for ClaimRequest {
 }
 
 /// `complete`: what the gate observed after a claimed operation.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompleteRequest {
     pub operation: String,
@@ -246,6 +246,22 @@ pub(crate) struct CompleteRequest {
     pub no_effect: Option<bool>,
     /// The provider's own id of the result, for later reconciliation.
     pub provider_ref: Option<String>,
+    /// A browser step's reply text, for the tools whose reply lists the open pages: EVY learns
+    /// each page's address from it. Kept in memory only, never logged or recorded.
+    #[serde(default)]
+    pub reply: Option<String>,
+}
+
+/// The reply stays out of logs.
+impl fmt::Debug for CompleteRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompleteRequest")
+            .field("operation", &self.operation)
+            .field("outcome", &self.outcome)
+            .field("no_effect", &self.no_effect)
+            .field("reply", &self.reply.as_ref().map(String::len))
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a gate reports about an effect it was allowed to attempt.

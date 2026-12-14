@@ -1,4 +1,4 @@
-//! Shared scripted runtimes for the packaged file tests and browser prototype.
+//! Shared scripted runtimes for the packaged native tool tests (files, commands, browser).
 use super::support;
 use evy_host::runtime::RuntimeKind;
 use serde::Deserialize;
@@ -28,7 +28,6 @@ pub(super) struct Fixture {
     pub(super) files: Files,
     pub(super) pi: Pi,
     pub(super) hermes: Hermes,
-    pub(super) browser: Browser,
     pub(super) native: Native,
     pub(super) commands: Commands,
     pub(super) examples: Examples,
@@ -208,38 +207,6 @@ pub(super) struct Hermes {
     pub(super) scenarios: BTreeMap<String, Scenario>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Browser {
-    pub(super) rules: BrowserRules,
-    /// The form body the owner reviewed.
-    pub(super) reviewed_submission: String,
-    /// The form body after the recipient changed.
-    pub(super) changed_submission: String,
-    pub(super) methods: Methods,
-    /// The resource type Chromium gives a page load.
-    pub(super) navigation: String,
-    /// The fixture sites, read by [`browser_fixture`].
-    #[serde(rename = "sites")]
-    pub(super) _sites: IgnoredAny,
-}
-
-/// HTTP methods as Chromium reports them.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Methods {
-    pub(super) get: String,
-    pub(super) post: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct BrowserRules {
-    /// Public pages, the payment form and the reviewed submission; `{public}` and `{bank}` are
-    /// the sites' origins.
-    pub(super) reviewed: Vec<Rule>,
-}
-
 /// Sanitized permission requests (`params`), exactly as the runtimes sent them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -279,7 +246,7 @@ pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {
 /// The fixture's scripted model: finds the scenario by its prompt and plays its steps.
 pub(super) struct Scripted {
     pub(super) scenarios: Vec<Scenario>,
-    /// `{name}` placeholders in tool arguments (the browser sites' origins).
+    /// `{name}` placeholders in tool arguments (the browser fixture site's address).
     pub(super) values: Mutex<Vec<(String, String)>>,
 }
 
@@ -338,7 +305,7 @@ impl Script for Scripted {
 }
 
 /// One runtime under test: the scripted model, the permission stand-in and the sandbox, with the
-/// fictional workspace files in place. The browser decision server is not started here.
+/// fictional workspace files in place.
 pub(super) struct Bench {
     pub(super) kind: RuntimeKind,
     pub(super) model: ModelFixture,

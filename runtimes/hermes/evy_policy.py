@@ -19,6 +19,11 @@ This module replaces that method with one that, for each call:
   any that leave the workspace or pass through a link, and asks EVY (``prepare``) with those
   arguments, the working directory and, for a change, the exact version reviewed in the native question;
 - for a command (``terminal``), asks EVY with the call's own arguments and the workspace;
+- for a browser tool (when the browser group is on: the tools of the browser's own MCP server,
+  which the profile names only when this gate is launched), asks EVY with the call's own
+  arguments and claims those same arguments; its result is reported with the reply text of the
+  tools whose reply lists the open pages, so EVY knows each page's address, and a result saying
+  the server could not reach the browser gains the one step the owner takes, in plain words;
 - just before the handler runs, rebuilds the same arguments from the file as it is now, refuses
   if they differ (a stale diff), ``claim``s the operation and only then runs Hermes' handler on
   the resolved absolute paths, then reports the outcome (``complete``).
@@ -61,6 +66,7 @@ def load_config():
         # The gate and its credential must be out of reach of what the gate checks.
         print(f"{config['policy_dir']} is writable: EVY's gate keeps native tools off", file=sys.stderr)
         config["tools"] = []
+        config.pop("browser", None)
     return config
 
 
@@ -247,7 +253,7 @@ def decided(config, name, args):
     # body, or a cross-profile write.
     if any(resolved.get(key) for key in config["refused_arguments"].get(name) or []):
         raise Refused(config["gate"]["messages"]["different"])
-    if name in config["command_tools"]:
+    if name in config["command_tools"] or name in browser_tools(config):
         return resolved
     path = resolve(config, resolved[keys["path"]])
     check_path(config, path)
@@ -255,6 +261,40 @@ def decided(config, name, args):
     if name in changes:
         resolved[keys["target"]] = version(config, path)
     return resolved
+
+
+def browser_tools(config):
+    """The browser tools the group turns on (none when it is off)."""
+    return set((config.get("browser") or {}).get("tools") or [])
+
+
+def browser_reply(result):
+    """The text of a browser tool's result as Hermes returns it (``{"result": ...}`` or
+    ``{"error": ...}``), and whether it failed."""
+    try:
+        parsed = json.loads(result) if isinstance(result, str) else result
+    except ValueError:
+        return str(result), False
+    if not isinstance(parsed, dict):
+        return str(result), False
+    failed = "error" in parsed
+    text = parsed.get("error" if failed else "result")
+    return (text if isinstance(text, str) else json.dumps(text, default=str)), failed
+
+
+def with_first_step(config, result):
+    """The result, with the owner's one step added when the server could not reach the browser."""
+    server = config["browser"]["server"]
+    text, failed = browser_reply(result)
+    if not any(marker in text for marker in server["unreachable"]):
+        return result
+    try:
+        parsed = json.loads(result)
+        key = "error" if failed else "result"
+        parsed[key] = f"{parsed[key]}\n\n{server['first_step']}"
+        return json.dumps(parsed, ensure_ascii=False)
+    except (TypeError, ValueError, KeyError):
+        return f"{result}\n\n{server['first_step']}"
 
 
 def preview_matches(config, proposal, baseline):
@@ -335,6 +375,9 @@ def install(config):
     enabled = set(config["tools"]) - set(config["blocked"])
     changes = set(config["changes"])
     commands = set(config["command_tools"]) & enabled
+    browsing = browser_tools(config)
+    enabled |= browsing
+    replies = set((config.get("browser") or {}).get("reply_tools") or []) & browsing
     permitted = Permitted()
     if commands:
         install_commands(config, permitted)
@@ -427,6 +470,7 @@ def install(config):
 
         run = {name_: value for name_, value in final.items() if name_ != keys["target"]}
         outcome = protocol["outcomes"]["unknown"]
+        reply = None
         try:
             # A file can change while EVY commits the claim.
             if name in changes and version(config, run[keys["path"]]) != final[keys["target"]]:
@@ -440,11 +484,21 @@ def install(config):
                 if isinstance(command, str):
                     permitted.remove(command)
             outcome = protocol["outcomes"]["completed"]
+            if name in browsing:
+                text, failed = browser_reply(result)
+                if failed:
+                    # An error may still have done something in the page.
+                    outcome = protocol["outcomes"]["unknown"]
+                if name in replies:
+                    reply = text[: config["browser"]["reply_chars"]]
+                return with_first_step(config, result)
             return result
         finally:
+            fields = {"operation": operation, "outcome": outcome}
+            if reply is not None:
+                fields["reply"] = reply
             try:
-                ask(config, protocol["verbs"]["complete"], {"operation": operation, "outcome": outcome},
-                    config["timeouts_ms"]["call"])
+                ask(config, protocol["verbs"]["complete"], fields, config["timeouts_ms"]["call"])
             except Exception:
                 pass
 

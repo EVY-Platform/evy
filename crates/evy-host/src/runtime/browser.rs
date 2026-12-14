@@ -1,0 +1,635 @@
+//! The owner's own browser, for the `browser` tool group: which browser the tools drive, and the
+//! browser's own MCP server that the runtime starts to reach it.
+//!
+//! Everything browser-specific is `config/runtimes/browser.json`:
+//!
+//! | what | how |
+//! | --- | --- |
+//! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference` that is installed. None: the group is unavailable and the launch logs why |
+//! | which profile | the browser's own user data folder for this OS, in the owner's home: the browser the owner already uses, signed in as them. EVY never starts a browser |
+//! | the server | `config/runtimes/browser/install.json` installs the pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs (so neither runtime's install changes with it). `servers.<name>.args` attach it to the running browser (`--autoConnect` reads the profile's `DevToolsActivePort`) and turn off usage statistics and CrUX lookups; `env` turns off its update check |
+//! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The gate adds it to a browser tool's reply that carries one of the server's `unreachable` texts, so the agent can pass it on |
+//!
+//! Tests choose a throwaway browser profile with [`BrowserChoice`] in
+//! [`crate::config::HostConfig::browser`]; nothing here starts or stops a browser.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use anyhow::{Context, Result, anyhow, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::api::LogSink;
+use crate::config::Os;
+use crate::runtime::install::{self, HostEnvironment, Installed, Installer, Plan};
+use crate::runtime::policy::ToolGroup;
+use crate::runtime::{ProgressSink, RuntimeKind};
+
+const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
+const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
+
+/// A browser whose own MCP server EVY can drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Browser {
+    Chrome,
+    Edge,
+}
+
+/// `config/runtimes/browser.json`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    install: InstallNames,
+    /// The variable holding the owner's home.
+    home_variable: String,
+    placeholders: Placeholders,
+    browsers: BTreeMap<Browser, Entry>,
+    /// The order in which installed browsers are tried when the default is none of them.
+    preference: Vec<Browser>,
+    default_browser: HashMap<Os, DefaultProbe>,
+    launch_services: LaunchServices,
+    servers: BTreeMap<String, ServerRules>,
+}
+
+/// The names of the placeholders the resource fills, written `{name}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Placeholders {
+    /// The owner's home.
+    home: String,
+    /// The browser profile's user data folder.
+    user_data_dir: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallNames {
+    /// The install folder prefix.
+    name: String,
+    /// The install's name in messages.
+    label: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    /// The browser's name in messages.
+    label: String,
+    /// The MCP server that drives it (a key of `servers`).
+    server: String,
+    /// How the OS names it as the default browser (bundle ids, desktop entries).
+    ids: HashMap<Os, Vec<String>>,
+    /// Any of these existing means it is installed; `{home}` is the owner's home.
+    installed: HashMap<Os, Vec<String>>,
+    /// Its user data folder; `{home}` is the owner's home.
+    user_data_dir: HashMap<Os, String>,
+    /// What the owner does once so the server can attach.
+    first_step: String,
+}
+
+/// A command whose reply names the default browser.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultProbe {
+    /// The first that exists runs.
+    program: Vec<PathBuf>,
+    /// `{home}` is the owner's home.
+    args: Vec<String>,
+    reply: ProbeReply,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProbeReply {
+    /// Launch Services' handlers as JSON.
+    LaunchServices,
+    /// The id alone, on the first line.
+    Line,
+}
+
+/// Where Launch Services records the handler of a URL scheme.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaunchServices {
+    handlers: String,
+    scheme: String,
+    /// The schemes whose handler is the default browser, the first that has one wins.
+    schemes: Vec<String>,
+    role: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerRules {
+    /// How both runtimes name this server's tools: this prefix and the tool's own name.
+    tools_prefix: String,
+    /// After the install's own arguments; `{user_data_dir}` is the profile.
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    /// Texts of the server's replies that mean it could not attach to the browser.
+    unreachable: Vec<String>,
+}
+
+/// The install recipe's `launch` section: each server's program and arguments.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallLaunch {
+    servers: BTreeMap<String, ServerLaunch>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerLaunch {
+    program: String,
+    args: Vec<String>,
+}
+
+static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+    let catalog: Catalog = serde_json::from_str(BROWSER_JSON)
+        .unwrap_or_else(|e| panic!("config/runtimes/browser.json: {e}"));
+    catalog
+        .validate()
+        .unwrap_or_else(|e| panic!("config/runtimes/browser.json: {e:#}"));
+    catalog
+});
+
+static PLAN: LazyLock<std::result::Result<Plan, String>> = LazyLock::new(|| {
+    install::other_plan(&CATALOG.install.name, &CATALOG.install.label, INSTALL_JSON)
+        .map_err(|e| format!("{e:#}"))
+});
+
+impl Catalog {
+    fn validate(&self) -> Result<()> {
+        let launch: Value = serde_json::from_str(INSTALL_JSON)?;
+        let launch: InstallLaunch = serde_json::from_value(launch["launch"].clone())
+            .context("config/runtimes/browser/install.json: launch")?;
+        let placeholder = |name: &str| format!("{{{name}}}");
+        for (browser, entry) in &self.browsers {
+            ensure!(
+                self.servers.contains_key(&entry.server)
+                    && launch.servers.contains_key(&entry.server),
+                "{browser:?} names an unknown server {}",
+                entry.server
+            );
+            for os in Os::ALL {
+                ensure!(
+                    entry.ids.get(&os).is_some_and(|ids| !ids.is_empty()),
+                    "{browser:?} has no {} id",
+                    os.as_str()
+                );
+                ensure!(
+                    entry
+                        .installed
+                        .get(&os)
+                        .is_some_and(|paths| !paths.is_empty()),
+                    "{browser:?} has no {} install path",
+                    os.as_str()
+                );
+                ensure!(
+                    entry
+                        .user_data_dir
+                        .get(&os)
+                        .is_some_and(|dir| dir.contains(&placeholder(&self.placeholders.home))),
+                    "{browser:?} needs a {} user data folder in the owner's home",
+                    os.as_str()
+                );
+            }
+            ensure!(
+                !entry.first_step.trim().is_empty(),
+                "{browser:?} has no first step"
+            );
+        }
+        let mut listed = self.preference.clone();
+        listed.sort();
+        listed.dedup();
+        ensure!(
+            listed.len() == self.preference.len() && listed.iter().eq(self.browsers.keys()),
+            "preference must list every browser once"
+        );
+        for os in Os::ALL {
+            ensure!(
+                self.default_browser.contains_key(&os),
+                "no default browser probe for {}",
+                os.as_str()
+            );
+        }
+        for (name, rules) in &self.servers {
+            ensure!(
+                rules
+                    .args
+                    .iter()
+                    .any(|a| a.contains(&placeholder(&self.placeholders.user_data_dir))),
+                "{name} must attach to the profile ({})",
+                placeholder(&self.placeholders.user_data_dir)
+            );
+            ensure!(
+                !rules.unreachable.is_empty(),
+                "{name} names no unreachable text"
+            );
+            ensure!(!rules.tools_prefix.is_empty(), "{name} has no tools prefix");
+        }
+        Ok(())
+    }
+}
+
+/// Browser support's install: the pinned servers and their Node.
+pub fn servers_plan() -> Result<&'static Plan> {
+    PLAN.as_ref().map_err(|e| anyhow!("{e}"))
+}
+
+/// The prefix of each server's tools, as both runtimes name them.
+pub(crate) fn tools_prefixes() -> impl Iterator<Item = &'static str> {
+    CATALOG.servers.values().map(|s| s.tools_prefix.as_str())
+}
+
+/// Which browser and profile the browser tools attach to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserChoice {
+    pub browser: Browser,
+    /// The profile's user data folder: the owner's own, or a test's throwaway one.
+    pub user_data_dir: PathBuf,
+}
+
+/// The owner's browser on `os`: the default browser `default_id` when it is supported, else the
+/// first of the preference that `installed` finds. `home` is the owner's home.
+pub fn choose(
+    os: Os,
+    home: &str,
+    default_id: Option<&str>,
+    installed: impl Fn(&Path) -> bool,
+) -> Result<BrowserChoice> {
+    let fill = |template: &str| {
+        crate::contracts::fill(template, &[(CATALOG.placeholders.home.as_str(), home)])
+    };
+    let by_default = default_id.and_then(|id| {
+        CATALOG.browsers.iter().find_map(|(browser, entry)| {
+            entry.ids[&os]
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(id.trim()))
+                .then_some(*browser)
+        })
+    });
+    let browser = by_default
+        .or_else(|| {
+            CATALOG.preference.iter().copied().find(|browser| {
+                CATALOG.browsers[browser].installed[&os]
+                    .iter()
+                    .any(|path| installed(Path::new(&fill(path))))
+            })
+        })
+        .with_context(|| {
+            let labels: Vec<&str> = CATALOG
+                .preference
+                .iter()
+                .map(|b| CATALOG.browsers[b].label.as_str())
+                .collect();
+            format!(
+                "the browser tools need {}, and none is installed",
+                labels.join(" or ")
+            )
+        })?;
+    Ok(BrowserChoice {
+        browser,
+        user_data_dir: PathBuf::from(fill(&CATALOG.browsers[&browser].user_data_dir[&os])),
+    })
+}
+
+/// The default browser's id in the reply of `os`'s probe, if it names one.
+pub fn default_id(os: Os, reply: &str) -> Option<String> {
+    match CATALOG.default_browser[&os].reply {
+        ProbeReply::Line => reply
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+        ProbeReply::LaunchServices => {
+            let ls = &CATALOG.launch_services;
+            let handlers: Value = serde_json::from_str(reply).ok()?;
+            let handlers = handlers.get(&ls.handlers)?.as_array()?;
+            ls.schemes.iter().find_map(|scheme| {
+                handlers
+                    .iter()
+                    .find(|h| h.get(&ls.scheme).and_then(Value::as_str) == Some(scheme.as_str()))
+                    .and_then(|h| h.get(&ls.role))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+        }
+    }
+}
+
+/// Asks the OS for the owner's default browser, as the owner. `None` when it cannot tell.
+fn probe_default(os: Os, home: &str, host: &HostEnvironment) -> Option<String> {
+    let probe = &CATALOG.default_browser[&os];
+    let program = probe.program.iter().find(|p| p.is_file())?;
+    let output = std::process::Command::new(program)
+        .args(
+            probe
+                .args
+                .iter()
+                .map(|a| crate::contracts::fill(a, &[(CATALOG.placeholders.home.as_str(), home)])),
+        )
+        .env_clear()
+        .envs(host.vars().iter().map(|(k, v)| (k, v)))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    default_id(os, &String::from_utf8_lossy(&output.stdout))
+}
+
+/// The owner's own browser, as `host` (the owner's environment) shows it.
+pub fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
+    let os = Os::current()?;
+    let home = host
+        .get(&CATALOG.home_variable)
+        .context("the owner's home folder is not known")?;
+    let default = probe_default(os, &home, host);
+    choose(os, &home, default.as_deref(), Path::exists)
+}
+
+/// The MCP server a runtime starts to reach the chosen browser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BrowserServer {
+    /// The server's name in the runtime's profile.
+    pub name: String,
+    /// How both runtimes name the server's tools: this prefix and the tool's own name.
+    pub tools_prefix: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// What the owner does once when the server cannot attach.
+    pub first_step: String,
+    /// Texts of the server's replies that mean it could not attach.
+    pub unreachable: Vec<String>,
+}
+
+/// The server for `choice`, run from browser support's verified install.
+pub fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
+    let entry = &CATALOG.browsers[&choice.browser];
+    let rules = &CATALOG.servers[&entry.server];
+    let launch: InstallLaunch = servers_plan()?.launch()?;
+    let own = launch
+        .servers
+        .get(&entry.server)
+        .with_context(|| format!("no launch for {}", entry.server))?;
+    let profile = choice
+        .user_data_dir
+        .to_str()
+        .context("the browser profile's path is not valid UTF-8")?;
+    let mut args = own
+        .args
+        .iter()
+        .map(|a| installed.fill(a, &[]))
+        .collect::<Result<Vec<_>>>()?;
+    args.extend(rules.args.iter().map(|a| {
+        crate::contracts::fill(a, &[(CATALOG.placeholders.user_data_dir.as_str(), profile)])
+    }));
+    Ok(BrowserServer {
+        name: entry.server.clone(),
+        tools_prefix: rules.tools_prefix.clone(),
+        command: installed.fill(&own.program, &[])?,
+        args,
+        env: rules.env.clone(),
+        first_step: entry.first_step.clone(),
+        unreachable: rules.unreachable.clone(),
+    })
+}
+
+/// Installs browser support when `groups` turn the browser tools on. A failure leaves the other
+/// groups and chat working: the launch then leaves the browser group out and logs why.
+pub(crate) async fn ensure(
+    groups: &[ToolGroup],
+    installer: &Installer,
+    progress: &ProgressSink,
+) -> Result<()> {
+    if groups.contains(&ToolGroup::Browser) {
+        installer.ensure(servers_plan()?, progress).await?;
+    }
+    Ok(())
+}
+
+/// The groups one launch of `kind` activates, and the browser server when `browser` is among
+/// them. When the server cannot be had (browser support not installed, no supported browser),
+/// `browser` is left out and `log` says why; the other groups are unaffected.
+pub(crate) fn launch_groups(
+    kind: RuntimeKind,
+    groups: &[ToolGroup],
+    installer: &Installer,
+    choice: Option<&BrowserChoice>,
+    log: &LogSink,
+) -> (Vec<ToolGroup>, Option<BrowserServer>) {
+    if !groups.contains(&ToolGroup::Browser) {
+        return (groups.to_vec(), None);
+    }
+    let resolved = servers_plan()
+        .and_then(|plan| installer.locate(plan))
+        .and_then(|installed| {
+            let choice = match choice {
+                Some(choice) => choice.clone(),
+                None => detect(installer.host())?,
+            };
+            server(&choice, &installed)
+        });
+    match resolved {
+        Ok(server) => (groups.to_vec(), Some(server)),
+        Err(error) => {
+            log.warn(
+                kind.as_str(),
+                format!("the browser tools are unavailable: {error:#}"),
+            );
+            let rest = groups
+                .iter()
+                .copied()
+                .filter(|g| *g != ToolGroup::Browser)
+                .collect();
+            (rest, None)
+        }
+    }
+}
+
+/// A server for the first preferred browser, as an install in `installs` would run it (tests).
+#[cfg(test)]
+pub(crate) fn fixture_server(installs: &Path) -> BrowserServer {
+    let plan = servers_plan().unwrap();
+    let installed = Installed::unchecked(plan, &plan.dir(installs)).unwrap();
+    let choice = BrowserChoice {
+        browser: CATALOG.preference[0],
+        user_data_dir: installs.join(&CATALOG.placeholders.user_data_dir),
+    };
+    server(&choice, &installed).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `config/fixtures/host/browser.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        home: String,
+        choices: Vec<ChoiceCase>,
+        replies: Vec<ReplyCase>,
+        servers: Vec<ServerCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ChoiceCase {
+        name: String,
+        os: Os,
+        default_id: Option<String>,
+        /// Paths that exist.
+        installed: Vec<String>,
+        /// `None`: no browser.
+        expect: Option<Browser>,
+        user_data_dir: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReplyCase {
+        os: Os,
+        reply: String,
+        expect: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ServerCase {
+        os: Os,
+        browser: Browser,
+        /// The install's own arguments, then these.
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+        tools_prefix: String,
+    }
+
+    fn fixture() -> Fixture {
+        serde_json::from_str(include_str!(
+            "../../../../config/fixtures/host/browser.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_catalog_and_the_install_load() {
+        assert!(!CATALOG.browsers.is_empty());
+        let plan = servers_plan().unwrap();
+        assert!(plan.versions().unwrap().len() >= CATALOG.servers.len());
+        for runtime in RuntimeKind::ALL {
+            let pinned = install::packaged(runtime).unwrap();
+            assert_ne!(plan.identity(), pinned.identity(), "{runtime}");
+        }
+    }
+
+    /// The default browser when supported, else the first installed in order, else none.
+    #[test]
+    fn the_owners_default_browser_wins_and_installed_ones_follow() {
+        let f = fixture();
+        for case in &f.choices {
+            let installed = |path: &Path| case.installed.iter().any(|p| Path::new(p) == path);
+            let chosen = choose(case.os, &f.home, case.default_id.as_deref(), installed);
+            match (&case.expect, chosen) {
+                (Some(browser), Ok(choice)) => {
+                    assert_eq!(choice.browser, *browser, "{}", case.name);
+                    assert_eq!(
+                        choice.user_data_dir,
+                        PathBuf::from(case.user_data_dir.as_deref().unwrap()),
+                        "{}",
+                        case.name
+                    );
+                }
+                (None, Err(error)) => {
+                    let text = format!("{error:#}");
+                    for entry in CATALOG.browsers.values() {
+                        assert!(text.contains(&entry.label), "{}: {text}", case.name);
+                    }
+                }
+                (want, got) => panic!("{}: want {want:?}, got {got:?}", case.name),
+            }
+        }
+    }
+
+    /// Launch Services' JSON and `xdg-settings`' line, as the OS prints them.
+    #[test]
+    fn the_default_browser_is_read_from_each_os_reply() {
+        for case in fixture().replies {
+            assert_eq!(
+                default_id(case.os, &case.reply),
+                case.expect,
+                "{}",
+                case.reply
+            );
+        }
+    }
+
+    /// The server attaches to the chosen profile with statistics, CrUX and update checks off.
+    #[test]
+    fn server_flags_render_per_browser_and_os() {
+        let f = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let plan = servers_plan().unwrap();
+        let installed = Installed::unchecked(plan, dir.path()).unwrap();
+        let launch: InstallLaunch = plan.launch().unwrap();
+        for case in &f.servers {
+            let choice = BrowserChoice {
+                browser: case.browser,
+                user_data_dir: PathBuf::from(crate::contracts::fill(
+                    &CATALOG.browsers[&case.browser].user_data_dir[&case.os],
+                    &[(CATALOG.placeholders.home.as_str(), f.home.as_str())],
+                )),
+            };
+            let server = server(&choice, &installed).unwrap();
+            let own = &launch.servers[&server.name];
+            assert_eq!(server.args.len(), own.args.len() + case.args.len());
+            assert_eq!(
+                &server.args[own.args.len()..],
+                case.args.as_slice(),
+                "{:?} on {}",
+                case.browser,
+                case.os.as_str()
+            );
+            assert!(server.command.starts_with(dir.path().to_str().unwrap()));
+            assert_eq!(server.env, case.env);
+            assert_eq!(server.tools_prefix, case.tools_prefix);
+            assert_eq!(
+                server.first_step,
+                CATALOG.browsers[&case.browser].first_step
+            );
+        }
+    }
+
+    /// Without browser support installed, the group is left out and the others stay.
+    #[test]
+    fn a_missing_install_leaves_the_browser_group_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let installer = Installer::new(dir.path(), &crate::config::Settings::defaults());
+        let groups = [ToolGroup::Files, ToolGroup::Browser];
+        let (kept, server) = launch_groups(
+            RuntimeKind::Pi,
+            &groups,
+            &installer,
+            None,
+            &LogSink::discard(),
+        );
+        assert_eq!(kept, [ToolGroup::Files]);
+        assert!(server.is_none());
+        let (kept, _) = launch_groups(
+            RuntimeKind::Pi,
+            &[ToolGroup::Files],
+            &installer,
+            None,
+            &LogSink::discard(),
+        );
+        assert_eq!(kept, [ToolGroup::Files]);
+    }
+}

@@ -88,6 +88,9 @@ pub struct HostConfig {
     /// Where runtimes are installed, when not in the data folder's own `runtimes/installs/`.
     /// Tests share one install between many temporary data folders.
     pub runtime_installs: Option<PathBuf>,
+    /// The browser the browser tools attach to, when not the owner's own (tests attach to a
+    /// throwaway browser profile).
+    pub browser: Option<crate::runtime::browser::BrowserChoice>,
 }
 
 impl HostConfig {
@@ -103,6 +106,7 @@ impl HostConfig {
             sync_bind: None,
             settings: Arc::new(Settings::defaults()),
             runtime_installs: None,
+            browser: None,
         }
     }
 

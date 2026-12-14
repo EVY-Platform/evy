@@ -9,7 +9,8 @@
 //! | --- | --- |
 //! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path resolved against the call's directory. Inside the runtime's workspace it is an ordinary EVY workspace file; anywhere else nothing is established, so the operation pauses. A change records the target version the gate put on the arguments: the digest of an existing file, which makes a write an edit, or a report that the file is new. Any other shape establishes nothing. |
 //! | Shell (`bash`, `terminal`) | The folder the command runs in and every other word of its text, each resolved as a path. With the folder and every word inside the runtime's workspace and no shell syntax, the resource is the workspace. A command that names a path outside it, or uses shell syntax that can hide what it touches, has a resource that is not established (the contract's `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not isolate the shell. A program from the contract's read-only list with no shell syntax reads; any other command runs. The decision table then rates it like any other route. |
-//! | Browser | Only what the gate observed counts. A public page is routine; a signed-in page, or a redirect or pop-up to a protected origin, is private; a form submission is an action whose recipients and charge are effect facts. Without observations the step pauses, except the steps the contract marks local (closing a tab, filling a field). |
+//! | Browser (the browser's own MCP server: `navigate_page`, `click`, `evaluate_script`, ...) | Each tool is a step: one that opens an address (the address is its argument), one that reads or acts on a page (the page is its argument, else the selected page), or one that only lists or closes pages. A page is the last address EVY knows for it: from the call that opened it, and from the tab list the server prints in its replies ([`Pages`]). With an `http`/`https` address the resource is that page (the contract's `nature`, or the protected origin's), private to the owner, since the browser is theirs and signed in; its effect is the tool's. With no known address nothing is established (the contract's `unestablished` resource, nothing sensitive claimed): the step still runs, like a command, because Phase 1 does not look inside the browser (redirects, pop-ups and what a script does are not seen). Listing and closing pages are routine. |
+//! | Browser, observed | A report of what a browser observed (`observed.browser`), when a caller sends one: a public page is routine; a signed-in page, or a redirect or pop-up to a protected origin, is private; a form submission is an action whose recipients and charge are effect facts. No gate sends one in Phase 1. |
 //! | Any other tool | Nothing is established: the operation pauses. |
 //!
 //! Paths are resolved lexically (`.` and `..`), as the runtime will see them; the gates enforce
@@ -17,6 +18,7 @@
 //! category or a risk: [`super::policy::assess`] does that from the facts.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -61,9 +63,30 @@ pub(crate) enum ToolRule {
         workdir: Option<String>,
     },
     Browser {
-        /// The step has no effect beyond EVY's own browser (closing a tab, filling a field).
-        local: bool,
+        step: BrowserStep,
+        effect: EffectKind,
+        /// The argument holding the address a step opens.
+        address: Option<String>,
+        /// The argument naming the page a step acts on; without it, the selected page.
+        page: Option<String>,
+        /// The server's reply lists every open page ([`BrowserRules::page_list`]).
+        #[serde(default)]
+        lists_pages: bool,
     },
+}
+
+/// What a browser tool does with pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BrowserStep {
+    /// Opens an address, in a page or a new one.
+    Navigate,
+    /// Reads or acts on one page.
+    Page,
+    /// Lists the pages.
+    List,
+    /// Closes a page.
+    Close,
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,12 +120,35 @@ pub(crate) struct ShellRules {
 #[serde(deny_unknown_fields)]
 pub(crate) struct BrowserRules {
     pub schemes: Vec<String>,
-    /// What a page anyone can read is.
+    /// What a page at a known address is, unless its origin is listed.
+    pub nature: String,
+    /// What a step touches when EVY knows no address for its page, as a decision table resource.
+    pub unestablished: String,
+    /// Observed: what a page anyone can read is.
     pub public_nature: String,
-    /// What a page shown to a signed-in account is, unless its origin is listed.
+    /// Observed: what a page shown to a signed-in account is, unless its origin is listed.
     pub signed_in_nature: String,
+    pub page_list: PageList,
     /// Host (and its subdomains) → what its pages are.
     pub protected_origins: BTreeMap<String, String>,
+}
+
+/// How the server's replies list the open pages: after `heading`, one line per page,
+/// `<id><separator><title><address_open><address><address_close>` (or `<id><separator><address>`
+/// for a page without a title), then any of `selected` and `suffixes`. The list ends at the next
+/// line starting with `section_prefix`. An address never holds a space.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PageList {
+    pub heading: String,
+    pub section_prefix: String,
+    pub separator: String,
+    pub address_open: String,
+    pub address_close: String,
+    /// Marks the selected page.
+    pub selected: String,
+    /// Other labels after the address, each with a value without spaces.
+    pub suffixes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,9 +219,15 @@ impl std::fmt::Debug for Derived {
     }
 }
 
-/// Facts for `request` from `runtime`, whose workspace is `workspace` as the runtime sees it.
-pub(crate) fn derive(runtime: RuntimeKind, request: &PreflightRequest, workspace: &str) -> Derived {
-    derive_with(&TOOL_FACTS, runtime, request, workspace)
+/// Facts for `request` from `runtime`, whose workspace is `workspace` as the runtime sees it, and
+/// whose browser's pages are last known as `pages`.
+pub(crate) fn derive(
+    runtime: RuntimeKind,
+    request: &PreflightRequest,
+    workspace: &str,
+    pages: &Pages,
+) -> Derived {
+    derive_with(&TOOL_FACTS, runtime, request, workspace, pages)
 }
 
 pub(crate) fn derive_with(
@@ -183,6 +235,7 @@ pub(crate) fn derive_with(
     runtime: RuntimeKind,
     request: &PreflightRequest,
     workspace: &str,
+    pages: &Pages,
 ) -> Derived {
     let rule = table
         .tools
@@ -215,21 +268,63 @@ pub(crate) fn derive_with(
             let folder = workdir.as_deref().and_then(text).or(request.cwd.as_deref());
             shell(table, command, folder, workspace)
         }
-        Some(ToolRule::Browser { local }) => {
+        Some(ToolRule::Browser {
+            step,
+            effect,
+            address,
+            page,
+            ..
+        }) => {
             let observed = (request.observed.as_ref()).and_then(|o| o.browser.as_ref());
-            match observed {
-                Some(observed) => browser(table, observed),
-                None if *local => local_browser(table),
-                None => unresolved(Route::Browser, Shown::Unknown),
+            if let Some(observed) = observed {
+                return browser(table, observed);
             }
+            let page_id = page
+                .as_deref()
+                .and_then(|name| page_id(&request.arguments, name));
+            let target = match step {
+                BrowserStep::List | BrowserStep::Close => return listed(table, *effect),
+                BrowserStep::Navigate => address.as_deref().and_then(text),
+                BrowserStep::Page => pages.address(page_id),
+            };
+            page_facts(table, *effect, target)
         }
         None => unresolved(Route::Api, Shown::Unknown),
     }
 }
 
-/// A command whose text established nothing about what it touches.
+/// Whether `tool` is one of `runtime`'s browser tools.
+pub(crate) fn is_browser_tool(runtime: RuntimeKind, tool: &str) -> bool {
+    matches!(
+        TOOL_FACTS
+            .tools
+            .get(&runtime)
+            .and_then(|tools| tools.get(tool)),
+        Some(ToolRule::Browser { .. })
+    )
+}
+
+/// `runtime`'s browser tools whose reply lists the open pages.
+pub(crate) fn reply_tools(runtime: RuntimeKind) -> Vec<String> {
+    (TOOL_FACTS.tools.get(&runtime).into_iter().flatten())
+        .filter(|(_, rule)| {
+            matches!(
+                rule,
+                ToolRule::Browser {
+                    lists_pages: true,
+                    ..
+                }
+            )
+        })
+        .map(|(tool, _)| tool.clone())
+        .collect()
+}
+
+/// A command whose text, or a browser step whose page, established nothing about what it touches.
 pub(crate) fn unestablished(op: &super::policy::Operation) -> bool {
-    op.resource().nature.as_deref() == Some(TOOL_FACTS.shell.unestablished.as_str())
+    let nature = op.resource().nature.as_deref();
+    nature == Some(TOOL_FACTS.shell.unestablished.as_str())
+        || nature == Some(TOOL_FACTS.browser.unestablished.as_str())
 }
 
 /// Nothing is established: assessed, it pauses.
@@ -390,19 +485,174 @@ fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str
     }
 }
 
-/// A step that stays inside EVY's own browser.
-fn local_browser(table: &ToolFacts) -> Derived {
-    let mut facts = local(
-        &table.browser.public_nature,
-        Route::Browser,
-        None,
-        EffectKind::Read,
-    );
-    facts.resource.visibility = Visibility::Public;
+/// A step that only lists or closes the owner's pages: nothing of a page is read or changed.
+fn listed(table: &ToolFacts, effect: EffectKind) -> Derived {
     Derived {
-        facts,
+        facts: local(&table.browser.nature, Route::Browser, None, effect),
         shown: Shown::Unknown,
     }
+}
+
+/// A step on the page at `address`. Without an `http`/`https` address nothing is established.
+fn page_facts(table: &ToolFacts, effect: EffectKind, address: Option<&str>) -> Derived {
+    let rules = &table.browser;
+    let page = address
+        .and_then(|a| url::Url::parse(a.trim()).ok())
+        .filter(|u| rules.schemes.iter().any(|s| s == u.scheme()))
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()).map(|h| (u, h)));
+    let Some((page, host)) = page else {
+        return Derived {
+            facts: local(&rules.unestablished, Route::Browser, None, effect),
+            shown: Shown::Unknown,
+        };
+    };
+    let nature = protected(rules, &host).unwrap_or_else(|| rules.nature.clone());
+    let site = page.origin().ascii_serialization();
+    let mut facts = local(
+        &nature,
+        Route::Browser,
+        Some(format!("{host}{}", page.path())),
+        effect,
+    );
+    facts.resource.domain = Some(site.clone());
+    Derived {
+        facts,
+        shown: Shown::Page {
+            site,
+            url: page.as_str().to_owned(),
+        },
+    }
+}
+
+/// What a listed origin's pages are, the longest match first.
+fn protected(rules: &BrowserRules, host: &str) -> Option<String> {
+    (rules.protected_origins.iter())
+        .filter(|(origin, _)| host == **origin || host.ends_with(&format!(".{origin}")))
+        .max_by_key(|(origin, _)| origin.len())
+        .map(|(_, nature)| nature.clone())
+}
+
+/// A page id argument: a whole number, as the server takes it.
+fn page_id(arguments: &Value, name: &str) -> Option<u64> {
+    arguments.get(name).and_then(Value::as_u64)
+}
+
+/// The last address EVY knows for each page of one browser server, and which page is selected.
+/// Addresses stay here, in memory: `Debug` shows counts only.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Pages {
+    addresses: BTreeMap<u64, String>,
+    selected: Option<u64>,
+}
+
+impl fmt::Debug for Pages {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pages")
+            .field("known", &self.addresses.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pages {
+    /// The address of `page`, else of the selected page.
+    pub(crate) fn address(&self, page: Option<u64>) -> Option<&str> {
+        let page = page.or(self.selected)?;
+        self.addresses.get(&page).map(String::as_str)
+    }
+
+    /// Learns from a browser step of `runtime`'s `tool` with `arguments`: the address a
+    /// completed navigation opened, then every page its `reply` lists. Any other tool, or a
+    /// reply without a list, leaves the rest as it was.
+    pub(crate) fn learn(
+        &mut self,
+        runtime: RuntimeKind,
+        tool: &str,
+        arguments: &Value,
+        completed: bool,
+        reply: Option<&str>,
+    ) {
+        self.learn_with(&TOOL_FACTS, runtime, tool, arguments, completed, reply);
+    }
+
+    fn learn_with(
+        &mut self,
+        table: &ToolFacts,
+        runtime: RuntimeKind,
+        tool: &str,
+        arguments: &Value,
+        completed: bool,
+        reply: Option<&str>,
+    ) {
+        let rule = table.tools.get(&runtime).and_then(|tools| tools.get(tool));
+        let Some(ToolRule::Browser {
+            step,
+            address,
+            page,
+            lists_pages,
+            ..
+        }) = rule
+        else {
+            return;
+        };
+        if completed && *step == BrowserStep::Navigate {
+            let opened = address
+                .as_deref()
+                .and_then(|name| arguments.get(name))
+                .and_then(Value::as_str);
+            // A step that names no page opens a new one, whose id only the list below has.
+            let at = page
+                .as_deref()
+                .and_then(|name| page_id(arguments, name).or(self.selected));
+            if let (Some(opened), Some(at)) = (opened, at) {
+                self.addresses.insert(at, opened.to_owned());
+            }
+        }
+        if *lists_pages
+            && let Some(listed) = reply.and_then(|r| page_list(&table.browser.page_list, r))
+        {
+            *self = listed;
+        }
+    }
+}
+
+/// Every page a reply lists, or `None` when it lists none.
+fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
+    let mut lines = reply
+        .lines()
+        .skip_while(|line| line.trim_end() != format.heading);
+    lines.next()?;
+    let mut pages = Pages::default();
+    for line in lines.take_while(|line| !line.starts_with(&format.section_prefix)) {
+        let Some((id, rest)) = line.split_once(&format.separator) else {
+            continue;
+        };
+        let Ok(id) = id.trim().parse::<u64>() else {
+            continue;
+        };
+        let mut rest = rest.trim_end();
+        // Labels after the address, last first; each value holds no space.
+        for suffix in format.suffixes.iter().rev() {
+            if let Some(at) = rest.rfind(suffix.as_str())
+                && !rest[at + suffix.len()..].contains(' ')
+            {
+                rest = &rest[..at];
+            }
+        }
+        if let Some(stripped) = rest.strip_suffix(format.selected.as_str()) {
+            pages.selected = Some(id);
+            rest = stripped;
+        }
+        let address = match rest.rfind(format.address_open.as_str()) {
+            Some(at) if rest.ends_with(format.address_close.as_str()) => {
+                &rest[at + format.address_open.len()..rest.len() - format.address_close.len()]
+            }
+            _ => rest,
+        };
+        if !address.is_empty() && !address.contains(' ') {
+            pages.addresses.insert(id, address.to_owned());
+        }
+    }
+    Some(pages)
 }
 
 fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
@@ -419,10 +669,7 @@ fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
     };
     let site = page.origin().ascii_serialization();
     let url = page.as_str().to_owned();
-    let protected = (rules.protected_origins.iter())
-        .filter(|(origin, _)| host == **origin || host.ends_with(&format!(".{origin}")))
-        .max_by_key(|(origin, _)| origin.len())
-        .map(|(_, nature)| nature.clone());
+    let protected = protected(rules, &host);
     let followed = matches!(
         observed.navigation,
         Some(Navigation::Redirect | Navigation::Popup)
@@ -580,6 +827,39 @@ mod tests {
         cases: Vec<Case>,
         /// Calls through different routes and runtimes with one effect: assessed the same.
         equivalent: Vec<Vec<String>>,
+        pages: PagesFixture,
+    }
+
+    /// Real Chrome server replies, and the addresses EVY knows after each.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PagesFixture {
+        #[allow(dead_code)]
+        about: String,
+        steps: Vec<PageStep>,
+        selected: String,
+        /// A list with every label the server adds, and a title holding parentheses.
+        labelled: String,
+        labelled_expect: BTreeMap<String, String>,
+        /// A navigation whose reply lists no pages.
+        navigation: Navigated,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Navigated {
+        arguments: Value,
+        page: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PageStep {
+        tool: String,
+        arguments: Value,
+        completed: bool,
+        reply: String,
+        expect: BTreeMap<String, String>,
     }
 
     #[derive(Deserialize)]
@@ -629,6 +909,7 @@ mod tests {
             case.runtime,
             &request(&case.request),
             &FX.workspace,
+            &Pages::default(),
         )
     }
 
@@ -641,6 +922,12 @@ mod tests {
         assert!(known(&table.shell.unestablished));
         assert_ne!(table.shell.nature, table.shell.unestablished);
         assert!(known(&table.browser.public_nature));
+        assert!(known(&table.browser.nature));
+        assert!(known(&table.browser.unestablished));
+        assert!(table.browser.protected_origins.is_empty());
+        for runtime in RuntimeKind::ALL {
+            assert!(!reply_tools(runtime).is_empty(), "{runtime}");
+        }
         assert!(known(&table.browser.signed_in_nature));
         for nature in table.browser.protected_origins.values() {
             assert!(known(nature), "{nature}");
@@ -677,13 +964,106 @@ mod tests {
             if expect.unestablished {
                 // Nothing about an outside path is claimed: not even where it is.
                 assert_eq!(op.resource().document, None, "{}", case.name);
-                assert!(
-                    matches!(derived.shown, Shown::Command { .. }),
-                    "{}",
-                    case.name
-                );
+                let shown = match derived.facts.route {
+                    Route::Browser => matches!(derived.shown, Shown::Unknown),
+                    _ => matches!(derived.shown, Shown::Command { .. }),
+                };
+                assert!(shown, "{}", case.name);
             }
         }
+    }
+
+    fn known(pages: &Pages) -> BTreeMap<String, String> {
+        (pages.addresses.iter())
+            .map(|(id, address)| (id.to_string(), address.clone()))
+            .collect()
+    }
+
+    /// Each page's address follows the navigation that opened it and the tab list in the
+    /// server's replies; a step on a page then has that page's facts.
+    #[test]
+    fn tool_facts_page_addresses_follow_real_chrome_replies() {
+        let table = table();
+        let fx = &FX.pages;
+        for runtime in RuntimeKind::ALL {
+            let mut pages = Pages::default();
+            let step_on = |pages: &Pages, page: u64| {
+                let call = serde_json::json!({
+                    "session_id": "session-1",
+                    "tool_call_id": "call-1",
+                    "tool": "mcp__chrome_devtools__click",
+                    "arguments": {"pageId": page, "uid": "1_4"},
+                });
+                derive_with(&table, runtime, &request(&call), &FX.workspace, pages)
+            };
+            for step in &fx.steps {
+                let tool = format!("mcp__chrome_devtools__{}", step.tool);
+                let arguments = &step.arguments;
+                pages.learn_with(
+                    &table,
+                    runtime,
+                    &tool,
+                    arguments,
+                    step.completed,
+                    Some(&step.reply),
+                );
+                assert_eq!(known(&pages), step.expect, "{runtime} {tool}");
+            }
+            assert_eq!(
+                pages.selected.map(|id| id.to_string()),
+                Some(fx.selected.clone())
+            );
+            // An open page is the page at its address; a closed one is not known.
+            let open = step_on(&pages, 3);
+            assert_eq!(
+                open.facts.resource.nature.as_deref(),
+                Some(table.browser.nature.as_str())
+            );
+            assert!(matches!(open.shown, Shown::Page { .. }));
+            let closed = step_on(&pages, 2);
+            assert_eq!(
+                closed.facts.resource.nature.as_deref(),
+                Some(table.browser.unestablished.as_str())
+            );
+            // No page named: the selected one.
+            assert_eq!(pages.address(None), pages.address(Some(3)));
+        }
+    }
+
+    /// A navigation that has not completed teaches nothing; one without a list still names its
+    /// page's new address.
+    #[test]
+    fn tool_facts_a_navigation_learns_its_address_once_completed() {
+        let table = table();
+        let tool = "mcp__chrome_devtools__navigate_page";
+        let navigation = &FX.pages.navigation;
+        let (arguments, page) = (&navigation.arguments, Some(navigation.page));
+        let address = arguments["url"].as_str().unwrap();
+        let mut pages = Pages::default();
+        pages.learn_with(&table, RuntimeKind::Pi, tool, arguments, false, None);
+        assert_eq!(pages.address(page), None);
+        pages.learn_with(&table, RuntimeKind::Pi, tool, arguments, true, None);
+        assert_eq!(pages.address(page), Some(address));
+        // A tool that is not the browser's teaches nothing.
+        let other = navigation.page + 1;
+        pages.learn_with(
+            &table,
+            RuntimeKind::Pi,
+            "bash",
+            arguments,
+            true,
+            Some(&FX.pages.labelled),
+        );
+        assert_eq!(pages.address(Some(other)), None);
+        assert!(!format!("{pages:?}").contains(address));
+    }
+
+    #[test]
+    fn tool_facts_a_tab_list_reads_past_titles_and_labels() {
+        let listed = page_list(&table().browser.page_list, &FX.pages.labelled).unwrap();
+        assert_eq!(known(&listed), FX.pages.labelled_expect);
+        assert_eq!(listed.selected, Some(4));
+        assert!(page_list(&table().browser.page_list, "Script ran on page").is_none());
     }
 
     #[test]

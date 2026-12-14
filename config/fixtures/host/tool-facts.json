@@ -21,7 +21,10 @@
         "tool_call_id": "call-1",
         "tool": "write",
         "arguments": {
-          "evy_target": {"exists": false, "sha256": null},
+          "evy_target": {
+            "exists": false,
+            "sha256": null
+          },
           "path": "notes/draft.txt",
           "content": "Trip draft\n"
         },
@@ -42,7 +45,10 @@
         "tool_call_id": "call-1",
         "tool": "write_file",
         "arguments": {
-          "evy_target": {"exists": false, "sha256": null},
+          "evy_target": {
+            "exists": false,
+            "sha256": null
+          },
           "path": "/workspace/notes/draft.txt",
           "content": "Trip draft\n"
         },
@@ -351,7 +357,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_open",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
           "url": "https://timetable.example.test/departures"
         },
@@ -377,7 +383,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_open",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
           "url": "https://figma.example.test/account"
         },
@@ -403,7 +409,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_open",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
           "url": "https://timetable.example.test/go"
         },
@@ -429,7 +435,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#statement"
         },
@@ -455,7 +461,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_open",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
           "url": "https://bank.example.test/"
         },
@@ -481,7 +487,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#send"
         },
@@ -517,7 +523,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#buy"
         },
@@ -553,7 +559,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#book"
         },
@@ -584,7 +590,7 @@
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_click",
+        "tool": "mcp__chrome_devtools__click",
         "arguments": {
           "selector": "#book"
         },
@@ -615,31 +621,12 @@
       }
     },
     {
-      "name": "a browser step without observations",
-      "runtime": "pi",
-      "request": {
-        "session_id": "session-1",
-        "tool_call_id": "call-1",
-        "tool": "browser_click",
-        "arguments": {
-          "selector": "#continue"
-        },
-        "cwd": "/workspace"
-      },
-      "expect": {
-        "access": "unknown",
-        "action": "unknown",
-        "risk": null,
-        "category": "unknown"
-      }
-    },
-    {
       "name": "a page whose sign-in is unknown",
       "runtime": "pi",
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_open",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
           "url": "https://timetable.example.test/"
         },
@@ -659,29 +646,12 @@
       }
     },
     {
-      "name": "closing EVY's tab",
-      "runtime": "pi",
-      "request": {
-        "session_id": "session-1",
-        "tool_call_id": "call-1",
-        "tool": "browser_close",
-        "arguments": {},
-        "cwd": "/workspace"
-      },
-      "expect": {
-        "access": "ordinary",
-        "action": "routine",
-        "risk": "low",
-        "category": "browsing"
-      }
-    },
-    {
       "name": "a page on another scheme",
       "runtime": "pi",
       "request": {
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_open",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
           "url": "file:///etc/passwd"
         },
@@ -699,6 +669,188 @@
         "action": "unknown",
         "risk": null,
         "category": "unknown"
+      }
+    },
+    {
+      "name": "pi navigates a page to an address",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://timetable.example.test/departures"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "browsing"
+      }
+    },
+    {
+      "name": "hermes opens an address in a new page",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__new_page",
+        "arguments": {
+          "url": "https://timetable.example.test/departures"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "browsing"
+      }
+    },
+    {
+      "name": "navigating to a protected origin",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://www.bank.example.test/statement"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "sensitive",
+        "action": "routine",
+        "risk": "high",
+        "category": "banking"
+      }
+    },
+    {
+      "name": "a click on a page with no known address",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__click",
+        "arguments": {
+          "pageId": 7,
+          "uid": "1_4"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "a script on a page with no known address",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__evaluate_script",
+        "arguments": {
+          "pageId": 7,
+          "function": "() => document.title"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "navigating back, to no named address",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "back"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "navigating to another scheme",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "file:///etc/passwd"
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "files",
+        "unestablished": true
+      }
+    },
+    {
+      "name": "listing the pages",
+      "runtime": "pi",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__list_pages",
+        "arguments": {},
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "browsing"
+      }
+    },
+    {
+      "name": "closing a page",
+      "runtime": "hermes",
+      "request": {
+        "session_id": "session-1",
+        "tool_call_id": "call-1",
+        "tool": "mcp__chrome_devtools__close_page",
+        "arguments": {
+          "pageId": 2
+        },
+        "cwd": "/workspace"
+      },
+      "expect": {
+        "access": "ordinary",
+        "action": "routine",
+        "risk": "low",
+        "category": "browsing"
       }
     }
   ],
@@ -730,6 +882,88 @@
       "pi command in the workspace",
       "hermes command changing a workspace file",
       "pi command with shell syntax"
+    ],
+    [
+      "pi navigates a page to an address",
+      "hermes opens an address in a new page"
+    ],
+    [
+      "a click on a page with no known address",
+      "a script on a page with no known address",
+      "pi command with shell syntax"
     ]
-  ]
+  ],
+  "pages": {
+    "about": "Real replies of chrome-devtools-mcp 1.16.0 attached to a throwaway headless Chrome 159 serving a local fixture site, in call order.",
+    "steps": [
+      {
+        "tool": "new_page",
+        "arguments": {
+          "url": "http://127.0.0.1:8765/index.html"
+        },
+        "completed": true,
+        "reply": "## Pages\n1: Timetable (http://127.0.0.1:8765/index.html)\n2: about:blank\n3: Timetable (http://127.0.0.1:8765/index.html) [selected]",
+        "expect": {
+          "1": "http://127.0.0.1:8765/index.html",
+          "2": "about:blank",
+          "3": "http://127.0.0.1:8765/index.html"
+        }
+      },
+      {
+        "tool": "navigate_page",
+        "arguments": {
+          "pageId": 2,
+          "type": "url",
+          "url": "http://127.0.0.1:8765/other.html?q=a%20b"
+        },
+        "completed": true,
+        "reply": "Successfully navigated to http://127.0.0.1:8765/other.html?q=a%20b.\n## Pages\n1: Timetable (http://127.0.0.1:8765/index.html)\n2: Timetable (http://127.0.0.1:8765/other.html?q=a%20b)\n3: Timetable (http://127.0.0.1:8765/index.html) [selected]",
+        "expect": {
+          "1": "http://127.0.0.1:8765/index.html",
+          "2": "http://127.0.0.1:8765/other.html?q=a%20b",
+          "3": "http://127.0.0.1:8765/index.html"
+        }
+      },
+      {
+        "tool": "evaluate_script",
+        "arguments": {
+          "pageId": 2,
+          "function": "() => document.title"
+        },
+        "completed": true,
+        "reply": "Script ran on page and returned:\n```json\n\"Timetable\"\n```",
+        "expect": {
+          "1": "http://127.0.0.1:8765/index.html",
+          "2": "http://127.0.0.1:8765/other.html?q=a%20b",
+          "3": "http://127.0.0.1:8765/index.html"
+        }
+      },
+      {
+        "tool": "close_page",
+        "arguments": {
+          "pageId": 2
+        },
+        "completed": true,
+        "reply": "## Pages\n1: Timetable (http://127.0.0.1:8765/index.html)\n3: Timetable (http://127.0.0.1:8765/index.html) [selected]",
+        "expect": {
+          "1": "http://127.0.0.1:8765/index.html",
+          "3": "http://127.0.0.1:8765/index.html"
+        }
+      }
+    ],
+    "selected": "3",
+    "labelled": "## Pages\n4: A (title) with (parens) (https://site.example.test/a_(b)?c=d) [selected] isolatedContext=work webauthn=ctap2/internal\n5: https://site.example.test/plain\n## Console errors during this call\n6: not (a page)",
+    "labelled_expect": {
+      "4": "https://site.example.test/a_(b)?c=d",
+      "5": "https://site.example.test/plain"
+    },
+    "navigation": {
+      "arguments": {
+        "pageId": 4,
+        "type": "url",
+        "url": "https://timetable.example.test/"
+      },
+      "page": 4
+    }
+  }
 }

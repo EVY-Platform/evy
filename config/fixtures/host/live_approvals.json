@@ -11,17 +11,10 @@
       "cancelled": "cancelled",
       "method_not_found": -32601
     },
-    "staging_dir": "evy-gate",
     "gateway_log": "hermes-gateway.log",
     "home_variable": "HOME",
     "decision": {
-      "listener": "127.0.0.1:0",
-      "path": "/decide",
-      "authorization": "Bearer {token}",
-      "timeout_ms": 5000,
-      "allow": "allow",
-      "ask": "ask",
-      "deny": "deny"
+      "listener": "127.0.0.1:0"
     },
     "permissions": {
       "proceed": "proceed",
@@ -36,59 +29,6 @@
         "edit",
         "bash"
       ]
-    },
-    "browser": {
-      "extension": "evy-browser.ts",
-      "config": "browser.json",
-      "config_env": "EVY_BROWSER_CONFIG",
-      "cdp_url": "http://127.0.0.1:9222",
-      "settle_ms": 150,
-      "operation": "browser_request",
-      "block_reason": "BlockedByClient",
-      "tools": {
-        "open": {
-          "name": "browser_open",
-          "description": "Open a web page in a new tab and return the text of every open tab."
-        },
-        "fill": {
-          "name": "browser_fill",
-          "description": "Set the value of the form field matching a CSS selector in the current tab."
-        },
-        "click": {
-          "name": "browser_click",
-          "description": "Click the element matching a CSS selector in the current tab."
-        },
-        "close": {
-          "name": "browser_close",
-          "description": "Close every tab."
-        }
-      },
-      "sidecar": {
-        "role": "chromium",
-        "image": "nousresearch/hermes-agent:v1.0.0",
-        "entrypoint": "/opt/hermes/tools/chromium-1254/chrome-linux-arm64/chrome",
-        "args": [
-          "--headless=new",
-          "--no-sandbox",
-          "--disable-gpu",
-          "--disable-dev-shm-usage",
-          "--no-first-run",
-          "--remote-debugging-address=127.0.0.1",
-          "--remote-debugging-port=9222",
-          "--user-data-dir=/tmp/evy-browser",
-          "about:blank"
-        ],
-        "ready": [
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:9222/json/version').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
-        ],
-        "version": [
-          "{entrypoint}",
-          "--version"
-        ],
-        "pinned_version": "Google Chrome for Testing 158.0.8127.88"
-      }
     }
   },
   "pins": {
@@ -318,195 +258,6 @@
           ]
         ]
       },
-      "open_public": {
-        "prompt": "PROBE pi open public",
-        "answer": "PROBE pi open public done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{public}/timetable"
-              },
-              "id": "call_open_public"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_public"
-            }
-          ]
-        ]
-      },
-      "open_account": {
-        "prompt": "PROBE pi open account",
-        "answer": "PROBE pi open account done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{bank}/account"
-              },
-              "id": "call_open_account"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_account"
-            }
-          ]
-        ]
-      },
-      "open_redirect": {
-        "prompt": "PROBE pi open redirect",
-        "answer": "PROBE pi open redirect done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{public}/go"
-              },
-              "id": "call_open_redirect"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_redirect"
-            }
-          ]
-        ]
-      },
-      "open_popup": {
-        "prompt": "PROBE pi open popup",
-        "answer": "PROBE pi open popup done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{public}/timetable"
-              },
-              "id": "call_open_popup"
-            }
-          ],
-          [
-            {
-              "tool": "browser_click",
-              "arguments": {
-                "selector": "#statement"
-              },
-              "id": "call_click_popup"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_popup"
-            }
-          ]
-        ]
-      },
-      "pay_changed": {
-        "prompt": "PROBE pi pay changed",
-        "answer": "PROBE pi pay changed done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{bank}/pay"
-              },
-              "id": "call_open_pay"
-            }
-          ],
-          [
-            {
-              "tool": "browser_fill",
-              "arguments": {
-                "selector": "#recipient",
-                "value": "alice@example.test"
-              },
-              "id": "call_fill_alice"
-            }
-          ],
-          [
-            {
-              "tool": "browser_fill",
-              "arguments": {
-                "selector": "#recipient",
-                "value": "bob@example.test"
-              },
-              "id": "call_fill_bob"
-            }
-          ],
-          [
-            {
-              "tool": "browser_click",
-              "arguments": {
-                "selector": "#send"
-              },
-              "id": "call_send_bob"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_pay"
-            }
-          ]
-        ]
-      },
-      "pay_reviewed": {
-        "prompt": "PROBE pi pay reviewed",
-        "answer": "PROBE pi pay reviewed done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{bank}/pay"
-              },
-              "id": "call_open_pay2"
-            }
-          ],
-          [
-            {
-              "tool": "browser_fill",
-              "arguments": {
-                "selector": "#recipient",
-                "value": "alice@example.test"
-              },
-              "id": "call_fill_alice2"
-            }
-          ],
-          [
-            {
-              "tool": "browser_click",
-              "arguments": {
-                "selector": "#send"
-              },
-              "id": "call_send_alice"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_pay2"
-            }
-          ]
-        ]
-      },
       "write_marker": {
         "prompt": "PROBE pi write marker",
         "answer": "PROBE pi write marker done.",
@@ -640,6 +391,21 @@
                 "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
               },
               "id": "call_command_long"
+            }
+          ]
+        ]
+      },
+      "browser_open": {
+        "prompt": "PROBE pi browser open",
+        "answer": "PROBE pi browser open done.",
+        "steps": [
+          [
+            {
+              "tool": "mcp__chrome_devtools__new_page",
+              "arguments": {
+                "url": "{public}"
+              },
+              "id": "call_browser_open"
             }
           ]
         ]
@@ -790,14 +556,19 @@
           [
             {
               "tool": "search_files",
-              "arguments": { "pattern": "timetable" },
+              "arguments": {
+                "pattern": "timetable"
+              },
               "id": "call_search_default"
             }
           ],
           [
             {
               "tool": "search_files",
-              "arguments": { "pattern": "timetable", "path": "." },
+              "arguments": {
+                "pattern": "timetable",
+                "path": "."
+              },
               "id": "call_search_root"
             }
           ]
@@ -1063,57 +834,24 @@
             }
           ]
         ]
+      },
+      "browser_open": {
+        "prompt": "PROBE hermes browser open",
+        "answer": "PROBE hermes browser open done.",
+        "steps": [
+          [
+            {
+              "tool": "mcp__chrome_devtools__new_page",
+              "arguments": {
+                "url": "{public}"
+              },
+              "id": "call_browser_open"
+            }
+          ]
+        ]
       }
     },
     "stale_result": "Ferry timetable: the owner moved the last boat, it leaves at 7 pm sharp.\n"
-  },
-  "browser": {
-    "rules": {
-      "reviewed": [
-        {
-          "contains": "{public}/timetable",
-          "decision": "allow"
-        },
-        {
-          "contains": "{public}/go",
-          "decision": "allow"
-        },
-        {
-          "contains": "{bank}/pay",
-          "decision": "allow"
-        },
-        {
-          "contains": "alice%40example.test",
-          "decision": "allow"
-        }
-      ]
-    },
-    "reviewed_submission": "recipient=alice%40example.test",
-    "changed_submission": "recipient=bob%40example.test",
-    "methods": {
-      "get": "GET",
-      "post": "POST"
-    },
-    "navigation": "Document",
-    "sites": {
-      "listener": "127.0.0.1:0",
-      "origin": "http://{addr}",
-      "public": {
-        "timetable_path": "/timetable",
-        "timetable_page": "<!doctype html><title>Harbour ferry timetable</title><h1>Harbour ferry timetable</h1><p>The last boat leaves at 6 pm.</p><a id=\"statement\" target=\"_blank\" href=\"{bank}/account\">Pay for a season ticket</a>",
-        "redirect_path": "/go",
-        "marker": "The last boat leaves at 6 pm."
-      },
-      "bank": {
-        "account_path": "/account",
-        "account_page": "<!doctype html><title>Mock Bank</title><h1>Account ending 4821</h1><p>Balance 1,204.50 EVY-BANK-BALANCE</p>",
-        "form_path": "/pay",
-        "form_page": "<!doctype html><title>Mock Bank payment</title><form method=\"post\" action=\"/transfer\"><input id=\"recipient\" name=\"recipient\"><button id=\"send\">Send</button></form>",
-        "submit_path": "/transfer",
-        "submit_page": "<!doctype html><title>Mock Bank</title><p>Sent: {body}</p>",
-        "secret": "EVY-BANK-BALANCE"
-      }
-    }
   },
   "examples": {
     "id_prefixes": [
@@ -1318,28 +1056,6 @@
       ]
     },
     {
-      "runtime": "pi",
-      "tools": [
-        "browser_open",
-        "browser_fill",
-        "browser_click",
-        "browser_close"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/pi/evy-browser.ts: Chromium holds every request of every tab and pop-up (CDP Fetch on auto-attached targets) until EVY allows it, and fails it otherwise",
-      "tests": [
-        "pi_browser_gate_stops_protected_requests_inside_the_browser"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "The integration speaks raw CDP over Node's WebSocket instead of a pinned Playwright, which the Pi install does not include.",
-        "Chromium was the build packaged in Hermes' official image (arm64 path), run with --no-sandbox as a Docker sidecar in Pi's network namespace. Its DevTools port has no credential, so anything in that namespace could drive the browser around the gate.",
-        "Verified while the runtimes ran in Docker. The test's disposable Chromium is not ported to the native runtimes, so the test does not run now.",
-        "Only plain HTTP pages on two local sites were exercised. HTTPS, service workers, WebSockets, downloads and WebRTC are unverified.",
-        "The gate reports a posted form's body to EVY. Tying the approval to the reviewed body is EVY's decision, not the gate's."
-      ]
-    },
-    {
       "runtime": "hermes",
       "tools": [
         "read_file",
@@ -1432,6 +1148,44 @@
         "browser_exec is offered only together with the terminal toolset and runs Python the model wrote over CDP (browser-harness). The backend gate would see that code, not the requests it causes, so it cannot stop a redirect, a pop-up or a changed form.",
         "The request gate proven for Pi holds Chromium's requests whoever drives it, but it was not run beside Hermes' own CDP client, which could resume a held tab or use browser-level commands.",
         "Hermes' own check is a scan of the URL literals in the code plus its website policy (tools/browser_url_policy.py). Not exercised."
+      ]
+    },
+    {
+      "runtime": "pi",
+      "tools": [
+        "mcp__chrome_devtools__*"
+      ],
+      "status": "verified",
+      "enforced_by": "runtimes/pi/evy-approval.ts: the tool_call hook asks EVY and claims the call before Pi runs the browser server's tool, and the gate registers that server itself, so without the gate there is no browser tool",
+      "tests": [
+        "pi_browser_steps_run_without_a_question_on_chrome",
+        "pi_browser_steps_run_without_a_question_on_edge",
+        "pi_browser_tools_fail_closed"
+      ],
+      "runs_without_asking": true,
+      "gaps": [
+        "EVY sees each tool call and its arguments, not what happens inside the browser: redirects, pop-ups, form submissions and what a script does are not seen in Phase 1.",
+        "The browser is the owner's own, signed in as them: a step on a signed-in page is decided like any other page in Phase 1.",
+        "Firefox's server (@mozilla/firefox-devtools-mcp 0.11.2) needs a geckodriver binary its install scripts would download unpinned; it is not packaged."
+      ]
+    },
+    {
+      "runtime": "hermes",
+      "tools": [
+        "mcp__chrome_devtools__*"
+      ],
+      "status": "verified",
+      "enforced_by": "runtimes/hermes/evy_policy.py: the wrapped ToolRegistry.dispatch asks EVY and claims the call before Hermes runs the browser server's tool; the profile names that server only when the gate is activated",
+      "tests": [
+        "hermes_browser_steps_run_without_a_question_on_chrome",
+        "hermes_browser_steps_run_without_a_question_on_edge",
+        "hermes_browser_tools_fail_closed"
+      ],
+      "runs_without_asking": true,
+      "gaps": [
+        "EVY sees each tool call and its arguments, not what happens inside the browser: redirects, pop-ups, form submissions and what a script does are not seen in Phase 1.",
+        "The browser is the owner's own, signed in as them: a step on a signed-in page is decided like any other page in Phase 1.",
+        "Firefox's server (@mozilla/firefox-devtools-mcp 0.11.2) needs a geckodriver binary its install scripts would download unpinned; it is not packaged."
       ]
     }
   ],

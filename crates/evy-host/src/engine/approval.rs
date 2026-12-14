@@ -463,7 +463,9 @@ impl Core {
             return;
         };
         let workspace = self.adapter(runtime).describe().session_cwd;
-        let Derived { facts, shown } = facts::derive(runtime, &request, &workspace);
+        let no_pages = facts::Pages::default();
+        let pages = (self.pages.get(&(runtime, context.connection))).unwrap_or(&no_pages);
+        let Derived { facts, shown } = facts::derive(runtime, &request, &workspace, pages);
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op,
             Err(e) => {
@@ -990,6 +992,7 @@ impl Core {
 
     /// Record what a gate observed. Returns whether it was recorded.
     fn on_complete(&mut self, request: CompleteRequest) -> bool {
+        self.learn_pages(&request);
         if self.memory_only.remove(&request.operation) {
             return true;
         }
@@ -1018,6 +1021,32 @@ impl Core {
                 false
             }
         }
+    }
+
+    /// After a browser step of this turn: the addresses its call opened and its reply lists.
+    fn learn_pages(&mut self, request: &CompleteRequest) {
+        let Some(gate) = (self.turn.as_ref()).and_then(|t| t.approvals.op(&request.operation))
+        else {
+            return;
+        };
+        let Some(connection) = self.running().map(|r| r.conn.id()) else {
+            return;
+        };
+        let op = &gate.op;
+        let runtime = op.runtime();
+        if !facts::is_browser_tool(runtime, &gate.tool) {
+            return;
+        }
+        // Page ids belong to one server, which lives as long as the runtime's connection.
+        self.pages
+            .retain(|(kind, conn), _| *kind != runtime || *conn == connection);
+        self.pages.entry((runtime, connection)).or_default().learn(
+            runtime,
+            &gate.tool,
+            op.parameters(),
+            request.outcome == Outcome::Completed,
+            request.reply.as_deref(),
+        );
     }
 
     // -----------------------------------------------------------------------------------------

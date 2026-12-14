@@ -4,6 +4,7 @@
 //! The engine owns the ACP connection it gets back from [`RuntimeAdapter::start`] and decides when
 //! to create, load or import native sessions (see the plan, section 3).
 
+pub mod browser;
 pub mod fake;
 pub mod hermes;
 pub mod install;

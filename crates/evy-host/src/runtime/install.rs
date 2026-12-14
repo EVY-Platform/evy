@@ -76,6 +76,12 @@ pub fn packaged(kind: RuntimeKind) -> Result<&'static Plan> {
     PACKAGED[&kind].as_ref().map_err(|e| anyhow!("{e}"))
 }
 
+/// An install that belongs to no runtime (the browser tools'), for this machine. `name` is its
+/// folder prefix, `label` the name messages use.
+pub(crate) fn other_plan(name: &str, label: &str, recipe: &str) -> Result<Plan> {
+    Plan::new(name, label, recipe, &TOOLCHAIN, &platform()?)
+}
+
 /// The `launch` section of `kind`'s packaged recipe (the same on every platform).
 pub fn launch_section<L: DeserializeOwned>(kind: RuntimeKind) -> Result<L> {
     let recipe: Value = serde_json::from_str(recipe(kind))
@@ -606,6 +612,11 @@ impl HostEnvironment {
         HostEnvironment {
             vars: vars.into_iter().collect(),
         }
+    }
+
+    /// Every variable, as the host has it (a probe that runs as the owner).
+    pub fn vars(&self) -> &[(OsString, OsString)] {
+        &self.vars
     }
 
     /// The host's own value of `name`, if it has one that is text.

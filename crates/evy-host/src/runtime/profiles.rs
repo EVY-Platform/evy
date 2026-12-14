@@ -347,6 +347,22 @@ pub(crate) fn render_hermes(
             "headers": {"Authorization": tools.authorization()},
         }});
     }
+    // The browser's own MCP server, only with an activated gate: Hermes starts it, and the gate
+    // asks before each of its tools.
+    if let Some(server) = gate.and_then(|g| g.browser.as_ref()) {
+        config["platform_toolsets"]["acp"]
+            .as_array_mut()
+            .expect("checked at load")
+            .push(json!(server.name));
+        if !config["mcp_servers"].is_object() {
+            config["mcp_servers"] = json!({});
+        }
+        config["mcp_servers"][&server.name] = json!({
+            "command": server.command,
+            "args": server.args,
+            "env": server.env,
+        });
+    }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
 }
 
@@ -491,6 +507,48 @@ mod tests {
         assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
     }
 
+    /// With the browser group on, Hermes names the browser's server beside EVY's and starts it;
+    /// Pi's profile does not name it (Pi's gate registers it), so without a gate neither runtime
+    /// starts a browser server.
+    #[test]
+    fn the_browser_server_is_named_only_with_a_gate() {
+        let tools = ToolEndpoint::fixture();
+        let settings = Settings::defaults();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = crate::config::DataLayout::new(dir.path());
+        let server = crate::runtime::browser::fixture_server(dir.path());
+        let gate = |kind| Activation {
+            policy: policy::staged(&layout, kind),
+            groups: vec![policy::ToolGroup::Files, policy::ToolGroup::Browser],
+            browser: Some(server.clone()),
+        };
+        let hermes = render_hermes(
+            settings.model(),
+            Some(&tools),
+            Some(&gate(RuntimeKind::Hermes)),
+        )
+        .unwrap();
+        let hermes = parse_yaml(&hermes);
+        let acp = hermes["platform_toolsets"]["acp"].as_array().unwrap();
+        assert_eq!(acp.last().unwrap(), &json!(server.name));
+        let entry = &hermes["mcp_servers"][&server.name];
+        assert_eq!(entry["command"], json!(server.command));
+        assert_eq!(entry["args"], json!(server.args));
+        assert_eq!(entry["env"], json!(server.env));
+        assert!(hermes["mcp_servers"][tools.server_name()].is_object());
+        let plain = parse_yaml(&render_hermes(settings.model(), Some(&tools), None).unwrap());
+        assert!(plain["mcp_servers"].get(&server.name).is_none());
+        assert!(
+            !plain["platform_toolsets"]["acp"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(server.name))
+        );
+        let pi = render_pi(settings.model(), Some(&tools), Some(&gate(RuntimeKind::Pi))).unwrap();
+        assert!(!pi.mcp_json.contains(&server.name));
+        assert!(!pi.settings_json.contains(&server.name));
+    }
+
     /// With the files group on, Pi loads the gate from its staged path (and still names no
     /// default tool), and Hermes enables the file toolset before EVY's server.
     #[test]
@@ -503,6 +561,7 @@ mod tests {
         let gate = |kind| Activation {
             policy: policy::staged(&layout, kind),
             groups: vec![policy::ToolGroup::Files],
+            browser: None,
         };
         let pi = render_pi(settings.model(), Some(&tools), Some(&gate(RuntimeKind::Pi))).unwrap();
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();

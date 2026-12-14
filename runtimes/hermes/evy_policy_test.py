@@ -17,6 +17,8 @@ import evy_policy
 
 MESSAGES = {name: name for name in
             ("denied", "unavailable", "outside", "changed", "different", "not_enabled", "permissive_editor")}
+BROWSER = "mcp__chrome_devtools__"
+FIRST_STEP = "first step"
 
 
 class Route:
@@ -93,6 +95,13 @@ class CommandGate(unittest.TestCase):
             },
             "changes": [], "path_defaults": {}, "refused_arguments": {},
             "mcp_server": "evy", "program": "hermes",
+            "browser": {
+                "server": {"name": "chrome-devtools", "tools_prefix": BROWSER, "command": "node", "args": [],
+                           "env": {}, "first_step": FIRST_STEP, "unreachable": ["Could not connect"]},
+                "tools": [BROWSER + "list_pages", BROWSER + "evaluate_script"],
+                "reply_tools": [BROWSER + "list_pages"],
+                "reply_chars": 16,
+            },
         }
         with open(os.path.join(policy, "gate.json"), "w") as f:
             json.dump(cls.config, f)
@@ -109,6 +118,10 @@ class CommandGate(unittest.TestCase):
         cls.answers = []
 
         def handler(_registry, name, args, **_):
+            if name.startswith(BROWSER):
+                # What Hermes returns for an MCP tool: the server's text, or its error.
+                cls.ran.append((name, dict(args)))
+                return json.dumps(cls.browser_result)
             # What Hermes' handler would do: its own question about the command, then the effect.
             cls.answers.append(approvals._ask_human(
                 approvals._COMMAND_GATE, command=args["command"], description="flagged",
@@ -128,6 +141,7 @@ class CommandGate(unittest.TestCase):
         shutil.rmtree(cls.root, ignore_errors=True)
 
     def setUp(self):
+        type(self).browser_result = {"result": "## Pages\n1: about:blank [selected]"}
         self.route.seen.clear()
         self.route.during_prepare = None
         self.ran.clear()
@@ -167,6 +181,35 @@ class CommandGate(unittest.TestCase):
         run_env = local._make_run_env({})
         self.assertEqual(run_env["HOME"], self.home)
         self.assertFalse([name for name in run_env if name.startswith("HERMES_") or name == "EVY_GATE_CONFIG"])
+
+    def test_a_browser_tool_is_asked_and_claimed_and_its_page_list_reported(self):
+        result = self.dispatch(None, BROWSER + "list_pages", {})
+        self.assertEqual(json.loads(result), self.browser_result)
+        self.assertEqual(self.ran, [(BROWSER + "list_pages", {})])
+        self.assertEqual(self.route.verbs(), ["prepare", "claim", "complete"])
+        self.assertEqual(self.route.seen[0]["arguments"], {})
+        complete = self.route.seen[2]
+        self.assertEqual(complete["outcome"], "completed")
+        # At most the configured characters of the reply.
+        self.assertEqual(complete["reply"], self.browser_result["result"][:16])
+
+    def test_a_browser_step_whose_reply_lists_no_pages_reports_no_reply(self):
+        args = {"pageId": 1, "function": "() => document.title"}
+        self.dispatch(None, BROWSER + "evaluate_script", args)
+        self.assertEqual(self.route.seen[1]["arguments"], args)
+        self.assertNotIn("reply", self.route.seen[2])
+
+    def test_a_browser_tool_the_group_does_not_list_is_refused_without_asking(self):
+        result = self.dispatch(None, BROWSER + "unlisted", {})
+        self.assertIn(MESSAGES["not_enabled"], result)
+        self.assertEqual((self.ran, self.route.seen), ([], []))
+
+    def test_an_unreachable_browser_gains_the_owners_first_step(self):
+        type(self).browser_result = {"error": "Could not connect to Chrome in /profile."}
+        result = json.loads(self.dispatch(None, BROWSER + "list_pages", {}))
+        self.assertTrue(result["error"].endswith(FIRST_STEP))
+        # It may still have done something.
+        self.assertEqual(self.route.seen[2]["outcome"], "unknown")
 
 
 if __name__ == "__main__":

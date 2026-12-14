@@ -28,7 +28,12 @@
 //! boundary; isolating commands is Phase 2.
 //!
 //! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
-//! with `files` and `shell` for both.
+//! with `files` and `shell` for both. `browser` (the owner's own browser, through the browser's
+//! own MCP server: [`super::browser`]) is off until the owner turns it on. Its tools are not the
+//! runtime's built-in tools: the gate tells them apart by the server's tool prefix, asks the
+//! route before each one like any other native tool, and refuses one the group does not list.
+//! Without a working gate the browser server is never started: Pi's gate registers it itself,
+//! and Hermes' profile names it only when the gate activated.
 //!
 //! **Commands.** A command runs as the owner, in the workspace: the gate gives it the owner's own
 //! `commands.owner_variables` (`HOME`, `PATH`) from the host's environment, and removes the
@@ -48,6 +53,7 @@ use sha2::{Digest as _, Sha256};
 use crate::api::LogSink;
 use crate::config::{DataLayout, ToolSettings};
 use crate::contracts::{MCP, PREFLIGHT};
+use crate::runtime::browser::BrowserServer;
 use crate::runtime::install::HostEnvironment;
 use crate::runtime::{RuntimeKind, write_atomic_private};
 use crate::tools::permissions::{Outcome, PermissionEndpoint, Verb};
@@ -64,6 +70,8 @@ pub enum ToolGroup {
     Files,
     /// Run commands.
     Shell,
+    /// Drive the owner's own browser.
+    Browser,
 }
 
 /// `config/runtimes/native_tools.json`.
@@ -76,8 +84,9 @@ struct Catalog {
     commands: CommandRules,
     /// Every built-in tool of each runtime: refused by the gate unless its group is on.
     builtin_tools: BTreeMap<RuntimeKind, Vec<String>>,
-    /// Hermes' toolset for each group (`platform_toolsets.acp`).
+    /// Hermes' toolset for each group of built-in tools (`platform_toolsets.acp`).
     hermes_toolsets: BTreeMap<ToolGroup, String>,
+    browser: BrowserRules,
     hermes: HermesRules,
     staging: Staging,
     /// The gate's field names and texts, passed through to it.
@@ -97,6 +106,13 @@ struct HermesRules {
     approvals_mode: String,
     /// The profile key of saved "always allow" command exceptions, emptied on every render.
     allowlist_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserRules {
+    /// The most characters of a browser tool's reply the gate sends with `complete`.
+    reply_chars: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,8 +165,9 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 impl Catalog {
     fn validate(&self) -> Result<()> {
         for (group, runtimes) in &self.groups {
+            let browser = *group == ToolGroup::Browser;
             ensure!(
-                self.hermes_toolsets.contains_key(group),
+                browser || self.hermes_toolsets.contains_key(group),
                 "{group:?} has no Hermes toolset"
             );
             for kind in RuntimeKind::ALL {
@@ -159,12 +176,30 @@ impl Catalog {
                     .with_context(|| format!("{group:?} lists no {kind:?} tools"))?;
                 ensure!(!tools.is_empty(), "{group:?} lists no {kind:?} tools");
                 for tool in tools {
-                    ensure!(
-                        self.builtin_tools[&kind].contains(tool),
-                        "{tool} is not a {kind:?} built-in tool"
-                    );
+                    if browser {
+                        ensure!(
+                            is_browser_tool(tool),
+                            "{tool} is not a browser server's tool"
+                        );
+                    } else {
+                        ensure!(
+                            self.builtin_tools[&kind].contains(tool),
+                            "{tool} is not a {kind:?} built-in tool"
+                        );
+                    }
                 }
             }
+        }
+        ensure!(
+            self.groups.contains_key(&ToolGroup::Browser),
+            "no browser tools"
+        );
+        ensure!(self.browser.reply_chars > 0, "browser.reply_chars is zero");
+        for tools in self.builtin_tools.values() {
+            ensure!(
+                !tools.iter().any(|tool| is_browser_tool(tool)),
+                "a built-in tool has a browser server's prefix"
+            );
         }
         for kind in RuntimeKind::ALL {
             ensure!(
@@ -191,6 +226,11 @@ impl Catalog {
         );
         Ok(())
     }
+}
+
+/// Whether `tool` is named like a browser server's tool.
+fn is_browser_tool(tool: &str) -> bool {
+    super::browser::tools_prefixes().any(|prefix| tool.starts_with(prefix))
 }
 
 /// Refuses duplicate groups.
@@ -228,11 +268,11 @@ pub fn blocked(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
         .collect()
 }
 
-/// Hermes' toolsets for `groups`.
+/// Hermes' toolsets for `groups` of built-in tools (the browser server is named on its own).
 pub fn hermes_toolsets(groups: &[ToolGroup]) -> Vec<String> {
     groups
         .iter()
-        .map(|group| CATALOG.hermes_toolsets[group].clone())
+        .filter_map(|group| CATALOG.hermes_toolsets.get(group).cloned())
         .collect()
 }
 
@@ -514,6 +554,22 @@ struct GateConfig {
     /// Hermes: the program the launcher runs as.
     #[serde(skip_serializing_if = "Option::is_none")]
     program: Option<String>,
+    /// The browser tools, when their group is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser: Option<BrowserGate>,
+}
+
+/// What a gate needs for the browser tools.
+#[derive(Debug, Serialize)]
+struct BrowserGate {
+    /// The browser's MCP server: Pi's gate starts it (Hermes' profile names it).
+    server: BrowserServer,
+    /// The browser tools the group turns on, as the runtime names them.
+    tools: Vec<String>,
+    /// The tools whose reply lists the open pages: the gate sends that reply with `complete`.
+    reply_tools: Vec<String>,
+    /// The most characters of a reply it sends.
+    reply_chars: usize,
 }
 
 impl GateConfig {
@@ -530,6 +586,17 @@ impl GateConfig {
         let millis = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
         let hermes = kind == RuntimeKind::Hermes;
         let rules = &CATALOG.hermes;
+        let builtin: Vec<ToolGroup> = (groups.iter().copied())
+            .filter(|g| *g != ToolGroup::Browser)
+            .collect();
+        let browser = (launch.browser.clone())
+            .filter(|_| groups.contains(&ToolGroup::Browser))
+            .map(|server| BrowserGate {
+                server,
+                tools: tools(kind, &[ToolGroup::Browser]),
+                reply_tools: crate::engine::facts::reply_tools(kind),
+                reply_chars: CATALOG.browser.reply_chars,
+            });
         GateConfig {
             runtime: kind,
             url: endpoint.url.clone(),
@@ -552,7 +619,7 @@ impl GateConfig {
             ]),
             workspace: launch.workspace.to_string_lossy().into_owned(),
             policy_dir: policy_dir.to_string_lossy().into_owned(),
-            tools: tools(kind, groups),
+            tools: tools(kind, &builtin),
             commands: launch.commands.clone(),
             command_tools: tools(kind, &[ToolGroup::Shell]),
             blocked: blocked(kind, groups),
@@ -562,6 +629,7 @@ impl GateConfig {
             refused_arguments: hermes.then_some(&rules.refused_arguments),
             mcp_server: hermes.then_some(MCP.server_name.as_str()),
             program: launch.program.clone().filter(|_| hermes),
+            browser,
         }
     }
 }
@@ -571,6 +639,8 @@ impl GateConfig {
 pub struct Activation {
     pub policy: StagedPolicy,
     pub groups: Vec<ToolGroup>,
+    /// The browser's MCP server, when the browser group is on.
+    pub browser: Option<BrowserServer>,
 }
 
 impl Activation {
@@ -589,6 +659,9 @@ pub struct GateLaunch {
     pub program: Option<String>,
     /// How a command runs.
     pub commands: CommandEnvironment,
+    /// The browser's MCP server for this launch, when the browser group is on and it resolved
+    /// ([`super::browser::launch_groups`]). Without it the browser group stays off.
+    pub browser: Option<BrowserServer>,
 }
 
 /// The environment a command runs with: the owner's, not the runtime's. The gate applies it on
@@ -649,13 +722,18 @@ pub fn activate(
     launch: &GateLaunch,
     log: &LogSink,
 ) -> Option<Activation> {
+    // The browser group needs its server.
+    let groups: Vec<ToolGroup> = (groups.iter().copied())
+        .filter(|g| *g != ToolGroup::Browser || launch.browser.is_some())
+        .collect();
     let endpoint = endpoint.filter(|_| !groups.is_empty())?;
     let policy = staged(layout, kind);
-    let config = GateConfig::new(kind, endpoint, groups, timing, launch, policy.dir());
+    let config = GateConfig::new(kind, endpoint, &groups, timing, launch, policy.dir());
     match policy.write_credential(&config) {
         Ok(()) => Some(Activation {
             policy,
-            groups: groups.to_vec(),
+            browser: config.browser.map(|b| b.server),
+            groups,
         }),
         Err(error) => {
             log.warn(kind.as_str(), format!("native tools stay off: {error:#}"));
@@ -689,6 +767,7 @@ mod tests {
             },
             program: (kind == RuntimeKind::Hermes).then(|| kind.as_str().to_owned()),
             commands: CommandEnvironment::default(),
+            browser: None,
         }
     }
 
@@ -971,6 +1050,113 @@ mod tests {
             assert_eq!(config.get("mcp_server").is_some(), hermes);
             assert_eq!(config.get("program").is_some(), hermes);
             assert_eq!(config.get("changes").is_some(), hermes);
+        }
+    }
+
+    /// The browser group is off until the owner turns it on, and enables the browser server's
+    /// tools: never a built-in tool, and no Hermes toolset of its own.
+    #[test]
+    fn the_browser_group_is_off_by_default_and_names_only_the_servers_tools() {
+        let settings = Settings::defaults();
+        for kind in RuntimeKind::ALL {
+            assert!(
+                !settings.native_tools(kind).contains(&ToolGroup::Browser),
+                "{kind}"
+            );
+            let on = (settings.clone())
+                .with_native_tools(kind, &[ToolGroup::Files, ToolGroup::Browser])
+                .unwrap();
+            assert_eq!(
+                on.native_tools(kind),
+                [ToolGroup::Files, ToolGroup::Browser]
+            );
+            let browser = tools(kind, &[ToolGroup::Browser]);
+            assert!(!browser.is_empty());
+            assert!(browser.iter().all(|tool| is_browser_tool(tool)), "{kind}");
+            assert_eq!(blocked(kind, &[ToolGroup::Browser]), blocked(kind, &[]));
+        }
+        assert!(hermes_toolsets(&[ToolGroup::Browser]).is_empty());
+    }
+
+    /// A catalog whose browser group names a built-in tool, or whose built-in tools take a
+    /// browser server's prefix, is refused.
+    #[test]
+    fn the_catalog_keeps_browser_and_builtin_tools_apart() {
+        let mut catalog: Value = serde_json::from_str(NATIVE_TOOLS_JSON).unwrap();
+        let load = |catalog: &Value| {
+            serde_json::from_value::<Catalog>(catalog.clone())
+                .unwrap()
+                .validate()
+        };
+        load(&catalog).unwrap();
+        let builtin = catalog["builtin_tools"]["pi"][0].clone();
+        let browser = catalog["groups"]["browser"]["pi"][0].clone();
+        let mut renamed = catalog.clone();
+        renamed["groups"]["browser"]["pi"][0] = builtin;
+        assert!(load(&renamed).is_err());
+        catalog["builtin_tools"]["pi"]
+            .as_array_mut()
+            .unwrap()
+            .push(browser);
+        assert!(load(&catalog).is_err());
+    }
+
+    /// With the browser group and its server, the gate learns the server, its tools and which
+    /// replies it sends back; without the server the group stays off.
+    #[test]
+    fn the_gate_file_names_the_browser_server_only_with_the_group() {
+        for kind in RuntimeKind::ALL {
+            let (dir, layout) = layout();
+            stage(&layout, kind).unwrap();
+            let server = crate::runtime::browser::fixture_server(dir.path());
+            let mut launch = gate_launch(&layout, kind);
+            launch.browser = Some(server.clone());
+            let groups = [ToolGroup::Files, ToolGroup::Browser];
+            let config = serde_json::to_value(GateConfig::new(
+                kind,
+                &endpoint(),
+                &groups,
+                Settings::defaults().tools(),
+                &launch,
+                layout.policies_dir().as_path(),
+            ))
+            .unwrap();
+            let browser = &config["browser"];
+            assert_eq!(browser["server"]["command"], server.command);
+            assert_eq!(browser["server"]["first_step"], server.first_step);
+            assert_eq!(
+                browser["tools"],
+                serde_json::json!(tools(kind, &[ToolGroup::Browser]))
+            );
+            assert!(!browser["reply_tools"].as_array().unwrap().is_empty());
+            assert_eq!(browser["reply_chars"], CATALOG.browser.reply_chars);
+            // The built-in list stays the built-in tools.
+            assert_eq!(
+                config["tools"],
+                serde_json::json!(tools(kind, &[ToolGroup::Files]))
+            );
+            let on = activate(
+                &layout,
+                kind,
+                &groups,
+                Some(&endpoint()),
+                Settings::defaults().tools(),
+                &launch,
+                &LogSink::discard(),
+            )
+            .unwrap();
+            assert_eq!(on.groups, groups);
+            assert_eq!(on.browser, Some(server));
+            // No server (no install, no supported browser): the other groups still activate.
+            let off = activate_with(&layout, kind, &groups, Some(&endpoint())).unwrap();
+            assert_eq!(off.groups, [ToolGroup::Files]);
+            assert!(off.browser.is_none());
+            let written: Value =
+                serde_json::from_slice(&std::fs::read(off.policy.credential()).unwrap()).unwrap();
+            assert!(written.get("browser").is_none());
+            assert!(
+                activate_with(&layout, kind, &[ToolGroup::Browser], Some(&endpoint())).is_none()
+            );
         }
     }
 
