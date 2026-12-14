@@ -26,11 +26,17 @@
   },
   "tools": {
     "max_request_bytes": 65536,
-    "pending_requests": 16
+    "pending_requests": 16,
+    "max_permission_bytes": 1048576,
+    "pending_permissions": 16
   },
   "approvals": {
     "max_pending": 1,
     "preview_bytes": 65536
+  },
+  "permissions": {
+    "audit_rows": 10000,
+    "history_rows": 200
   },
   "intent": {
     "max_request_bytes": 32768,

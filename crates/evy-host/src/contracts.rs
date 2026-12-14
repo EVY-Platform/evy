@@ -12,6 +12,9 @@ use data_encoding::HEXLOWER;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::api::AuditOutcome;
+use crate::engine::intent::Term;
+use crate::engine::operations::{Code, Source, State};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, Audience, EffectKind, Kind, Reason, Risk, Sensitivity,
 };
@@ -42,6 +45,8 @@ pub static RPC: LazyLock<RpcContract> = LazyLock::new(|| load(resource!("rpc.jso
 pub static ACP: LazyLock<AcpContract> = LazyLock::new(|| load(resource!("acp.json"), valid));
 pub static MCP: LazyLock<McpContract> =
     LazyLock::new(|| load(resource!("mcp.json"), McpContract::validate));
+pub static PREFLIGHT: LazyLock<PreflightContract> =
+    LazyLock::new(|| load(resource!("preflight.json"), PreflightContract::validate));
 pub static OLLAMA: LazyLock<OllamaContract> =
     LazyLock::new(|| load(resource!("ollama.json"), valid));
 pub static SESSIONS: LazyLock<SessionsContract> =
@@ -68,6 +73,23 @@ pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
 pub static FILES: LazyLock<FilesContract> = LazyLock::new(|| load(resource!("files.json"), valid));
 pub(crate) static PERMISSIONS: LazyLock<PermissionsContract> =
     LazyLock::new(|| load(resource!("permissions.json"), PermissionsContract::validate));
+pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock::new(|| {
+    load(
+        resource!("permission-store.json"),
+        PermissionStoreContract::validate,
+    )
+});
+/// `config/contracts/permissions.sql`: the permission store's versioned migrations.
+pub(crate) const PERMISSIONS_SQL: &str = resource!("permissions.sql").1;
+
+pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = LazyLock::new(|| {
+    load(
+        resource!("permission-features.json"),
+        PermissionFeaturesContract::validate,
+    )
+});
+pub(crate) static INTENT: LazyLock<IntentContract> =
+    LazyLock::new(|| load(resource!("intent.json"), IntentContract::validate));
 
 /// `config/contracts/store.sql`: the local store schema, applied on every open.
 pub const STORE_SQL: &str = resource!("store.sql").1;
@@ -310,6 +332,150 @@ impl PermissionsContract {
     }
 }
 
+/// `config/contracts/permission-store.json`: the permission store's stored words, side files and
+/// the owner-facing text of its grant list and history.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionStoreContract {
+    pub pragmas: Vec<(String, String)>,
+    /// What `PRAGMA quick_check` answers for an intact database.
+    pub healthy: String,
+    /// Starts the line that opens each migration in `permissions.sql`, followed by its version.
+    pub migration_marker: String,
+    /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
+    pub side_files: Vec<String>,
+    pub states: Vec<State>,
+    pub sources: Vec<Source>,
+    pub outcomes: Vec<AuditOutcome>,
+    /// The store's own reason codes, beside the policy's.
+    pub reasons: Vec<Code>,
+    pub history: HistoryText,
+    pub grants: GrantText,
+}
+
+/// How one audit event reads in the owner's history.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistoryText {
+    /// Each category, and the unknown one, as the owner would name it.
+    pub subjects: BTreeMap<String, String>,
+    /// The first sentence whose outcome matches, and whose source and kind match or are `null`,
+    /// describes an event.
+    pub sentences: Vec<HistorySentence>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HistorySentence {
+    pub outcome: AuditOutcome,
+    pub source: Option<Source>,
+    pub kind: Option<Kind>,
+    /// Mentions `{subject}`.
+    pub text: String,
+}
+
+/// How a saved grant reads in the owner's list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantText {
+    /// An account the integration gave no name for.
+    pub unnamed_account: String,
+    pub scopes: ScopeText,
+    /// Each effect a grant can be limited to, as a gerund.
+    pub effects: BTreeMap<EffectKind, String>,
+    /// Mentions `{effect}`.
+    pub effect_only: String,
+    /// Mentions `{scope}` and `{effect}`.
+    pub scope_and_effect: String,
+}
+
+/// Each mentions `{target}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScopeText {
+    pub document: String,
+    pub folder: String,
+    pub domain: String,
+}
+
+impl PermissionStoreContract {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.pragmas.is_empty()
+                && !self.healthy.is_empty()
+                && !self.migration_marker.is_empty()
+                && !self.side_files.is_empty(),
+            "pragmas, the health answer, the migration marker and side files are required"
+        );
+        ensure!(
+            self.states == State::ALL,
+            "states must list every state in order"
+        );
+        ensure!(
+            self.sources == Source::ALL,
+            "sources must list every source in order"
+        );
+        ensure!(
+            self.outcomes == AUDIT_OUTCOMES,
+            "outcomes must list every audit outcome in order"
+        );
+        ensure!(
+            self.reasons == Code::ALL,
+            "reasons must list every code in order"
+        );
+        let vocabulary = &PERMISSIONS.vocabulary;
+        let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();
+        wanted.insert(&vocabulary.unknown_category);
+        ensure!(
+            self.history.subjects.keys().collect::<BTreeSet<_>>() == wanted,
+            "history must name every category and the unknown one"
+        );
+        for sentence in &self.history.sentences {
+            placeholders(&sentence.text, &["subject"])?;
+        }
+        for outcome in AUDIT_OUTCOMES {
+            ensure!(
+                self.history
+                    .sentences
+                    .iter()
+                    .any(|s| s.outcome == outcome && s.source.is_none() && s.kind.is_none()),
+                "the {} outcome needs a sentence for any source and kind",
+                wire_name(&outcome)
+            );
+        }
+        let text = &self.grants;
+        for scope in [
+            &text.scopes.document,
+            &text.scopes.folder,
+            &text.scopes.domain,
+        ] {
+            placeholders(scope, &["target"])?;
+        }
+        placeholders(&text.effect_only, &["effect"])?;
+        placeholders(&text.scope_and_effect, &["scope", "effect"])?;
+        for effect in EffectKind::ALL {
+            ensure!(
+                text.effects.contains_key(&effect) == (effect != EffectKind::Unknown),
+                "grant text must name every known effect"
+            );
+        }
+        Ok(())
+    }
+}
+
+const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
+    AuditOutcome::Requested,
+    AuditOutcome::Allowed,
+    AuditOutcome::Denied,
+    AuditOutcome::Expired,
+    AuditOutcome::Cancelled,
+    AuditOutcome::Revoked,
+    AuditOutcome::Dispatched,
+    AuditOutcome::Completed,
+    AuditOutcome::Failed,
+    AuditOutcome::Unknown,
+];
+
 /// `config/contracts/rpc.json`: JSON-RPC 2.0 values shared by ACP, MCP and the fake agent.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -446,6 +612,83 @@ impl McpContract {
     }
 }
 
+/// `config/contracts/preflight.json`: the private route a managed adapter's gate calls before a
+/// native tool runs (`tools/permissions.rs`). It shares the MCP listener and nothing else: its own
+/// route, its own credentials and no entry in the MCP tool list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightContract {
+    /// The protocol version every request states. Any other version is refused.
+    pub version: u32,
+    pub scheme: String,
+    pub route: String,
+    pub authorization_scheme: String,
+    pub envelope: PreflightEnvelope,
+    /// What a gate may ask, in order: before a tool runs, immediately before its effect and
+    /// after it.
+    pub verbs: Vec<String>,
+    /// What a gate reports about an effect it was allowed to attempt.
+    pub outcomes: Vec<String>,
+    /// How a browser came to load a page.
+    pub navigations: Vec<String>,
+    pub reasons: PreflightReasons,
+}
+
+/// The fields beside a request's own that every request carries.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightEnvelope {
+    pub version: String,
+    pub verb: String,
+}
+
+/// Why the route itself refuses a call before the engine decided anything.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreflightReasons {
+    /// No turn is streaming, so the call belongs to nothing the owner asked for.
+    pub no_active_turn: String,
+    /// The engine cannot take the call: its queue is full or it is shutting down.
+    pub unavailable: String,
+    /// The engine took the call and did not answer in time.
+    pub no_answer: String,
+}
+
+impl PreflightContract {
+    fn validate(&self) -> Result<()> {
+        use crate::tools::permissions::{Navigation, Outcome, Verb};
+        ensure!(
+            self.route.starts_with('/') && self.route != MCP.route,
+            "the preflight route must be a path of its own"
+        );
+        ensure!(
+            self.envelope.version != self.envelope.verb,
+            "the envelope fields must differ"
+        );
+        every_name("verbs", &self.verbs, Verb::ALL)?;
+        every_name("outcomes", &self.outcomes, Outcome::ALL)?;
+        every_name("navigations", &self.navigations, Navigation::ALL)?;
+        let reasons = [
+            &self.reasons.no_active_turn,
+            &self.reasons.unavailable,
+            &self.reasons.no_answer,
+        ];
+        ensure!(
+            reasons.iter().all(|reason| !reason.is_empty())
+                && reasons.iter().collect::<BTreeSet<_>>().len() == reasons.len(),
+            "the refusal reasons must be distinct words"
+        );
+        Ok(())
+    }
+}
+
+/// A contract's list of words is exactly the wire names of `all`, in order.
+fn every_name<T: Serialize, const N: usize>(what: &str, got: &[String], all: [T; N]) -> Result<()> {
+    let want: Vec<String> = all.iter().map(wire_name).collect();
+    ensure!(got == want, "{what} must list every wire name in order");
+    Ok(())
+}
+
 /// `config/contracts/ollama.json`: the parts of Ollama's native API EVY uses.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -465,6 +708,10 @@ pub struct OllamaPaths {
     pub tags: String,
     pub pull: String,
     pub ps: String,
+    /// Native chat, for local intent extraction.
+    pub chat: String,
+    /// A model's details, including the least Ollama version it runs on.
+    pub show: String,
 }
 
 /// `config/contracts/sessions.json`: what every runtime's session cache shares: the transcript
@@ -922,6 +1169,193 @@ impl HermesSessionContract {
     }
 }
 
+/// `config/contracts/permission-features.json`: the ordered classifier inputs and the class order
+/// of each of the four heads, shared with `training/permissions/features.py`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PermissionFeaturesContract {
+    /// Must equal the version recorded in an exported model bundle.
+    #[allow(dead_code)] // read when a bundle is loaded
+    pub version: u32,
+    pub fields: Vec<FeatureField>,
+    pub targets: Vec<FeatureTarget>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FeatureField {
+    pub name: String,
+    /// Only categorical inputs exist today; deserialising rejects any other type.
+    #[serde(rename = "type")]
+    #[allow(dead_code)]
+    pub kind: FeatureKind,
+    /// Which trusted component supplies the fact.
+    #[allow(dead_code)] // provenance, audited by the training pipeline
+    pub producer: String,
+    pub values: Vec<String>,
+    /// The value an absent fact takes. Absent evidence is never the same as verified absence.
+    pub missing: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FeatureKind {
+    Categorical,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FeatureTarget {
+    pub name: String,
+    pub classes: Vec<String>,
+}
+
+impl PermissionFeaturesContract {
+    fn validate(&self) -> Result<()> {
+        let mut names = BTreeSet::new();
+        for field in &self.fields {
+            ensure!(names.insert(&field.name), "{} is repeated", field.name);
+            let values: BTreeSet<_> = field.values.iter().collect();
+            ensure!(
+                values.len() == field.values.len(),
+                "{} repeats a value",
+                field.name
+            );
+            ensure!(
+                values.contains(&field.missing),
+                "{} cannot represent a missing fact",
+                field.name
+            );
+        }
+        let mut targets = BTreeSet::new();
+        for target in &self.targets {
+            ensure!(targets.insert(&target.name), "{} is repeated", target.name);
+            let classes: BTreeSet<_> = target.classes.iter().collect();
+            ensure!(
+                !classes.is_empty() && classes.len() == target.classes.len(),
+                "{} has no classes or repeats one",
+                target.name
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `config/contracts/intent.json`: the versioned prompt and response schema of local intent
+/// extraction. The schema is sent to Ollama as is, so it must name exactly the kinds, verbs and
+/// terms the host understands.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentContract {
+    pub prompt_version: String,
+    pub schema_version: String,
+    pub stream: bool,
+    pub think: bool,
+    pub options: IntentOptions,
+    pub roles: IntentRoles,
+    /// The system prompt, one line per entry.
+    pub system: Vec<String>,
+    pub user: IntentUser,
+    /// The unresolved choice reported when the owner's message does not fit the budget.
+    pub over_budget: String,
+    /// The JSON schema of a reply, sent as Ollama's `format`.
+    pub schema: serde_json::Value,
+}
+
+/// Ollama sampling options for extraction.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentOptions {
+    pub temperature: f64,
+    /// Context the model is loaded with: a request that could exceed it is never sent.
+    pub num_ctx: u64,
+    /// Most tokens of one reply.
+    pub num_predict: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentRoles {
+    pub system: String,
+    pub user: String,
+}
+
+/// How the user turn is laid out: the owner's message, what the owner quoted, and the trusted
+/// selections, as sections joined by `separator`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntentUser {
+    pub separator: String,
+    pub message: String,
+    pub quoted: String,
+    pub quoted_item: String,
+    pub selections: String,
+    pub selection: String,
+    pub selection_terms: String,
+    /// An empty list.
+    pub none: String,
+}
+
+impl IntentContract {
+    /// The JSON-schema `enum` at `pointer`, as strings.
+    fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
+        let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
+        let Some(values) = values else {
+            bail!("the intent schema has no enum at {pointer}");
+        };
+        values
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or_else(|| anyhow::anyhow!("the intent schema enum at {pointer} is not strings"))
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.prompt_version.trim().is_empty() && !self.schema_version.trim().is_empty(),
+            "the prompt and schema need versions"
+        );
+        ensure!(!self.stream, "extraction must not stream");
+        ensure!(
+            self.options.temperature == 0.0,
+            "extraction must run at temperature zero"
+        );
+        ensure!(
+            self.options.num_predict > 0 && self.options.num_predict < self.options.num_ctx,
+            "a reply must fit the context"
+        );
+        ensure!(!self.system.is_empty(), "no system prompt");
+        ensure!(!self.over_budget.trim().is_empty(), "over_budget is empty");
+        let u = &self.user;
+        placeholders(&u.message, &["text"])?;
+        placeholders(&u.quoted_item, &["text"])?;
+        placeholders(&u.quoted, &["items"])?;
+        placeholders(&u.selections, &["items"])?;
+        placeholders(&u.selection, &["label"])?;
+        placeholders(
+            &u.selection_terms,
+            &["label", "amount", "currency", "recurrence"],
+        )?;
+        let request = "/properties/requests/items/properties";
+        let kinds = self.schema_enum(&format!("{request}/kind/enum"))?;
+        ensure!(
+            kinds == Kind::ALL.iter().map(wire_name).collect(),
+            "the intent schema must offer exactly the permission kinds"
+        );
+        let verbs = self.schema_enum(&format!("{request}/operation/enum"))?;
+        ensure!(
+            verbs.iter().eq(PERMISSIONS.intent.operations.keys()),
+            "the intent schema must offer exactly the verbs of permissions.json"
+        );
+        let terms = self.schema_enum("/properties/constraints/items/properties/term/enum")?;
+        ensure!(
+            terms == Term::ALL.iter().map(wire_name).collect(),
+            "the intent schema must offer exactly the constraint terms"
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -931,6 +1365,7 @@ mod tests {
         LazyLock::force(&RPC);
         LazyLock::force(&ACP);
         LazyLock::force(&MCP);
+        LazyLock::force(&PREFLIGHT);
         LazyLock::force(&OLLAMA);
         LazyLock::force(&SESSIONS);
         LazyLock::force(&RECORDS);
@@ -943,6 +1378,9 @@ mod tests {
         LazyLock::force(&SCHEDULE_QUERIES);
         LazyLock::force(&FILES);
         LazyLock::force(&PERMISSIONS);
+        LazyLock::force(&PERMISSION_FEATURES);
+        LazyLock::force(&INTENT);
+        LazyLock::force(&PERMISSION_STORE);
     }
 
     fn permissions_json() -> serde_json::Value {

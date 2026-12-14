@@ -35,20 +35,22 @@ pub struct Timing {
     /// output is still read after the agent exited.
     #[serde(rename = "cleanup_retry_ms", deserialize_with = "millis")]
     pub cleanup_retry: Duration,
-    /// Engine stop and shutdown waits, ACP kill wait, Pi stop wait and how long a host with
-    /// peers waits for their first election offer.
+    /// Engine stop and shutdown waits, ACP kill wait, Pi stop wait, how long a host with
+    /// peers waits for their first election offer and how much longer than the approval timeout
+    /// a gate's `prepare` call stays open.
     #[serde(rename = "grace_ms", deserialize_with = "millis")]
     pub grace: Duration,
     /// Model HTTP requests and SQLite's busy timeout.
     #[serde(rename = "request_timeout_ms", deserialize_with = "millis")]
     pub request_timeout: Duration,
-    /// Sync hello, tool request body and Hermes `docker stop -t` (whole seconds).
+    /// Sync hello, tool and permission request bodies and Hermes `docker stop -t` (whole seconds).
     #[serde(rename = "bounded_wait_ms", deserialize_with = "millis")]
     pub bounded_wait: Duration,
     /// Docker commands and stop margin, and the model's start deadline.
     #[serde(rename = "command_timeout_ms", deserialize_with = "millis")]
     pub command_timeout: Duration,
-    /// ACP `initialize` and an MCP tool call's wait for the engine.
+    /// ACP `initialize` and how long an MCP tool call, or a gate's `claim` or `complete`, waits
+    /// for the engine.
     #[serde(rename = "operation_timeout_ms", deserialize_with = "millis")]
     pub operation_timeout: Duration,
     /// `docker run` and Hermes readiness, one deadline across run and retries.
@@ -70,8 +72,9 @@ pub struct Timing {
     /// How often the host's own rank is measured again.
     #[serde(rename = "rank_refresh_ms", deserialize_with = "millis")]
     pub rank_refresh: Duration,
-    /// How long one approval question waits for the owner, from its receipt. Anything that holds
-    /// an operation open for the answer must wait at least this long.
+    /// How long one approval question waits for the owner, from its receipt. A question asked
+    /// after part of the prepare wait has already passed expires with what remains, less the
+    /// grace. Anything that holds an operation open for the answer must wait at least this long.
     #[serde(rename = "approval_timeout_ms", deserialize_with = "millis")]
     pub approval_timeout: Duration,
     /// How long local intent extraction may take for one owner turn. Shorter than the approval
