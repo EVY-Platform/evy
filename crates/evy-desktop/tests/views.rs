@@ -2519,7 +2519,7 @@ fn a_held_read_never_blocks_typing_or_quit(cx: &mut TestAppContext) {
         ["me: hi", "evy[Pi]: hello", "me: draft", "streaming: Sure"]
     );
 
-    cx.simulate_keystrokes("cmd-q");
+    cx.simulate_keystrokes("secondary-q");
     assert_eq!(fx.commands(), vec![Command::Shutdown]);
     fx.done.take().unwrap().send(()).unwrap();
     cx.run_until_parked();

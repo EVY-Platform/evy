@@ -127,7 +127,7 @@ skip_step() {
 }
 
 workspace_tests() {
-    run_as_user cargo test --workspace --locked
+    run_as_user cargo test --workspace --locked --no-fail-fast
 }
 
 clippy_all() {
