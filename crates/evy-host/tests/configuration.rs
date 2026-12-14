@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 
 use evy_host::config::endpoints::{OllamaManagement, mcp_url};
-use evy_host::config::{Environment, HostConfig, Os, PerOs, Settings};
+use evy_host::config::{ClassifierMode, Environment, HostConfig, Os, PerOs, Settings};
 use evy_host::engine::{Engine, EngineParts};
 use evy_host::model::NoopModelManager;
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
@@ -63,6 +63,8 @@ struct Expect {
     label: Option<String>,
     /// The local model that reads what the owner asked for: never follows the agent model.
     intent_model: Option<String>,
+    /// The permission classifier ships off.
+    classifier_mode: Option<ClassifierMode>,
     ollama_context: Option<u64>,
     pi_context: Option<u64>,
     data_dir: Option<String>,
@@ -150,6 +152,9 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
     }
     if let Some(id) = &expect.intent_model {
         assert_eq!(&settings.engine().intent.model, id, "{why}");
+    }
+    if let Some(mode) = expect.classifier_mode {
+        assert_eq!(settings.classifier().mode, mode, "{why}");
     }
     if let Some(n) = expect.ollama_context {
         assert_eq!(model.ollama_context(), n, "{why}");
@@ -345,9 +350,14 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[test]
 fn every_resource_and_fixture_has_a_reader() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Read the Python modules at the top level without descending into training artifacts or venvs.
+    let training = std::fs::read_dir(root.join("training/permissions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
     let readers: String = ["crates", "scripts", "training/permissions/tests"]
         .iter()
         .flat_map(|dir| files(&root.join(dir)))
+        .chain(training)
         .filter(|p| {
             matches!(
                 p.extension().and_then(|e| e.to_str()),

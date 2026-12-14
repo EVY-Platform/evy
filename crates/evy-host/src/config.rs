@@ -131,11 +131,71 @@ pub struct Settings {
     tools: ToolSettings,
     timing: Timing,
     views: operational::Views,
+    classifier: ClassifierSettings,
     live_scenes: bool,
     /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
     /// `config/host.json`, packaged empty).
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
     warnings: Vec<String>,
+}
+
+/// Configured classifier mode. Turns currently use only the permission rules in either mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClassifierMode {
+    Off,
+    Shadow,
+}
+
+/// The `classifier` section of `config/host.json`: the optional CatBoost permission classifier.
+/// Relative paths are inside the data directory. A missing bundle or native library, or a build
+/// without the `permission-catboost` feature, leaves `shadow` behaving as `off`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassifierSettings {
+    pub mode: ClassifierMode,
+    /// The exported bundle directory (`manifest.json` and one model per head).
+    pub bundle: PathBuf,
+    /// The pinned CatBoost model library, loaded at runtime.
+    pub library: PathBuf,
+    /// Bound on one prediction, queueing included. A later result is dropped.
+    #[serde(rename = "timeout_ms", deserialize_with = "operational::millis")]
+    pub timeout: Duration,
+    /// Predictions that may wait for the worker; one more is refused, never queued.
+    pub queue: usize,
+    /// Largest manifest or model file read.
+    pub max_file_bytes: u64,
+}
+
+impl ClassifierSettings {
+    /// The bundle directory for a host whose data directory is `data_dir`.
+    #[cfg(any(test, feature = "permission-catboost"))]
+    pub(crate) fn bundle_dir(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join(&self.bundle)
+    }
+
+    /// The native library for a host whose data directory is `data_dir`.
+    #[cfg(any(test, feature = "permission-catboost"))]
+    pub(crate) fn library_path(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join(&self.library)
+    }
+
+    /// Nonempty paths and a nonzero timeout, queue and file bound.
+    pub fn validate(&self) -> Result<()> {
+        if self.bundle.as_os_str().is_empty() || self.library.as_os_str().is_empty() {
+            bail!("the classifier bundle and library paths must not be empty");
+        }
+        if self.timeout.is_zero() {
+            bail!("the classifier timeout must be above zero");
+        }
+        if self.queue == 0 {
+            bail!("the classifier queue must hold at least one prediction");
+        }
+        if self.max_file_bytes == 0 {
+            bail!("the classifier file limit must be above zero");
+        }
+        Ok(())
+    }
 }
 
 /// Limits of the MCP tool server and of the private permission route beside it.
@@ -526,6 +586,7 @@ impl Settings {
             tools,
             timing: operational.timing,
             views,
+            classifier: HOST.classifier.clone(),
             live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
             native_tools: HOST.native_tools.clone(),
             warnings,
@@ -541,8 +602,8 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Check the tool bind address, the intent model name, the native tool groups and the model
-    /// context budgets.
+    /// Check the tool bind address, the intent model name, the native tool groups, the classifier
+    /// and the model context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
         for (kind, groups) in &self.native_tools {
@@ -552,6 +613,7 @@ impl Settings {
         if !self.host.tool_bind.ip().is_loopback() {
             bail!("the tool server must bind a loopback address");
         }
+        self.classifier.validate()?;
         let intent = &self.views.engine.intent.model;
         if intent.is_empty() || intent.chars().any(|c| c.is_whitespace() || c.is_control()) {
             bail!("the intent model must be an Ollama model name such as name:tag, without spaces");
@@ -617,6 +679,11 @@ impl Settings {
 
     pub fn hermes(&self) -> &HermesLifecycle {
         &self.views.hermes
+    }
+
+    /// The optional permission classifier.
+    pub fn classifier(&self) -> &ClassifierSettings {
+        &self.classifier
     }
 
     /// The shared timing every view is derived from.
@@ -1090,6 +1157,65 @@ mod tests {
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../config/fixtures/host/config.json")).unwrap()
     });
+
+    /// The `settings` section of `config/fixtures/host/classifier.json`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ClassifierCases {
+        valid: serde_json::Value,
+        rejected: Vec<ClassifierCase>,
+        malformed: Vec<ClassifierCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ClassifierCase {
+        why: String,
+        set: serde_json::Map<String, serde_json::Value>,
+    }
+
+    impl ClassifierCases {
+        fn merged(&self, case: &ClassifierCase) -> serde_json::Value {
+            let mut value = self.valid.clone();
+            for (key, v) in &case.set {
+                value[key] = v.clone();
+            }
+            value
+        }
+    }
+
+    #[test]
+    fn classifier_settings_are_validated() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../config/fixtures/host/classifier.json"
+        ))
+        .unwrap();
+        let cases: ClassifierCases = serde_json::from_value(fixture["settings"].clone()).unwrap();
+        let defaults = Settings::defaults();
+        assert_eq!(defaults.classifier().mode, ClassifierMode::Off);
+
+        let valid: ClassifierSettings = serde_json::from_value(cases.valid.clone()).unwrap();
+        let mut accepted = defaults.clone();
+        accepted.classifier = valid.clone();
+        accepted.validate().unwrap();
+        assert_eq!(accepted.classifier(), &valid);
+        let data_dir = Path::new(&FX.layout.data_dir);
+        assert_eq!(valid.bundle_dir(data_dir), data_dir.join(&valid.bundle));
+        assert_eq!(valid.library_path(data_dir), data_dir.join(&valid.library));
+
+        for case in &cases.rejected {
+            let settings: ClassifierSettings =
+                serde_json::from_value(cases.merged(case)).expect(&case.why);
+            assert!(settings.validate().is_err(), "{}", case.why);
+            let mut replaced = defaults.clone();
+            replaced.classifier = settings;
+            assert!(replaced.validate().is_err(), "{}", case.why);
+        }
+        for case in &cases.malformed {
+            let parsed = serde_json::from_value::<ClassifierSettings>(cases.merged(case));
+            assert!(parsed.is_err(), "{}", case.why);
+        }
+    }
 
     #[test]
     fn layout_paths() {
