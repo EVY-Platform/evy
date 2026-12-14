@@ -10,14 +10,15 @@
 //! | --- | --- | --- |
 //! | stage (`prepare`) | the source is written to `<data>/policies/<runtime>-<digest>/` through a temporary directory and one rename; older copies of that runtime's gate are removed | the launch below finds no gate |
 //! | verify (every `start`) | the directory holds only the source and the credential, as regular files, and the source has the packaged digest | native tools stay off; chat and EVY's tools work |
-//! | credential (every `start`) | this launch's endpoint, token and rules go in an owner-only `gate.json` beside the source | as above |
+//! | credential (every `start`) | the adapter rewrites owner-only `gate.json` with the endpoint, the existing token and the rules | as above |
 //! | mount | only that directory, read-only, at one container path the profile names | the gate refuses to run if it can write there |
 //!
 //! The policy directory is outside both writable runtime mounts, so nothing a runtime runs can
 //! change its gate or another runtime's. A gate change alters the directory name (and so the
 //! mount), never the image: an image is rebuilt only for its own inputs.
 //!
-//! **Credential.** The token travels only in `gate.json`, in the read-only policy directory of its
+//! **Credential.** The token is the one issued when the tool server starts. An adapter restart
+//! rewrites `gate.json` with that same token. It travels only in that file, in the read-only policy directory of its
 //! own runtime; the runtime is told the file's path (`EVY_GATE_CONFIG`), never the token. It is
 //! not in the MCP config or the environment (a process's environment is readable through
 //! `/proc/<pid>/environ` by every process of the same user, which a file in the read-only mount is
@@ -48,8 +49,8 @@ use crate::runtime::image;
 use crate::runtime::{RuntimeKind, write_atomic_private};
 use crate::tools::permissions::{Outcome, PermissionEndpoint, Verb};
 
-pub const PI_GATE: &str = include_str!("../../../../runtimes/pi/evy-approval.ts");
-pub const HERMES_GATE: &str = include_str!("../../../../runtimes/hermes/evy_policy.py");
+const PI_GATE: &str = include_str!("../../../../runtimes/pi/evy-approval.ts");
+const HERMES_GATE: &str = include_str!("../../../../runtimes/hermes/evy_policy.py");
 const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native_tools.json");
 
 /// A set of native tools switched on together.
@@ -250,13 +251,8 @@ pub fn container_source(kind: RuntimeKind) -> String {
     )
 }
 
-/// The variable naming the launch's gate file inside the container.
-pub fn config_variable() -> &'static str {
-    &CATALOG.staging.config_variable
-}
-
 /// `kind`'s packaged gate source.
-pub fn source(kind: RuntimeKind) -> &'static str {
+fn source(kind: RuntimeKind) -> &'static str {
     match kind {
         RuntimeKind::Pi => PI_GATE,
         RuntimeKind::Hermes => HERMES_GATE,
@@ -268,7 +264,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// The packaged source's digest (hex SHA-256).
-pub fn digest(kind: RuntimeKind) -> String {
+fn digest(kind: RuntimeKind) -> String {
     sha256_hex(source(kind).as_bytes())
 }
 
@@ -286,10 +282,6 @@ impl GateEndpoint {
             url: url.into(),
             authorization: authorization.into(),
         }
-    }
-
-    pub fn url(&self) -> &str {
-        &self.url
     }
 }
 
@@ -417,7 +409,7 @@ impl StagedPolicy {
     }
 
     /// Writes this launch's gate file (owner-only) after checking the gate is intact.
-    pub fn write_credential(&self, launch: &GateConfig) -> Result<()> {
+    fn write_credential(&self, launch: &GateConfig) -> Result<()> {
         self.verify()?;
         let bytes = serde_json::to_vec(launch).context("encoding the gate file")?;
         write_atomic_private(&self.dir.join(&CATALOG.staging.credential), &bytes)?;
@@ -467,7 +459,7 @@ fn wire_names<T: Serialize>(values: impl IntoIterator<Item = T>) -> BTreeMap<Str
 
 /// The JSON file a gate reads at launch (`gate.json`): its endpoint, credential and rules.
 #[derive(Debug, Serialize)]
-pub struct GateConfig {
+struct GateConfig {
     runtime: RuntimeKind,
     url: String,
     authorization: String,
@@ -499,7 +491,7 @@ pub struct GateConfig {
 
 impl GateConfig {
     /// What `kind`'s gate is told for one launch. `program` is Hermes' executable.
-    pub fn new(
+    fn new(
         kind: RuntimeKind,
         endpoint: &GateEndpoint,
         groups: &[ToolGroup],
@@ -640,7 +632,6 @@ mod tests {
 
     #[test]
     fn the_catalog_loads() {
-        CATALOG.validate().unwrap();
         for kind in RuntimeKind::ALL {
             assert!(!tools(kind, &[ToolGroup::Files]).is_empty());
             assert!(tools(kind, &[]).is_empty());

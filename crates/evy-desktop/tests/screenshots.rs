@@ -1,9 +1,10 @@
 //! Offscreen PNGs (`harness = false`): renders the real views with `HeadlessAppContext` +
 //! `capture_screenshot` (GPUI's offscreen Metal renderer; no window server capture, so no Screen
 //! Recording permission) from fixture state, and writes
-//! PNGs in `target/screenshots/`, including the scheduling scene. The permission scenes (a Pi
-//! write, a long Hermes diff, several choices, a narrow window, a question from a background
-//! schedule and the permissions panel) go to the fixture's approvals directory under the
+//! PNGs in `target/screenshots/`, including the scheduling scene. The permission scenes (a
+//! synthetic Pi write — ordinary workspace writes proceed silently — a long Hermes diff, several
+//! choices, a narrow window, a question from a background schedule and the permissions panel) go
+//! to the fixture's approvals directory under the
 //! repository root (`training/permissions/artifacts/approvals/screenshots/`, git-ignored).
 //!
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails.
@@ -197,6 +198,7 @@ fn main() {
     }
     let default = (FX.windows.default.width, FX.windows.default.height);
     let approval_scenes: [(&str, SceneFn, (f32, f32)); 7] = [
+        // Synthetic: an ordinary workspace write does not ask.
         ("pi-write", scene_approval_pi_write, default),
         ("hermes-long-diff", scene_approval_hermes_diff, default),
         ("multiple-options", scene_approval_options, default),
@@ -274,7 +276,7 @@ struct Scene {
     snapshot: watch::Sender<HostSnapshot>,
     /// Seeds the fake history responder (only test support reads it).
     store: Arc<Store>,
-    _history: FakeHistory,
+    history: FakeHistory,
     _commands: mpsc::UnboundedReceiver<Command>,
     _done: oneshot::Sender<()>,
     _dir: tempfile::TempDir,
@@ -397,7 +399,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         events: events_tx,
         snapshot: snapshot_tx,
         store,
-        _history: history,
+        history,
         _commands: commands_rx,
         _done: done_tx,
         _dir: dir,
@@ -984,7 +986,8 @@ fn asking_in_ferry(
     Ok(())
 }
 
-/// Pi asks before writing a new file; its details are open.
+/// Synthetic. An ordinary workspace write proceeds silently and does not ask. This scene is the
+/// question a protected write would show, with its details open.
 fn scene_approval_pi_write(scene: &mut Scene) -> Result<()> {
     let details = [
         "Pi · write",
@@ -1270,8 +1273,8 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
         summary: summary.into(),
     })
     .collect();
-    scene.send(Event::PermissionHistory(history));
-    scene.cx.run_until_parked();
+    scene.history.set_permissions(history);
+    scene.click("show-history")?;
     Ok(())
 }
 
