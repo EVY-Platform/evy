@@ -37,6 +37,20 @@ Only set `EVY_ALLOW_CUSTOM_GATEWAY=1` for a gateway you trust. Runtime container
 
 EVY stores data in `~/Library/Application Support/EVY/default`. The `--data-dir` flag takes precedence over `EVY_DATA_DIR`. Run `cargo run -p evy-desktop -- --help` for all options.
 
+### Permissions
+
+Pi and Hermes start with EVY's time and schedule tools. To enable [native file tools](docs/architecture.html#native-tools), set `native_tools.pi` or `native_tools.hermes` to `["files"]` in [config/host.json](config/host.json). Restart with `cargo run -p evy-desktop` to pick up the change.
+
+EVY allows routine reads and edits inside the workspace without prompting. Hermes asks its own question before an edit reaches EVY's gate. A file path in the question can match an earlier read and cause EVY to answer automatically. The gate still checks the edit separately. See [how questions are matched](docs/architecture.html#permission-limits).
+
+By default, EVY can ask local Ollama to interpret chat messages even with file tools off. In `shadow` mode, neither inferred requests nor prohibitions affect permissions. Only [`enforce` mode](docs/architecture.html#intent) uses matched instructions from the current turn. Scheduled runs have no such instructions.
+
+**When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, but the [gate can time out sooner](docs/architecture.html#permission-protocols). **Stop** declines the question and cancels approvals that haven't been claimed. EVY can offer **Allow and remember** below high risk. Hermes' own questions never offer it.
+
+**Permissions** in the chat header lists grants saved on this Mac and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the button stays on **Revoking…**, the grant may still be active. See [questions and their lifetime](docs/architecture.html#questions).
+
+**To turn file tools off**, quit EVY, set both lists to `[]` and restart with the same command. [Disabling file tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
+
 ### Try syncing two hosts
 
 ```sh
@@ -56,10 +70,22 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-The live tests need Docker and Ollama:
+Run each live suite serially. The runtime and engine tests need Docker and Ollama serving `qwen3.5:9b-mlx`.
 
 ```sh
-cargo test -p evy-host --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
+cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
+```
+
+The tool and approval tests use a scripted model and need only Docker.
+
+```sh
+cargo test --locked -p evy-host --test live_tools --test live_approvals -- --ignored --test-threads=1
+```
+
+The intent benchmark uses a separate Ollama model. Install it with `ollama pull qwen3.5:9b`. The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`.
+
+```sh
+cargo test --locked -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture
 ```
 
 ## Explore the design
@@ -68,5 +94,5 @@ cargo test -p evy-host --test live_pi --test live_hermes --test live_engine --te
 - [Roadmap](docs/roadmap.md) sets out the seven milestones and how to tell when each is complete.
 - [Phase 1 user experience](docs/phase_1.md) walks through installation, device pairing and everyday requests.
 - [Phase 1 technical design](docs/phase_1_specs.md) describes how devices run tasks and keep conversations in sync.
-- [Desktop architecture](docs/architecture.html) explains how the macOS app works and how to run the live tests.
+- [Desktop architecture](docs/architecture.html) explains how the macOS app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [optional classifier](docs/architecture.html#classifier).
 - [Tools and protocols](docs/tools.md) records the options under consideration and the questions still open.
