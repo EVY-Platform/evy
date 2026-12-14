@@ -58,7 +58,8 @@ pub struct RunSpec {
     pub env: Vec<(String, String)>,
     /// `-w`.
     pub workdir: Option<String>,
-    /// `-u` (`user`, `uid` or `uid:gid`). `None` keeps the image's `USER`.
+    /// `-u` (`user`, `uid` or `uid:gid`). `None` keeps the image's `USER`, or on the host network
+    /// runs as this process (see [`run_args`]).
     pub user: Option<String>,
     /// `--entrypoint` (one executable; replaces the image's `ENTRYPOINT` and drops its `CMD`).
     /// Its arguments go in `args`.
@@ -77,7 +78,8 @@ pub struct ExecSpec {
     pub workdir: Option<String>,
     /// `-e KEY=VALUE`.
     pub env: Vec<(String, String)>,
-    /// `-u` (`user`, `uid` or `uid:gid`). `None` keeps the container's user.
+    /// `-u` (`user`, `uid` or `uid:gid`). `None` keeps the container's user, the one
+    /// `docker run` gave it.
     pub user: Option<String>,
     /// [`Docker::exec_capture`] only: kill the `docker exec` client and fail after this long.
     /// `None` waits indefinitely. The process inside the container is *not* killed.
@@ -252,9 +254,9 @@ impl Docker {
         Ok(())
     }
 
-    /// `docker run -d [--network=host] --name <name> [-u ..] [-w ..] [-e ..] [--mount ..]
-    /// [--entrypoint ..] <image> [args]` (no `--rm`); returns the container id. Gives up after
-    /// the configured run timeout.
+    /// `docker run -d [--network=host -u uid:gid] --name <name> [-u ..] [-w ..] [-e ..]
+    /// [--mount ..] [--entrypoint ..] <image> [args]` (no `--rm`); returns the container id. Gives
+    /// up after the configured run timeout.
     pub async fn run_detached(&self, spec: &RunSpec) -> Result<String> {
         self.run_detached_within(spec, self.cli.timing.run_timeout)
             .await
@@ -276,9 +278,9 @@ impl Docker {
         Ok(id.to_string())
     }
 
-    /// `docker run -i --rm [--network=host] --name <name> [-u ..] [-w ..] [-e ..] [--mount ..]
-    /// [--entrypoint ..] <image> [args]` as a command ready for `AcpConnection::spawn` (stdio and
-    /// `kill_on_drop` not yet configured).
+    /// `docker run -i --rm [--network=host -u uid:gid] --name <name> [-u ..] [-w ..] [-e ..]
+    /// [--mount ..] [--entrypoint ..] <image> [args]` as a command ready for
+    /// `AcpConnection::spawn` (stdio and `kill_on_drop` not yet configured).
     pub fn run_interactive_command(&self, spec: &RunSpec) -> Command {
         self.command(&run_args(spec, RunMode::Interactive, self.network))
     }
@@ -469,9 +471,15 @@ fn run_args(spec: &RunSpec, mode: RunMode, network: DockerNetwork) -> Vec<OsStri
         RunMode::Detached => args.push("-d".into()),
         RunMode::Interactive => args.extend(os_args(["-i", "--rm"])),
     }
-    // Bridge is Docker's default, so naming it would change the argv macOS runs today.
+    // Bridge is Docker's default, so naming it would change the argv macOS runs today. The host
+    // network means a Linux engine with no Docker Desktop file-sharing layer, so the image user
+    // could not write a data directory owned by this process: run as this process instead.
+    // `docker exec` inherits both.
     if network == DockerNetwork::Host {
         args.push("--network=host".into());
+        if spec.user.is_none() {
+            args.extend(os_args(["-u", &process_user()]));
+        }
     }
     args.extend(os_args(["--name", &spec.name]));
     push_common(
@@ -538,17 +546,12 @@ fn exec_args(container: &str, spec: &ExecSpec) -> Vec<OsString> {
     args
 }
 
-/// `uid:gid` for `--user` when the container shares this machine's network, otherwise `None`.
-///
-/// A Linux container has no Docker Desktop file-sharing layer, so the image user cannot write a
-/// data directory owned by this process. macOS keeps the image's `USER`.
-pub(crate) fn host_user_arg(settings: &DockerSettings) -> Option<String> {
-    (settings.network() == DockerNetwork::Host).then(|| {
-        // SAFETY: these only read this process's credentials.
-        let uid = unsafe { libc::getuid() };
-        let gid = unsafe { libc::getgid() };
-        format!("{uid}:{gid}")
-    })
+/// `uid:gid` of this process.
+fn process_user() -> String {
+    // SAFETY: these only read this process's credentials.
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    format!("{uid}:{gid}")
 }
 
 fn push_common(
@@ -840,15 +843,17 @@ pub(crate) mod tests {
         assert_eq!(args.last().unwrap(), "value");
     }
 
-    /// `--network=host` is a `docker run` option in both modes. `docker exec` inherits the
-    /// container's network, so it does not repeat the flag. Bridge argv is the tests above.
+    /// `--network=host` and, unless the spec names a user, this process's `-u` are `docker run`
+    /// options in both modes. `docker exec` inherits the container's network and user, so it
+    /// repeats neither. Bridge argv is the tests above.
     #[test]
-    fn host_network_is_a_run_flag_only() {
+    fn host_network_and_user_are_run_flags_only() {
         let spec = full_run_spec();
         let mut detached = strings(&run_args(&spec, RunMode::Detached, DockerNetwork::Bridge));
         let host = strings(&run_args(&spec, RunMode::Detached, DockerNetwork::Host));
         detached.insert(2, "--network=host".to_string());
         assert_eq!(host, detached);
+        let user = process_user();
 
         let interactive = RunSpec {
             name: "evy-1a2b3c4d-pi".into(),
@@ -866,6 +871,8 @@ pub(crate) mod tests {
                 "-i",
                 "--rm",
                 "--network=host",
+                "-u",
+                &user,
                 "--name",
                 "evy-1a2b3c4d-pi",
                 "evy-runtime-pi:1.8.0-69377cb5",
@@ -890,6 +897,8 @@ pub(crate) mod tests {
                 "-i",
                 "--rm",
                 "--network=host",
+                "-u",
+                &user,
                 "--name",
                 "evy-1a2b3c4d-pi",
                 "evy-runtime-pi:1.8.0-69377cb5",
@@ -1335,11 +1344,14 @@ esac"#,
             .unwrap_err()
             .to_string();
         let command = match docker.network {
-            DockerNetwork::Bridge => "docker run -d --name evy-a img:1",
-            DockerNetwork::Host => "docker run -d --network=host --name evy-a img:1",
+            DockerNetwork::Bridge => "docker run -d --name evy-a img:1".to_owned(),
+            DockerNetwork::Host => format!(
+                "docker run -d --network=host -u {} --name evy-a img:1",
+                process_user()
+            ),
         };
         assert!(
-            err.contains(command) && err.contains("timed out after"),
+            err.contains(&command) && err.contains("timed out after"),
             "{err}"
         );
         assert!(started.elapsed() < TEST_DATA.elapsed_bound_ms);
