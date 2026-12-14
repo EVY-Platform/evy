@@ -1,0 +1,105 @@
+{
+  "inputs": {
+    "HERMES_VERSION": "1.0.0",
+    "HERMES_COMMIT": "2e0157dd930767521e3f9ed1a7f61a7b59a0576d",
+    "UV": "{root}/uv",
+    "PYTHON": "{root}/python",
+    "HERMES": "{root}/hermes",
+    "VENV_BIN": "{HERMES}/.venv/bin",
+    "SCRATCH": "{root}/scratch"
+  },
+  "archives": {
+    "hermes": {
+      "url": "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/{HERMES_COMMIT}",
+      "strip_components": 1,
+      "sha256": "1b8bca77f44853bcf35a143edaf7b924b523ce756628f806c2682b6f519868a5"
+    }
+  },
+  "environment": {
+    "path": ["{UV}"],
+    "set": {
+      "HOME": "{SCRATCH}/home",
+      "UV_PYTHON_INSTALL_DIR": "{PYTHON}",
+      "UV_PYTHON_BIN_DIR": "{SCRATCH}/bin",
+      "UV_CACHE_DIR": "{SCRATCH}/uv-cache",
+      "UV_TOOL_DIR": "{SCRATCH}/uv-tools",
+      "UV_PYTHON_PREFERENCE": "only-managed",
+      "UV_NO_CONFIG": "1",
+      "XDG_DATA_HOME": "{SCRATCH}/data",
+      "XDG_CACHE_HOME": "{SCRATCH}/cache",
+      "XDG_CONFIG_HOME": "{SCRATCH}/config",
+      "PYTHONDONTWRITEBYTECODE": "1"
+    }
+  },
+  "steps": [
+    { "unpack": "uv", "into": "{UV}" },
+    { "run": ["{UV}/uv", "python", "install", "--no-bin", "{PYTHON_VERSION}"], "cwd": "{root}" },
+    { "unpack": "hermes", "into": "{HERMES}" },
+    { "remove": ["{HERMES}/website", "{HERMES}/apps", "{HERMES}/tests"] },
+    {
+      "run": ["{UV}/uv", "sync", "--frozen", "--no-dev", "--extra", "acp", "--extra", "mcp", "--python", "{PYTHON_VERSION}"],
+      "cwd": "{HERMES}"
+    },
+    {
+      "write_json": "{HERMES}/install-stamp.json",
+      "why": "The stamp a packaged Hermes reads. distribution stays \"docker\", as in the image EVY used to build: any other value makes Hermes try to install its default plugins over the network.",
+      "value": {
+        "schemaVersion": 2,
+        "commit": "{HERMES_COMMIT}",
+        "branch": "main",
+        "dirty": false,
+        "source": "ci",
+        "distribution": "docker",
+        "updateMechanism": "external",
+        "baseVersion": "{HERMES_VERSION}",
+        "displayVersion": "{HERMES_VERSION}",
+        "distance": 0,
+        "tag": null
+      }
+    },
+    { "remove": ["{SCRATCH}"] }
+  ],
+  "install_checks": [
+    {
+      "minimum": ["{VENV_BIN}/python", "-I", "-c", "import sqlite3; print(sqlite3.sqlite_version)"],
+      "at_least": "{SQLITE_MINIMUM}",
+      "what": "SQLite in Hermes' Python"
+    }
+  ],
+  "checks": [
+    { "json": "{HERMES}/install-stamp.json", "field": "commit", "equals": "{HERMES_COMMIT}" }
+  ],
+  "versions": {
+    "hermes": "{HERMES_VERSION}",
+    "commit": "{HERMES_COMMIT|short}"
+  },
+  "launch": {
+    "bin": "{VENV_BIN}",
+    "executable": "hermes",
+    "python": "python",
+    "source": "{HERMES}",
+    "path": ["{VENV_BIN}"],
+    "pass": ["HOME"],
+    "env": {
+      "HERMES_HOME": "{data}",
+      "HERMES_GATEWAY_LOCK_DIR": "{locks}",
+      "PYTHONUNBUFFERED": "1",
+      "PYTHONDONTWRITEBYTECODE": "1"
+    },
+    "gateway": ["gateway", "run"],
+    "profile": "evy",
+    "import_dir": "evy-import",
+    "locks": "gateway-locks",
+    "log": "hermes-gateway.log",
+    "record": "gateway.json",
+    "control_socket": {
+      "pointer": "gateway.sock.path",
+      "dir_prefix": "hermes-gw-",
+      "socket": "control.sock",
+      "hash_chars": 16,
+      "private_root_prefix": "hgw-",
+      "dir_variables": ["XDG_RUNTIME_DIR", "TMPDIR"],
+      "fallback_dirs": ["/tmp"]
+    }
+  }
+}

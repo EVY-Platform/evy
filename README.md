@@ -18,12 +18,10 @@ On macOS:
 
 - A Mac with Apple silicon.
 - Rust via `rustup`. The repository pins the toolchain.
-- Docker running with access to macOS loopback through `host.docker.internal` or [another gateway](#configuration).
 - Ollama (`brew install ollama`).
 
 On Linux:
 
-- Docker Engine running as the system service, with your user in the `docker` group.
 - Ollama.
 - Rust via `rustup`. The repository pins the toolchain.
 - The system libraries GPUI needs, and a Vulkan driver. Mesa is fine.
@@ -40,7 +38,17 @@ Arch:
 sudo pacman -S clang cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig freetype2 alsa-lib openssl vulkan-icd-loader vulkan-headers vulkan-swrast ttf-dejavu
 ```
 
-EVY starts Ollama, downloads the model for this computer and builds the runtime images as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+Both systems need an internet connection the first time EVY starts each runtime. EVY needs no Docker.
+
+EVY starts Ollama, downloads the model for this computer and installs Pi and Hermes as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+
+### How EVY runs Pi and Hermes
+
+EVY runs Pi and Hermes as ordinary programs on this computer. The first time each one starts, EVY downloads the pinned versions: Node.js 24.24.0 for Pi, uv 0.13.5 and Python 3.14.9 for Hermes, and each runtime at a pinned release or commit. It checks every download against its SHA-256, builds the runtime in `runtimes/installs/` in the data directory, and checks the versions before it uses it. A failed or interrupted install leaves nothing behind and starts again next time. When the pins change, EVY builds the new install and removes the old one. The pins are in [`config/runtimes/toolchain.json`](config/runtimes/toolchain.json) and `config/runtimes/<runtime>/install.json`.
+
+Each runtime keeps its profile, sessions and workspace in the data directory. EVY never reads or writes `~/.pi`, `~/.hermes`, `~/.npm` or `~/.local`. It starts each runtime with a short list of environment variables, such as `PATH`, the locale and proxy settings, so the API keys and tokens in your shell don't reach it. The runtimes reach EVY's tool server on `127.0.0.1` only.
+
+To stop a runtime, EVY asks its whole process group to quit, then ends it after a timeout. If EVY crashed, its next start ends what the last run left behind. It checks a recorded process's start time first, so it never signals an unrelated program that reused the process ID.
 
 ### Start the app
 
@@ -52,18 +60,14 @@ Wait for **Ready** before sending a message. Press ⌘D (Ctrl+D on Linux) to ins
 
 ### Configuration
 
-EVY works out of the box and never reads a `.env` file. To change the model (`EVY_MODEL`), Ollama address (`EVY_OLLAMA_URL`) or Docker gateway (`EVY_DOCKER_HOSTNAME`), export the variable in your shell and restart EVY from that shell. See [`.env.example`](.env.example) for all overrides and defaults.
-
-Only set `EVY_ALLOW_CUSTOM_GATEWAY=1` for a gateway you trust. Runtime containers send the MCP access token to it over plain HTTP.
+EVY works out of the box and never reads a `.env` file. To change the model (`EVY_MODEL`) or Ollama address (`EVY_OLLAMA_URL`), export the variable in your shell and restart EVY from that shell. Both runtimes use the same Ollama address as EVY. See [`.env.example`](.env.example) for all overrides and defaults.
 
 On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Linux it uses `$XDG_DATA_HOME/EVY/default` when `XDG_DATA_HOME` is an absolute path, and `~/.local/share/EVY/default` otherwise. The `--data-dir` flag takes precedence over `EVY_DATA_DIR`. Run `cargo run -p evy-desktop -- --help` for all options.
 
 ### On Linux
 
-- Runtime containers use this computer's network and run as your user, so the data directory stays yours. The native file tools rely on this identity to read their owner-only credentials through a read-only mount. Use Docker Engine without user namespace remapping.
 - An Ollama that is already running as a system service keeps its own context length. Set `OLLAMA_CONTEXT_LENGTH=65536` for that service, or stop it and let EVY start Ollama.
 - If a firewall blocks local discovery, use the relay or pass `--peer-addr`.
-- Not supported yet: Docker Desktop for Linux, rootless Docker, Podman, and SELinux-enforcing hosts.
 
 ### Permissions
 
@@ -92,7 +96,7 @@ This starts two connected hosts on the same computer with separate data director
 [GitHub Actions](.github/workflows/ci.yml) checks every pull request and push to `dev`.
 Run the same checks from the repository root with Rust, Python 3 and `jq` installed.
 Activate the [Python 3.12 training environment](training/permissions/README.md) for
-the CatBoost tests. The default tests run without Docker or Ollama.
+the CatBoost tests. The default tests run without Ollama and install nothing.
 
 ```sh
 cargo fmt --all -- --check
@@ -108,13 +112,13 @@ run Clippy and the workspace tests. The desktop tests render seven scenes in
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-Run each live suite serially. The runtime and engine tests need Docker and Ollama serving the configured model for your platform.
+Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform.
 
 ```sh
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
 ```
 
-The tool and approval tests use a scripted model and need only Docker.
+The tool and approval tests use a scripted model and need no Ollama. The browser test in `live_browser` is not ported yet: its disposable Chromium ran beside the runtime's Docker container, so it fails at once.
 
 ```sh
 cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1
@@ -143,7 +147,7 @@ The default run is `cargo test` and `cargo clippy` inside the container. It need
 scripts/linux-test.sh ubuntu --live
 ```
 
-`--live` also runs the live tests and checks that the window opens. It adds the runtime images and a 2 GB model.
+`--live` also runs the live tests and checks that the window opens. It adds the runtime installs and a 2 GB model.
 
 ```sh
 scripts/linux-test.sh ubuntu --clean

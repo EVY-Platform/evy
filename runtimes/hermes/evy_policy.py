@@ -1,6 +1,6 @@
 """EVY's gate for Hermes' native tools, and the launcher of the gateway that runs them.
 
-The host stages this file read-only, outside both of Hermes' writable mounts, and launches the
+The host stages this file read-only, outside both of Hermes' writable folders, and launches the
 gateway through it only while a native tool group is on and the staged copy matches the digest
 EVY packaged:
 
@@ -95,6 +95,11 @@ def canonical(value):
 
 
 def located(fd):
+    """Where an open descriptor really is: from /proc on Linux, from F_GETPATH on macOS."""
+    if sys.platform == "darwin":
+        import fcntl
+
+        return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
     return os.readlink(f"/proc/self/fd/{fd}")
 
 

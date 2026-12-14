@@ -10,6 +10,7 @@
   "operation_timeout_ms": 30000,
   "startup_timeout_ms": 60000,
   "long_operation_timeout_ms": 120000,
+  "install_timeout_ms": 1800000,
   "background_refresh_ms": 5000,
   "refresh_interval_ms": 50,
   "offline_gap_ms": 60000,

@@ -1,21 +1,26 @@
-//! Pi adapter: `@earendil-works/pi-coding-agent` + `pi-acp` in Docker, one container per ACP
-//! connection.
+//! Pi adapter: `@earendil-works/pi-coding-agent` + `pi-acp`, installed in EVY's data folder (see
+//! [`install`]) and started as a child process, one per ACP connection.
 //!
 //! | | |
 //! | --- | --- |
-//! | `prepare` | build the [`image::pi`] tag from its Dockerfile template and inputs if missing; render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
-//! | `start` | `docker rm -f <name>`; spawn `docker run -i --rm --name <name> <image>` with the Pi home and workspace bind-mounted, as the ACP child |
+//! | `prepare` | install the pinned Node, Pi and pi-acp if missing ([`install::Installer::ensure`]); render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
+//! | `start` | end a pi-acp an earlier start left running; check the install ([`install::Installer::locate`]); start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`), as the ACP child; record it in `runtimes/pi/process.json` |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
-//! | `stop` | wait, within the stop timeout, for `--rm` to remove the container after the client exited, then `docker rm -f` |
+//! | `stop` | SIGTERM to the process group (pi-acp and the Pi it started), wait within the stop wait, then SIGKILL |
+//! | `cleanup` | end the recorded process group, if it is still the one EVY started |
+//!
+//! The child's environment is the toolchain's allow-list plus the launch section of
+//! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
+//! `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it.
 //!
 //! Native tools (`native_tools.pi` in the settings, packaged with `files`) run only behind EVY's gate,
 //! `runtimes/pi/evy-approval.ts` (see [`policy`]): `prepare` stages it, every `start` verifies it,
-//! writes this launch's gate file, mounts its directory read-only and names the extension in
+//! writes this launch's gate file, names the file in `EVY_GATE_CONFIG` and the extension in
 //! `settings.json`. A missing or modified gate leaves the extension out: Pi then runs with EVY's
 //! tools only.
 //!
-//! Facts: `NPM_CONFIG_OFFLINE=true` is baked into the image; `defaultTools: []` keeps Pi's
+//! Facts: `NPM_CONFIG_OFFLINE=true` is set at launch; `defaultTools: []` keeps Pi's
 //! built-in tools off by themselves; EVY's gate extension activates the file tools once its hook
 //! is installed, and the managed `mcp.json` supplies EVY's tools.
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
@@ -25,37 +30,57 @@
 //! Stop: `session/cancel` and wait for `stopReason: "cancelled"` before closing stdin (closing
 //! stdin mid-turn leaves an unanswered user message in Pi's file).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
 use crate::config::{
-    AcpSettings, DataLayout, DockerSettings, HostConfig, ModelSettings, PiLifecycle, ToolSettings,
+    AcpSettings, DataLayout, HostConfig, ModelSettings, PiLifecycle, ToolSettings,
 };
 use crate::contracts::PI_SESSION;
 use crate::record::now_ms;
-use crate::runtime::docker::{Docker, Mount, RunSpec};
-use crate::runtime::policy::{Activation, GateEndpoint, ToolGroup};
+use crate::runtime::install::{self, Installed, Installer};
+use crate::runtime::policy::{Activation, GateEndpoint, GateLaunch, ToolGroup};
+use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    container_name, image, pi_session, policy, profiles, valid_session_id, write_atomic,
-    write_atomic_private,
+    pi_session, policy, profiles, valid_session_id, write_atomic, write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
+
+/// The `launch` section of `config/runtimes/pi/install.json`. Templates may name the install's
+/// values, `{home}` (Pi's `HOME`) and `{agent}` (its agent directory).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PiLaunch {
+    program: String,
+    args: Vec<String>,
+    /// In front of the search path.
+    path: Vec<String>,
+    env: BTreeMap<String, String>,
+    /// Below the agent's `sessions/`: imported sessions.
+    import_dir: String,
+    /// In `runtimes/pi/`: the running pi-acp, for cleanup after a crash.
+    record: String,
+}
+
+static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
+    install::launch_section(RuntimeKind::Pi).expect("packaged Pi launch section is valid")
+});
 
 pub struct PiAdapter {
     layout: DataLayout,
     model: ModelSettings,
-    docker: DockerSettings,
     lifecycle: PiLifecycle,
     acp: AcpSettings,
-    container: String,
+    installer: Installer,
     tools: Option<ToolEndpoint>,
     /// The native tool groups the settings enable.
     groups: Vec<ToolGroup>,
@@ -64,24 +89,26 @@ pub struct PiAdapter {
     timing: ToolSettings,
     /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
     log: Mutex<LogSink>,
+    /// The process group of the running pi-acp.
+    group: Mutex<Option<u32>>,
 }
 
 impl PiAdapter {
-    /// `host_id` names the container (`evy-<first 8 chars>-pi`). Never fails: Docker is located
-    /// lazily, so a missing Docker shows up as a `prepare`/`start` error.
-    pub fn new(config: &HostConfig, host_id: &str) -> Self {
+    /// Never fails: a missing or broken install shows up as a `prepare`/`start` error.
+    pub fn new(config: &HostConfig) -> Self {
+        let layout = config.layout();
         PiAdapter {
-            layout: config.layout(),
+            installer: Installer::new(layout.installs_dir(), &config.settings),
+            layout,
             model: config.settings.model().clone(),
-            docker: config.settings.docker().clone(),
             acp: config.settings.engine().acp.clone(),
             lifecycle: config.settings.pi().clone(),
-            container: container_name(host_id, RuntimeKind::Pi),
             tools: None,
             groups: config.settings.native_tools(RuntimeKind::Pi).to_vec(),
             gate: None,
             timing: config.settings.tools(),
             log: Mutex::new(LogSink::discard()),
+            group: Mutex::new(None),
         }
     }
 
@@ -96,29 +123,90 @@ impl PiAdapter {
         self
     }
 
-    /// Writes the profile and returns the `docker run` arguments of the next start. With a native
-    /// tool group on, verifies the staged gate first: only an intact gate is mounted and named
-    /// in the profile; otherwise Pi starts with EVY's tools alone and `log` says why.
-    pub fn launch(&self, log: &LogSink) -> Result<RunSpec> {
+    /// The same adapter with another installer (tests).
+    #[cfg(test)]
+    fn with_installer(mut self, installer: Installer) -> Self {
+        self.installer = installer;
+        self
+    }
+
+    /// Writes the profile and returns how the next start runs pi-acp from the verified install.
+    /// With a native tool group on, verifies the staged gate first: only an intact gate is named
+    /// in the profile and the environment; otherwise Pi starts with EVY's tools alone and `log`
+    /// says why.
+    pub fn launch(&self, log: &LogSink) -> Result<LaunchSpec> {
+        let installed = self.installer.locate(install::packaged(RuntimeKind::Pi)?)?;
+        self.launch_from(&installed, log)
+    }
+
+    fn launch_from(&self, installed: &Installed, log: &LogSink) -> Result<LaunchSpec> {
+        let workspace = self.workspace();
         let activation = policy::activate(
             &self.layout,
             RuntimeKind::Pi,
             &self.groups,
             self.gate.as_ref(),
             self.timing,
+            &GateLaunch {
+                workspace: workspace.clone(),
+                program: None,
+            },
             log,
         );
         self.write_config(activation.as_ref())?;
-        let mut spec = self.run_spec();
-        if let Some(activation) = &activation {
-            activation.apply_to(&mut spec);
-        }
-        Ok(spec)
+        self.spec(installed, activation.as_ref())
+    }
+
+    /// How pi-acp runs the profile as it is on disk, with no gate named: no profile write and no
+    /// staging (tests that edit the profile before a start).
+    pub fn run_spec(&self) -> Result<LaunchSpec> {
+        let installed = self.installer.locate(install::packaged(RuntimeKind::Pi)?)?;
+        self.spec(&installed, None)
+    }
+
+    fn spec(&self, installed: &Installed, activation: Option<&Activation>) -> Result<LaunchSpec> {
+        let workspace = self.workspace();
+        let home = self.layout.pi_home();
+        let agent = self.agent_dir();
+        let extra = [("home", path_text(&home)?), ("agent", path_text(&agent)?)];
+        let extra: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (*k, *v)).collect();
+        let path = LAUNCH
+            .path
+            .iter()
+            .map(|p| installed.path(p, &extra))
+            .collect::<Result<Vec<_>>>()?;
+        let mut set = LAUNCH
+            .env
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), installed.fill(v, &extra)?)))
+            .collect::<Result<Vec<_>>>()?;
+        set.extend(activation.map(Activation::env));
+        Ok(LaunchSpec {
+            program: installed.path(&LAUNCH.program, &extra)?,
+            args: LAUNCH
+                .args
+                .iter()
+                .map(|a| installed.fill(a, &extra))
+                .collect::<Result<_>>()?,
+            cwd: workspace,
+            env: self.installer.host().child(&[], &path, &set)?,
+        })
     }
 
     /// `<pi-home>/agent` (Pi's `PI_CODING_AGENT_DIR`).
     pub fn agent_dir(&self) -> PathBuf {
         self.layout.pi_home().join(&PI_SESSION.layout.agent_dir)
+    }
+
+    /// The workspace: pi-acp's working folder and every session's cwd.
+    fn workspace(&self) -> PathBuf {
+        self.layout.pi_workspace()
+    }
+
+    fn record_path(&self) -> PathBuf {
+        self.layout
+            .runtime_dir(RuntimeKind::Pi)
+            .join(&LAUNCH.record)
     }
 
     /// Where `import_history` writes `session_id`.
@@ -147,36 +235,22 @@ impl PiAdapter {
     pub fn import_path(&self, session_id: &str) -> PathBuf {
         self.agent_dir()
             .join(&PI_SESSION.layout.sessions_dir)
-            .join(&image::pi().container.import_dir)
+            .join(&LAUNCH.import_dir)
             .join(format!("{session_id}.{}", PI_SESSION.layout.extension))
-    }
-
-    /// The `docker run` arguments of the ACP child.
-    pub fn run_spec(&self) -> RunSpec {
-        let image = image::pi();
-        RunSpec {
-            name: self.container.clone(),
-            image: image.tag.clone(),
-            mounts: vec![
-                Mount::new(self.layout.pi_home(), &image.container.home),
-                Mount::new(self.layout.pi_workspace(), &image.container.workspace),
-            ],
-            ..RunSpec::default()
-        }
     }
 
     fn log(&self) -> LogSink {
         self.log.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Write the EVY-managed config files and create the mount directories.
+    /// Write the EVY-managed config files and create Pi's folders.
     fn write_config(&self, gate: Option<&Activation>) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
             agent
                 .join(&PI_SESSION.layout.sessions_dir)
-                .join(&image::pi().container.import_dir),
-            self.layout.pi_workspace(),
+                .join(&LAUNCH.import_dir),
+            self.workspace(),
         ] {
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -201,27 +275,48 @@ impl PiAdapter {
         )
     }
 
-    /// Polls until the container is gone or `limit` elapsed; true if it is gone. Each `docker ps`
-    /// is bounded by the time left, so a stalled daemon cannot hold `stop` past `limit`.
-    async fn wait_gone(&self, docker: &Docker, limit: Duration) -> Result<bool> {
-        let deadline = Instant::now() + limit;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match docker.ps_names_within(&self.container, remaining).await {
-                Ok(names) if !names.contains(&self.container) => return Ok(true),
-                Ok(_) => {}
-                // Out of time while `docker ps` ran: not known to be gone. Intended: `stop` then
-                // `rm -f`s it, which is safe for Pi's one-per-connection container and succeeds
-                // when it is already missing.
-                Err(_) if Instant::now() >= deadline => return Ok(false),
-                Err(e) => return Err(e),
-            }
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-            tokio::time::sleep(self.lifecycle.stop_poll).await;
+    /// The command line the next start runs, for display (nothing is written).
+    fn launch_preview(&self, plan: &install::Plan) -> Option<String> {
+        let dir = plan.dir(self.installer.installs());
+        let installed = Installed::unchecked(plan, &dir)?;
+        let home = self.layout.pi_home();
+        let agent = self.agent_dir();
+        let extra = [("home", home.to_str()?), ("agent", agent.to_str()?)];
+        let program = installed.fill(&LAUNCH.program, &extra).ok()?;
+        let args = LAUNCH
+            .args
+            .iter()
+            .map(|a| installed.fill(a, &extra).ok())
+            .collect::<Option<Vec<_>>>()?;
+        Some(
+            std::iter::once(program)
+                .chain(args)
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+
+    /// Ends the running pi-acp's process group: SIGTERM, the stop wait, then SIGKILL.
+    async fn end_group(&self) {
+        let group = self.group.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(group) = group
+            && !process::stop_group(group, self.lifecycle.stop_wait, self.lifecycle.stop_poll).await
+        {
+            self.log().warn(
+                RuntimeKind::Pi.as_str(),
+                format!(
+                    "pi-acp did not stop within {:?}; it was killed",
+                    self.lifecycle.stop_wait
+                ),
+            );
         }
     }
+}
+
+/// A path as the UTF-8 text a template takes.
+pub(crate) fn path_text(path: &Path) -> Result<&str> {
+    path.to_str()
+        .with_context(|| format!("{} is not valid UTF-8", path.display()))
 }
 
 /// Every `*.jsonl` under `dir` whose header `id` is `session_id`.
@@ -265,22 +360,26 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
-        let image = image::pi();
+        let plan = install::packaged(RuntimeKind::Pi).ok();
         RuntimeDescription {
             kind: RuntimeKind::Pi,
-            image: image.tag.clone(),
-            container: self.container.clone(),
-            session_cwd: image.container.workspace.clone(),
-            versions: image.versions.clone(),
+            install: plan
+                .map(|plan| plan.dir(self.installer.installs()).display().to_string())
+                .unwrap_or_default(),
+            command: plan
+                .and_then(|plan| self.launch_preview(plan))
+                .unwrap_or_default(),
+            session_cwd: self.workspace().display().to_string(),
+            versions: plan
+                .and_then(|plan| plan.versions().ok())
+                .unwrap_or_default(),
         }
     }
 
     async fn prepare(&self, progress: &ProgressSink) -> Result<()> {
-        let docker = Docker::locate(&self.docker)?;
-        let image = image::pi();
-        progress.report("checking the Pi image…");
-        image
-            .build_if_missing(&docker, progress, "building the Pi image…")
+        progress.report("checking the Pi install…");
+        self.installer
+            .ensure(install::packaged(RuntimeKind::Pi)?, progress)
             .await?;
         progress.report("writing Pi settings…");
         if !self.groups.is_empty() && self.gate.is_some() {
@@ -292,27 +391,38 @@ impl RuntimeAdapter for PiAdapter {
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
         *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log.clone();
-        let docker = Docker::locate(&self.docker)?;
-        docker.rm_force(&self.container).await?;
+        // A pi-acp an earlier start (or a crashed host) left running.
+        self.end_group().await;
+        process::end_recorded(
+            &self.record_path(),
+            self.lifecycle.stop_wait,
+            self.lifecycle.stop_poll,
+        )
+        .await?;
+        // Verified before anything runs from it.
+        let installed = self.installer.locate(install::packaged(RuntimeKind::Pi)?)?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
-        let spec = self.launch(&log)?;
-        let cmd = docker.run_interactive_command(&spec);
+        let spec = self.launch_from(&installed, &log)?;
         log.info(
             RuntimeKind::Pi.as_str(),
-            format!("starting container {}", self.container),
+            format!("starting {}", spec.describe()),
         );
-        match crate::acp::AcpConnection::spawn(cmd, log.clone(), &self.acp).await {
-            Ok((conn, info)) => Ok(StartedRuntime { conn, info }),
-            Err(e) => {
-                if let Err(rm) = docker.rm_force(&self.container).await {
-                    log.warn(
-                        RuntimeKind::Pi.as_str(),
-                        format!("removing {} failed: {rm:#}", self.container),
-                    );
-                }
-                Err(e.context(format!("starting Pi in {}", self.container)))
+        let (conn, info) = crate::acp::AcpConnection::spawn(spec.command(), log.clone(), &self.acp)
+            .await
+            .context("starting Pi")?;
+        if let Some(pid) = conn.pid() {
+            *self.group.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+            let marker = path_text(installed.dir())?;
+            if let Err(e) =
+                ProcessRecord::new(pid, marker).and_then(|r| r.write(&self.record_path()))
+            {
+                log.warn(
+                    RuntimeKind::Pi.as_str(),
+                    format!("recording pi-acp failed: {e:#}"),
+                );
             }
         }
+        Ok(StartedRuntime { conn, info })
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
@@ -327,13 +437,8 @@ impl RuntimeAdapter for PiAdapter {
             api: &provider.api,
             model: self.model.id(),
         };
-        let contents = pi_session::render(
-            session_id,
-            &image::pi().container.workspace,
-            model,
-            turns,
-            now_ms(),
-        );
+        let workspace = self.workspace().display().to_string();
+        let contents = pi_session::render(session_id, &workspace, model, turns, now_ms());
         tokio::task::spawn_blocking(move || {
             if path.exists() {
                 bail!(
@@ -388,31 +493,25 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn stop(&self) -> Result<()> {
-        let docker = Docker::locate(&self.docker)?;
-        // The client has exited (or was killed); `--rm` normally removes the container shortly.
-        if self.wait_gone(&docker, self.lifecycle.stop_wait).await? {
-            return Ok(());
-        }
-        self.log().warn(
-            RuntimeKind::Pi.as_str(),
-            format!(
-                "{} still exists after the client exited; removing it",
-                self.container
-            ),
-        );
-        if let Err(e) = docker.rm_force(&self.container).await {
-            // Racing with `--rm` ("removal already in progress") is fine once it is gone.
-            if !self.wait_gone(&docker, self.lifecycle.stop_wait).await? {
-                return Err(e.context(format!("removing {}", self.container)));
-            }
-        }
+        // The client has exited (or was killed); pi-acp normally exits with it.
+        self.end_group().await;
+        process::end_recorded(
+            &self.record_path(),
+            self.lifecycle.stop_wait,
+            self.lifecycle.stop_poll,
+        )
+        .await?;
         Ok(())
     }
 
     async fn cleanup(&self) -> Result<()> {
-        Docker::locate(&self.docker)?
-            .rm_force(&self.container)
-            .await
+        process::end_recorded(
+            &self.record_path(),
+            self.lifecycle.stop_wait,
+            self.lifecycle.stop_poll,
+        )
+        .await?;
+        Ok(())
     }
 }
 
@@ -430,8 +529,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         host: HostFixture,
-        container: String,
-        mounts: Mounts,
         import_path: ImportPath,
         layout: Layout,
         /// Octal permission bits of the owner-only MCP config.
@@ -440,8 +537,30 @@ mod tests {
         model_override: ModelOverride,
         import: Import,
         native: Native,
-        wait_gone: WaitGone,
         session_ids: SessionIds,
+        launch: LaunchCase,
+    }
+
+    /// The launch of a pre-seeded install; `{install}` is its folder, other paths are below the
+    /// data folder.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LaunchCase {
+        installs: String,
+        program: String,
+        args: Vec<String>,
+        path_first: Vec<String>,
+        home: String,
+        agent: String,
+        workspace: String,
+        env: BTreeMap<String, String>,
+        /// The host process's own variables.
+        host_env: BTreeMap<String, String>,
+        absent: Vec<String>,
+        passed: Vec<String>,
+        versions: BTreeMap<String, String>,
+        command_tail: String,
+        not_installed: String,
     }
 
     #[derive(Deserialize)]
@@ -449,15 +568,6 @@ mod tests {
     struct HostFixture {
         name: String,
         data_dir: String,
-        id: String,
-        short_id: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Mounts {
-        home: String,
-        workspace: String,
     }
 
     #[derive(Deserialize)]
@@ -518,39 +628,6 @@ mod tests {
         decoy_header: String,
     }
 
-    /// Fake `docker` scripts and the limits `wait_gone` is given; `{container}` is the adapter's.
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct WaitGone {
-        stalled_script: String,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        stalled_limit_ms: Duration,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        stalled_bound_ms: Duration,
-        down_script: String,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        down_limit_ms: Duration,
-        listed_script: String,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        listed_limit_ms: Duration,
-        empty_script: String,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        empty_limit_ms: Duration,
-        /// Lists the container while `{marker}` exists in the fake's scratch dir.
-        until_gone_script: String,
-        marker: String,
-        /// When the test removes the marker, after `wait_gone` started.
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        gone_after_ms: Duration,
-        /// Poll cadences compared, smallest first.
-        #[serde(deserialize_with = "crate::config::operational::millis_list")]
-        polls_ms: Vec<Duration>,
-        #[serde(deserialize_with = "crate::config::operational::millis")]
-        until_gone_limit_ms: Duration,
-        /// Checks allowed beyond one per poll while the container was listed.
-        extra_checks: usize,
-    }
-
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct SessionIds {
@@ -566,45 +643,105 @@ mod tests {
 
     fn adapter() -> PiAdapter {
         let h = &FX.host;
-        PiAdapter::new(&HostConfig::new(&h.name, &h.data_dir), &h.id)
+        PiAdapter::new(&HostConfig::new(&h.name, &h.data_dir))
     }
 
     /// An adapter writing below `root`.
     fn adapter_in(root: &Path) -> PiAdapter {
-        PiAdapter::new(&HostConfig::new(&FX.host.name, root), &FX.host.short_id)
+        PiAdapter::new(&HostConfig::new(&FX.host.name, root))
     }
 
     #[test]
     fn names_and_description() {
-        let want = &image::expected_images()["pi"];
+        let l = &FX.launch;
         let a = adapter();
         let d = a.describe();
+        let data = Path::new(&FX.host.data_dir);
         assert_eq!(d.kind, RuntimeKind::Pi);
-        assert_eq!(d.image, image::pi().tag);
-        assert_eq!(d.container, FX.container);
-        assert_eq!(d.session_cwd, want["workspace"]);
-        assert_eq!(serde_json::to_value(&d.versions).unwrap(), want["versions"]);
+        assert_eq!(Path::new(&d.session_cwd), data.join(&l.workspace));
+        assert!(Path::new(&d.install).starts_with(data.join(&l.installs)));
+        assert!(d.command.ends_with(&l.command_tail), "{}", d.command);
+        assert_eq!(d.versions, l.versions);
         assert_eq!(a.kind(), RuntimeKind::Pi);
-    }
-
-    #[test]
-    fn run_spec_mounts_home_and_workspace() {
-        let want = &image::expected_images()["pi"];
-        let spec = adapter().run_spec();
-        assert_eq!(spec.name, FX.container);
-        assert_eq!(spec.image, image::pi().tag);
-        assert_eq!(
-            spec.mounts,
-            vec![
-                Mount::new(&FX.mounts.home, want["home"].as_str().unwrap()),
-                Mount::new(&FX.mounts.workspace, want["workspace"].as_str().unwrap()),
-            ]
-        );
-        assert!(spec.entrypoint.is_none() && spec.args.is_empty() && spec.user.is_none());
         assert_eq!(
             adapter().import_path(&FX.import_path.session_id),
             Path::new(&FX.import_path.path)
         );
+    }
+
+    /// An adapter below `root` whose host process has the fixture's environment, and the install
+    /// it would launch (pre-seeded: nothing is downloaded).
+    fn launching(root: &Path) -> (PiAdapter, Installed) {
+        let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = FX
+            .launch
+            .host_env
+            .iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
+        let config = HostConfig::new(&FX.host.name, root);
+        let installer = Installer::new(config.layout().installs_dir(), &config.settings)
+            .with_host(install::HostEnvironment::from_vars(vars));
+        let a = PiAdapter::new(&config).with_installer(installer);
+        let plan = install::packaged(RuntimeKind::Pi).unwrap();
+        let installed =
+            Installed::unchecked(plan, &plan.dir(&config.layout().installs_dir())).unwrap();
+        (a, installed)
+    }
+
+    /// pi-acp runs from the install, in the workspace, with `HOME` and its agent directory in
+    /// the data folder, and only the allowed part of the host's environment.
+    #[test]
+    fn the_launch_keeps_pi_in_the_data_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = &FX.launch;
+        let (a, installed) = launching(tmp.path());
+        let spec = a.launch_from(&installed, &LogSink::discard()).unwrap();
+        let install = installed.dir().to_str().unwrap();
+        let at = |t: &str| PathBuf::from(fill(t, &[("install", install)]));
+        assert_eq!(spec.program, at(&l.program));
+        let args: Vec<PathBuf> = spec.args.iter().map(PathBuf::from).collect();
+        assert_eq!(args, l.args.iter().map(|a| at(a)).collect::<Vec<_>>());
+        assert_eq!(spec.cwd, tmp.path().join(&l.workspace));
+        assert!(spec.cwd.is_dir());
+        let value = |name: &str| {
+            spec.env_value(name)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            value("HOME").map(PathBuf::from),
+            Some(tmp.path().join(&l.home))
+        );
+        assert_eq!(
+            value("PI_CODING_AGENT_DIR").map(PathBuf::from),
+            Some(tmp.path().join(&l.agent))
+        );
+        assert_eq!(a.agent_dir(), tmp.path().join(&l.agent));
+        for (name, want) in &l.env {
+            assert_eq!(value(name).as_deref(), Some(want.as_str()), "{name}");
+        }
+        for name in &l.absent {
+            assert_eq!(value(name), None, "{name}");
+        }
+        for name in &l.passed {
+            assert_eq!(value(name), l.host_env.get(name).cloned(), "{name}");
+        }
+        let path: Vec<PathBuf> = std::env::split_paths(&value("PATH").unwrap()).collect();
+        let first: Vec<PathBuf> = l.path_first.iter().map(|p| at(p)).collect();
+        assert_eq!(path[..first.len()], first[..]);
+    }
+
+    /// A start checks the install before anything runs.
+    #[tokio::test]
+    async fn a_start_without_an_install_runs_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, _) = launching(tmp.path());
+        let error = a.start(LogSink::discard()).await.err().unwrap();
+        assert!(
+            format!("{error:#}").contains(&FX.launch.not_installed),
+            "{error:#}"
+        );
+        assert!(a.group.lock().unwrap().is_none());
     }
 
     #[test]
@@ -667,10 +804,7 @@ mod tests {
                 o.model.as_str(),
             )]))
             .unwrap();
-        let a = PiAdapter::new(
-            &HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings),
-            &FX.host.short_id,
-        );
+        let a = PiAdapter::new(&HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings));
         a.import_history(&o.session_id, &[]).await.unwrap();
         let text = std::fs::read_to_string(a.import_path(&o.session_id)).unwrap();
         let change: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
@@ -687,7 +821,9 @@ mod tests {
         a.import_history(&i.session_id, &turns).await.unwrap();
         let text = std::fs::read_to_string(a.import_path(&i.session_id)).unwrap();
         assert!(text.starts_with(&i.header_prefix));
-        assert!(text.contains(&i.cwd_field));
+        let workspace = a.workspace();
+        let cwd = fill(&i.cwd_field, &[("workspace", workspace.to_str().unwrap())]);
+        assert!(text.contains(&cwd), "{text}");
         assert!(text.contains(&i.recalled));
         assert_eq!(text.lines().count(), i.lines);
         // Never rewrites an existing session file.
@@ -720,30 +856,6 @@ mod tests {
         assert_eq!(found, vec![native]);
     }
 
-    /// `stop`'s wait is bounded even when `docker ps` never answers; a failing `docker ps` is
-    /// still an error.
-    #[tokio::test]
-    async fn waiting_for_the_container_is_bounded_by_its_deadline() {
-        use crate::runtime::docker::tests::fake_docker;
-        let w = &FX.wait_gone;
-        let a = adapter();
-        let (_dir, stalled) = fake_docker(&w.stalled_script);
-        let started = Instant::now();
-        let gone = a.wait_gone(&stalled, w.stalled_limit_ms).await.unwrap();
-        assert!(!gone);
-        assert!(started.elapsed() < w.stalled_bound_ms);
-
-        let (_dir, down) = fake_docker(&w.down_script);
-        let err = a.wait_gone(&down, w.down_limit_ms).await.unwrap_err();
-        assert!(err.to_string().contains("Cannot connect"), "{err:#}");
-
-        let listed_script = fill(&w.listed_script, &[("container", &FX.container)]);
-        let (_dir, listed) = fake_docker(&listed_script);
-        assert!(!a.wait_gone(&listed, w.listed_limit_ms).await.unwrap());
-        let (_dir, empty) = fake_docker(&w.empty_script);
-        assert!(a.wait_gone(&empty, w.empty_limit_ms).await.unwrap());
-    }
-
     /// New imports take ids up to the shared limit; files an earlier version wrote with ids up to
     /// the legacy length are still found and discarded; longer ids find nothing. Pi itself
     /// reopens a session by the id in its file header, so reopening checks no length.
@@ -772,54 +884,6 @@ mod tests {
         }
     }
 
-    /// `stop` checks Docker once per configured poll while the container is still listed: a
-    /// larger poll means fewer `docker ps` calls for the same wait.
-    #[tokio::test]
-    async fn waiting_for_the_container_checks_docker_once_per_poll() {
-        use crate::runtime::docker::tests::{calls, fake_docker};
-        let w = &FX.wait_gone;
-        let h = &FX.host;
-        let script = fill(
-            &w.until_gone_script,
-            &[("marker", &w.marker), ("container", &FX.container)],
-        );
-        let mut counts = Vec::new();
-        for &poll in &w.polls_ms {
-            let settings =
-                crate::config::Settings::defaults_with(|o| o.timing.poll = poll).unwrap();
-            let a = PiAdapter::new(
-                &HostConfig::new(&h.name, &h.data_dir).with_settings(settings),
-                &h.id,
-            );
-            assert_eq!(a.lifecycle.stop_poll, poll);
-            let (dir, docker) = fake_docker(&script);
-            let marker = dir.path().join(&w.marker);
-            std::fs::write(&marker, "").unwrap();
-            let started = Instant::now();
-            let (gone, ()) = tokio::join!(a.wait_gone(&docker, w.until_gone_limit_ms), async {
-                tokio::time::sleep(w.gone_after_ms).await;
-                std::fs::remove_file(&marker).unwrap();
-            });
-            assert!(gone.unwrap(), "poll {poll:?}");
-            assert!(started.elapsed() >= w.gone_after_ms);
-            let checks = calls(&dir).len();
-            // Polls are at least `poll` apart, so the listed period allows at most one check per
-            // poll (plus the first and the one that finds it gone). At least one check saw it
-            // listed and one saw it gone.
-            let most = usize::try_from(w.gone_after_ms.as_millis() / poll.as_millis()).unwrap()
-                + w.extra_checks;
-            assert!(
-                checks > 1 && checks <= most,
-                "poll {poll:?}: {checks} checks, at most {most}"
-            );
-            counts.push(checks);
-        }
-        assert!(
-            counts.windows(2).all(|pair| pair[0] > pair[1]),
-            "a larger poll checks less often: {counts:?}"
-        );
-    }
-
     #[test]
     fn session_id_check() {
         let ids = &FX.session_ids;
@@ -834,43 +898,45 @@ mod tests {
         }
     }
 
-    /// With the files group on and an intact gate, a launch mounts only the gate's directory,
-    /// read-only, tells Pi where its file is and loads the extension; the image stays the same.
-    /// A modified gate leaves all of that out.
+    /// With the files group on and an intact gate, a launch names the gate's file in the
+    /// environment and loads the extension from its staged path; the install stays the same. A
+    /// modified gate leaves all of that out.
     #[test]
     fn launch_activates_only_an_intact_gate() {
         let tmp = tempfile::tempdir().unwrap();
+        let (plain, installed) = launching(tmp.path());
         let settings = crate::config::Settings::defaults()
             .with_native_tools(RuntimeKind::Pi, &[ToolGroup::Files])
             .unwrap();
         let config = HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings);
         let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
-        let a = PiAdapter::new(&config, &FX.host.id).with_gate(gate);
+        let a = PiAdapter::new(&config)
+            .with_installer(plain.installer.clone())
+            .with_gate(gate);
         let log = LogSink::discard();
+        // The same folders: launch the plain adapter first, or it rewrites the profile.
+        let program = plain.launch_from(&installed, &log).unwrap().program;
         let staged = policy::stage(&a.layout, RuntimeKind::Pi).unwrap();
+        let (variable, credential) = staged.env();
 
-        let spec = a.launch(&log).unwrap();
-        assert_eq!(spec.image, a.run_spec().image);
-        let mounts: Vec<_> = spec.mounts.iter().filter(|m| m.read_only).collect();
-        assert_eq!(mounts, [&staged.mount()]);
-        assert!(spec.env.contains(&staged.env()));
+        let spec = a.launch_from(&installed, &log).unwrap();
+        assert_eq!(spec.program, program);
+        assert_eq!(
+            spec.env_value(&variable).map(PathBuf::from),
+            Some(PathBuf::from(&credential))
+        );
+        assert!(staged.credential().is_file());
         let settings_file = a.agent_dir().join(&PI_SESSION.layout.settings);
-        let extension = policy::container_source(RuntimeKind::Pi);
+        let extension = staged.source().display().to_string();
         assert!(
             std::fs::read_to_string(&settings_file)
                 .unwrap()
                 .contains(&extension)
         );
 
-        let source = staged.dir().join(
-            policy::container_source(RuntimeKind::Pi)
-                .rsplit('/')
-                .next()
-                .unwrap(),
-        );
-        std::fs::write(&source, "export default function () {}\n").unwrap();
-        let spec = a.launch(&log).unwrap();
-        assert_eq!(spec, a.run_spec());
+        std::fs::write(staged.source(), "export default function () {}\n").unwrap();
+        let spec = a.launch_from(&installed, &log).unwrap();
+        assert_eq!(spec.env_value(&variable), None);
         assert!(
             !std::fs::read_to_string(&settings_file)
                 .unwrap()

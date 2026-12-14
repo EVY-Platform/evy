@@ -10,7 +10,7 @@
 //! Run: `cargo test -p evy-desktop --test screenshots`. Exits non-zero if any capture fails.
 //!
 //! With `EVY_LIVE=1` it also renders a live scene set from two **real** engines (real Pi and
-//! Hermes in Docker, the shared Ollama, real sync on loopback) into `target/screenshots/live/`;
+//! Hermes on this machine, the shared Ollama, real sync on loopback) into `target/screenshots/live/`;
 //! see the `live` module.
 
 use std::path::{Path, PathBuf};
@@ -102,6 +102,9 @@ struct LogLines {
 #[serde(deny_unknown_fields)]
 struct LiveFixture {
     loopback: std::net::IpAddr,
+    /// Below `target/tmp`: the runtime installs the live tests share, so a run downloads and
+    /// builds each runtime once.
+    installs_dir: String,
     /// `poll_ms`: the UI is pumped faster than the shared poll so the capture catches the
     /// switch mid-way, a step the shared interval can miss.
     timing: Exceptions,
@@ -471,9 +474,10 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
     };
     s.runtime.description = Some(RuntimeDescription {
         kind: RuntimeKind::Pi,
-        image: "evy-runtime-pi:1.8.0-69377cb5".into(),
-        container: "evy-7f3a9c2e-pi".into(),
-        session_cwd: "/workspace".into(),
+        install: "~/Library/Application Support/EVY/a/runtimes/installs/pi-4c1e9a7d20b35f68".into(),
+        command: "…/pi-4c1e9a7d20b35f68/node/bin/node …/pi-4c1e9a7d20b35f68/pi-acp/dist/index.js"
+            .into(),
+        session_cwd: "~/Library/Application Support/EVY/a/runtimes/pi/workspace".into(),
         versions: [("pi", "1.8.0"), ("pi-acp", "69377cb5")]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -644,9 +648,13 @@ fn log_lines(scene: &Scene) {
         (
             LogLevel::Info,
             "pi",
-            "image evy-runtime-pi:1.8.0-69377cb5 present",
+            "Pi install pi-4c1e9a7d20b35f68 checked",
         ),
-        (LogLevel::Info, "pi", "starting container evy-7f3a9c2e-pi"),
+        (
+            LogLevel::Info,
+            "pi",
+            "starting …/pi-4c1e9a7d20b35f68/node/bin/node …/pi-acp/dist/index.js",
+        ),
         (
             LogLevel::Info,
             "acp",
@@ -1282,7 +1290,7 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
 // ---- live scenes (EVY_LIVE=1) -------------------------------------------------------------------
 
 /// Two real engines started exactly as the app starts them (`Engine::start`: real Pi and Hermes
-/// adapters in Docker, the shared Ollama, real sync bound to fixed loopback ports and given each
+/// adapters, the shared Ollama, real sync bound to fixed loopback ports and given each
 /// other's address), each rendered in its own offscreen window. Messages are typed into the real
 /// composer and sent with Enter; the switch goes through `Command::SwitchRuntime` (clicking the
 /// switcher is covered by the view tests).
@@ -1298,8 +1306,6 @@ mod live {
     use evy_desktop::app_view::ShutdownState;
     use evy_host::config::{DataLayout, HostConfig, host_id};
     use evy_host::engine::Engine;
-    use evy_host::runtime::container_name;
-    use evy_host::runtime::docker::Docker;
     use gpui_kit::component::input::InputEvent;
 
     use super::*;
@@ -1494,48 +1500,70 @@ mod live {
         }
     }
 
-    /// Stops and removes both hosts' containers on drop (also when a scene fails).
-    struct Containers(Vec<String>);
+    /// Both hosts' runtime processes: every process working inside their data dirs (each
+    /// runtime works in its workspace there). Ended on drop (also when a scene fails).
+    struct Runtimes(Vec<PathBuf>);
 
-    impl Containers {
-        fn left(&self) -> Vec<String> {
-            let Ok(docker) = Docker::locate(
-                evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())
-                    .expect("settings")
-                    .docker(),
-            ) else {
+    impl Runtimes {
+        fn left(&self) -> Vec<(u32, String)> {
+            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+            let roots: Vec<PathBuf> = self
+                .0
+                .iter()
+                .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
+                .collect();
+            let Ok(mut system) = System::new() else {
                 return Vec::new();
             };
-            let out = std::process::Command::new(docker.binary())
-                .args(["ps", "-a", "--format", "{{.Names}}"])
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
-            out.lines()
-                .filter(|n| self.0.iter().any(|c| c == n))
-                .map(str::to_owned)
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing()
+                    .with_cwd(UpdateKind::Always)
+                    .with_cmd(UpdateKind::Always),
+            );
+            system
+                .processes()
+                .iter()
+                .filter_map(|(pid, process)| {
+                    let cwd = process.cwd()?;
+                    roots.iter().any(|root| cwd.starts_with(root)).then(|| {
+                        let cmd: Vec<String> = process
+                            .cmd()
+                            .iter()
+                            .map(|a| a.to_string_lossy().into_owned())
+                            .collect();
+                        (pid.as_u32(), cmd.join(" "))
+                    })
+                })
                 .collect()
         }
     }
 
-    impl Drop for Containers {
+    impl Drop for Runtimes {
         fn drop(&mut self) {
-            let Ok(docker) = Docker::locate(
-                evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())
-                    .expect("settings")
-                    .docker(),
-            ) else {
-                return;
-            };
-            for name in self.left() {
-                if name.ends_with("-hermes") {
-                    let _ = std::process::Command::new(docker.binary())
-                        .args(["stop", "-t", "10", &name])
-                        .output();
+            for (pid, _) in self.left() {
+                let pid = pid as libc::pid_t;
+                // SAFETY: plain signals to processes of this test's data dirs.
+                unsafe {
+                    let group = libc::getpgid(pid);
+                    if group > 0 {
+                        libc::kill(-group, libc::SIGKILL);
+                    }
+                    libc::kill(pid, libc::SIGKILL);
                 }
-                let _ = std::process::Command::new(docker.binary())
-                    .args(["rm", "-f", &name])
-                    .output();
+            }
+            // The staged gates are sealed read-only: open them so the data dirs can be removed.
+            use std::os::unix::fs::PermissionsExt;
+            for dir in &self.0 {
+                let policies = DataLayout::new(dir).policies_dir();
+                for entry in std::fs::read_dir(policies).into_iter().flatten().flatten() {
+                    let mode = evy_host::contracts::FILES.private_dir_mode;
+                    let _ = std::fs::set_permissions(
+                        entry.path(),
+                        std::fs::Permissions::from_mode(mode),
+                    );
+                }
             }
         }
     }
@@ -1573,21 +1601,15 @@ mod live {
             .worker_threads(4)
             .enable_all()
             .build()?;
-        // Under target/ (not $TMPDIR) so Docker on macOS can bind-mount the data dirs.
         let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
         let dirs = [tmp.path().join("a"), tmp.path().join("b")];
         let mut ids = Vec::new();
         for dir in &dirs {
             ids.push(host_id(&DataLayout::new(dir).load_or_create_secret_key()?));
         }
-        let containers = Containers(
-            ids.iter()
-                .flat_map(|id| RuntimeKind::ALL.map(|k| container_name(id, k)))
-                .collect(),
-        );
+        let runtimes = Runtimes(dirs.to_vec());
         let addrs = [free_loopback_addr()?, free_loopback_addr()?];
-        // The machine's own settings, as the app resolves them, so Docker is found where this
-        // Mac keeps it (PATH, the home directory) and overrides apply.
+        // The machine's own settings, as the app resolves them, so overrides apply.
         let settings =
             evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?;
         let config = |me: usize, name: &str, runtime: RuntimeKind| {
@@ -1596,6 +1618,8 @@ mod live {
             c.runtime = Some(runtime);
             c.no_relay = true;
             c.sync_bind = Some(addrs[me]);
+            c.runtime_installs =
+                Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&FX.live.installs_dir));
             c.peers = vec![ids[other].clone()];
             c.peer_addrs.insert(ids[other].clone(), vec![addrs[other]]);
             c
@@ -1631,7 +1655,8 @@ mod live {
 
         let result = scenes(&mut cx, &a, &b, out);
 
-        // Quit both through the app's own path (Shutdown, wait for `done`), then check Docker.
+        // Quit both through the app's own path (Shutdown, wait for `done`), then check that no
+        // runtime process is left.
         for host in [&a, &b] {
             let app = host.app.clone();
             cx.update(|cx| app.update(cx, |a, cx| a.begin_shutdown(cx)));
@@ -1645,11 +1670,11 @@ mod live {
         wait(&mut cx, "both hosts shut down", T.shutdown(), finished)?;
         drop(a.commands);
         drop(b.commands);
-        let left = containers.left();
+        let left = runtimes.left();
         if !left.is_empty() {
-            bail!("containers left after shutdown: {left:?}");
+            bail!("runtime processes left after shutdown: {left:?}");
         }
-        println!("screenshots: no evy container left");
+        println!("screenshots: no runtime process left");
         result
     }
 

@@ -4,7 +4,7 @@
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_hermes_files -- --ignored --nocapture --test-threads=1`.
-//! The fixture check needs no Docker.
+//! The fixture check needs no install.
 //!
 //! The scripted model and waits match `live_tools`. Question wording is
 //! `config/contracts/approval-text.json` (`native.edit.question`, `native.read.question`).
@@ -26,7 +26,7 @@ use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ContainerGuard, Dir, fixture, inspect_store};
+use support::live::{Dir, RuntimeGuard, fixture, inspect_store, shared_installs};
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
@@ -132,17 +132,18 @@ fn planted_edit_is_the_replacement_the_script_asks_for() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
+#[ignore = "installs Hermes"]
 async fn packaged_hermes_reads_then_edits_are_separate_questions() {
     let model = ModelFixture::start(Arc::new(FileScript)).await;
     let dir = Dir::new();
-    let containers = ContainerGuard::new(&[&dir]);
+    let runtimes = RuntimeGuard::new(&[&dir]);
     let settings = model
         .settings
         .clone()
         .with_native_tools(RuntimeKind::Hermes, &[ToolGroup::Files])
         .expect("the files group is available");
-    let mut config = HostConfig::new(&FX.host_name, &dir.path).with_settings(settings);
+    let mut config =
+        shared_installs(HostConfig::new(&FX.host_name, &dir.path).with_settings(settings));
     config.runtime = Some(RuntimeKind::Hermes);
     config.no_relay = true;
     let workspace = config.layout().hermes_workspace();
@@ -214,7 +215,7 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
         .await
         .expect("engine shutdown timed out")
         .expect("engine dropped shutdown notification");
-    containers.assert_none_left().await;
+    runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();
 }

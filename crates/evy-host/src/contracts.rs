@@ -150,6 +150,9 @@ pub struct FilesContract {
     /// Mode of a directory only the owner may enter (the permission store).
     #[serde(deserialize_with = "octal")]
     pub private_dir_mode: u32,
+    /// Mode of a directory the owner may read but not change (a staged runtime gate).
+    #[serde(deserialize_with = "octal")]
+    pub sealed_dir_mode: u32,
     /// Any of these bits makes a file executable.
     #[serde(deserialize_with = "octal")]
     pub executable_bits: u32,
@@ -995,10 +998,6 @@ pub struct RuntimesContract {
     pub imported_session_prefix: String,
     /// Separates a turn's reply from its recorded tool activity in imported history.
     pub tool_history_heading: String,
-    /// Container of a runtime on a host: `{host}` (shortened host id) and `{runtime}` (id).
-    pub container_name: String,
-    /// Leading host id characters in a container name, so two hosts on one Mac never collide.
-    pub container_host_chars: usize,
 }
 
 impl RuntimesContract {
@@ -1006,11 +1005,6 @@ impl RuntimesContract {
         for kind in RuntimeKind::ALL {
             ensure!(self.labels.contains_key(&kind), "no label for {kind:?}");
         }
-        placeholders(&self.container_name, &["host", "runtime"])?;
-        ensure!(
-            self.container_host_chars > 0,
-            "container_host_chars must be positive"
-        );
         Ok(())
     }
 }

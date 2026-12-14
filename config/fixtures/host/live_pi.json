@@ -1,9 +1,5 @@
 {
   "dir_prefix": "live-pi:a,b ",
-  "host_id": {
-    "random_chars": 8,
-    "suffix": "t8livepi"
-  },
   "history": [
     {
       "turn_id": "t1",

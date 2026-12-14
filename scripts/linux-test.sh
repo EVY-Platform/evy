@@ -3,8 +3,8 @@
 #
 #   scripts/linux-test.sh <ubuntu|arch> [--live] [--clean]
 #
-# The default tier needs no extra privileges. --live starts dockerd in the same
-# container (privileged) and runs the README live tests plus a window capture.
+# Neither tier needs extra privileges. --live runs the README live tests (they
+# install Pi and Hermes into the target volume on first use) plus a window capture.
 # --clean removes that distro's volumes and image, not the shared Ollama models
 # volume, and exits. It cannot be combined with --live.
 #
@@ -96,7 +96,6 @@ load_distro() {
     need out_path .paths.out
     need cargo_home .paths.cargo_home
     need target_path .paths.target
-    need docker_data .paths.docker_data
     need ollama_models .paths.ollama_models
     plain_name volume_prefix "$volume_prefix"
     platform_args=()
@@ -111,7 +110,6 @@ load_distro() {
     # Per-distro volumes, plus one models volume shared by every distro.
     cargo_volume="${volume_prefix}-${distro}-cargo"
     target_volume="${volume_prefix}-${distro}-target"
-    docker_volume="${volume_prefix}-${distro}-docker"
     models_volume="${volume_prefix}-models"
     tag="${image_repository}:${distro}"
 }
@@ -129,7 +127,6 @@ clean_distro() {
     echo "=== clean $distro ==="
     remove_if_present volume "$cargo_volume"
     remove_if_present volume "$target_volume"
-    remove_if_present volume "$docker_volume"
     remove_if_present image "$tag"
     echo "removed $distro volumes and image (kept $models_volume)"
 }
@@ -192,11 +189,8 @@ run_container() {
     local args host_uid host_gid
     host_uid=$(id -u)
     host_gid=$(id -g)
-    # --init reaps dockerd's and Xvfb's children; without it this script would be PID 1.
+    # --init reaps the runtimes' and Xvfb's children; without it this script would be PID 1.
     args=(docker run --rm --init ${platform_args[@]+"${platform_args[@]}"} -w "$src_path")
-    if [ "$live" = 1 ]; then
-        args+=(--privileged -v "${docker_volume}:${docker_data}")
-    fi
     # Full debug info and incremental caches would not fit a Docker Desktop disk; line tables keep
     # backtraces readable.
     local pair

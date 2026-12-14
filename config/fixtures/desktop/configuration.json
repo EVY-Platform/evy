@@ -10,7 +10,6 @@
   },
   "unreachable_model_service": {
     "EVY_OLLAMA_URL": "http://127.0.0.1:9",
-    "EVY_DOCKER": "/nonexistent/docker",
     "EVY_OLLAMA": "/nonexistent/ollama"
   },
   "shortcut_hints": {

@@ -1,0 +1,67 @@
+{
+  "inputs": {
+    "PI_PACKAGE": "@earendil-works/pi-coding-agent",
+    "PI_VERSION": "1.8.0",
+    "PI_ACP_COMMIT": "69377cb5f21f0564624fc7925d5f6c098ce27017",
+    "NODE": "{root}/node",
+    "NPM": "{NODE}/bin/npm",
+    "PI": "{root}/pi",
+    "PI_ACP": "{root}/pi-acp",
+    "SCRATCH": "{root}/scratch"
+  },
+  "archives": {
+    "pi-acp": {
+      "url": "https://codeload.github.com/svkozak/pi-acp/tar.gz/{PI_ACP_COMMIT}",
+      "strip_components": 1,
+      "sha256": "537bc4da0f2b406643b142db7d58cb9cb2a07618f8df7e8fef6766004b58e7f4"
+    }
+  },
+  "environment": {
+    "path": ["{NODE}/bin"],
+    "set": {
+      "HOME": "{SCRATCH}/home",
+      "npm_config_cache": "{SCRATCH}/npm-cache",
+      "npm_config_userconfig": "{SCRATCH}/npmrc",
+      "npm_config_globalconfig": "{SCRATCH}/npmrc-global",
+      "npm_config_update_notifier": "false"
+    }
+  },
+  "steps": [
+    { "unpack": "node", "into": "{NODE}" },
+    {
+      "run": ["{NPM}", "install", "--prefix", "{PI}", "--save-exact", "--ignore-scripts", "--no-audit", "--no-fund", "{PI_PACKAGE}@{PI_VERSION}"],
+      "cwd": "{root}"
+    },
+    { "unpack": "pi-acp", "into": "{PI_ACP}" },
+    { "run": ["{NPM}", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], "cwd": "{PI_ACP}" },
+    { "run": ["{NPM}", "run", "build"], "cwd": "{PI_ACP}" },
+    { "run": ["{NPM}", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], "cwd": "{PI_ACP}" },
+    { "keep": ["dist", "node_modules", "package.json"], "in": "{PI_ACP}" },
+    { "write": "{PI_ACP}/COMMIT", "text": "{PI_ACP_COMMIT}\n" },
+    { "remove": ["{SCRATCH}"] }
+  ],
+  "install_checks": [],
+  "checks": [
+    { "json": "{PI}/node_modules/{PI_PACKAGE}/package.json", "field": "version", "equals": "{PI_VERSION}" },
+    { "text": "{PI_ACP}/COMMIT", "equals": "{PI_ACP_COMMIT}" }
+  ],
+  "versions": {
+    "pi": "{PI_VERSION}",
+    "pi-acp": "{PI_ACP_COMMIT|short}"
+  },
+  "launch": {
+    "program": "{NODE}/bin/node",
+    "args": ["{PI_ACP}/dist/index.js"],
+    "path": ["{PI}/node_modules/.bin", "{NODE}/bin"],
+    "env": {
+      "HOME": "{home}",
+      "PI_CODING_AGENT_DIR": "{agent}",
+      "PI_OFFLINE": "1",
+      "PI_SKIP_VERSION_CHECK": "1",
+      "NPM_CONFIG_OFFLINE": "true",
+      "NODE_ENV": "production"
+    },
+    "import_dir": "evy",
+    "record": "process.json"
+  }
+}

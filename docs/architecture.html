@@ -107,9 +107,9 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 <div class="page">
 
 <header class="top">
-  <p class="meta">EVY · Desktop host · Source snapshot · 14 December 2026</p>
+  <p class="meta">EVY · Desktop host · Source snapshot · 15 December 2026</p>
   <h1>EVY Host Architecture</h1>
-  <p class="lede">One Mac process runs the GPUI window, the engine, a local tool server and a SQLite store. The engine sends chat and scheduled prompts to Pi or Hermes in Docker. Paired hosts share history and choose which host runs a due prompt. Each runtime's own file tools run behind an EVY gate inside its container that asks the engine before each call, and a separate local store holds saved permissions and audit history.</p>
+  <p class="lede">One Mac process runs the GPUI window, the engine, a local tool server and a SQLite store. The engine sends chat and scheduled prompts to Pi or Hermes, which run as local processes from pinned installs in the data folder. Paired hosts share history and choose which host runs a due prompt. Each runtime's own file tools run behind an EVY gate inside the runtime that asks the engine before each call, and a separate local store holds saved permissions and audit history.</p>
   <nav class="toc" aria-label="Sections">
     <a href="#components">Components</a>
     <a href="#boundaries">Boundaries</a>
@@ -133,10 +133,10 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 
 <section id="components">
   <h2>Components</h2>
-  <p>The workspace has two crates. <code>evy-host</code> is the headless engine. <code>evy-desktop</code> is the window. The window sends commands to the engine, receives events and watches the latest snapshot. It asks for saved chats through history requests, and the engine's history worker reads the store and replies. The window never opens the database. The host handles Docker, Ollama and peer connections. The diagram shows the default local setup with the file gates.</p>
+  <p>The workspace has two crates. <code>evy-host</code> is the headless engine. <code>evy-desktop</code> is the window. The window sends commands to the engine, receives events and watches the latest snapshot. It asks for saved chats through history requests, and the engine's history worker reads the store and replies. The window never opens the database. The host handles runtime installs and processes, Ollama and peer connections. The diagram shows the default local setup with the file gates.</p>
   <figure>
     <div class="scroll diagram">
-      <svg viewBox="0 0 1030 590" role="img" aria-label="Component diagram. Inside the evy process, the desktop app talks to the engine loop through commands, events and a snapshot, and sends history requests that the engine's history worker answers with one reply each. The engine schedules turns, decides permissions and drives the store, sync service, model manager and runtime adapters. Intent extraction is off unless shadow or enforce is selected. Runtimes use MCP for time and schedules. File gates call the private permissions route. Outside the process are Docker with the Pi and Hermes containers and their read-only gates, Ollama, the data folder with the chat store and the permission store, and another EVY host.">
+      <svg viewBox="0 0 1030 590" role="img" aria-label="Component diagram. Inside the evy process, the desktop app talks to the engine loop through commands, events and a snapshot, and sends history requests that the engine's history worker answers with one reply each. The engine schedules turns, decides permissions and drives the store, sync service, model manager and runtime adapters. Intent extraction is off unless shadow or enforce is selected. Runtimes use MCP for time and schedules. File gates call the private permissions route. Outside the process are the Pi and Hermes processes with their read-only gates, Ollama, the data folder with the chat store and the permission store, and another EVY host.">
         <defs>
           <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker>
         </defs>
@@ -233,26 +233,26 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <polyline points="346,270 346,492 720,492" class="ln" marker-end="url(#arr)"/>
         <text x="364" y="486" class="tl">POST /api/chat · intent off by default</text>
 
-        <!-- adapters to docker -->
+        <!-- adapters to the runtime processes -->
         <polyline points="640,360 706,360 706,280 720,280" class="ln" marker-end="url(#arr)" marker-start="url(#arr)"/>
         <text x="683" y="316" class="tl" text-anchor="middle">ACP</text>
         <text x="683" y="331" class="tl" text-anchor="middle">stdio</text>
 
-        <!-- docker -->
+        <!-- runtime processes -->
         <rect x="720" y="186" width="290" height="184" rx="10" class="bd"/>
-        <text x="734" y="207" class="ts">Docker · active runtime</text>
+        <text x="734" y="207" class="ts">Local processes · active runtime</text>
         <rect x="734" y="214" width="262" height="72" rx="8" class="bx"/>
-        <text x="746" y="236" class="t">Pi container</text>
-        <text x="746" y="255" class="ts">docker run -i · pi-acp · pi 1.8.0</text>
+        <text x="746" y="236" class="t">Pi</text>
+        <text x="746" y="255" class="ts">pi-acp · pi 1.8.0 · Node 24</text>
         <text x="746" y="273" class="ts">gate · evy-approval.ts</text>
         <rect x="734" y="292" width="262" height="72" rx="8" class="bx"/>
-        <text x="746" y="314" class="t">Hermes container</text>
-        <text x="746" y="333" class="ts">gateway + docker exec hermes acp</text>
+        <text x="746" y="314" class="t">Hermes</text>
+        <text x="746" y="333" class="ts">gateway + hermes -p evy acp</text>
         <text x="746" y="351" class="ts">gate · evy_policy.py</text>
 
-        <!-- docker to ollama -->
+        <!-- runtimes to ollama -->
         <line x1="865" y1="370" x2="865" y2="410" class="ln" marker-end="url(#arr)"/>
-        <text x="874" y="394" class="tl">/v1 · host.docker.internal</text>
+        <text x="874" y="394" class="tl">/v1 · same origin</text>
 
         <!-- legend -->
         <rect x="720" y="54" width="22" height="14" rx="3" class="bxa"/>
@@ -280,8 +280,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k">Tool server</td><td>The local MCP endpoint, the private <code>/permissions</code> route for EVY's gates, runtime authentication and forwarding both kinds of call to the engine.</td><td>The engine checks the active turn, performs all schedule changes and makes every permission decision. A full queue or no answer fails closed: the call is denied and nothing is granted.</td></tr>
         <tr><td class="k">Store</td><td>The record log, chat and schedule projections, settings and runtime session map.</td><td>Does not select a host or send prompts. The engine loop writes. The history worker reads, through the same connection.</td></tr>
         <tr><td class="k">Permission store</td><td>Saved permissions, recorded operations, their authority and audit history.</td><td>A separate SQLite file, never synced. If it cannot open, or recovery fails, protected steps pause and ordinary work keeps running.</td></tr>
-        <tr><td class="k">Runtime gates</td><td>EVY code inside each runtime that asks the permission route before, at and after each native tool call.</td><td>Staged and verified by the host, mounted read-only. A missing, modified or writable gate leaves native tools off.</td></tr>
-        <tr><td class="k">Runtime adapters</td><td>Images, containers, config files, history import, graceful stop. One adapter per runtime behind the <code>RuntimeAdapter</code> trait.</td><td>They do not decide when to create, load or import a session. The engine does.</td></tr>
+        <tr><td class="k">Runtime gates</td><td>EVY code inside each runtime that asks the permission route before, at and after each native tool call.</td><td>Staged and verified by the host in a read-only folder. A missing, modified or writable gate leaves native tools off.</td></tr>
+        <tr><td class="k">Runtime adapters</td><td>Installs, processes, config files, history import, graceful stop. One adapter per runtime behind the <code>RuntimeAdapter</code> trait.</td><td>They do not decide when to create, load or import a session. The engine does.</td></tr>
         <tr><td class="k">ACP client</td><td>One child process's stdio, request and response matching, one ordered event stream per prompt and one answer for each <code>session/request_permission</code>.</td><td>The dispatcher logs the close reason once. Agent stderr has a separate log source from ACP diagnostics.</td></tr>
         <tr><td class="k">Model manager</td><td>Checks Ollama and reports loaded models. Can start a local service and pull a missing model.</td><td>It never stops Ollama and never sends prompts. The runtimes call the model themselves.</td></tr>
         <tr><td class="k">Sync service</td><td>The Iroh endpoint, peer allowlist, record exchange and live scheduler offers.</td><td>The store resolves competing records. Each engine picks a runner.</td></tr>
@@ -300,7 +300,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><th scope="rowgroup" colspan="3">crates/evy-host/src/ · Host and engine</th></tr>
         <tr><td><a href="../crates/evy-host/src/lib.rs"><code>lib.rs</code></a></td><td>Public host modules and exports.</td><td class="n">32</td></tr>
         <tr><td><a href="../crates/evy-host/src/api.rs"><code>api.rs</code></a></td><td>Commands, events, <code>HostSnapshot</code>, history requests and replies, status types and <code>LogSink</code>.</td><td class="n">979</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup, supervision, peers, snapshots and shutdown.</td><td class="n">1,561</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup, supervision, peers, snapshots and shutdown.</td><td class="n">1,564</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/history.rs"><code>engine/history.rs</code></a></td><td>Reads saved chats and permission history off the engine loop. Stops and joins with the engine.</td><td class="n">192</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a></td><td>Prompt admission, turn IDs, session choice, streaming and commit.</td><td class="n">817</td></tr>
         <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td><td>Host resource measurements, preference order and tie-breaking.</td><td class="n">409</td></tr>
@@ -319,7 +319,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Schedule revisions, claims and visibility of competing results.</td><td class="n">879</td></tr>
         <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>schedule.rs</code></a></td><td>Local recurrence rules, UTC occurrences and run states.</td><td class="n">401</td></tr>
         <tr><td><a href="../crates/evy-host/src/record.rs"><code>record.rs</code></a></td><td>Record types, decoding, IDs and conversation titles.</td><td class="n">428</td></tr>
-        <tr><td><a href="../crates/evy-host/src/tools.rs"><code>tools.rs</code></a></td><td>Loopback MCP server, tool definitions and authentication.</td><td class="n">612</td></tr>
+        <tr><td><a href="../crates/evy-host/src/tools.rs"><code>tools.rs</code></a></td><td>Loopback MCP server, tool definitions and authentication.</td><td class="n">584</td></tr>
         <tr><td><a href="../crates/evy-host/src/tools/permissions.rs"><code>tools/permissions.rs</code></a></td><td>The private <code>/permissions</code> route: <code>prepare</code>, <code>claim</code> and <code>complete</code>.</td><td class="n">1,228</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td><td>ACP client over child process stdin and stdout.</td><td class="n">2,103</td></tr>
         <tr><td><a href="../crates/evy-host/src/acp/permission.rs"><code>acp/permission.rs</code></a></td><td>Validates <code>session/request_permission</code> and guarantees one answer.</td><td class="n">520</td></tr>
@@ -328,26 +328,26 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="3">crates/evy-host/src/ · Configuration and contracts</th></tr>
-        <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings and defines <code>HostConfig</code>, data paths, the lock and host key.</td><td class="n">1,364</td></tr>
-        <tr><td><a href="../crates/evy-host/src/config/defaults.rs"><code>config/defaults.rs</code></a></td><td>Packaged settings, validation and environment targets.</td><td class="n">539</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config.rs"><code>config.rs</code></a></td><td>Resolves settings and defines <code>HostConfig</code>, data paths, the lock and host key.</td><td class="n">1,322</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/defaults.rs"><code>config/defaults.rs</code></a></td><td>Packaged settings, validation and environment targets.</td><td class="n">482</td></tr>
         <tr><td><a href="../crates/evy-host/src/config/environment.rs"><code>config/environment.rs</code></a></td><td>Captures permitted variables, parses values and renders <code>.env.example</code>.</td><td class="n">240</td></tr>
-        <tr><td><a href="../crates/evy-host/src/config/endpoints.rs"><code>config/endpoints.rs</code></a></td><td>Validates Ollama origins and gateways and derives container URLs.</td><td class="n">293</td></tr>
-        <tr><td><a href="../crates/evy-host/src/config/timing.rs"><code>config/timing.rs</code></a></td><td>Durations, retry delays and whole-second conversions.</td><td class="n">169</td></tr>
-        <tr><td><a href="../crates/evy-host/src/config/limits.rs"><code>config/limits.rs</code></a></td><td>Component limits and the lower memory threshold.</td><td class="n">211</td></tr>
-        <tr><td><a href="../crates/evy-host/src/config/operational.rs"><code>config/operational.rs</code></a></td><td>Maps timings and limits to components and defines log sources.</td><td class="n">721</td></tr>
-        <tr><td><a href="../crates/evy-host/src/contracts.rs"><code>contracts.rs</code></a></td><td>Typed resources for protocols, storage and runtime compatibility.</td><td class="n">1,508</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/endpoints.rs"><code>config/endpoints.rs</code></a></td><td>Validates Ollama origins and derives the runtime model URL and the loopback tool URLs.</td><td class="n">168</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/timing.rs"><code>config/timing.rs</code></a></td><td>Durations and retry delays.</td><td class="n">170</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/limits.rs"><code>config/limits.rs</code></a></td><td>Component limits and the lower memory threshold.</td><td class="n">205</td></tr>
+        <tr><td><a href="../crates/evy-host/src/config/operational.rs"><code>config/operational.rs</code></a></td><td>Maps timings and limits to components and defines log sources.</td><td class="n">760</td></tr>
+        <tr><td><a href="../crates/evy-host/src/contracts.rs"><code>contracts.rs</code></a></td><td>Typed resources for protocols, storage and runtime compatibility.</td><td class="n">1,502</td></tr>
       </tbody>
       <tbody>
         <tr><th scope="rowgroup" colspan="3">crates/evy-host/src/ · Runtimes</th></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/mod.rs"><code>runtime/mod.rs</code></a></td><td>Adapter interface, runtime names, session ID checks and atomic writes.</td><td class="n">393</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/docker.rs"><code>runtime/docker.rs</code></a></td><td>Docker CLI commands, timeouts and diagnostics.</td><td class="n">1,768</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/image.rs"><code>runtime/image.rs</code></a></td><td>Renders Dockerfiles, resolves build arguments and tags, and builds missing images.</td><td class="n">766</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Renders agent profiles and computes model identities.</td><td class="n">618</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/pi.rs"><code>runtime/pi.rs</code></a></td><td>Pi container, agent files and session management.</td><td class="n">878</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/mod.rs"><code>runtime/mod.rs</code></a></td><td>Adapter interface, runtime names, session ID checks and atomic writes.</td><td class="n">371</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/install.rs"><code>runtime/install.rs</code></a></td><td>Downloads pinned toolchains and runtimes, checks their hashes, installs them into digest-named folders and finds an intact install.</td><td class="n">1,159</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/process.rs"><code>runtime/process.rs</code></a></td><td>Launch specs with a cleared environment, process groups, graceful stop and process records that survive a crash.</td><td class="n">321</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Renders agent profiles and computes model identities.</td><td class="n">619</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/pi.rs"><code>runtime/pi.rs</code></a></td><td>Pi process, agent files and session management.</td><td class="n">946</td></tr>
         <tr><td><a href="../crates/evy-host/src/runtime/pi_session.rs"><code>runtime/pi_session.rs</code></a></td><td>Pi session history in JSON Lines format.</td><td class="n">425</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/hermes.rs"><code>runtime/hermes.rs</code></a></td><td>Hermes gateway, ACP process and history import.</td><td class="n">1,068</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/policy.rs"><code>runtime/policy.rs</code></a></td><td>Native tool groups, gate staging, verification and the per-launch gate file.</td><td class="n">846</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/fake.rs"><code>runtime/fake.rs</code></a></td><td>Test adapter for engine tests without Docker.</td><td class="n">589</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/hermes.rs"><code>runtime/hermes.rs</code></a></td><td>Hermes gateway, ACP process and history import.</td><td class="n">1,489</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/policy.rs"><code>runtime/policy.rs</code></a></td><td>Native tool groups, gate staging, verification and the per-launch gate file.</td><td class="n">865</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/fake.rs"><code>runtime/fake.rs</code></a></td><td>Test adapter for engine tests without a real runtime.</td><td class="n">599</td></tr>
         <tr><td><a href="../crates/evy-host/src/bin/evy-fake-agent.rs"><code>bin/evy-fake-agent.rs</code></a></td><td>Scriptable ACP child process for tests.</td><td class="n">804</td></tr>
       </tbody>
       <tbody>
@@ -366,10 +366,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td><a href="../crates/evy-desktop/src/theme.rs"><code>theme.rs</code></a></td><td>Applies the configured palette to the app.</td><td class="n">53</td></tr>
       </tbody>
       <tbody>
-        <tr><th scope="rowgroup" colspan="3">Repository root · Runtime templates, gates and development launcher</th></tr>
-        <tr><td><a href="../runtimes/pi/Dockerfile"><code>runtimes/pi/Dockerfile</code></a></td><td>Pi image template with pinned build inputs.</td><td class="n">68</td></tr>
-        <tr><td><a href="../runtimes/hermes/Dockerfile"><code>runtimes/hermes/Dockerfile</code></a></td><td>Hermes gateway image template.</td><td class="n">70</td></tr>
-        <tr><td><a href="../runtimes/hermes/import_session.py"><code>runtimes/hermes/import_session.py</code></a></td><td>Imports a chat through the Hermes gateway.</td><td class="n">49</td></tr>
+        <tr><th scope="rowgroup" colspan="3">Repository root · Runtime helpers, gates and development launcher</th></tr>
+        <tr><td><a href="../runtimes/hermes/import_session.py"><code>runtimes/hermes/import_session.py</code></a></td><td>Imports a chat into Hermes' session store with Hermes' own Python.</td><td class="n">48</td></tr>
         <tr><td><a href="../runtimes/pi/evy-approval.ts"><code>runtimes/pi/evy-approval.ts</code></a></td><td>Pi's gate: EVY's copies of Pi's file tools behind <code>prepare</code>, <code>claim</code> and <code>complete</code>.</td><td class="n">525</td></tr>
         <tr><td><a href="../runtimes/hermes/evy_policy.py"><code>runtimes/hermes/evy_policy.py</code></a></td><td>Hermes' gate: wraps the gateway's tool dispatch and launches it.</td><td class="n">344</td></tr>
         <tr><td><a href="../scripts/dev-two-hosts.sh"><code>scripts/dev-two-hosts.sh</code></a></td><td>Launches two hosts with separate data folders and mutual peer addresses.</td><td class="n">143</td></tr>
@@ -387,7 +385,6 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       <tbody>
         <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>Data layout, runtime fallback, native tool groups per runtime (<code>native_tools</code>, <code>files</code> for both), local tool port, host rank probes, sync defaults and the optional permission classifier (<code>classifier</code>, <code>off</code>).</td></tr>
         <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model, reasoning effort, the intent model and mode (<code>intent</code>, <code>off</code> by default), context sizes and executable lookup.</td></tr>
-        <tr><td><a href="../config/docker.json"><code>config/docker.json</code></a></td><td>Gateway policy, container workspace, image rendering and Docker CLI defaults.</td></tr>
         <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Shared durations and backoff parameters, including how long a permission question waits and how long intent extraction may take. Each host derives its own <a href="#limits">timeouts and retry delays</a>.</td></tr>
         <tr><td><a href="../config/limits.json"><code>config/limits.json</code></a></td><td>Memory thresholds, queue sizes, payload limits, page sizes, session ID lengths, waiting questions, history rows and intent request sizes.</td></tr>
         <tr><td><a href="../config/desktop.json"><code>config/desktop.json</code></a></td><td>Window geometry, theme, layout, menus, key bindings, formatting, worker threads and shutdown limits.</td></tr>
@@ -396,7 +393,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       </tbody>
     </table>
   </div>
-  <p><code>config/contracts/</code> holds protocol names, record and session formats, SQL and compatibility rules, including the permission decision table (<code>permissions.json</code>), the permission route (<code>preflight.json</code>), the tool fact mapping, the permission store schema and the classifier pins. <code>config/runtimes/</code> holds image inputs and profile templates, and <a href="../config/runtimes/native_tools.json"><code>native_tools.json</code></a> lists the tools in each group, the groups that cannot be turned on and the gate's texts. Tests compare the packaged resources against independent expectations in <code>config/fixtures/</code>.</p>
+  <p><code>config/contracts/</code> holds protocol names, record and session formats, SQL and compatibility rules, including the permission decision table (<code>permissions.json</code>), the permission route (<code>preflight.json</code>), the tool fact mapping, the permission store schema and the classifier pins. <code>config/runtimes/</code> holds the pinned downloads (<a href="../config/runtimes/toolchain.json"><code>toolchain.json</code></a>, <code>pi/install.json</code>, <code>hermes/install.json</code>) and profile templates, and <a href="../config/runtimes/native_tools.json"><code>native_tools.json</code></a> lists the tools in each group, the groups that cannot be turned on and the gate's texts. Tests compare the packaged resources against independent expectations in <code>config/fixtures/</code>.</p>
 </section>
 
 <section id="data">
@@ -418,7 +415,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
     </table>
   </div>
   <h3 id="permission-store">Permission store</h3>
-  <p>Permissions live in their own SQLite file, <code>permissions/permissions.sqlite3</code>, apart from <code>evy.db</code>, sync and every runtime mount. Its folder and files are owner-only. Numbered migrations in <a href="../config/contracts/permissions.sql"><code>permissions.sql</code></a> record their number in <code>user_version</code>. A database from a newer build, or one that fails SQLite's integrity check, is refused and left untouched. Protected steps pause if the store is unavailable or recovery fails. A failed recovery does not mark pending operations expired or unknown. Routine work can run in memory and leave no durable record.</p>
+  <p>Permissions live in their own SQLite file, <code>permissions/permissions.sqlite3</code>, apart from <code>evy.db</code>, sync and every runtime folder. Its folder and files are owner-only. Numbered migrations in <a href="../config/contracts/permissions.sql"><code>permissions.sql</code></a> record their number in <code>user_version</code>. A database from a newer build, or one that fails SQLite's integrity check, is refused and left untouched. Protected steps pause if the store is unavailable or recovery fails. A failed recovery does not mark pending operations expired or unknown. Routine work can run in memory and leave no durable record.</p>
   <div class="scroll">
     <table>
       <thead><tr><th>Table</th><th>Holds</th><th>Synced</th></tr></thead>
@@ -439,15 +436,20 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
 ├── sync.addr                  the sync socket addresses this host bound
 ├── logs/host.log              host log (the debug panel keeps the last 500 lines)
 ├── logs/ollama.log            output of an ollama serve this host started
+├── logs/hermes-gateway.log    output of the Hermes gateway
 ├── permissions/               owner-only
 │   └── permissions.sqlite3    grants, operations and permission history
-├── policies/                  outside both runtime mounts
-│   └── &lt;runtime&gt;-&lt;digest&gt;/    the staged gate and this launch's gate.json, mounted read-only
+├── policies/                  outside both runtime folders
+│   └── &lt;runtime&gt;-&lt;digest&gt;/    the staged gate and this launch's gate.json, sealed read-only
 └── runtimes/
-    ├── pi/home/               mounted at /home/node/.pi
-    ├── pi/workspace/          mounted at /workspace
-    ├── hermes/data/           mounted at /data, profile at profiles/evy/
-    └── hermes/workspace/      mounted at /workspace</pre>
+    ├── installs/              pinned installs, one folder per name and digest
+    ├── pi/home/               Pi's HOME, agent files in agent/
+    ├── pi/workspace/          pi-acp's working folder and every session's cwd
+    ├── pi/process.json        the running pi-acp, for cleanup after a crash
+    ├── hermes/data/           HERMES_HOME, profile at profiles/evy/
+    ├── hermes/workspace/      the processes' working folder and every session's cwd
+    ├── hermes/gateway-locks/  the gateway's lock files, instead of ~/.local/state/hermes
+    └── hermes/gateway.json    the running gateway, for cleanup after a crash</pre>
   </div>
 </section>
 
@@ -482,7 +484,7 @@ sequenceDiagram
     H-->>UI: reply with summaries, or a plain error message
     Note over E,O: the rest runs inside the engine task
     E->>Y: start with saved peers plus the peer flags
-    E->>D: cleanup on both adapters removes leftover containers
+    E->>D: cleanup on both adapters ends recorded runtime processes
     E->>E: open permissions.sqlite3. Pending operations expire, started ones become unknown
     E->>O: start, look for Ollama
     E->>D: launch preparation and startup of the selected runtime
@@ -508,7 +510,7 @@ sequenceDiagram
     participant E as Engine loop
     participant J as Session task
     participant A as ACP connection
-    participant R as Agent in Docker
+    participant R as Agent process
     participant O as Ollama
     participant S as Store
     participant H as History worker
@@ -565,7 +567,7 @@ flowchart TD
 
 <section id="tools">
   <h2>Host tools</h2>
-  <p>Pi and Hermes use the same Model Context Protocol (MCP) server, <code>evy-schedule</code>. EVY binds an ephemeral port on <code>127.0.0.1</code> at startup. Each adapter writes the shared URL and its own bearer token into an owner-only profile file. The same listener serves the private <a href="#permissions">permission route</a> for EVY's gates. The engine answers a runtime's own <code>session/request_permission</code>. Containers reach the server through <code>EVY_DOCKER_HOSTNAME</code>, normally <code>host.docker.internal</code>. A custom gateway receives the bearer token over plain HTTP. Only enable <code>EVY_ALLOW_CUSTOM_GATEWAY</code> for a gateway you trust.</p>
+  <p>Pi and Hermes use the same Model Context Protocol (MCP) server, <code>evy-schedule</code>. EVY binds an ephemeral port on <code>127.0.0.1</code> at startup. Each adapter writes the shared URL and its own bearer token into an owner-only profile file. The same listener serves the private <a href="#permissions">permission route</a> for EVY's gates. The engine answers a runtime's own <code>session/request_permission</code>. Both runtimes run on the same machine, so they reach the server on loopback, and the bearer token never leaves the machine.</p>
   <figure>
     <div class="scroll">
 <pre class="mermaid">
@@ -674,7 +676,7 @@ sequenceDiagram
       <thead><tr><th>Group</th><th>Pi</th><th>Hermes</th><th>Status</th></tr></thead>
       <tbody>
         <tr><td class="k"><code>files</code></td><td><code>read</code>, <code>write</code>, <code>edit</code></td><td><code>read_file</code>, <code>write_file</code>, <code>patch</code>, <code>search_files</code></td><td>On by default.</td></tr>
-        <tr><td class="k"><code>shell</code></td><td><code>bash</code></td><td><code>terminal</code></td><td>Refused by settings validation. Commands would run in the runtime's own container, beside its profile, its credentials and EVY's gate credential.</td></tr>
+        <tr><td class="k"><code>shell</code></td><td><code>bash</code></td><td><code>terminal</code></td><td>Refused by settings validation. Commands would run as the owner, beside the runtime's profile, its credentials and EVY's gate credential.</td></tr>
         <tr><td class="k">None</td><td>Other built-in tools</td><td><code>process_manage</code> and any other registry tool</td><td>In no group. The gate refuses them without asking. EVY's MCP tools pass through and are checked by the tool server.</td></tr>
       </tbody>
     </table>
@@ -687,7 +689,7 @@ sequenceDiagram
         <tr><td class="k">Stage, at <code>prepare</code></td><td>The source is written to <code>policies/&lt;runtime&gt;-&lt;digest&gt;/</code> through a temporary directory and one rename. Older copies of that runtime's gate are removed.</td><td>The start finds no gate.</td></tr>
         <tr><td class="k">Verify, at every <code>start</code></td><td>The directory holds only the source and the credential, as regular files, and the source matches the packaged SHA-256.</td><td>Native tools stay off. Chat and EVY's tools keep working, and the log says why.</td></tr>
         <tr><td class="k">Credential, at every <code>start</code></td><td>The adapter rewrites the owner-only <code>gate.json</code> with the endpoint, existing gate token and rules. Restarting a runtime reuses its token. The runtime is told the file's path in <code>EVY_GATE_CONFIG</code>, never the token.</td><td>As above.</td></tr>
-        <tr><td class="k">Mount</td><td>Only that directory, read-only, at <code>/opt/evy/policy</code>. It is outside both writable runtime mounts.</td><td>If the gate can write there, it turns native tools off.</td></tr>
+        <tr><td class="k">Seal</td><td>The directory is left readable but not writable, and the profile names its real path. It is outside both writable runtime folders.</td><td>If the gate can write there, it turns native tools off.</td></tr>
       </tbody>
     </table>
   </div>
@@ -720,14 +722,15 @@ sequenceDiagram
     <li>Hermes binds the proposed edit to the file version shown for approval. If it changes while the question is open, the edit must be requested again. Both gates reject detected changes during preparation or claim. Pi writes a complete temporary file in the same directory before publishing it. Neither gate locks the file against concurrent writers.</li>
     <li>A read is not compared at <code>claim</code>. A file that changes between <code>prepare</code> and the read is returned as it is then.</li>
     <li>Hermes' multi-file (V4A) patches and cross-profile writes are refused, not decided.</li>
-    <li>The gate's files are owner-only. On macOS, Docker Desktop maps their owner to the container user. On Linux, EVY uses the host user and group IDs with native Docker Engine and host networking. Both mount the policy directory read-only. Rootless Docker, user namespace remapping and Docker Desktop for Linux are unsupported.</li>
+    <li>The gate's files are owner-only, and the runtimes run as the owner. The sealed policy directory stops an accidental write, not a determined one: a process running as the owner can unseal it. Phase 2 moves tools into a separate executor.</li>
+    <li>Both gates open a file one folder at a time without following links, then check where the open file really is. On Linux they ask <code>/proc</code>. On macOS Hermes' gate asks the system, while Pi's gate, which Node limits, looks names up through <code>/.vol</code> and accepts a file only while its plain path still names the same file. On a disk without <code>/.vol</code>, such as some network drives, Pi's file tools fail closed.</li>
     <li>The Hermes wrapper is patched in at launch. It is not a Hermes extension point, so a Hermes update can move the method.</li>
     <li>EVY treats every file in a runtime's workspace as ordinary, so it reads any file there without asking, including private documents I put there.</li>
     <li>The one exception to “before each call”: a turn Hermes hands to its managed worker process does not pass through the gate. This path is not tested.</li>
   </ul>
 
   <h3 id="permission-rollback">Turning native tools off</h3>
-  <p>Quit normally, so shutdown denies waiting questions and cancels permits not yet claimed. Set <code>native_tools</code> to <code>[]</code> for both runtimes and start again. The adapters rewrite both profiles at every start, so neither runtime gets native tools or a gate mount. The MCP server and scheduling are unchanged. The engine still opens and recovers <code>permissions.sqlite3</code> at startup, so saved grants, revocations, the history and the records that stop a second dispatch remain.</p>
+  <p>Quit normally, so shutdown denies waiting questions and cancels permits not yet claimed. Set <code>native_tools</code> to <code>[]</code> for both runtimes and start again. The adapters rewrite both profiles at every start, so neither runtime gets native tools or a gate. The MCP server and scheduling are unchanged. The engine still opens and recovers <code>permissions.sqlite3</code> at startup, so saved grants, revocations, the history and the records that stop a second dispatch remain.</p>
 </section>
 
 <section id="scheduler">
@@ -799,7 +802,7 @@ sequenceDiagram
     participant S as Store
     UI->>E: Command SwitchRuntime Hermes
     Note over E,H: Prepare. Pi keeps answering
-    E->>H: prepare builds the image if missing and writes config
+    E->>H: prepare installs Hermes if missing and writes config
     H-->>E: prepared
     Note over E: Drain. New prompts are refused. The active turn finishes or is cancelled
     Note over E,H: Start. One launch task
@@ -838,18 +841,19 @@ stateDiagram-v2
   </figure>
 
   <h3>How the runtime adapters work</h3>
-  <p>Both adapters combine an embedded Dockerfile with build inputs from <a href="../config/runtimes/pi/image.json"><code>pi/image.json</code></a> or <a href="../config/runtimes/hermes/image.json"><code>hermes/image.json</code></a>. The SHA-256 digest covers the normalized Dockerfile and sorted build arguments. If it differs from the baseline, the tag gains a 12-character digest suffix. EVY builds the image only when its tag is missing locally.</p>
+  <p>Both runtimes run as local processes. At <code>prepare</code>, <a href="../crates/evy-host/src/runtime/install.rs"><code>runtime/install.rs</code></a> installs a runtime the first time it is needed. It downloads only the pinned archives named in <a href="../config/runtimes/toolchain.json"><code>toolchain.json</code></a>, <a href="../config/runtimes/pi/install.json"><code>pi/install.json</code></a> and <a href="../config/runtimes/hermes/install.json"><code>hermes/install.json</code></a>, checks each against its SHA-256, and runs the recipe's steps with a cleared environment and a scratch <code>HOME</code>. The install goes into <code>runtimes/installs/&lt;name&gt;-&lt;digest&gt;/</code>, where the digest covers the recipe, the pins and the platform. A marker file is written last, after the version checks pass. A failed or interrupted install leaves no marker, and the next attempt starts again from an empty folder. A lock file stops two host processes from building the same install at once. Changing a pin gives a new folder, and older folders of that runtime are removed once the new one is ready.</p>
+  <p>At <code>start</code>, the adapter checks that the install is intact and starts the runtime from it. The child gets a cleared environment: a short allow-list (<code>PATH</code>, locale, proxies and similar) plus the launch section of the recipe. Each runtime's <code>HOME</code> or <code>HERMES_HOME</code> is in the data folder, so EVY never reads or writes <code>~/.pi</code>, <code>~/.hermes</code>, <code>~/.npm</code> or <code>~/.local</code>. Every runtime process starts in its own process group. <a href="../crates/evy-host/src/runtime/process.rs"><code>runtime/process.rs</code></a> records each group leader's process ID with its start time. After a crash, <code>cleanup</code> ends a recorded group only if that process is still the one EVY started, so a reused process ID is never signalled.</p>
   <p>The adapters render the profile templates below with the resolved model, context, reasoning effort and tool credentials. They share session ID validation, with a separate length limit for legacy Pi IDs.</p>
   <div class="scroll">
     <table>
       <thead><tr><th></th><th>Pi</th><th>Hermes</th></tr></thead>
       <tbody>
-        <tr><td class="k">Image</td><td><code>evy-runtime-pi:1.8.0-69377cb5</code> includes Pi 1.8.0 and a pinned pi-acp commit.</td><td><code>evy-runtime-hermes:1.0.0-2e0157dd-mcp</code> packages Hermes v1.0.0.</td></tr>
-        <tr><td class="k">Container</td><td>One per ACP connection. <code>docker run -i --rm</code> is the ACP child.</td><td>One long-lived gateway (<code>docker run -d</code>). Each ACP connection is <code>docker exec -i … hermes -p evy acp</code>.</td></tr>
-        <tr><td class="k">Start</td><td>Force-remove any old container, then run.</td><td>Graceful stop of any old gateway, run, then retry the exec for up to 60 s until it answers.</td></tr>
-        <tr><td class="k">Import history</td><td>Write a Pi v3 session file to <code>agent/sessions/evy/&lt;id&gt;.jsonl</code> (temp file, then rename). pi-acp finds it by the ID in its header.</td><td>Write JSON to <code>evy-import/&lt;id&gt;.json</code>, run <code>import_session.py</code> inside the container, which asks the gateway to import it. The file is removed even if the import is dropped.</td></tr>
+        <tr><td class="k">Install</td><td>Node 24.24.0, Pi 1.8.0 from npm and a pinned pi-acp commit, built with npm without install scripts.</td><td>uv 0.13.5, Python 3.14.9 through <code>uv python install</code>, and Hermes v1.0.0 at a pinned commit, synced from its lock file. The install checks that Python's SQLite is at least 3.51.3.</td></tr>
+        <tr><td class="k">Processes</td><td>One <code>node pi-acp</code> process per ACP connection, the ACP child. It starts Pi in the same group.</td><td>One long-lived gateway (<code>hermes gateway run</code>) in its own group, its output in <code>logs/hermes-gateway.log</code>. Each ACP connection is <code>hermes -p evy acp</code> in the gateway's group.</td></tr>
+        <tr><td class="k">Start</td><td>End a pi-acp an earlier start left running, then start and record the new one.</td><td>Stop any old gateway gracefully, start and record the new one, then retry the ACP process for up to 60 s until it answers.</td></tr>
+        <tr><td class="k">Import history</td><td>Write a Pi v3 session file to <code>agent/sessions/evy/&lt;id&gt;.jsonl</code> (temp file, then rename). pi-acp finds it by the ID in its header.</td><td>Write JSON to <code>evy-import/&lt;id&gt;.json</code> and run <code>import_session.py</code> with the install's Python, which imports it into the profile. The file is removed even if the import is dropped.</td></tr>
         <tr><td class="k">Discard old session</td><td><code>session/close</code>, then delete the file.</td><td>Nothing. Old sessions stay in the profile.</td></tr>
-        <tr><td class="k">Stop</td><td>Wait up to 5 s for <code>--rm</code> to remove it, then <code>docker rm -f</code>.</td><td><code>docker stop -t 10</code>, then <code>docker rm -f</code>. The gateway owns the turn. A hard kill during a turn can leave a stale lock.</td></tr>
+        <tr><td class="k">Stop</td><td>SIGTERM to the group, wait up to 5 s, then SIGKILL.</td><td>SIGTERM to the group, wait up to 10 s, then SIGKILL. The gateway owns the turn. A hard kill during a turn can leave a stale lock.</td></tr>
         <tr><td class="k">Model config</td><td><a href="../config/runtimes/pi/models.json"><code>models.json</code></a>, <a href="../config/runtimes/pi/settings.json"><code>settings.json</code></a> and <a href="../config/runtimes/pi/SYSTEM.md"><code>SYSTEM.md</code></a> configure the Ollama model, agent and instructions.</td><td><a href="../config/runtimes/hermes/config.yaml"><code>config.yaml</code></a> selects the custom provider and sets the model and context. Both agents use the <a href="#model">shared model settings</a>.</td></tr>
         <tr><td class="k">Tool config</td><td>Pi loads <a href="../config/runtimes/pi/mcp.json"><code>agent/mcp.json</code></a> through its built-in MCP client. <code>defaultTools</code> is empty.</td><td>The adapter adds <code>mcp_servers</code> to <code>profiles/evy/config.yaml</code> and selects <code>evy-schedule</code> for ACP. Native cron is disabled.</td></tr>
         <tr><td class="k">Native tools</td><td><code>native_tools.pi</code>, <code>["files"]</code> by default. The <code>files</code> group enables <code>read</code>, <code>write</code> and <code>edit</code>.</td><td><code>native_tools.hermes</code>, <code>["files"]</code> by default. The <code>files</code> group enables <code>read_file</code>, <code>write_file</code>, <code>patch</code> and <code>search_files</code> through Hermes' <code>file</code> toolset.</td></tr>
@@ -934,7 +938,7 @@ sequenceDiagram
         <tr><td class="k">A switch fails</td><td>Preparation failure leaves the running agent in place. Failure during start or commit triggers rollback.</td><td>The selection is unchanged.</td><td>"Going back to Pi…", then why it failed.</td></tr>
         <tr><td class="k">A peer drops</td><td>The dialer retries with waits from 250 ms up to 5 s.</td><td>Both resume from their cursors. They may have run the same occurrence independently.</td><td>The peer shows as disconnected in the debug panel.</td></tr>
         <tr><td class="k">Ollama stops answering</td><td>The manager retries the connection. It can restart a local HTTP service.</td><td>Nothing.</td><td>Model status leaves Ready in the debug panel.</td></tr>
-        <tr><td class="k">The app is killed</td><td>Nothing runs. On the next start, <code>cleanup</code> removes leftover containers and recovery settles permission operations. A failed recovery pauses protected steps.</td><td>Committed changes survive. The session stays dirty after dispatch. Open local claims become <code>Interrupted</code> on restart. When recovery succeeds, pending permission operations expire and dispatched ones without an outcome become <code>unknown</code>.</td><td>The chat as of the last finished reply. A question that was waiting is gone.</td></tr>
+        <tr><td class="k">The app is killed</td><td>Nothing runs. On the next start, <code>cleanup</code> ends recorded runtime processes that are still running and recovery settles permission operations. A failed recovery pauses protected steps.</td><td>Committed changes survive. The session stays dirty after dispatch. Open local claims become <code>Interrupted</code> on restart. When recovery succeeds, pending permission operations expire and dispatched ones without an outcome become <code>unknown</code>.</td><td>The chat as of the last finished reply. A question that was waiting is gone.</td></tr>
       </tbody>
     </table>
   </div>
@@ -985,16 +989,16 @@ sequenceDiagram
     UI->>UI: quit, or give up waiting after 20 s
 </pre>
     </div>
-    <figcaption>Both adapters are stopped because a rollback whose stop failed can leave the other runtime's container running. The history worker stops after the loop exits, on shutdown or when the host dies, and is joined before the lock is released and before <code>done</code> resolves. A read already running is awaited because SQLite cannot be interrupted. The window sends one <code>Shutdown</code> and drops pending view work. The Ollama process stays available to other hosts on the Mac.</figcaption>
+    <figcaption>Both adapters are stopped because a rollback whose stop failed can leave the other runtime's processes running. The history worker stops after the loop exits, on shutdown or when the host dies, and is joined before the lock is released and before <code>done</code> resolves. A read already running is awaited because SQLite cannot be interrupted. The window sends one <code>Shutdown</code> and drops pending view work. The Ollama process stays available to other hosts on the Mac.</figcaption>
   </figure>
 </section>
 
 <section id="model">
   <h2>Model and Ollama</h2>
-  <p>Pi and Hermes send prompts directly to Ollama from Docker. The model manager checks availability, installed models and loaded state. Both agents use <code>qwen3.5:9b-mlx</code> with reasoning effort <code>none</code> by default. <code>EVY_MODEL</code> changes the model for both.</p>
+  <p>Pi and Hermes send prompts directly to Ollama. The model manager checks availability, installed models and loaded state. Both agents use <code>qwen3.5:9b-mlx</code> with reasoning effort <code>none</code> by default. <code>EVY_MODEL</code> changes the model for both.</p>
   <ul>
     <li><strong>Host.</strong> <code>EVY_OLLAMA_URL</code> defaults to <code>http://127.0.0.1:11434</code>. Only loopback HTTP allows EVY to start Ollama or pull a missing model. HTTPS services are externally managed. Remote origins require HTTPS.</li>
-    <li><strong>Containers.</strong> EVY appends <code>/v1</code> to the origin and replaces a loopback host with the Docker gateway. <code>EVY_DOCKER_OLLAMA_URL</code> overrides that base URL and should reach the same service.</li>
+    <li><strong>Runtimes.</strong> EVY appends <code>/v1</code> to the same origin. The runtimes run on the host, so they reach Ollama at the address the host uses.</li>
     <li><strong>Context.</strong> <code>EVY_OLLAMA_CONTEXT_LENGTH</code> defaults to 65,536 tokens and must allow at least 64,000 for Hermes. Pi uses the same window unless <code>EVY_PI_CONTEXT_LENGTH</code> sets a smaller one. Validation checks Pi’s output and compaction budgets.</li>
   </ul>
   <figure>
@@ -1063,8 +1067,8 @@ stateDiagram-v2
         <tr><td>ACP <code>initialize</code></td><td class="n">30 s</td><td><a href="../crates/evy-host/src/acp.rs"><code>acp.rs</code></a></td></tr>
         <tr><td>Hermes ready after start</td><td class="n">60 s</td><td><a href="../crates/evy-host/src/runtime/hermes.rs"><code>runtime/hermes.rs</code></a></td></tr>
         <tr><td>Hermes import</td><td class="n">120 s</td><td><a href="../crates/evy-host/src/runtime/hermes.rs"><code>runtime/hermes.rs</code></a></td></tr>
-        <tr><td>Hermes graceful stop</td><td class="n">10 s + 15 s margin</td><td><a href="../crates/evy-host/src/runtime/hermes.rs"><code>runtime/hermes.rs</code></a>, <a href="../crates/evy-host/src/runtime/docker.rs"><code>runtime/docker.rs</code></a></td></tr>
-        <tr><td><code>docker ps</code>, <code>rm</code> · <code>docker run -d</code></td><td class="n">15 s · 60 s</td><td><a href="../crates/evy-host/src/runtime/docker.rs"><code>runtime/docker.rs</code></a></td></tr>
+        <tr><td>Pi stop · Hermes graceful stop, then SIGKILL</td><td class="n">5 s · 10 s</td><td><a href="../crates/evy-host/src/runtime/pi.rs"><code>runtime/pi.rs</code></a>, <a href="../crates/evy-host/src/runtime/hermes.rs"><code>runtime/hermes.rs</code></a>, <a href="../crates/evy-host/src/runtime/process.rs"><code>runtime/process.rs</code></a></td></tr>
+        <tr><td>Each install step · download</td><td class="n">30 min</td><td><a href="../crates/evy-host/src/runtime/install.rs"><code>runtime/install.rs</code></a></td></tr>
         <tr><td>Supervised restarts</td><td class="n">1, 2, 4, 8, 16 s</td><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td></tr>
         <tr><td>Snapshot refresh for store counts and peers</td><td class="n">every 50 ms at most</td><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td></tr>
         <tr><td>Scheduler tick · peer startup grace · setup retry</td><td class="n">1 s · 5 s · 3 s</td><td><a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a></td></tr>
@@ -1089,7 +1093,7 @@ stateDiagram-v2
 
 <section id="tests">
   <h2>Tests</h2>
-  <p>Run the default suite from the repository root. It works without Docker or Ollama. Paths in the table are relative to <code>crates/</code>.</p>
+  <p>Run the default suite from the repository root. It works without Ollama and installs no runtime, but the installer tests need loopback. Paths in the table are relative to <code>crates/</code>.</p>
   <div class="scroll">
     <pre class="tree"><code>cargo test --workspace --locked</code></pre>
   </div>
@@ -1099,29 +1103,29 @@ stateDiagram-v2
       <tbody>
         <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>evy-host/src/host_rank.rs</code></a></td><td>Memory thresholds, network cost, CPU availability and tie-breaking.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/src/schedule.rs"><code>evy-host/src/schedule.rs</code></a>, <a href="../crates/evy-host/src/engine/scheduler.rs"><code>engine/scheduler.rs</code></a>, <a href="../crates/evy-host/src/store/schedules.rs"><code>store/schedules.rs</code></a></td><td>Clock changes, mixed-version elections, revisions, claims and competing results after a partition.</td><td>None</td></tr>
-        <tr><td><a href="../crates/evy-host/src/runtime/image.rs"><code>evy-host/src/runtime/image.rs</code></a>, <a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Image pins and digests, profile rendering and session identity.</td><td>None</td></tr>
+        <tr><td><a href="../crates/evy-host/src/runtime/install.rs"><code>evy-host/src/runtime/install.rs</code></a>, <a href="../crates/evy-host/src/runtime/process.rs"><code>runtime/process.rs</code></a>, <a href="../crates/evy-host/src/runtime/profiles.rs"><code>runtime/profiles.rs</code></a></td><td>Install pins and identities, hash mismatches, interrupted installs, process groups and records, profile rendering and session identity. The installer tests serve small archives from a local server.</td><td>Loopback</td></tr>
         <tr><td><a href="../crates/evy-host/tests/configuration.rs"><code>evy-host/tests/configuration.rs</code></a></td><td>Defaults, injected overrides, the environment example and validation before startup.</td><td>None</td></tr>
-        <tr><td><a href="../crates/evy-host/tests/constant_policy.rs"><code>evy-host/tests/constant_policy.rs</code></a></td><td>Checks source, scripts and Dockerfiles for hardcoded settings, contracts and test inputs.</td><td>None</td></tr>
+        <tr><td><a href="../crates/evy-host/tests/constant_policy.rs"><code>evy-host/tests/constant_policy.rs</code></a></td><td>Checks source and scripts for hardcoded settings, contracts and test inputs.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/tests/store.rs"><code>evy-host/tests/store.rs</code></a></td><td>Log, projections, cursors, remote inserts and session mapping.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/tests/acp.rs"><code>evy-host/tests/acp.rs</code></a></td><td>ACP ordering, replay, invalid input and shutdown using <code>evy-fake-agent</code>.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-host/tests/engine.rs"><code>evy-host/tests/engine.rs</code></a></td><td>Fake adapters exercise turns, switches, supervision, shutdown, MCP permissions, election, missed runs and recovery. The <code>approval_*</code> tests drive the permission route and questions: routine work, remembered and revoked grants, high risk, Stop, expiry, fail-closed overflow, switch drain, restart, recovery failure and independent native requests.</td><td>Loopback</td></tr>
         <tr><td><a href="../crates/evy-host/tests/sync.rs"><code>evy-host/tests/sync.rs</code></a></td><td>Two hosts exchange records, reconnect, check the allowlist and deliver offers after records.</td><td>Loopback</td></tr>
-        <tr><td><a href="../crates/evy-host/tests/live_pi.rs"><code>evy-host/tests/live_pi.rs</code></a>, <a href="../crates/evy-host/tests/live_hermes.rs"><code>live_hermes.rs</code></a></td><td>Real adapters start, prompt, import, reload and stop.</td><td>Docker and Ollama</td></tr>
-        <tr><td><a href="../crates/evy-host/tests/live_engine.rs"><code>evy-host/tests/live_engine.rs</code></a></td><td>Real runtimes, switches and two-host sync.</td><td>Docker and Ollama</td></tr>
-        <tr><td><a href="../crates/evy-host/tests/live_tools.rs"><code>evy-host/tests/live_tools.rs</code></a></td><td>Pi creates a schedule. Hermes runs it after a switch with read-only tools and replies in the same chat.</td><td>Docker</td></tr>
-        <tr><td><a href="../crates/evy-host/tests/live_approvals.rs"><code>evy-host/tests/live_approvals.rs</code></a></td><td>Packaged Pi and Hermes file gates against a scripted permission route. Tests cover denied writes, stale files during preparation and claim, link isolation, workspace searches, missing credentials and unavailable gates.</td><td>Docker</td></tr>
-        <tr><td><a href="../crates/evy-host/tests/live_hermes_files.rs"><code>evy-host/tests/live_hermes_files.rs</code></a></td><td>The host, packaged Hermes, a scripted model and the real permission route run one turn. A read and two edits produce two independent questions. The test checks the file contents and audit outcomes.</td><td>Docker</td></tr>
-        <tr><td><a href="../crates/evy-host/tests/live_browser.rs"><code>evy-host/tests/live_browser.rs</code></a></td><td>The standalone browser prototype starts a decision server, fixture sites and disposable Chromium. File probes leave them off.</td><td>Docker</td></tr>
+        <tr><td><a href="../crates/evy-host/tests/live_pi.rs"><code>evy-host/tests/live_pi.rs</code></a>, <a href="../crates/evy-host/tests/live_hermes.rs"><code>live_hermes.rs</code></a></td><td>Real adapters start, prompt, import, reload and stop, and leave no process behind.</td><td>Ollama, and the runtime installs</td></tr>
+        <tr><td><a href="../crates/evy-host/tests/live_engine.rs"><code>evy-host/tests/live_engine.rs</code></a></td><td>Real runtimes, switches and two-host sync.</td><td>Ollama, and the runtime installs</td></tr>
+        <tr><td><a href="../crates/evy-host/tests/live_tools.rs"><code>evy-host/tests/live_tools.rs</code></a></td><td>Pi creates a schedule. Hermes runs it after a switch with read-only tools and replies in the same chat.</td><td>The runtime installs</td></tr>
+        <tr><td><a href="../crates/evy-host/tests/live_approvals.rs"><code>evy-host/tests/live_approvals.rs</code></a></td><td>Packaged Pi and Hermes file gates against a scripted permission route. Tests cover denied writes, stale files during preparation and claim, link isolation, workspace searches, missing credentials and unavailable gates.</td><td>The runtime installs</td></tr>
+        <tr><td><a href="../crates/evy-host/tests/live_hermes_files.rs"><code>evy-host/tests/live_hermes_files.rs</code></a></td><td>The host, packaged Hermes, a scripted model and the real permission route run one turn. A read and two edits produce two independent questions. The test checks the file contents and audit outcomes.</td><td>The runtime installs</td></tr>
+        <tr><td><a href="../crates/evy-host/tests/live_browser.rs"><code>evy-host/tests/live_browser.rs</code></a></td><td>The standalone browser prototype starts a decision server, fixture sites and disposable Chromium. File probes leave them off.</td><td>Not yet ported: its disposable Chromium ran in Docker</td></tr>
         <tr id="intent-benchmark"><td><a href="../crates/evy-host/tests/live_intent.rs"><code>evy-host/tests/live_intent.rs</code></a></td><td>The benchmark fails if the intent model is missing. It fails if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.</td><td>Ollama with <code>qwen3.5:9b</code></td></tr>
         <tr><td><a href="../crates/evy-desktop/tests/configuration.rs"><code>evy-desktop/tests/configuration.rs</code></a></td><td>CLI precedence, host IDs, desktop defaults, validation, units and shortcut hints.</td><td>None</td></tr>
         <tr><td><a href="../crates/evy-desktop/tests/views.rs"><code>evy-desktop/tests/views.rs</code></a></td><td>View events, snapshots, history request ordering against a fake responder that holds, fails or releases each reply, remapped controls, double-click targets, panel resizing and shutdown.</td><td>None</td></tr>
-        <tr><td><a href="../crates/evy-desktop/tests/screenshots.rs"><code>evy-desktop/tests/screenshots.rs</code></a></td><td>Offscreen Metal renders in <code>target/screenshots/</code>. Live scenes use two real engines.</td><td>Docker and Ollama for live scenes only</td></tr>
+        <tr><td><a href="../crates/evy-desktop/tests/screenshots.rs"><code>evy-desktop/tests/screenshots.rs</code></a></td><td>Offscreen Metal renders in <code>target/screenshots/</code>. Live scenes use two real engines.</td><td>Ollama and the runtime installs, for live scenes only</td></tr>
       </tbody>
     </table>
   </div>
   <h3>Run live tests</h3>
-  <p>See <a href="../README.md#run-tests">Run tests</a> for the serial commands, model prerequisites and intent benchmark output. The tool and approval suites run both containers against a scripted model on a free loopback port.</p>
-  <p>To render two-host scenes in <code>target/screenshots/live/</code>, run the screenshot harness with Docker and Ollama available.</p>
+  <p>See <a href="../README.md#run-tests">Run tests</a> for the serial commands, model prerequisites and intent benchmark output. The tool and approval suites run both runtimes against a scripted model on a free loopback port. The live suites share one set of installs in <code>target/tmp/runtime-installs/</code>, so only the first run downloads them.</p>
+  <p>To render two-host scenes in <code>target/screenshots/live/</code>, run the screenshot harness with Ollama available. It installs the runtimes on first use.</p>
   <div class="scroll">
     <pre class="tree"><code>EVY_LIVE=1 cargo test -p evy-desktop --locked --test screenshots</code></pre>
   </div>

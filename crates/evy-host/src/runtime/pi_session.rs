@@ -4,7 +4,7 @@
 //! `$S/pi-spike/driver/pi_session.py`):
 //!
 //! - One header line `{"type":"session","version":3,"id":<session_id>,"timestamp":..,"cwd":..}`.
-//!   `cwd` must exist inside the container (`/workspace`). pi-acp finds the file by the `id` in this
+//!   `cwd` must exist (the runtime's workspace). pi-acp finds the file by the `id` in this
 //!   header, wherever it sits under `agent/sessions/`.
 //! - A `model_change` line (`provider`, `modelId`), the root of the entry chain.
 //! - Alternating user / assistant `message` entries chained by `parentId`.

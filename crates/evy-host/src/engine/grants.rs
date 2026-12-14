@@ -1349,7 +1349,7 @@ pub(super) mod tests {
         let chat = crate::store::Store::open(&layout.db(), &chat_settings).unwrap();
         assert_eq!(chat.counts().unwrap(), counts);
         assert_ne!(layout.permissions_db(), layout.db());
-        for mount in layout.runtime_mounts() {
+        for mount in layout.runtime_folders() {
             assert!(!layout.permissions_db().starts_with(mount));
         }
     }

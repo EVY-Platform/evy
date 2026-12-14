@@ -5,7 +5,6 @@
     "origin": "http://{addr}",
     "isolated_targets": [
       "ollama_url",
-      "docker_ollama_url",
       "model",
       "ollama_context_length",
       "pi_context_length"

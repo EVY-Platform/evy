@@ -111,7 +111,7 @@ impl Site {
 
 pub struct BrowserFixture {
     seen: Arc<Seen>,
-    /// Origins as a container reaches them.
+    /// Origins as a runtime reaches them.
     pub public: String,
     pub bank: String,
     /// Origins on the host's loopback.
@@ -121,8 +121,8 @@ pub struct BrowserFixture {
 }
 
 impl BrowserFixture {
-    /// Starts both sites. Pages link to each other through the origin a container reaches (the
-    /// model's container host), or through loopback when `settings` is `None`.
+    /// Starts both sites. Pages link to each other through the origin a runtime reaches (the
+    /// host of the model's runtime URL), or through loopback when `settings` is `None`.
     pub async fn start(settings: Option<&Settings>) -> BrowserFixture {
         let public = tokio::net::TcpListener::bind(SITES.listener).await.unwrap();
         let bank = tokio::net::TcpListener::bind(SITES.listener).await.unwrap();
@@ -132,7 +132,7 @@ impl BrowserFixture {
         };
         let reachable = |listener: &tokio::net::TcpListener| match settings {
             Some(settings) => {
-                let mut url = settings.model().container_base().clone();
+                let mut url = settings.model().runtime_base().clone();
                 url.set_port(Some(listener.local_addr().unwrap().port()))
                     .unwrap();
                 url.origin().ascii_serialization()

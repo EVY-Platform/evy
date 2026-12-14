@@ -1,7 +1,7 @@
-//! Data dirs, container cleanup and the shared fixtures of the tests that start real runtime
-//! containers (`config/fixtures/host/{live,recall,live-adapters}.json`).
+//! Data dirs, runtime process cleanup and the shared fixtures of the tests that start the real
+//! runtimes (`config/fixtures/host/{live,recall,live-adapters}.json`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -9,8 +9,6 @@ use evy_host::acp::TurnEvent;
 use evy_host::api::{LogLevel, LogLine};
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
 use evy_host::contracts::ACP;
-use evy_host::runtime::docker::Docker;
-use evy_host::runtime::{RuntimeKind, container_name};
 use evy_host::store::Store;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -51,6 +49,9 @@ pub fn refuse_approval_log(line: &LogLine) {
 pub struct Live {
     /// Name of the host data dir inside a test's temp dir.
     pub data_dir: String,
+    /// Below `target/tmp`: the runtime installs every live test shares, so each runtime is
+    /// downloaded and built once, not once per test.
+    pub installs_dir: String,
     pub pong: Pong,
 }
 
@@ -122,9 +123,15 @@ pub fn live_settings() -> Settings {
     Settings::resolve(&Environment::from_process()).expect("the EVY_* environment is invalid")
 }
 
-/// A host config on [`live_settings`].
-pub fn live_config(name: &str, path: &std::path::Path) -> HostConfig {
-    HostConfig::new(name, path).with_settings(live_settings())
+/// A host config on [`live_settings`], with the shared runtime installs.
+pub fn live_config(name: &str, path: &Path) -> HostConfig {
+    shared_installs(HostConfig::new(name, path).with_settings(live_settings()))
+}
+
+/// `config` with the runtime installs every live test shares (never the owner's data folder).
+pub fn shared_installs(mut config: HostConfig) -> HostConfig {
+    config.runtime_installs = Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&LIVE.installs_dir));
+    config
 }
 
 /// A second connection to the engine's database, for assertions only.
@@ -134,7 +141,7 @@ pub fn inspect_store(config: &HostConfig) -> Store {
 }
 
 /// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
-/// host ID and container names before the engine starts).
+/// host ID before the engine starts).
 pub struct Dir {
     _tmp: Option<tempfile::TempDir>,
     pub path: PathBuf,
@@ -152,78 +159,127 @@ impl Dir {
             host_id,
         }
     }
+}
 
-    fn containers(&self) -> Vec<(RuntimeKind, String)> {
-        RuntimeKind::ALL
-            .iter()
-            .map(|k| (*k, container_name(&self.host_id, *k)))
-            .collect()
+impl Drop for Dir {
+    /// The staged gates are sealed read-only: open them so the temporary folder can be removed.
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let policies = DataLayout::new(&self.path).policies_dir();
+        for entry in std::fs::read_dir(policies).into_iter().flatten().flatten() {
+            let mode = evy_host::contracts::FILES.private_dir_mode;
+            let _ = std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode));
+        }
     }
 }
 
-/// Removes every container of the given hosts on drop (also on panic): Hermes gets a graceful
-/// `docker stop` first so its gateway releases session locks.
-pub struct ContainerGuard {
-    containers: Vec<(RuntimeKind, String)>,
+/// Ends every runtime process of the given hosts on drop (also on panic). Every process EVY
+/// starts for a runtime works in that runtime's workspace, inside the host's data folder, so a
+/// process whose working folder is inside one of these folders belongs to the test.
+pub struct RuntimeGuard {
+    roots: Vec<PathBuf>,
 }
 
-impl ContainerGuard {
-    pub fn new(dirs: &[&Dir]) -> ContainerGuard {
-        ContainerGuard {
-            containers: dirs.iter().flat_map(|d| d.containers()).collect(),
+impl RuntimeGuard {
+    pub fn new(dirs: &[&Dir]) -> RuntimeGuard {
+        RuntimeGuard {
+            roots: dirs.iter().map(|d| d.path.clone()).collect(),
         }
     }
 
-    fn names(&self) -> impl Iterator<Item = &String> {
-        self.containers.iter().map(|(_, name)| name)
+    /// A guard over one data folder that is not a [`Dir`].
+    pub fn over(path: &Path) -> RuntimeGuard {
+        RuntimeGuard {
+            roots: vec![path.to_path_buf()],
+        }
     }
 
-    /// (g) None of this test's containers is left.
+    /// (g) None of this test's runtime processes is left.
     pub async fn assert_none_left(&self) {
-        let docker = Docker::locate(live_settings().docker()).expect("docker");
-        // `docker run --rm` (Pi) may still be removing a container for a moment.
+        // A stopped runtime's last children may still be exiting for a moment.
         let deadline = Instant::now() + TIMING.timeout();
         loop {
-            let mut left = Vec::new();
-            for name in self.names() {
-                left.extend(
-                    docker
-                        .ps_names(name)
-                        .await
-                        .unwrap()
-                        .into_iter()
-                        .filter(|n| n == name),
-                );
-            }
+            let left = processes_under(&self.roots);
             if left.is_empty() {
-                eprintln!(
-                    "no container left of {:?}",
-                    self.names().collect::<Vec<_>>()
-                );
+                eprintln!("no runtime process left under {:?}", self.roots);
                 return;
             }
-            assert!(Instant::now() < deadline, "containers left: {left:?}");
+            assert!(
+                Instant::now() < deadline,
+                "runtime processes left: {left:?}"
+            );
             tokio::time::sleep(TIMING.poll()).await;
         }
     }
 }
 
-impl Drop for ContainerGuard {
+impl Drop for RuntimeGuard {
     fn drop(&mut self) {
-        let settings = live_settings();
-        let Ok(docker) = Docker::locate(settings.docker()) else {
-            return;
-        };
-        let stop_timeout = settings.hermes().stop_timeout_secs.to_string();
-        for (kind, name) in &self.containers {
-            if *kind == RuntimeKind::Hermes {
-                let _ = std::process::Command::new(docker.binary())
-                    .args(["stop", "-t", &stop_timeout, name])
-                    .output();
+        for (pid, _) in processes_under(&self.roots) {
+            // The runtimes lead their own process groups: end the whole group.
+            let group = unsafe { libc::getpgid(pid as libc::pid_t) };
+            if group > 0 {
+                evy_host::runtime::process::signal_group(group as u32, libc::SIGKILL);
             }
-            let _ = std::process::Command::new(docker.binary())
-                .args(["rm", "-f", name])
-                .output();
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
         }
     }
+}
+
+/// Ends every process working inside `roots`: SIGTERM to each one's process group, up to
+/// `grace` for them to exit, then SIGKILL to whatever is left.
+pub async fn end_processes_under(roots: &[PathBuf], grace: std::time::Duration) {
+    let signal = |signal: i32| {
+        for (pid, _) in processes_under(roots) {
+            let group = unsafe { libc::getpgid(pid as libc::pid_t) };
+            if group > 0 {
+                evy_host::runtime::process::signal_group(group as u32, signal);
+            }
+            unsafe { libc::kill(pid as libc::pid_t, signal) };
+        }
+    };
+    signal(libc::SIGTERM);
+    let deadline = Instant::now() + grace;
+    while !processes_under(roots).is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(TIMING.poll()).await;
+    }
+    signal(libc::SIGKILL);
+}
+
+/// `(pid, command line)` of every process of this user whose working folder is inside one of
+/// `roots`.
+pub fn processes_under(roots: &[PathBuf]) -> Vec<(u32, String)> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    // The working folders the system reports are canonical (`/private/var/…` on macOS).
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
+        .collect();
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cwd(UpdateKind::Always)
+            .with_cmd(UpdateKind::Always),
+    );
+    let own = std::process::id();
+    system
+        .processes()
+        .iter()
+        .filter(|(pid, _)| pid.as_u32() != own)
+        .filter_map(|(pid, process)| {
+            let cwd = process.cwd()?;
+            roots.iter().any(|root| cwd.starts_with(root)).then(|| {
+                let cmd: Vec<String> = process
+                    .cmd()
+                    .iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                (pid.as_u32(), cmd.join(" "))
+            })
+        })
+        .collect()
 }

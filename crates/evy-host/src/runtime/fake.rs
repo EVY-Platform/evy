@@ -479,8 +479,8 @@ impl RuntimeAdapter for FakeAdapter {
     fn describe(&self) -> RuntimeDescription {
         RuntimeDescription {
             kind: self.kind,
-            image: String::new(),
-            container: String::new(),
+            install: String::new(),
+            command: String::new(),
             session_cwd: self.state_dir.display().to_string(),
             versions: [(
                 FAKE.adapter.version_key.clone(),

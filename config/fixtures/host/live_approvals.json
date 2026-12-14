@@ -1,8 +1,6 @@
 {
   "probe": {
     "host_name": "Approvals probe",
-    "container": "evy-approval-probe-{id}-{role}",
-    "id_chars": 8,
     "client": {
       "name": "evy-approval-probe",
       "version": "0"
@@ -13,8 +11,8 @@
       "cancelled": "cancelled",
       "method_not_found": -32601
     },
-    "mount": "/evy",
     "staging_dir": "evy-gate",
+    "gateway_log": "hermes-gateway.log",
     "decision": {
       "listener": "127.0.0.1:0",
       "path": "/decide",
@@ -977,13 +975,13 @@
       "sessionId": "{session}",
       "toolCall": {
         "toolCallId": "edit-approval-{id}",
-        "title": "Approve edit: /workspace/notes/draft.txt",
+        "title": "Approve edit: {workspace}/notes/draft.txt",
         "kind": "edit",
         "status": "pending",
         "content": [
           {
             "type": "diff",
-            "path": "/workspace/notes/draft.txt",
+            "path": "{workspace}/notes/draft.txt",
             "newText": "Trip draft: take the 6 pm ferry.\n"
           }
         ],
@@ -1109,7 +1107,7 @@
         "edit"
       ],
       "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts, staged by the host outside both runtime mounts, mounted read-only and checked against its packaged digest at every start: EVY's own copies of Pi's file tools, activated only by the extension after its tool_call hook. Each call is prepared before it runs and claimed at its effect with the resolved path and the file's version, then completed.",
+      "enforced_by": "runtimes/pi/evy-approval.ts, staged by the host outside both runtime folders, sealed read-only and checked against its packaged digest at every start: EVY's own copies of Pi's file tools, activated only by the extension after its tool_call hook. Each call is prepared before it runs and claimed at its effect with the resolved path and the file's version, then completed.",
       "tests": [
         "pi_runs_native_tools_without_asking",
         "pi_native_files_follow_evy_decisions",
@@ -1119,7 +1117,7 @@
       "gaps": [
         "A read is not compared at claim: a file changed between prepare and the read is returned as it is then.",
         "Resumed and forked sessions rely on the same session_start activation; only new sessions were exercised.",
-        "The gate's files are owner-only: Docker Desktop maps their owner to the container user, a Linux Docker host would not, and native tools would then stay off."
+        "The runtime runs as the owner, who may unseal the staged gate: the digest check at every start and the gate's refusal to run from a writable folder are what keep a changed gate off."
       ]
     },
     {
@@ -1135,7 +1133,7 @@
       ],
       "runs_without_asking": true,
       "gaps": [
-        "A command runs as the same user in the runtime's own container, beside its profile, its MCP credential and the gate credential, and could create links the file confinement then has to race. It stays off until a separate container that mounts only the workspace runs commands."
+        "A command would run as the owner, beside the runtime's profile, its MCP credential and the gate credential, and could create links the file confinement then has to race. It stays off until a separate executor that sees only the workspace runs commands."
       ]
     },
     {
@@ -1153,8 +1151,9 @@
       ],
       "runs_without_asking": true,
       "gaps": [
-        "The integration speaks raw CDP over Node's WebSocket instead of a pinned Playwright: the Pi image has no Playwright and no network to install one.",
-        "Chromium is the build packaged in Hermes' official image (arm64 path), run with --no-sandbox as a sidecar in Pi's network namespace. Its DevTools port has no credential, so anything in that namespace can drive the browser around the gate.",
+        "The integration speaks raw CDP over Node's WebSocket instead of a pinned Playwright, which the Pi install does not include.",
+        "Chromium was the build packaged in Hermes' official image (arm64 path), run with --no-sandbox as a Docker sidecar in Pi's network namespace. Its DevTools port has no credential, so anything in that namespace could drive the browser around the gate.",
+        "Verified while the runtimes ran in Docker. The test's disposable Chromium is not ported to the native runtimes, so the test does not run now.",
         "Only plain HTTP pages on two local sites were exercised. HTTPS, service workers, WebSockets, downloads and WebRTC are unverified.",
         "The gate reports a posted form's body to EVY. Tying the approval to the reviewed body is EVY's decision, not the gate's."
       ]
@@ -1168,7 +1167,7 @@
         "patch"
       ],
       "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py, staged by the host outside both runtime mounts, mounted read-only, checked at every start and launching the gateway: a wrapper around ToolRegistry.dispatch that prepares each call with the resolved workspace path and the file's version, rebuilds both and claims immediately before Hermes' handler, then completes.",
+      "enforced_by": "runtimes/hermes/evy_policy.py, staged by the host outside both runtime folders, sealed read-only, checked at every start and launching the gateway: a wrapper around ToolRegistry.dispatch that prepares each call with the resolved workspace path and the file's version, rebuilds both and claims immediately before Hermes' handler, then completes.",
       "tests": [
         "hermes_asks_for_edits_and_flagged_commands_only",
         "hermes_native_files_follow_evy_decisions",
@@ -1198,7 +1197,7 @@
       ],
       "runs_without_asking": true,
       "gaps": [
-        "Commands run in the gateway's container beside the profile, the MCP credential and the gate credential. Saved command exceptions are emptied at every start and never consulted by EVY's gate."
+        "Commands would run as the owner, beside the profile, the MCP credential and the gate credential. Saved command exceptions are emptied at every start and never consulted by EVY's gate."
       ]
     },
     {

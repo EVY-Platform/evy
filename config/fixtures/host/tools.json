@@ -1,5 +1,5 @@
 {
-  "url": "http://host.docker.internal:4321/mcp",
+  "url": "http://127.0.0.1:4321/mcp",
   "tokens": {
     "current": "fixture-token",
     "rotated": "rotated-fixture-token"
@@ -28,7 +28,7 @@
     }
   },
   "permissions": {
-    "url": "http://host.docker.internal:4321/permissions",
+    "url": "http://127.0.0.1:4321/permissions",
     "tokens": {
       "current": "fixture-adapter-token",
       "rotated": "rotated-fixture-adapter-token"

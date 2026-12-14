@@ -1,6 +1,6 @@
 {
   "ollama_url": "http://127.0.0.1:11434",
-  "container_api_path": "/v1",
+  "runtime_api_path": "/v1",
   "model": {
     "ids": {
       "macos": "qwen3.5:9b-mlx",

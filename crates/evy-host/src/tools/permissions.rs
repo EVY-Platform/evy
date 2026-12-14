@@ -618,16 +618,9 @@ mod tests {
             let settings = Settings::defaults();
             let mut tools = settings.tools();
             adjust(&mut tools);
-            let (server, tool_requests, engine) = ToolServer::bind(
-                settings.host().tool_bind(),
-                settings.docker().gateway().clone(),
-                tools,
-            )
-            .unwrap();
-            let url = server
-                .local_permission_endpoint(RuntimeKind::Pi)
-                .url()
-                .to_owned();
+            let (server, tool_requests, engine) =
+                ToolServer::bind(settings.host().tool_bind(), tools).unwrap();
+            let url = server.permission_endpoint(RuntimeKind::Pi).url().to_owned();
             Harness {
                 server,
                 tools: tool_requests,
@@ -643,9 +636,7 @@ mod tests {
         }
 
         fn authorization(&self, runtime: RuntimeKind) -> String {
-            self.server
-                .local_permission_endpoint(runtime)
-                .authorization()
+            self.server.permission_endpoint(runtime).authorization()
         }
 
         /// A request as `runtime`'s gate sends it.
@@ -717,17 +708,20 @@ mod tests {
     #[tokio::test]
     async fn each_route_has_its_own_address_and_credentials() {
         let h = Harness::start();
+        let loopback = Settings::defaults().host().tool_bind().ip();
         let mut credentials = Vec::new();
         for kind in RuntimeKind::ALL {
-            let local = h.server.local_permission_endpoint(kind);
-            let container = h.server.permission_endpoint(kind);
-            assert_eq!(local.authorization(), container.authorization());
-            assert!(local.url().ends_with(PREFLIGHT.route.as_str()));
-            assert!(container.url().ends_with(PREFLIGHT.route.as_str()));
-            assert_ne!(local.url(), h.server.local_endpoint(kind).url());
-            assert_ne!(container.url(), h.server.endpoint(kind).url());
-            credentials.push(local.authorization());
-            credentials.push(h.server.local_endpoint(kind).authorization());
+            let gate = h.server.permission_endpoint(kind);
+            let mcp = h.server.endpoint(kind);
+            assert!(gate.url().ends_with(PREFLIGHT.route.as_str()));
+            assert_ne!(gate.url(), mcp.url());
+            // Both routes are the loopback listener itself: nothing reaches it from elsewhere.
+            for url in [gate.url(), mcp.url()] {
+                let url = url::Url::parse(url).unwrap();
+                assert_eq!(url.host_str(), Some(loopback.to_string().as_str()));
+            }
+            credentials.push(gate.authorization());
+            credentials.push(h.server.endpoint(kind).authorization());
         }
         let distinct: std::collections::BTreeSet<_> = credentials.iter().collect();
         assert_eq!(distinct.len(), credentials.len());
@@ -744,7 +738,7 @@ mod tests {
 
         // The credential the model's MCP client holds does not open the private route.
         for kind in RuntimeKind::ALL {
-            let mcp = h.server.local_endpoint(kind).authorization();
+            let mcp = h.server.endpoint(kind).authorization();
             let (status, _) = answer(post().header(header::AUTHORIZATION, mcp)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
@@ -762,7 +756,7 @@ mod tests {
     #[tokio::test]
     async fn the_adapter_credential_does_not_open_mcp_and_mcp_does_not_know_the_route() {
         let mut h = Harness::start().in_turn();
-        let mcp_url = h.server.local_endpoint(RuntimeKind::Pi).url().to_owned();
+        let mcp_url = h.server.endpoint(RuntimeKind::Pi).url().to_owned();
         let list = json!({
             "jsonrpc": RPC.jsonrpc,
             "method": MCP.methods.tools_list,
@@ -784,7 +778,7 @@ mod tests {
                 .post(&mcp_url)
                 .header(
                     header::AUTHORIZATION,
-                    h.server.local_endpoint(RuntimeKind::Pi).authorization(),
+                    h.server.endpoint(RuntimeKind::Pi).authorization(),
                 )
                 .json(body)
         };
@@ -879,7 +873,7 @@ mod tests {
                 .header(
                     header::AUTHORIZATION,
                     h.server
-                        .local_permission_endpoint(RuntimeKind::Hermes)
+                        .permission_endpoint(RuntimeKind::Hermes)
                         .authorization(),
                 )
                 .body(fx().failed_complete.to_string()),
@@ -925,9 +919,7 @@ mod tests {
             ..
         } = h;
         drop(engine);
-        let authorization = server
-            .local_permission_endpoint(RuntimeKind::Pi)
-            .authorization();
+        let authorization = server.permission_endpoint(RuntimeKind::Pi).authorization();
         let send = |body: &Value| {
             answer(
                 client
@@ -1079,7 +1071,7 @@ mod tests {
         let client = reqwest::Client::new();
         let authorization = h
             .server
-            .local_permission_endpoint(RuntimeKind::Hermes)
+            .permission_endpoint(RuntimeKind::Hermes)
             .authorization();
         let send = |body: &Value| {
             answer(

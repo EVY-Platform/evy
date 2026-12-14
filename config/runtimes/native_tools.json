@@ -23,7 +23,7 @@
     }
   },
   "unavailable": {
-    "shell": "Commands would run in the runtime's own container, beside its profile, its credentials and EVY's gate credential. EVY keeps them off until a separate container that sees only the workspace runs them."
+    "shell": "Commands would run as the owner, beside the runtime's profile, its credentials and EVY's gate credential. EVY keeps them off until a separate executor that sees only the workspace runs them."
   },
   "builtin_tools": {
     "pi": [
@@ -70,7 +70,6 @@
     "allowlist_key": "command_allowlist"
   },
   "staging": {
-    "mount": "/opt/evy/policy",
     "credential": "gate.json",
     "config_variable": "EVY_GATE_CONFIG",
     "digest_chars": 16,

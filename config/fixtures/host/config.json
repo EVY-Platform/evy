@@ -66,6 +66,7 @@
       "operation_timeout_ms": 23,
       "startup_timeout_ms": 29,
       "long_operation_timeout_ms": 31,
+      "install_timeout_ms": 67,
       "background_refresh_ms": 37,
       "refresh_interval_ms": 41,
       "offline_gap_ms": 43,
@@ -88,6 +89,7 @@
       "operation_timeout_ms": 123,
       "startup_timeout_ms": 129,
       "long_operation_timeout_ms": 131,
+      "install_timeout_ms": 167,
       "background_refresh_ms": 137,
       "refresh_interval_ms": 141,
       "offline_gap_ms": 143,
@@ -104,7 +106,6 @@
       "sync_page": 1
     },
     "overshoot_ms": 1,
-    "fractional_bounded_wait_ms": 1500,
     "overflowing_restart_attempts": 200,
     "odd_memory": {
       "enough_memory_bytes": 7,

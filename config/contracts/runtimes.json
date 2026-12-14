@@ -4,7 +4,5 @@
     "hermes": "Hermes"
   },
   "imported_session_prefix": "evy-",
-  "tool_history_heading": "\n\nTool activity recorded in this turn:\n",
-  "container_name": "evy-{host}-{runtime}",
-  "container_host_chars": 8
+  "tool_history_heading": "\n\nTool activity recorded in this turn:\n"
 }

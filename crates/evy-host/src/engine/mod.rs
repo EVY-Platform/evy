@@ -182,20 +182,20 @@ pub struct EngineHooks {
 pub struct Engine;
 
 impl Engine {
-    /// Start with the real parts: `PiAdapter::new(&config, &host_id)`,
-    /// `HermesAdapter::new(&config, &host_id)`, `OllamaManager::new(OllamaConfig::for_host(..))`,
+    /// Start with the real parts: `PiAdapter::new(&config)`,
+    /// `HermesAdapter::new(&config)`, `OllamaManager::new(OllamaConfig::for_host(..))`,
     /// `SyncConfig::from_host_config(&config)`, all on `config.settings`.
     ///
     /// Synchronous setup errors (data dir locked, store cannot open, bad key) are returned here;
     /// everything after that is reported through events and the snapshot. Must be called inside a
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        start_inner(config, |config, host_id, tools| {
+        start_inner(config, |config, tools| {
             let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
                 (
                     RuntimeKind::Pi,
                     Arc::new(
-                        PiAdapter::new(config, host_id)
+                        PiAdapter::new(config)
                             .with_tools(tools.endpoint(RuntimeKind::Pi))
                             .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
                     ) as Arc<dyn RuntimeAdapter>,
@@ -203,7 +203,7 @@ impl Engine {
                 (
                     RuntimeKind::Hermes,
                     Arc::new(
-                        HermesAdapter::new(config, host_id)
+                        HermesAdapter::new(config)
                             .with_tools(tools.endpoint(RuntimeKind::Hermes))
                             .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
                     ) as Arc<dyn RuntimeAdapter>,
@@ -227,21 +227,21 @@ impl Engine {
 
     /// Like [`Engine::start`] with injected parts.
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        start_inner(config, |_, _, _| parts)
+        start_inner(config, |_, _| parts)
     }
 }
 
 fn start_inner(
     mut config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &str, &ToolServer) -> EngineParts,
+    make_parts: impl FnOnce(&HostConfig, &ToolServer) -> EngineParts,
 ) -> Result<EngineHandle> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
     // Reject an invalid configuration before creating directories, opening the database,
     // binding listeners or launching anything.
     config.validate()?;
-    // Docker bind mounts need absolute host paths (a relative one is read as a volume name), and
-    // the snapshot should show where the data really is.
+    // Runtime launches, gate configs and installs need absolute paths, and the snapshot should
+    // show where the data really is.
     config.data_dir = std::path::absolute(&config.data_dir)
         .with_context(|| format!("resolving {}", config.data_dir.display()))?;
     let layout = config.layout();
@@ -252,13 +252,13 @@ fn start_inner(
     let host_id = host_id_of(&secret_key);
     let (tool_server, tool_requests, permission_requests) =
         ToolServer::start(&config.settings).context("starting the host tool server")?;
-    let parts = make_parts(&config, &host_id, &tool_server);
+    let parts = make_parts(&config, &tool_server);
     let _ = parts.hooks.tool_endpoints.set(
         RuntimeKind::ALL
             .into_iter()
             .map(|kind| {
-                let local = tool_server.local_endpoint(kind);
-                (kind, (local.url().to_owned(), local.authorization()))
+                let endpoint = tool_server.endpoint(kind);
+                (kind, (endpoint.url().to_owned(), endpoint.authorization()))
             })
             .collect(),
     );
@@ -266,8 +266,8 @@ fn start_inner(
         RuntimeKind::ALL
             .into_iter()
             .map(|kind| {
-                let local = tool_server.local_permission_endpoint(kind);
-                (kind, (local.url().to_owned(), local.authorization()))
+                let endpoint = tool_server.permission_endpoint(kind);
+                (kind, (endpoint.url().to_owned(), endpoint.authorization()))
             })
             .collect(),
     );
@@ -287,9 +287,6 @@ fn start_inner(
         .unwrap_or(config.settings.host().runtime_fallback());
 
     let (log, log_rx) = LogSink::channel();
-    for warning in config.settings.warnings() {
-        log.warn(Component::Engine, warning);
-    }
     for kind in RuntimeKind::ALL {
         let current = profiles::identity(kind, config.settings.model());
         let invalidated = store

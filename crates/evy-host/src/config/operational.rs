@@ -261,21 +261,22 @@ pub struct SyncSettings {
     pub shutdown_grace: Duration,
 }
 
-/// How long `docker` invocations may take.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DockerTiming {
-    /// Bound for `docker ps` and `docker rm -f`.
-    pub command_timeout: Duration,
-    /// Bound for `docker run -d` of an image already built.
-    pub run_timeout: Duration,
-    /// Added to `docker stop -t`'s own grace period for the client-side bound.
-    pub stop_margin: Duration,
+/// How long a runtime install may take, and how much of a failed command it reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallSettings {
+    pub connect_timeout: Duration,
+    /// A download that receives nothing for this long fails.
+    pub read_timeout: Duration,
+    /// One step (a download, an unpack or a command) fails after this long.
+    pub step_timeout: Duration,
+    /// Lines of a failed command's output kept for its error.
+    pub output_tail_lines: usize,
 }
 
 /// What the Pi adapter reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PiLifecycle {
-    /// How long `stop` waits for `docker run --rm` to remove the container by itself.
+    /// How long `stop` waits for Pi's process group to exit after SIGTERM before SIGKILL.
     pub stop_wait: Duration,
     pub stop_poll: Duration,
     /// Longest session id accepted for a new import (it becomes a file name).
@@ -293,8 +294,9 @@ pub struct HermesLifecycle {
     pub ready_retry: Duration,
     /// How long a failed readiness attempt's ACP process gets to exit after stdin closes.
     pub probe_shutdown_grace: Duration,
-    /// `docker stop -t` (graceful: the gateway releases its session locks).
-    pub stop_timeout_secs: u32,
+    /// How long the gateway gets to exit after SIGTERM before SIGKILL (graceful: it releases its
+    /// session locks).
+    pub stop_timeout: Duration,
     /// Upper bound for one history import.
     pub import_timeout: Duration,
     /// Longest session id accepted (it becomes a file and variable value).
@@ -308,6 +310,7 @@ pub(crate) struct Views {
     pub sync: SyncSettings,
     pub pi: PiLifecycle,
     pub hermes: HermesLifecycle,
+    pub install: InstallSettings,
 }
 
 impl Operational {
@@ -389,9 +392,15 @@ impl Operational {
                 ready_timeout: t.startup_timeout,
                 ready_retry: t.poll,
                 probe_shutdown_grace: t.cleanup_retry,
-                stop_timeout_secs: t.bounded_wait_secs(),
+                stop_timeout: t.bounded_wait,
                 import_timeout: t.long_operation_timeout,
                 session_id_bytes: l.session_id_bytes,
+            },
+            install: InstallSettings {
+                connect_timeout: t.connect_timeout,
+                read_timeout: t.long_operation_timeout,
+                step_timeout: t.install_timeout,
+                output_tail_lines: l.install.output_tail_lines,
             },
         }
     }
@@ -426,9 +435,6 @@ mod tests {
         odd_memory: OddMemory,
         /// Enough levels whose half leaves no lower level.
         memory_without_lower_level: Vec<u64>,
-        /// A bounded wait Docker cannot take (not whole seconds).
-        #[serde(rename = "fractional_bounded_wait_ms", deserialize_with = "millis")]
-        fractional_bounded_wait: Duration,
     }
 
     /// Small limits, each accepted.
@@ -508,10 +514,10 @@ mod tests {
         assert_eq!(model.poll_interval, timing.background_refresh);
         assert_eq!(model.start_timeout, timing.command_timeout);
 
-        let docker = &settings.docker().cli().timing;
-        assert_eq!(docker.command_timeout, timing.command_timeout);
-        assert_eq!(docker.run_timeout, timing.startup_timeout);
-        assert_eq!(docker.stop_margin, timing.command_timeout);
+        let install = settings.install();
+        assert_eq!(install.connect_timeout, timing.connect_timeout);
+        assert_eq!(install.read_timeout, timing.long_operation_timeout);
+        assert_eq!(install.step_timeout, timing.install_timeout);
         assert_eq!(settings.pi().stop_wait, timing.grace);
         assert_eq!(settings.pi().stop_poll, timing.poll);
 
@@ -520,10 +526,7 @@ mod tests {
         assert_eq!(hermes.ready_retry, timing.poll);
         assert_eq!(hermes.probe_shutdown_grace, timing.cleanup_retry);
         assert_eq!(hermes.import_timeout, timing.long_operation_timeout);
-        assert_eq!(
-            u64::from(hermes.stop_timeout_secs),
-            timing.bounded_wait.as_secs()
-        );
+        assert_eq!(hermes.stop_timeout, timing.bounded_wait);
     }
 
     #[test]
@@ -576,8 +579,12 @@ mod tests {
         );
         assert_eq!(s.sync().page, count("sync_page"));
         assert_eq!(
-            s.hermes().stop_timeout_secs as usize,
-            count("hermes_stop_timeout_secs")
+            s.hermes().stop_timeout.as_millis() as usize,
+            count("hermes_stop_timeout_ms")
+        );
+        assert_eq!(
+            s.install().output_tail_lines,
+            count("install_output_tail_lines")
         );
         let approvals = s.engine().approvals.limits;
         assert_eq!(approvals.max_pending, count("approval_max_pending"));
@@ -643,7 +650,6 @@ mod tests {
     #[test]
     fn invalid_values_are_refused_with_the_setting_named() {
         let overshoot = CASES.overshoot;
-        let fractional = CASES.fractional_bounded_wait;
         let cases: Vec<(&str, Adjust)> = vec![
             ("tick", Box::new(|o| o.timing.tick = Duration::ZERO)),
             (
@@ -653,10 +659,6 @@ mod tests {
             (
                 "startup timeout",
                 Box::new(|o| o.timing.startup_timeout = Duration::ZERO),
-            ),
-            (
-                "whole number of seconds",
-                Box::new(move |o| o.timing.bounded_wait = fractional),
             ),
             (
                 "store subscriber capacity",

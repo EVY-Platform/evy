@@ -1,10 +1,10 @@
 //! The managed runtime profiles, rendered from the native templates under `config/runtimes/`
-//! plus the shared settings (model id, reasoning effort, container base URL, context) and this
+//! plus the shared settings (model id, reasoning effort, runtime base URL, context) and this
 //! launch's tool endpoint. Templates never hold a value the settings own; rendering is
 //! structured (JSON and YAML trees, never text substitution), so any model name round-trips.
 //!
 //! With a native tool group on (an [`Activation`]), Pi's profile loads EVY's gate extension from
-//! the read-only policy mount, and Hermes' profile adds the group's toolsets; Hermes' saved command
+//! its sealed staged policy directory, and Hermes' profile adds the group's toolsets; Hermes' saved command
 //! exceptions are emptied on every render either way.
 //!
 //! Lifecycle and file permissions stay with the adapters.
@@ -271,7 +271,7 @@ pub(crate) fn render_pi(
     let t = &*TEMPLATES;
     let mut models = t.pi_models.clone();
     let provider = &mut models["providers"][&t.pi_provider];
-    provider["baseUrl"] = json!(model.container_base().as_str());
+    provider["baseUrl"] = json!(model.runtime_base().as_str());
     let entry = &mut provider["models"][0];
     entry["id"] = json!(model.id());
     entry["name"] = json!(model.label());
@@ -281,13 +281,13 @@ pub(crate) fn render_pi(
     let mut settings = t.pi_settings.clone();
     settings["defaultProvider"] = json!(t.pi_provider);
     settings["defaultModel"] = json!(model.id());
-    if gate.is_some() {
+    if let Some(gate) = gate {
         // `defaultTools` stays empty: the extension activates the enabled tools itself, after its
         // hook is in place.
         settings["extensions"]
             .as_array_mut()
             .expect("checked at load")
-            .push(json!(policy::container_source(RuntimeKind::Pi)));
+            .push(json!(gate.policy.source().to_string_lossy()));
     }
 
     let servers: Map<String, Value> = tools
@@ -329,7 +329,7 @@ pub(crate) fn render_hermes(
     }
     let m = &mut config["model"];
     m["default"] = json!(model.id());
-    m["base_url"] = json!(model.container_base().as_str());
+    m["base_url"] = json!(model.runtime_base().as_str());
     m["context_length"] = json!(model.ollama_context());
     m["ollama_num_ctx"] = json!(model.ollama_context());
     config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
@@ -372,8 +372,6 @@ mod tests {
 
     #[derive(serde::Deserialize)]
     struct NativeCase {
-        /// The last of Pi's extensions with the files group on.
-        pi_extensions_tail: String,
         hermes_acp: Value,
     }
 
@@ -493,7 +491,7 @@ mod tests {
         assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
     }
 
-    /// With the files group on, Pi loads the gate from its read-only mount (and still names no
+    /// With the files group on, Pi loads the gate from its staged path (and still names no
     /// default tool), and Hermes enables the file toolset before EVY's server.
     #[test]
     fn a_gate_adds_the_extension_and_the_toolsets() {
@@ -509,7 +507,8 @@ mod tests {
         let pi = render_pi(settings.model(), Some(&tools), Some(&gate(RuntimeKind::Pi))).unwrap();
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
         let extensions = pi_settings["extensions"].as_array().unwrap();
-        assert_eq!(extensions.last().unwrap(), &json!(f.pi_extensions_tail));
+        let source = gate(RuntimeKind::Pi).policy.source();
+        assert_eq!(extensions.last().unwrap(), &json!(source.to_str().unwrap()));
         assert_eq!(pi_settings["defaultTools"], json!([]));
         let plain = render_pi(settings.model(), Some(&tools), None).unwrap();
         assert_eq!(plain.mcp_json, pi.mcp_json);

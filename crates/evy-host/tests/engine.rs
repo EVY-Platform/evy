@@ -822,7 +822,7 @@ impl Host {
             .collect()
     }
 
-    /// Calls an EVY tool over MCP with `runtime`'s credential, as its container does. Returns
+    /// Calls an EVY tool over MCP with `runtime`'s credential, as the runtime does. Returns
     /// the tool's JSON result, or the error text the model would read.
     async fn call_tool(
         &self,
@@ -2211,8 +2211,8 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     host.shutdown().await;
 }
 
-/// `evy --data-dir target/dev-hosts/a` passes a relative path; Docker bind mounts need absolute
-/// ones, so the engine resolves it before the adapters (and the snapshot) see it.
+/// `evy --data-dir target/dev-hosts/a` passes a relative path; runtime launches and gate configs
+/// need absolute ones, so the engine resolves it before the adapters (and the snapshot) see it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_relative_data_dir_is_made_absolute() {
     let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();

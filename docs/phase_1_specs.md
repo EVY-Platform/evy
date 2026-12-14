@@ -100,7 +100,7 @@ On acceptance send one task ID and conversation ID to the chosen host. Route str
 
 EVY bundles Pi and starts it on first launch. Pi has a small core, a TypeScript SDK and an RPC interface. EVY downloads Hermes the first time I select it. Both runtimes use the MIT licence and can ship with GPL-3.0-only EVY.
 
-EVY runs Pi and Hermes natively, as ordinary processes under my account, with no container. A runtime can then start my browser's own tool server, run commands and use my files directly. The [current host](architecture.html) still starts each runtime in a Docker container, which was only for early testing. Removing it comes before the tool work below.
+EVY runs Pi and Hermes natively, as ordinary processes under my account, with no container. A runtime can then start my browser's own tool server, run commands and use my files directly. The [current host](architecture.html) already runs them this way. Until the installer bundles Pi, it downloads both pinned runtimes the first time each starts and checks every download against its pinned hash. It keeps their files, profiles and sessions in EVY's data folder, never in my own `~/.pi` or `~/.hermes`.
 
 ### Platform-specific installation checks
 

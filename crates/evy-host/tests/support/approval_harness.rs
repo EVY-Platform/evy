@@ -19,7 +19,7 @@ pub(super) struct Fixture {
     /// The probe's own settings, read by [`support::approval_probe`].
     #[serde(rename = "probe")]
     pub(super) _probe: IgnoredAny,
-    /// The versions the observations hold for, per runtime (must equal the image resources).
+    /// The versions the observations hold for, per runtime (must equal the install recipes).
     pub(super) pins: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) answers: Answers,
     pub(super) kinds: Kinds,
@@ -450,7 +450,12 @@ pub(super) fn call_id(scenario: &Scenario, n: usize) -> &str {
 }
 
 pub(super) fn example(probe: &ApprovalProbe, params: &Value) -> Value {
-    sanitized(params, &probe.session_id, &FX.examples.id_prefixes)
+    sanitized(
+        params,
+        &probe.session_id,
+        &probe.cwd,
+        &FX.examples.id_prefixes,
+    )
 }
 
 /// Puts a file into a directory a flagged command deletes.

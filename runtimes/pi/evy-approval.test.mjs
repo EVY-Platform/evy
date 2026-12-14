@@ -1,4 +1,5 @@
-// Run with node --test in the Pi image, mounting this directory at /usr/local/lib/evy-test.
+// Run with node --test beside evy-approval.ts and a node_modules link to the installed Pi's packages
+// (live_approvals' pi_publishes_only_complete_writes does this).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";

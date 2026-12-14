@@ -1,0 +1,66 @@
+{
+  "platforms": {
+    "macos-aarch64": { "node": "darwin-arm64", "uv": "aarch64-apple-darwin" },
+    "macos-x86_64": { "node": "darwin-x64", "uv": "x86_64-apple-darwin" },
+    "linux-x86_64": { "node": "linux-x64", "uv": "x86_64-unknown-linux-gnu" },
+    "linux-aarch64": { "node": "linux-arm64", "uv": "aarch64-unknown-linux-gnu" }
+  },
+  "archives": {
+    "node": {
+      "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-{platform}.tar.gz",
+      "strip_components": 1,
+      "sha256": {
+        "darwin-arm64": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+        "darwin-x64": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
+        "linux-x64": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+        "linux-arm64": "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8"
+      }
+    },
+    "uv": {
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.5/uv-{platform}.tar.gz",
+      "strip_components": 1,
+      "sha256": {
+        "aarch64-apple-darwin": "743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73",
+        "x86_64-apple-darwin": "b0f52b0e3945b4107d89024ea38e625683011fbfc05a0d98f9fa2d6dcee28c66",
+        "x86_64-unknown-linux-gnu": "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f",
+        "aarch64-unknown-linux-gnu": "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
+      }
+    }
+  },
+  "values": {
+    "PYTHON_VERSION": "3.14.9",
+    "SQLITE_MINIMUM": "3.51.3"
+  },
+  "tar": ["/usr/bin/tar", "/bin/tar"],
+  "environment": {
+    "pass": [
+      "PATH",
+      "LANG",
+      "TMPDIR",
+      "USER",
+      "LOGNAME",
+      "SHELL",
+      "TERM",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "NO_PROXY",
+      "ALL_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy",
+      "all_proxy",
+      "SSL_CERT_FILE",
+      "SSL_CERT_DIR",
+      "XDG_RUNTIME_DIR"
+    ],
+    "pass_prefixes": ["LC_"],
+    "path": "PATH"
+  },
+  "layout": {
+    "marker": "install.json",
+    "lock": "install.lock",
+    "downloads": "downloads",
+    "identity_chars": 16
+  },
+  "short_chars": 8
+}

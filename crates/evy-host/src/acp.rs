@@ -143,6 +143,8 @@ pub struct AcpConnection {
     closed_rx: watch::Receiver<Option<String>>,
     /// Sending (or dropping) it makes the waiter task kill the child.
     kill: Mutex<Option<oneshot::Sender<()>>>,
+    /// The agent process, as the system numbers it.
+    pid: Option<u32>,
     capabilities: Value,
     log: LogSink,
 }
@@ -313,6 +315,7 @@ impl AcpConnection {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to start agent {program}"))?;
+        let pid = child.id();
         let stdin = child.stdin.take().context("child stdin missing")?;
         let stdout = child.stdout.take().context("child stdout missing")?;
         let stderr = child.stderr.take().context("child stderr missing")?;
@@ -345,6 +348,7 @@ impl AcpConnection {
             out: out_tx,
             closed_rx,
             kill: Mutex::new(Some(kill_tx)),
+            pid,
             capabilities: Value::Null,
             log,
         };
@@ -385,6 +389,11 @@ impl AcpConnection {
     /// planned stop of an old connection from a crash of the current one.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The agent process id (also its process group when the command was started in one).
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// `session/new` with `cwd`; returns the new session id.
@@ -1629,6 +1638,7 @@ mod tests {
                 out: out.clone(),
                 closed_rx,
                 kill: Mutex::new(None),
+                pid: None,
                 capabilities: Value::Null,
                 log: log.clone(),
             },

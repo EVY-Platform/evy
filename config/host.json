@@ -27,6 +27,7 @@
     "host_log": "host.log",
     "ollama_log": "ollama.log",
     "runtimes": "runtimes",
+    "installs": "installs",
     "pi_home": "home",
     "hermes_data": "data",
     "workspace": "workspace",

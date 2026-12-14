@@ -1,10 +1,9 @@
 """Import a host-held conversation into the Hermes profile through the gateway's own import
 verb (the gateway is the only state.db writer).
 
-Run INSIDE the slim container (default user ``hermes``), script on stdin, input file as the
-argument:
-  docker exec -i -e HERMES_HOME=/data/profiles/evy -e PYTHONPATH=/opt/hermes \
-    <container> /opt/hermes/.venv/bin/python - /data/evy-import/<session_id>.json < import_session.py
+Run with the installed Hermes' Python, script on stdin, input file as the argument:
+  HERMES_HOME=<hermes-data>/profiles/evy PYTHONPATH=<install>/hermes \
+    <install>/hermes/.venv/bin/python - <hermes-data>/evy-import/<session_id>.json < import_session.py
 
 Input (a JSON file, not an argument value, because long chats exceed the per-argument size
 limit). Every fixed value comes from the host (config/contracts/hermes-session.json):

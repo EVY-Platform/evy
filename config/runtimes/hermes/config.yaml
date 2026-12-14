@@ -1,5 +1,5 @@
-# Template for <data>/profiles/evy/config.yaml (HERMES_HOME of profile evy = /data/profiles/evy in
-# the slim image). EVY renders the final file on every start: it adds the model id, the container
+# Template for <hermes-data>/profiles/evy/config.yaml (HERMES_HOME of profile evy, inside EVY's data
+# folder). EVY renders the final file on every start: it adds the model id, the runtime
 # base URL and the context (model.default, model.base_url, model.context_length,
 # model.ollama_num_ctx) and the reasoning effort (agent.reasoning_effort) from its settings, and
 # the EVY tool server when one is running. With a native tool group on, it adds that group's

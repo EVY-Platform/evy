@@ -3,7 +3,9 @@
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_browser -- --ignored --nocapture --test-threads=1`.
-//! The site-count test needs no Docker.
+//! The site-count test needs no install. The browser test is not ported to the native runtimes:
+//! its disposable Chromium ran as a Docker sidecar in the runtime container's network, and
+//! nothing replaces it yet.
 //!
 //! Scenarios and the extension's expected requests live in
 //! `config/fixtures/host/live_approvals.json`.
@@ -27,7 +29,7 @@ use harness::*;
 /// changed after review are stopped before the bank receives anything; the gate missing,
 /// unreachable or failing lets nothing through; the reviewed submission is sent exactly once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
+#[ignore = "needs the disposable Chromium, not yet ported from Docker to the native runtimes"]
 async fn pi_browser_gate_stops_protected_requests_inside_the_browser() {
     let mut bench = Bench::new(RuntimeKind::Pi).await;
     let mut gate = DecisionGate::start().await;

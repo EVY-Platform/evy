@@ -26,7 +26,7 @@ pub struct Limits {
     pub approvals: ApprovalLimits,
     pub permissions: PermissionLimits,
     pub intent: IntentLimits,
-    pub docker: DockerLimits,
+    pub install: InstallLimits,
     /// Longest session id either runtime adapter accepts for a new import (it becomes a file
     /// name and, for Hermes, a variable value).
     pub session_id_bytes: usize,
@@ -134,11 +134,9 @@ pub struct IntentLimits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DockerLimits {
-    /// Lines of build output kept for the error message of a failed build.
-    pub build_tail_lines: usize,
-    /// A `docker …` command line is shortened to this many bytes in error messages.
-    pub describe_chars: usize,
+pub struct InstallLimits {
+    /// Lines of a failed install command's output kept for its error message.
+    pub output_tail_lines: usize,
 }
 
 impl Limits {
@@ -188,11 +186,7 @@ impl Limits {
             ("permission history page", self.permissions.history_rows),
             ("intent request limit", self.intent.max_request_bytes),
             ("intent response limit", self.intent.max_response_bytes),
-            ("Docker build tail", self.docker.build_tail_lines),
-            (
-                "Docker command description length",
-                self.docker.describe_chars,
-            ),
+            ("install output tail", self.install.output_tail_lines),
             ("session id length", self.session_id_bytes),
         ];
         for (what, value) in counts {

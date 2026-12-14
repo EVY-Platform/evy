@@ -11,17 +11,17 @@
 //! | stage (`prepare`) | the source is written to `<data>/policies/<runtime>-<digest>/` through a temporary directory and one rename; older copies of that runtime's gate are removed | the launch below finds no gate |
 //! | verify (every `start`) | the directory holds only the source and the credential, as regular files, and the source has the packaged digest | native tools stay off; chat and EVY's tools work |
 //! | credential (every `start`) | the adapter rewrites owner-only `gate.json` with the endpoint, the existing token and the rules | as above |
-//! | mount | only that directory, read-only, at one container path the profile names | the gate refuses to run if it can write there |
+//! | seal | the directory is left readable but not writable (`sealed_dir_mode`); the profile names its real path | the gate refuses to run if it can write there |
 //!
-//! The policy directory is outside both writable runtime mounts, so nothing a runtime runs can
-//! change its gate or another runtime's. A gate change alters the directory name (and so the
-//! mount), never the image: an image is rebuilt only for its own inputs.
+//! The policy directory is outside both runtime folders, so the runtimes' own files never mix
+//! with a gate. A gate change alters the directory name, never the runtime install: an install
+//! is rebuilt only for its own inputs.
 //!
 //! **Credential.** The token is the one issued when the tool server starts. An adapter restart
-//! rewrites `gate.json` with that same token. It travels only in that file, in the read-only policy directory of its
-//! own runtime; the runtime is told the file's path (`EVY_GATE_CONFIG`), never the token. It is
-//! not in the MCP config or the environment (a process's environment is readable through
-//! `/proc/<pid>/environ` by every process of the same user, which a file in the read-only mount is
+//! rewrites `gate.json` with that same token. It travels only in that file, in the sealed policy
+//! directory of its own runtime; the runtime is told the file's path (`EVY_GATE_CONFIG`), never
+//! the token. It is not in the MCP config or the environment (a process's environment is readable
+//! through `/proc/<pid>/environ` by every process of the same user, which an owner-only file is
 //! not more exposed than). What keeps it from the model is the gate's own confinement: the file
 //! tools stay inside the workspace. A shell would not: it runs as the same user beside the file,
 //! which is why the shell group is unavailable (below).
@@ -44,8 +44,6 @@ use sha2::{Digest as _, Sha256};
 use crate::api::LogSink;
 use crate::config::{DataLayout, ToolSettings};
 use crate::contracts::{MCP, PREFLIGHT};
-use crate::runtime::docker::{Mount, RunSpec};
-use crate::runtime::image;
 use crate::runtime::{RuntimeKind, write_atomic_private};
 use crate::tools::permissions::{Outcome, PermissionEndpoint, Verb};
 
@@ -99,11 +97,9 @@ struct HermesRules {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Staging {
-    /// Where the policy directory is mounted in the container.
-    mount: String,
     /// The launch credential's file name in the policy directory.
     credential: String,
-    /// The variable naming the credential file inside the container.
+    /// The variable naming the credential file.
     config_variable: String,
     /// Hex characters of the source digest in the directory name.
     digest_chars: usize,
@@ -238,19 +234,6 @@ pub(crate) fn hermes_allowlist_key() -> &'static str {
     &CATALOG.hermes.allowlist_key
 }
 
-/// The container path of the policy directory.
-pub fn container_dir() -> &'static str {
-    &CATALOG.staging.mount
-}
-
-/// The container path of `kind`'s gate source.
-pub fn container_source(kind: RuntimeKind) -> String {
-    format!(
-        "{}/{}",
-        CATALOG.staging.mount, CATALOG.staging.sources[&kind]
-    )
-}
-
 /// `kind`'s packaged gate source.
 fn source(kind: RuntimeKind) -> &'static str {
     match kind {
@@ -324,8 +307,7 @@ pub fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
     let root = layout.policies_dir();
     crate::config::create_private_dir(&root)?;
     if policy.dir.symlink_metadata().is_ok() && policy.verify().is_err() {
-        std::fs::remove_dir_all(&policy.dir)
-            .with_context(|| format!("removing {}", policy.dir.display()))?;
+        remove_path(&policy.dir)?;
     }
     if policy.dir.symlink_metadata().is_err() {
         let temporary = root.join(format!(
@@ -339,15 +321,17 @@ pub fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
             &temporary.join(&CATALOG.staging.sources[&kind]),
             source(kind).as_bytes(),
         )
+        .and_then(|()| seal(&temporary))
         .and_then(|()| {
             std::fs::rename(&temporary, &policy.dir)
                 .with_context(|| format!("staging {}", policy.dir.display()))
         });
         if let Err(error) = written {
-            let _ = std::fs::remove_dir_all(&temporary);
+            let _ = remove_path(&temporary);
             return Err(error);
         }
     }
+    seal(&policy.dir)?;
     policy.verify()?;
     // Older gates of this runtime, and staging left by an interrupted run.
     let own = format!("{}-", kind.as_str());
@@ -359,16 +343,45 @@ pub fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
             .and_then(|n| n.to_str())
             .unwrap_or_default();
         if path != policy.dir && (name.starts_with(&own) || name.starts_with(&leftover)) {
-            std::fs::remove_dir_all(&path)
-                .with_context(|| format!("removing {}", path.display()))?;
+            remove_path(&path)?;
         }
     }
     Ok(policy)
 }
 
+/// Leaves `dir` readable but not writable, as a gate requires of its directory.
+fn seal(dir: &Path) -> Result<()> {
+    set_mode(dir, crate::contracts::FILES.sealed_dir_mode)
+}
+
+/// Lets the owner change `dir` again (to rewrite the credential).
+fn unseal(dir: &Path) -> Result<()> {
+    set_mode(dir, crate::contracts::FILES.private_dir_mode)
+}
+
+fn set_mode(dir: &Path, mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
+        .with_context(|| format!("setting the mode of {}", dir.display()))
+}
+
+fn remove_path(path: &Path) -> Result<()> {
+    crate::runtime::install::remove_path(path)
+}
+
 impl StagedPolicy {
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The gate source the runtime loads.
+    pub fn source(&self) -> PathBuf {
+        self.dir.join(&CATALOG.staging.sources[&self.kind])
+    }
+
+    /// This launch's gate file.
+    pub fn credential(&self) -> PathBuf {
+        self.dir.join(&CATALOG.staging.credential)
     }
 
     /// The directory is a real directory holding only the gate source and the credential, as
@@ -412,20 +425,18 @@ impl StagedPolicy {
     fn write_credential(&self, launch: &GateConfig) -> Result<()> {
         self.verify()?;
         let bytes = serde_json::to_vec(launch).context("encoding the gate file")?;
-        write_atomic_private(&self.dir.join(&CATALOG.staging.credential), &bytes)?;
+        unseal(&self.dir)?;
+        let written = write_atomic_private(&self.credential(), &bytes);
+        seal(&self.dir)?;
+        written?;
         self.verify()
     }
 
-    /// The directory, mounted read-only where the gate expects it.
-    pub fn mount(&self) -> Mount {
-        Mount::read_only(&self.dir, &CATALOG.staging.mount)
-    }
-
-    /// `EVY_GATE_CONFIG=<container path of gate.json>`.
+    /// `EVY_GATE_CONFIG=<path of gate.json>`.
     pub fn env(&self) -> (String, String) {
         (
             CATALOG.staging.config_variable.clone(),
-            format!("{}/{}", CATALOG.staging.mount, CATALOG.staging.credential),
+            self.credential().to_string_lossy().into_owned(),
         )
     }
 }
@@ -465,9 +476,9 @@ struct GateConfig {
     authorization: String,
     protocol: Protocol,
     timeouts_ms: BTreeMap<&'static str, u64>,
-    /// The workspace as the container sees it: the only directory the file tools reach.
+    /// The workspace: the only directory the file tools reach.
     workspace: String,
-    /// The policy directory as the container sees it: the gate refuses to run if it can write it.
+    /// The policy directory: the gate refuses to run if it can write it.
     policy_dir: String,
     /// The enabled native tools.
     tools: Vec<String>,
@@ -484,7 +495,7 @@ struct GateConfig {
     /// Hermes: EVY's MCP server, whose tools pass (the tool server checks them itself).
     #[serde(skip_serializing_if = "Option::is_none")]
     mcp_server: Option<&'static str>,
-    /// Hermes: the program name the launcher runs as.
+    /// Hermes: the program the launcher runs as.
     #[serde(skip_serializing_if = "Option::is_none")]
     program: Option<String>,
 }
@@ -496,8 +507,8 @@ impl GateConfig {
         endpoint: &GateEndpoint,
         groups: &[ToolGroup],
         timing: ToolSettings,
-        workspace: &str,
-        program: Option<&str>,
+        launch: &GateLaunch,
+        policy_dir: &Path,
     ) -> GateConfig {
         let reasons = &PREFLIGHT.reasons;
         let millis = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
@@ -523,8 +534,8 @@ impl GateConfig {
                 ("prepare", millis(timing.prepare_wait)),
                 ("call", millis(timing.tool_wait)),
             ]),
-            workspace: workspace.to_owned(),
-            policy_dir: CATALOG.staging.mount.clone(),
+            workspace: launch.workspace.to_string_lossy().into_owned(),
+            policy_dir: policy_dir.to_string_lossy().into_owned(),
             tools: tools(kind, groups),
             blocked: blocked(kind, groups),
             gate: &CATALOG.gate,
@@ -532,7 +543,7 @@ impl GateConfig {
             path_defaults: hermes.then_some(&rules.path_defaults),
             refused_arguments: hermes.then_some(&rules.refused_arguments),
             mcp_server: hermes.then_some(MCP.server_name.as_str()),
-            program: program.filter(|_| hermes).map(str::to_owned),
+            program: launch.program.clone().filter(|_| hermes),
         }
     }
 }
@@ -545,31 +556,19 @@ pub struct Activation {
 }
 
 impl Activation {
-    /// Mounts the gate read-only and names its file.
-    pub fn apply_to(&self, spec: &mut RunSpec) {
-        spec.mounts.push(self.policy.mount());
-        spec.env.push(self.policy.env());
+    /// The variable that tells the runtime where its gate file is.
+    pub fn env(&self) -> (String, String) {
+        self.policy.env()
     }
 }
 
-/// What `kind`'s gate is told: the workspace its file tools may reach, and Hermes' executable.
-fn launch_config(
-    kind: RuntimeKind,
-    endpoint: &GateEndpoint,
-    groups: &[ToolGroup],
-    timing: ToolSettings,
-) -> GateConfig {
-    let (workspace, program) = match kind {
-        RuntimeKind::Pi => (image::pi().container.workspace.as_str(), None),
-        RuntimeKind::Hermes => {
-            let image = image::hermes();
-            (
-                image.container.workspace.as_str(),
-                image.entrypoint.last().map(String::as_str),
-            )
-        }
-    };
-    GateConfig::new(kind, endpoint, groups, timing, workspace, program)
+/// What a launch tells its gate beyond the endpoint and the rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateLaunch {
+    /// The workspace the file tools may reach.
+    pub workspace: PathBuf,
+    /// Hermes: the program its launcher runs as.
+    pub program: Option<String>,
 }
 
 /// The gate for one launch of `kind`, or `None` when native tools stay off.
@@ -581,11 +580,13 @@ pub fn activate(
     groups: &[ToolGroup],
     endpoint: Option<&GateEndpoint>,
     timing: ToolSettings,
+    launch: &GateLaunch,
     log: &LogSink,
 ) -> Option<Activation> {
     let endpoint = endpoint.filter(|_| !groups.is_empty())?;
     let policy = staged(layout, kind);
-    match policy.write_credential(&launch_config(kind, endpoint, groups, timing)) {
+    let config = GateConfig::new(kind, endpoint, groups, timing, launch, policy.dir());
+    match policy.write_credential(&config) {
         Ok(()) => Some(Activation {
             policy,
             groups: groups.to_vec(),
@@ -614,6 +615,16 @@ mod tests {
         GateEndpoint::from(PermissionEndpoint::fixture())
     }
 
+    fn gate_launch(layout: &DataLayout, kind: RuntimeKind) -> GateLaunch {
+        GateLaunch {
+            workspace: match kind {
+                RuntimeKind::Pi => layout.pi_workspace(),
+                RuntimeKind::Hermes => layout.hermes_workspace(),
+            },
+            program: (kind == RuntimeKind::Hermes).then(|| kind.as_str().to_owned()),
+        }
+    }
+
     fn activate_with(
         layout: &DataLayout,
         kind: RuntimeKind,
@@ -626,6 +637,7 @@ mod tests {
             groups,
             endpoint,
             Settings::defaults().tools(),
+            &gate_launch(layout, kind),
             &LogSink::discard(),
         )
     }
@@ -678,9 +690,9 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_directory_is_outside_every_runtime_mount() {
+    fn the_policy_directory_is_outside_every_runtime_folder() {
         let (_dir, layout) = layout();
-        for mount in layout.runtime_mounts() {
+        for mount in layout.runtime_folders() {
             assert!(!layout.policies_dir().starts_with(&mount));
             assert!(!mount.starts_with(layout.policies_dir()));
         }
@@ -728,12 +740,11 @@ mod tests {
         assert_eq!(names.len(), RuntimeKind::ALL.len());
     }
 
-    #[cfg(unix)]
+    /// The gate directory is sealed (readable, not writable), its files owner-only, and the
+    /// runtime is told the real path of its gate file.
     #[test]
-    fn the_gate_and_its_credential_are_owner_only() {
-        use crate::config::Os;
-        use crate::runtime::docker::Docker;
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    fn the_gate_is_sealed_and_its_credential_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
 
         for kind in RuntimeKind::ALL {
             let (_dir, layout) = layout();
@@ -742,35 +753,19 @@ mod tests {
                 activate_with(&layout, kind, &[ToolGroup::Files], Some(&endpoint())).unwrap();
             let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
             let files = &crate::contracts::FILES;
-            assert_eq!(mode(policy.dir()), files.private_dir_mode);
+            assert_eq!(mode(policy.dir()), files.sealed_dir_mode);
             assert_eq!(mode(&layout.policies_dir()), files.private_dir_mode);
             for entry in std::fs::read_dir(policy.dir()).unwrap() {
                 assert_eq!(mode(&entry.unwrap().path()), files.private_mode);
             }
-            let mut spec = RunSpec::default();
-            activation.apply_to(&mut spec);
-            let mount = &spec.mounts[0];
-            assert!(mount.read_only);
-            assert_eq!(mount.container, container_dir());
-            assert_eq!(mount.host, policy.dir());
-            assert_eq!(spec.env, vec![policy.env()]);
-
-            // Native Docker on Linux preserves the host IDs. Its runtime user must be
-            // able to read the private credential through the read-only mount.
-            let credential = policy
-                .dir()
-                .join(&CATALOG.staging.credential)
-                .metadata()
-                .unwrap();
-            let user = format!("{}:{}", credential.uid(), credential.gid());
-            let settings = Settings::defaults_for(Os::Linux);
-            let command =
-                Docker::with_binary("docker", settings.docker()).run_interactive_command(&spec);
-            let args: Vec<_> = command.as_std().get_args().collect();
-            assert!(
-                args.windows(2)
-                    .any(|pair| pair[0] == "-u" && pair[1] == user.as_str())
-            );
+            let (variable, path) = activation.env();
+            assert_eq!(variable, CATALOG.staging.config_variable);
+            assert_eq!(Path::new(&path), policy.credential());
+            assert!(policy.credential().is_file());
+            // Staging again and a new credential keep it sealed.
+            stage(&layout, kind).unwrap();
+            activate_with(&layout, kind, &[ToolGroup::Files], Some(&endpoint())).unwrap();
+            assert_eq!(mode(policy.dir()), files.sealed_dir_mode);
         }
     }
 
@@ -784,13 +779,15 @@ mod tests {
         assert!(!go(), "nothing staged yet");
         let policy = stage(&layout, kind).unwrap();
         assert!(go());
-        let source_path = policy.dir().join(&CATALOG.staging.sources[&kind]);
+        let source_path = policy.source();
 
         std::fs::write(&source_path, format!("{}\n#", source(kind))).unwrap();
         assert!(!go(), "modified");
         stage(&layout, kind).unwrap();
         assert!(go());
 
+        // Anything running as the owner can unseal the directory first.
+        unseal(policy.dir()).unwrap();
         std::fs::write(policy.dir().join("extra.py"), "").unwrap();
         assert!(!go(), "extra file");
         stage(&layout, kind).unwrap();
@@ -799,6 +796,7 @@ mod tests {
         {
             let elsewhere = layout.policies_dir().join("copy");
             std::fs::write(&elsewhere, source(kind)).unwrap();
+            unseal(policy.dir()).unwrap();
             std::fs::remove_file(&source_path).unwrap();
             std::os::unix::fs::symlink(&elsewhere, &source_path).unwrap();
             assert!(!go(), "a link to an intact copy");
@@ -806,7 +804,7 @@ mod tests {
             stage(&layout, kind).unwrap();
         }
 
-        std::fs::remove_dir_all(policy.dir()).unwrap();
+        remove_path(policy.dir()).unwrap();
         assert!(!go(), "missing");
     }
 
@@ -824,11 +822,16 @@ mod tests {
     #[test]
     fn the_gate_file_speaks_the_routes_protocol() {
         for kind in RuntimeKind::ALL {
-            let config = serde_json::to_value(launch_config(
+            let (_dir, layout) = layout();
+            let launch = gate_launch(&layout, kind);
+            let policy = staged(&layout, kind);
+            let config = serde_json::to_value(GateConfig::new(
                 kind,
                 &endpoint(),
                 &[ToolGroup::Files],
                 Settings::defaults().tools(),
+                &launch,
+                policy.dir(),
             ))
             .unwrap();
             let p = &config["protocol"];
@@ -844,7 +847,8 @@ mod tests {
                 config["tools"],
                 serde_json::json!(tools(kind, &[ToolGroup::Files]))
             );
-            assert_eq!(config["policy_dir"], container_dir());
+            assert_eq!(config["policy_dir"], policy.dir().to_str().unwrap());
+            assert_eq!(config["workspace"], launch.workspace.to_str().unwrap());
             let hermes = kind == RuntimeKind::Hermes;
             assert_eq!(config.get("mcp_server").is_some(), hermes);
             assert_eq!(config.get("program").is_some(), hermes);

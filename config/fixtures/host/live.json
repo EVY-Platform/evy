@@ -1,5 +1,6 @@
 {
   "data_dir": "host",
+  "installs_dir": "runtime-installs",
   "pong": {
     "prompt": "Reply with exactly: pong",
     "reply": "pong"

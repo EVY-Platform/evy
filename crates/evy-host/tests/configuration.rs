@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::os::unix::ffi::OsStringExt as _;
 
 use evy_host::config::endpoints::{OllamaManagement, mcp_url};
@@ -54,10 +55,9 @@ struct Host {
 struct Expect {
     name: Option<String>,
     runtime_fallback: Option<RuntimeKind>,
-    gateway: Option<String>,
     ollama: Option<String>,
     management: Option<String>,
-    container_base: Option<String>,
+    runtime_base: Option<String>,
     mcp: Option<String>,
     model: Option<String>,
     label: Option<String>,
@@ -69,7 +69,6 @@ struct Expect {
     pi_context: Option<u64>,
     data_dir: Option<String>,
     data_dir_under_home: Option<String>,
-    warnings: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -121,9 +120,6 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
     if let Some(kind) = expect.runtime_fallback {
         assert_eq!(host.runtime_fallback(), kind, "{why}");
     }
-    if let Some(gateway) = &expect.gateway {
-        assert_eq!(&settings.docker().gateway().to_string(), gateway, "{why}");
-    }
     if let Some(ollama) = &expect.ollama {
         assert_eq!(&model.ollama().base(), ollama, "{why}");
     }
@@ -134,15 +130,12 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
         };
         assert_eq!(actual, management, "{why}");
     }
-    if let Some(base) = &expect.container_base {
-        assert_eq!(model.container_base().as_str(), base, "{why}");
+    if let Some(base) = &expect.runtime_base {
+        assert_eq!(model.runtime_base().as_str(), base, "{why}");
     }
     if let Some(mcp) = &expect.mcp {
-        assert_eq!(
-            mcp_url(settings.docker().gateway(), mcp_port).as_str(),
-            mcp,
-            "{why}"
-        );
+        let listener = SocketAddr::new(host.tool_bind().ip(), mcp_port);
+        assert_eq!(mcp_url(listener).as_str(), mcp, "{why}");
     }
     if let Some(id) = &expect.model {
         assert_eq!(model.id(), id, "{why}");
@@ -170,14 +163,6 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
             host.data_dir().ends_with(rel),
             "{why}: {:?}",
             host.data_dir()
-        );
-    }
-    if let Some(n) = expect.warnings {
-        assert_eq!(
-            settings.warnings().len(),
-            n,
-            "{why}: {:?}",
-            settings.warnings()
         );
     }
 }

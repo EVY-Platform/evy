@@ -650,7 +650,8 @@ impl Default for HostSnapshot {
 pub struct RuntimeStatus {
     pub kind: RuntimeKind,
     pub state: RuntimeState,
-    /// Image, container, session cwd and pinned versions (from `RuntimeAdapter::describe`).
+    /// Install folder, launch command, session cwd and pinned versions (from
+    /// `RuntimeAdapter::describe`).
     pub description: Option<RuntimeDescription>,
     /// What the agent reported in `initialize` (name, version, protocol, capabilities).
     pub agent: Option<AgentInfo>,

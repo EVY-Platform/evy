@@ -1,19 +1,13 @@
 {
   "host": {
     "name": "A",
-    "data_dir": "/d",
-    "id": "1a2b3c4d5e6f7a8b"
+    "data_dir": "/d"
   },
-  "container": "evy-1a2b3c4d-hermes",
   "config_path": "/d/runtimes/hermes/data/profiles/evy/config.yaml",
   "config_file": "config.yaml",
   "workspace_dir": "runtimes/hermes/workspace",
   "stale_config": "model: {}\n",
   "private_mode": "600",
-  "mounts": [
-    { "host": "/d/runtimes/hermes/data", "container": "/data" },
-    { "host": "/d/runtimes/hermes/workspace", "container": "/workspace" }
-  ],
   "import_spec": {
     "session_id": "evy-abc",
     "empty_session_id": "evy-x",
@@ -31,29 +25,40 @@
         "completed_at_ms": 1796995806000
       }
     ],
-    "cwd": "/workspace",
+    "cwd": "/w",
     "source": "acp",
-    "roles": ["user", "assistant", "user", "assistant"],
-    "timestamps": [1796995805.042, 1796995805.042, 1796995806.0]
+    "roles": [
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ],
+    "timestamps": [
+      1796995805.042,
+      1796995805.042,
+      1796995806.0
+    ]
   },
   "message_uids": {
-    "session_ids": ["evy-1", "evy-2"],
+    "session_ids": [
+      "evy-1",
+      "evy-2"
+    ],
     "turns": [
-      { "turn_id": "t1", "user_text": "a", "assistant_text": "b", "completed_at_ms": 1 },
-      { "turn_id": "t2", "user_text": "c", "assistant_text": "d", "completed_at_ms": 2 }
+      {
+        "turn_id": "t1",
+        "user_text": "a",
+        "assistant_text": "b",
+        "completed_at_ms": 1
+      },
+      {
+        "turn_id": "t2",
+        "user_text": "c",
+        "assistant_text": "d",
+        "completed_at_ms": 2
+      }
     ],
     "hex_chars": 32
-  },
-  "exec": {
-    "acp_workdir": "/workspace",
-    "acp_args": ["hermes", "-p", "evy", "acp"],
-    "import_session_id": "evy-0193",
-    "import_timeout_ms": 7,
-    "import_env": [
-      ["HERMES_HOME", "/data/profiles/evy"],
-      ["PYTHONPATH", "/opt/hermes"]
-    ],
-    "import_args": ["/opt/hermes/.venv/bin/python", "-", "/data/evy-import/evy-0193.json"]
   },
   "staging": {
     "turn": {
@@ -65,24 +70,72 @@
     "recalled": "ZX-4471",
     "seen_file": "seen.json",
     "ok_session_id": "evy-ok",
-    "ok_script": "cat > /dev/null; cp '{staging}' '{seen}'",
+    "ok_script": "cat > /dev/null; cp \"$2\" '{seen}'",
     "fail_session_id": "evy-fail",
     "fail_script": "cat > /dev/null; echo boom >&2; exit 1",
     "fail_stderr": "boom",
     "slow_session_id": "evy-slow",
     "slow_script": "sleep 10"
   },
-  "gateway": {
-    "run_fails": "case \"$1\" in\n  run) echo 'run went wrong' >&2; exit 125 ;;\nesac",
-    "run_and_stop_fail": "case \"$1\" in\n  run) echo 'run went wrong' >&2; exit 125 ;;\n  stop) echo 'stop went wrong' >&2; exit 1 ;;\nesac",
-    "run_error": "run went wrong",
-    "stop_error": "stop went wrong",
-    "run_call": "run -d --name {container}",
-    "cleanup_calls": ["stop -t 10 {container}", "rm -f {container}"]
+  "session_ids": {
+    "valid": [
+      "evy-0193b7a2-4c1d-7e00-8000-000000000000",
+      "a_b.c"
+    ],
+    "invalid": [
+      "",
+      "../x",
+      ".hidden",
+      "a/b",
+      "a b",
+      "a\nb"
+    ],
+    "filler": "a"
+  },
+  "description": {
+    "installs": "runtimes/installs",
+    "workspace": "runtimes/hermes/workspace",
+    "command_tail": "hermes gateway run",
+    "versions": {
+      "hermes": "1.0.0",
+      "commit": "2e0157dd"
+    }
+  },
+  "launch": {
+    "host_env": {
+      "HOME": "/Users/someone",
+      "HERMES_HOME": "/Users/someone/.hermes",
+      "PYTHONPATH": "/elsewhere",
+      "NODE_OPTIONS": "--inspect",
+      "LANG": "C"
+    },
+    "kept_home": "HOME",
+    "absent": [
+      "PYTHONPATH",
+      "NODE_OPTIONS"
+    ],
+    "home_variable": "HERMES_HOME",
+    "data": "runtimes/hermes/data",
+    "lock_variable": "HERMES_GATEWAY_LOCK_DIR",
+    "locks": "runtimes/hermes/gateway-locks",
+    "fixed": {
+      "PYTHONUNBUFFERED": "1",
+      "PYTHONDONTWRITEBYTECODE": "1"
+    },
+    "bin": "{install}/hermes/.venv/bin",
+    "source": "{install}/hermes",
+    "gateway_args": [
+      "gateway",
+      "run"
+    ]
+  },
+  "fake_bin": {
+    "shell": "#!/bin/sh\n",
+    "gateway": "if [ \"$1\" = gateway ]; then trap 'exit 1' TERM; while :; do sleep 0.05; done; fi\n",
+    "probe": "touch \"$$.{start}\"\nmkdir probing || touch {overlapped}\nsleep 0.05\ntouch \"$$.{end}\"\nrmdir probing\nexit 1\n",
+    "mode": "755"
   },
   "readiness": {
-    "docker_variable": "EVY_DOCKER",
-    "script": "case \"$1\" in\n  run) echo gateway ;;\n  exec)\n    touch \"$D/$$.{start}\"\n    mkdir \"$D/probing\" || touch \"$D/{overlapped}\"\n    sleep 0.05\n    touch \"$D/$$.{end}\"\n    rmdir \"$D/probing\"\n    exit 1 ;;\nesac",
     "overlapped": "overlapped",
     "start": "start",
     "end": "end",
@@ -90,9 +143,9 @@
     "startup_timeout_ms": 1500,
     "timestamp_slack_ms": 20
   },
-  "session_ids": {
-    "valid": ["evy-0193b7a2-4c1d-7e00-8000-000000000000", "a_b.c"],
-    "invalid": ["", "../x", ".hidden", "a/b", "a b", "a\nb"],
-    "filler": "a"
-  }
+  "sockets": {
+    "leftover": "control.sock",
+    "decoy": "hermes-gw-0000000000000000"
+  },
+  "not_ready": "did not become ready"
 }

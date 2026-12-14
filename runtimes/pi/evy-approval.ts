@@ -1,6 +1,6 @@
 /**
  * EVY's gate for Pi's native tools. The host stages this file read-only, outside both of Pi's
- * writable mounts, and names it in the managed profile only while a native tool group is on and
+ * writable folders, and names it in the managed profile only while a native tool group is on and
  * the staged copy matches the digest EVY packaged.
  *
  * Fail closed by construction:
@@ -28,7 +28,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 
 import {
 	createEditToolDefinition,
@@ -154,9 +154,20 @@ function components(config: Config, absolute: string): string[] {
 	return path.slice(root.length + 1).split(sep);
 }
 
-/** Where an open descriptor really is. */
-function located(fd: number): string {
-	return fs.readlinkSync(`/proc/self/fd/${fd}`);
+/** macOS has no `/proc`: there a name is looked up in a directory through `/.vol/<dev>/<inode>`. */
+const darwin = process.platform === "darwin";
+
+/**
+ * Where an open descriptor really is. `expected` is the plain path it was reached by. On Linux
+ * `/proc` says where the descriptor is. On macOS, where Node cannot ask, the descriptor counts
+ * as at `expected` only while that path still names the same file; otherwise it is nowhere.
+ */
+function located(fd: number, expected: string): string {
+	if (!darwin) return fs.readlinkSync(`/proc/self/fd/${fd}`);
+	const actual = fs.fstatSync(fd, { bigint: true });
+	const named = fs.lstatSync(expected, { bigint: true, throwIfNoEntry: false });
+	if (!named || named.dev !== actual.dev || named.ino !== actual.ino) return "";
+	return fs.realpathSync.native(expected);
 }
 
 function insideRoot(config: Config, actual: string): boolean {
@@ -166,22 +177,26 @@ function insideRoot(config: Config, actual: string): boolean {
 
 /** `name` inside the open directory `dir`, never through a link in the last component. */
 function at(dir: number, name: string): string {
-	return `/proc/self/fd/${dir}/${name}`;
+	if (!darwin) return `/proc/self/fd/${dir}/${name}`;
+	const { dev, ino } = fs.fstatSync(dir, { bigint: true });
+	return `/.vol/${dev}/${ino}/${name}`;
 }
 
 /**
  * Opens the directory that holds `absolute` inside the workspace, walking one component at a time
  * without following links. With `create`, missing directories are made on the way.
- * Returns the directory and the last component, or `undefined` when a parent is missing.
+ * Returns the directory, its plain path and the last component, or `undefined` when a parent is
+ * missing.
  */
 function openParent(
 	config: Config,
 	absolute: string,
 	create: boolean,
-): { dir: number; leaf: string } | undefined {
+): { dir: number; path: string; leaf: string } | undefined {
 	const parts = components(config, absolute);
 	const leaf = parts.pop();
 	if (leaf === undefined) throw new Refused(config.gate.messages.outside);
+	const path = join(resolve(config.workspace), ...parts);
 	let dir = fs.openSync(config.workspace, C.O_RDONLY | C.O_DIRECTORY);
 	try {
 		for (const part of parts) {
@@ -204,8 +219,8 @@ function openParent(
 			fs.closeSync(dir);
 			dir = next;
 		}
-		if (!insideRoot(config, located(dir))) throw new Refused(config.gate.messages.outside);
-		return { dir, leaf };
+		if (!insideRoot(config, located(dir, path))) throw new Refused(config.gate.messages.outside);
+		return { dir, path, leaf };
 	} catch (error) {
 		try {
 			fs.closeSync(dir);
@@ -228,7 +243,7 @@ function openFile(config: Config, absolute: string, flags: number): number | und
 			if (code === "ELOOP") throw new Refused(config.gate.messages.outside);
 			throw error;
 		}
-		if (!fs.fstatSync(fd).isFile() || !insideRoot(config, located(fd))) {
+		if (!fs.fstatSync(fd).isFile() || !insideRoot(config, located(fd, join(parent.path, parent.leaf)))) {
 			fs.closeSync(fd);
 			throw new Refused(config.gate.messages.outside);
 		}
@@ -294,7 +309,7 @@ export function commitWorkspaceFile(
 	const messages = config.gate.messages;
 	const parent = openParent(config, absolute, !seen.exists);
 	if (!parent) throw new Refused(messages.changed);
-	const { dir, leaf } = parent;
+	const { dir, path, leaf } = parent;
 	let staging: string | undefined;
 	let temporary: string | undefined;
 	try {
@@ -303,7 +318,9 @@ export function commitWorkspaceFile(
 		const fd = fs.openSync(name, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
 		temporary = name;
 		try {
-			if (!insideRoot(config, located(fd))) throw new Refused(messages.outside);
+			if (!insideRoot(config, located(fd, join(path, basename(staging), "content")))) {
+				throw new Refused(messages.outside);
+			}
 			const bytes = Buffer.from(content, "utf8");
 			let offset = 0;
 			while (offset < bytes.length) {
@@ -327,7 +344,7 @@ export function commitWorkspaceFile(
 			try {
 				const stat = fs.fstatSync(original, { bigint: true });
 				if (!stat.isFile() || stat.nlink !== 1n || stat.uid !== staged.uid ||
-					stat.gid !== staged.gid || !insideRoot(config, located(original))) {
+					stat.gid !== staged.gid || !insideRoot(config, located(original, join(path, leaf)))) {
 					throw new Refused(messages.outside);
 				}
 				if (!same(versionOf(original), seen) || !unchanged(name, staged)) throw new Refused(messages.changed);

@@ -42,9 +42,8 @@
     "max_request_bytes": 32768,
     "max_response_bytes": 8192
   },
-  "docker": {
-    "build_tail_lines": 40,
-    "describe_chars": 200
+  "install": {
+    "output_tail_lines": 40
   },
   "session_id_bytes": 128
 }

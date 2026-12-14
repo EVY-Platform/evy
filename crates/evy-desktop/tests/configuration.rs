@@ -1,5 +1,6 @@
 //! The `evy` binary's configuration boundary, run as a child process with a cleared environment:
-//! flag over environment over packaged default, `--print-id` without Docker or a model service,
+//! flag over environment over packaged default, `--print-id` without a runtime install or a model
+//! service,
 //! and invalid overrides failing before anything is created. Every run starts outside the
 //! checkout.
 
@@ -93,7 +94,7 @@ fn data_dir_flag_wins_over_the_environment() {
 }
 
 #[test]
-fn print_id_needs_neither_docker_nor_a_model_service() {
+fn print_id_needs_neither_a_runtime_install_nor_a_model_service() {
     let tmp = tempfile::tempdir().unwrap();
     let f = fixture();
     let env: Vec<(&str, &str)> = f["unreachable_model_service"]

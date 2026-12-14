@@ -1,0 +1,1159 @@
+//! Native runtime installs: pinned downloads unpacked and built inside EVY's data folder.
+//!
+//! Two resources say what to install. `config/runtimes/toolchain.json` pins the shared tools
+//! (Node and uv archives for each OS and architecture, the Python version and the SQLite minimum)
+//! and the environment a runtime child may inherit. `config/runtimes/<kind>/install.json` is one
+//! runtime's recipe: its `inputs` (pins and paths; a string may name another input, a toolchain
+//! value or `{root}` as `{NAME}`), its own `archives`, the environment of its install `steps`,
+//! the `checks` made before every activation, the `install_checks` made once after building, the
+//! `versions` the debug panel shows (`{NAME|short}` keeps the first `short_chars` characters) and
+//! a `launch` section the adapter reads.
+//!
+//! | step | what happens |
+//! | --- | --- |
+//! | identity | SHA-256 over the recipe (without `launch` and `versions`), the toolchain archives and values it uses, and the platform. The install lives in `<installs>/<kind>-<first identity_chars>/` |
+//! | lock | `<installs>/install.lock` is held for the whole check-and-build, so two host processes never build or remove the same install at once |
+//! | reuse | a folder whose marker names this identity and folder, and whose checks pass, is used as is |
+//! | build | anything else in that folder is removed, then the steps run in place (Hermes' virtualenv records absolute paths, so nothing is built elsewhere and moved). Every download is checked against its pinned SHA-256 before `tar` unpacks it; a mismatch stops the install |
+//! | verify | the install checks, then the checks |
+//! | mark | the marker (`install.json`) is written last: a folder without it is an interrupted install and is rebuilt |
+//! | tidy | older folders of the same runtime are removed |
+//!
+//! Commands run with an environment built from the toolchain's allow-list plus the recipe's own
+//! variables, never the host process's whole environment.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use data_encoding::HEXLOWER;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+use tokio::io::AsyncWriteExt as _;
+
+use super::{ProgressSink, RuntimeKind, write_atomic};
+use crate::config::{InstallSettings, Os, Settings};
+
+const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
+const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.json");
+const HERMES_RECIPE: &str = include_str!("../../../../config/runtimes/hermes/install.json");
+
+/// `kind`'s packaged install recipe.
+fn recipe(kind: RuntimeKind) -> &'static str {
+    match kind {
+        RuntimeKind::Pi => PI_RECIPE,
+        RuntimeKind::Hermes => HERMES_RECIPE,
+    }
+}
+
+static PACKAGED: LazyLock<BTreeMap<RuntimeKind, std::result::Result<Plan, String>>> =
+    LazyLock::new(|| {
+        RuntimeKind::ALL
+            .iter()
+            .map(|kind| {
+                let plan = platform().and_then(|platform| {
+                    Plan::new(
+                        kind.as_str(),
+                        kind.display_name(),
+                        recipe(*kind),
+                        &TOOLCHAIN,
+                        &platform,
+                    )
+                });
+                (*kind, plan.map_err(|e| format!("{e:#}")))
+            })
+            .collect()
+    });
+
+/// `kind`'s packaged install for this machine.
+pub fn packaged(kind: RuntimeKind) -> Result<&'static Plan> {
+    PACKAGED[&kind].as_ref().map_err(|e| anyhow!("{e}"))
+}
+
+/// The `launch` section of `kind`'s packaged recipe (the same on every platform).
+pub fn launch_section<L: DeserializeOwned>(kind: RuntimeKind) -> Result<L> {
+    let recipe: Value = serde_json::from_str(recipe(kind))
+        .with_context(|| format!("{}'s install recipe", kind.as_str()))?;
+    serde_json::from_value(recipe["launch"].clone())
+        .with_context(|| format!("{}'s launch section", kind.as_str()))
+}
+
+/// The packaged toolchain.
+pub(crate) static TOOLCHAIN: LazyLock<Toolchain> = LazyLock::new(|| {
+    let toolchain: Toolchain = serde_json::from_str(TOOLCHAIN_JSON)
+        .unwrap_or_else(|e| panic!("config/runtimes/toolchain.json: {e}"));
+    toolchain
+        .validate()
+        .unwrap_or_else(|e| panic!("config/runtimes/toolchain.json: {e:#}"));
+    toolchain
+});
+
+/// `config/runtimes/toolchain.json`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Toolchain {
+    /// For each `<os>-<arch>`, the name each archive uses for that platform (`{platform}`).
+    platforms: BTreeMap<String, BTreeMap<String, String>>,
+    /// Shared archives, unpacked by a recipe step that names them.
+    archives: BTreeMap<String, Archive>,
+    /// Shared values a recipe refers to as `{NAME}`.
+    values: BTreeMap<String, String>,
+    /// The system `tar`; the first that exists is used.
+    tar: Vec<PathBuf>,
+    environment: Passthrough,
+    layout: InstallLayout,
+    /// Characters kept by `{NAME|short}`.
+    short_chars: usize,
+}
+
+/// The host variables a runtime child or install command may inherit.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Passthrough {
+    pass: Vec<String>,
+    pass_prefixes: Vec<String>,
+    /// The search path variable: a recipe's `path` entries go in front of the host's.
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallLayout {
+    /// Written last into a finished install.
+    marker: String,
+    /// In the installs folder: held while an install is checked or built.
+    lock: String,
+    /// Below an install while it is being built.
+    downloads: String,
+    /// Hex characters of the identity in an install's folder name.
+    identity_chars: usize,
+}
+
+/// A pinned `.tar.gz`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    /// May name `{platform}` (toolchain archives) or recipe inputs.
+    url: String,
+    strip_components: u32,
+    sha256: Pinned,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Pinned {
+    One(String),
+    /// By the archive's platform name.
+    PerPlatform(BTreeMap<String, String>),
+}
+
+impl Toolchain {
+    fn validate(&self) -> Result<()> {
+        for (platform, names) in &self.platforms {
+            for (archive, name) in names {
+                let pinned = self
+                    .archives
+                    .get(archive)
+                    .with_context(|| format!("{platform} names an unknown archive {archive}"))?;
+                if let Pinned::PerPlatform(hashes) = &pinned.sha256 {
+                    ensure!(
+                        hashes.contains_key(name),
+                        "{archive} has no SHA-256 for {name}"
+                    );
+                }
+            }
+        }
+        ensure!(!self.tar.is_empty(), "no tar is listed");
+        ensure!(
+            self.short_chars > 0 && self.layout.identity_chars > 0,
+            "lengths must be positive"
+        );
+        Ok(())
+    }
+
+    fn tar(&self) -> Result<&Path> {
+        self.tar
+            .iter()
+            .find(|path| path.is_file())
+            .map(PathBuf::as_path)
+            .with_context(|| format!("no tar found at {:?}", self.tar))
+    }
+}
+
+/// The platform key of this machine (`<os>-<arch>`).
+pub fn platform() -> Result<String> {
+    Ok(format!(
+        "{}-{}",
+        Os::current()?.as_str(),
+        std::env::consts::ARCH
+    ))
+}
+
+/// A recipe, `config/runtimes/<kind>/install.json`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recipe {
+    inputs: BTreeMap<String, String>,
+    #[serde(default)]
+    archives: BTreeMap<String, Archive>,
+    environment: StepEnvironment,
+    steps: Vec<Step>,
+    install_checks: Vec<Check>,
+    checks: Vec<Check>,
+    versions: BTreeMap<String, String>,
+    /// Read by the adapter ([`Plan::launch`]).
+    launch: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepEnvironment {
+    /// Put in front of the host's search path.
+    path: Vec<String>,
+    set: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Step {
+    Unpack(Unpack),
+    Run(Run),
+    Remove(Remove),
+    Keep(Keep),
+    Write(Write),
+    WriteJson(WriteJson),
+}
+
+/// Download a named archive, check its SHA-256, unpack it into `into`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unpack {
+    unpack: String,
+    into: String,
+}
+
+/// Run a command in `cwd`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    run: Vec<String>,
+    cwd: String,
+}
+
+/// Remove files or folders (missing ones are fine).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Remove {
+    remove: Vec<String>,
+}
+
+/// Remove everything in `in` except these entries.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Keep {
+    keep: Vec<String>,
+    #[serde(rename = "in")]
+    dir: String,
+}
+
+/// Write a text file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Write {
+    write: String,
+    text: String,
+}
+
+/// Write `value`, its strings filled, as one line of compact JSON. `why` says why it holds what
+/// it holds.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriteJson {
+    write_json: String,
+    #[serde(default)]
+    #[allow(dead_code)] // documentation inside the resource
+    why: Option<String>,
+    value: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Check {
+    Json(JsonCheck),
+    Text(TextCheck),
+    Minimum(MinimumCheck),
+}
+
+/// A JSON file's top-level `field` is the string `equals`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonCheck {
+    json: String,
+    field: String,
+    equals: String,
+}
+
+/// A text file, trimmed, is `equals`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextCheck {
+    text: String,
+    equals: String,
+}
+
+/// A command prints a dotted version of at least `at_least`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MinimumCheck {
+    minimum: Vec<String>,
+    at_least: String,
+    what: String,
+}
+
+/// The recorded state of a finished install.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Marker {
+    identity: String,
+    root: PathBuf,
+    versions: BTreeMap<String, String>,
+}
+
+/// One runtime's install on this platform: what it is and how it is built.
+#[derive(Debug)]
+pub struct Plan {
+    /// Folder prefix and the name in messages (`pi`, `hermes`).
+    name: String,
+    /// Shown in messages (`Pi`, `Hermes`).
+    label: String,
+    identity: String,
+    recipe: Recipe,
+    /// Every archive a step may unpack, URL and hash resolved for this platform (URLs may still
+    /// name recipe inputs).
+    archives: BTreeMap<String, (String, String, u32)>,
+    toolchain_values: BTreeMap<String, String>,
+    short_chars: usize,
+    identity_chars: usize,
+}
+
+impl Plan {
+    fn new(
+        name: &str,
+        label: &str,
+        text: &str,
+        toolchain: &Toolchain,
+        platform: &str,
+    ) -> Result<Plan> {
+        let recipe: Recipe =
+            serde_json::from_str(text).with_context(|| format!("{name}'s install recipe"))?;
+        let names = toolchain
+            .platforms
+            .get(platform)
+            .with_context(|| format!("EVY cannot install {label} on {platform}"))?;
+        let mut archives = BTreeMap::new();
+        let mut used = BTreeMap::new();
+        for step in &recipe.steps {
+            let Step::Unpack(unpack) = step else { continue };
+            let wanted = &unpack.unpack;
+            let (archive, platform_name) = match recipe.archives.get(wanted) {
+                Some(archive) => (archive, None),
+                None => {
+                    let archive = toolchain
+                        .archives
+                        .get(wanted)
+                        .with_context(|| format!("{name} unpacks an unknown archive {wanted}"))?;
+                    let platform_name = names
+                        .get(wanted)
+                        .with_context(|| format!("{wanted} is not available for {platform}"))?;
+                    (archive, Some(platform_name.as_str()))
+                }
+            };
+            let sha256 = match (&archive.sha256, platform_name) {
+                (Pinned::One(hash), _) => hash.clone(),
+                (Pinned::PerPlatform(hashes), Some(platform_name)) => hashes
+                    .get(platform_name)
+                    .with_context(|| format!("{wanted} has no SHA-256 for {platform_name}"))?
+                    .clone(),
+                (Pinned::PerPlatform(_), None) => {
+                    bail!("{name}'s own archive {wanted} must have one SHA-256")
+                }
+            };
+            let url = match platform_name {
+                Some(platform_name) => {
+                    crate::contracts::fill(&archive.url, &[("platform", platform_name)])
+                }
+                None => archive.url.clone(),
+            };
+            used.insert(wanted.clone(), (url.clone(), sha256.clone()));
+            archives.insert(wanted.clone(), (url, sha256, archive.strip_components));
+        }
+        // Everything that determines the install, launch and display aside.
+        let mut identity_input: Value =
+            serde_json::from_str(text).context("re-reading the recipe")?;
+        if let Value::Object(map) = &mut identity_input {
+            map.remove("launch");
+            map.remove("versions");
+        }
+        let identity_input = serde_json::json!({
+            "platform": platform,
+            "recipe": identity_input,
+            "archives": used,
+            "values": toolchain.values,
+        });
+        let identity = HEXLOWER.encode(&Sha256::digest(
+            serde_json::to_vec(&identity_input).context("encoding the install identity")?,
+        ));
+        Ok(Plan {
+            name: name.to_owned(),
+            label: label.to_owned(),
+            identity,
+            recipe,
+            archives,
+            toolchain_values: toolchain.values.clone(),
+            short_chars: toolchain.short_chars,
+            identity_chars: toolchain.layout.identity_chars,
+        })
+    }
+
+    /// The recipe's `launch` section.
+    pub fn launch<L: DeserializeOwned>(&self) -> Result<L> {
+        serde_json::from_value(self.recipe.launch.clone())
+            .with_context(|| format!("{}'s launch section", self.name))
+    }
+
+    /// The pinned versions, for display.
+    pub fn versions(&self) -> Result<BTreeMap<String, String>> {
+        versions(self, &self.values(Path::new(""))?)
+    }
+
+    /// Hex SHA-256 of everything that determines the install.
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    /// The install folder below `installs`.
+    pub fn dir(&self, installs: &Path) -> PathBuf {
+        let short = self
+            .identity
+            .get(..self.identity_chars)
+            .unwrap_or(&self.identity);
+        installs.join(format!("{}-{short}", self.name))
+    }
+
+    fn prefix(&self) -> String {
+        format!("{}-", self.name)
+    }
+
+    /// Every value a template may name for the install in `root`.
+    fn values(&self, root: &Path) -> Result<Values> {
+        let mut known: BTreeMap<String, String> = self.toolchain_values.clone();
+        known.insert(
+            "root".to_owned(),
+            root.to_str()
+                .with_context(|| format!("{} is not valid UTF-8", root.display()))?
+                .to_owned(),
+        );
+        known.extend(self.recipe.inputs.clone());
+        // Inputs may name each other; each pass resolves one more level.
+        for _ in 0..=self.recipe.inputs.len() {
+            let snapshot: Vec<(String, String)> =
+                known.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            for value in known.values_mut() {
+                *value = fill_pairs(value, &snapshot);
+            }
+        }
+        let shorts: Vec<(String, String)> = known
+            .iter()
+            .map(|(k, v)| {
+                (
+                    format!("{k}|short"),
+                    v.chars().take(self.short_chars).collect(),
+                )
+            })
+            .collect();
+        let mut pairs: Vec<(String, String)> = known.into_iter().collect();
+        pairs.extend(shorts);
+        let values = Values { pairs };
+        for value in &values.pairs {
+            values.check_filled(&value.1)?;
+        }
+        Ok(values)
+    }
+}
+
+fn fill_pairs(template: &str, pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .fold(template.to_owned(), |text, (name, value)| {
+            text.replace(&format!("{{{name}}}"), value)
+        })
+}
+
+/// Filled values for one install folder.
+#[derive(Clone, Debug)]
+struct Values {
+    pairs: Vec<(String, String)>,
+}
+
+impl Values {
+    fn fill(&self, template: &str) -> Result<String> {
+        let text = fill_pairs(template, &self.pairs);
+        self.check_filled(&text)?;
+        Ok(text)
+    }
+
+    /// `text` names no placeholder this install knows.
+    fn check_filled(&self, text: &str) -> Result<()> {
+        for (name, _) in &self.pairs {
+            ensure!(
+                !text.contains(&format!("{{{name}}}")),
+                "{text:?} still names {{{name}}}"
+            );
+        }
+        Ok(())
+    }
+
+    fn fill_json(&self, value: &Value) -> Result<Value> {
+        Ok(match value {
+            Value::String(text) => Value::String(self.fill(text)?),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|v| self.fill_json(v))
+                    .collect::<Result<_>>()?,
+            ),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(k, v)| Ok((k.clone(), self.fill_json(v)?)))
+                    .collect::<Result<_>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+}
+
+/// A finished, verified install.
+#[derive(Clone, Debug)]
+pub struct Installed {
+    dir: PathBuf,
+    values: Values,
+    versions: BTreeMap<String, String>,
+}
+
+impl Installed {
+    /// `plan` as it would be installed in `dir`, unchecked: for showing paths, and for tests that
+    /// need no real install. Never launch from it.
+    pub(crate) fn unchecked(plan: &Plan, dir: &Path) -> Option<Installed> {
+        let values = plan.values(dir).ok()?;
+        Some(Installed {
+            dir: dir.to_path_buf(),
+            versions: versions(plan, &values).ok()?,
+            values,
+        })
+    }
+
+    /// The install folder.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The pinned versions shown in the debug panel.
+    pub fn versions(&self) -> &BTreeMap<String, String> {
+        &self.versions
+    }
+
+    /// Fills a launch template: the install's values, then `extra` (`{home}`, `{data}`, ...).
+    /// Fails if a placeholder is left.
+    pub fn fill(&self, template: &str, extra: &[(&str, &str)]) -> Result<String> {
+        let text = self.values.fill(template)?;
+        let text = crate::contracts::fill(&text, extra);
+        for (name, _) in extra {
+            ensure!(
+                !text.contains(&format!("{{{name}}}")),
+                "{text:?} still names {{{name}}}"
+            );
+        }
+        Ok(text)
+    }
+
+    pub fn path(&self, template: &str, extra: &[(&str, &str)]) -> Result<PathBuf> {
+        self.fill(template, extra).map(PathBuf::from)
+    }
+}
+
+/// The host environment a child may inherit, filtered by the toolchain's allow-list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostEnvironment {
+    vars: Vec<(OsString, OsString)>,
+}
+
+impl HostEnvironment {
+    /// This process's environment.
+    pub fn from_process() -> HostEnvironment {
+        HostEnvironment {
+            vars: std::env::vars_os().collect(),
+        }
+    }
+
+    /// Given variables (tests).
+    pub fn from_vars(vars: impl IntoIterator<Item = (OsString, OsString)>) -> HostEnvironment {
+        HostEnvironment {
+            vars: vars.into_iter().collect(),
+        }
+    }
+
+    /// A child's whole environment: the allow-listed host variables plus `extra_pass`, `path`
+    /// in front of the host's search path, then `set`.
+    pub fn child(
+        &self,
+        extra_pass: &[String],
+        path: &[PathBuf],
+        set: &[(String, String)],
+    ) -> Result<Vec<(OsString, OsString)>> {
+        let rules = &TOOLCHAIN.environment;
+        let mut out: BTreeMap<OsString, OsString> = self
+            .vars
+            .iter()
+            .filter(|(name, _)| {
+                let name = name.to_string_lossy();
+                rules.pass.iter().chain(extra_pass).any(|p| *p == name)
+                    || rules.pass_prefixes.iter().any(|p| name.starts_with(p))
+            })
+            .cloned()
+            .collect();
+        if !path.is_empty() {
+            let variable = OsString::from(&rules.path);
+            let mut entries: Vec<PathBuf> = path.to_vec();
+            if let Some(host) = out.get(&variable) {
+                entries.extend(std::env::split_paths(host));
+            }
+            let joined = std::env::join_paths(&entries)
+                .with_context(|| format!("a runtime path contains the {} separator", rules.path))?;
+            out.insert(variable, joined);
+        }
+        for (name, value) in set {
+            out.insert(name.into(), value.into());
+        }
+        Ok(out.into_iter().collect())
+    }
+}
+
+/// Builds and finds runtime installs below one installs folder.
+#[derive(Clone, Debug)]
+pub struct Installer {
+    installs: PathBuf,
+    settings: InstallSettings,
+    host: HostEnvironment,
+}
+
+impl Installer {
+    pub fn new(installs: impl Into<PathBuf>, settings: &Settings) -> Installer {
+        Installer {
+            installs: installs.into(),
+            settings: *settings.install(),
+            host: HostEnvironment::from_process(),
+        }
+    }
+
+    /// The same installer with another host environment (tests).
+    pub fn with_host(mut self, host: HostEnvironment) -> Installer {
+        self.host = host;
+        self
+    }
+
+    pub fn host(&self) -> &HostEnvironment {
+        &self.host
+    }
+
+    pub fn installs(&self) -> &Path {
+        &self.installs
+    }
+
+    /// Writes what `plan`'s marker and checks look for in its folder, so that [`Installer::locate`]
+    /// accepts it with nothing installed (tests of what runs from an install).
+    #[cfg(test)]
+    pub(crate) fn seed(&self, plan: &Plan) -> Installed {
+        let dir = plan.dir(&self.installs);
+        let values = plan.values(&dir).unwrap();
+        for check in &plan.recipe.checks {
+            let (path, text) = match check {
+                Check::Json(c) => (
+                    values.fill(&c.json).unwrap(),
+                    serde_json::json!({ c.field.clone(): values.fill(&c.equals).unwrap() })
+                        .to_string(),
+                ),
+                Check::Text(c) => (
+                    values.fill(&c.text).unwrap(),
+                    values.fill(&c.equals).unwrap(),
+                ),
+                Check::Minimum(_) => continue,
+            };
+            write_atomic(Path::new(&path), text.as_bytes()).unwrap();
+        }
+        let marker = Marker {
+            identity: plan.identity.clone(),
+            root: dir.clone(),
+            versions: versions(plan, &values).unwrap(),
+        };
+        write_atomic(
+            &dir.join(&TOOLCHAIN.layout.marker),
+            &serde_json::to_vec(&marker).unwrap(),
+        )
+        .unwrap();
+        self.locate(plan).unwrap()
+    }
+
+    /// The verified install of `plan`, before a launch. Fails, saying why, if it is missing,
+    /// interrupted, built for other inputs or another folder, or fails a check.
+    pub fn locate(&self, plan: &Plan) -> Result<Installed> {
+        let dir = plan.dir(&self.installs);
+        let marker_path = dir.join(&TOOLCHAIN.layout.marker);
+        let text = match std::fs::read_to_string(&marker_path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if dir.exists() {
+                    bail!(
+                        "{}'s install at {} is incomplete",
+                        plan.label,
+                        dir.display()
+                    );
+                }
+                bail!("{} is not installed yet", plan.label);
+            }
+            Err(e) => return Err(e).with_context(|| format!("reading {}", marker_path.display())),
+        };
+        let marker: Marker = serde_json::from_str(&text)
+            .with_context(|| format!("{} is not an install marker", marker_path.display()))?;
+        ensure!(
+            marker.identity == plan.identity && marker.root == dir,
+            "{}'s install at {} was made for other pins or another folder",
+            plan.label,
+            dir.display()
+        );
+        let values = plan.values(&dir)?;
+        for check in &plan.recipe.checks {
+            run_check(plan, &values, check)?;
+        }
+        Ok(Installed {
+            dir,
+            versions: versions(plan, &values)?,
+            values,
+        })
+    }
+
+    /// The install of `plan`, built first if it is missing or not intact.
+    pub async fn ensure(&self, plan: &Plan, progress: &ProgressSink) -> Result<Installed> {
+        std::fs::create_dir_all(&self.installs)
+            .with_context(|| format!("creating {}", self.installs.display()))?;
+        let installs = std::path::absolute(&self.installs)
+            .with_context(|| format!("resolving {}", self.installs.display()))?;
+        let this = Installer {
+            installs,
+            ..self.clone()
+        };
+        let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
+        let installed = match this.locate(plan) {
+            Ok(installed) => installed,
+            Err(_) => {
+                let dir = plan.dir(&this.installs);
+                remove_path(&dir)?;
+                std::fs::create_dir_all(&dir)
+                    .with_context(|| format!("creating {}", dir.display()))?;
+                if let Err(error) = this.build(plan, &dir, progress).await {
+                    let _ = remove_path(&dir);
+                    return Err(error.context(format!("installing {}", plan.label)));
+                }
+                this.locate(plan)?
+            }
+        };
+        this.tidy(plan, installed.dir())?;
+        Ok(installed)
+    }
+
+    /// Removes the other installs of `plan`'s runtime.
+    fn tidy(&self, plan: &Plan, keep: &Path) -> Result<()> {
+        let prefix = plan.prefix();
+        for entry in std::fs::read_dir(&self.installs)
+            .with_context(|| format!("reading {}", self.installs.display()))?
+        {
+            let path = entry?.path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if path != keep && name.starts_with(&prefix) {
+                remove_path(&path)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn build(&self, plan: &Plan, dir: &Path, progress: &ProgressSink) -> Result<()> {
+        let values = plan.values(dir)?;
+        let env = self.step_environment(plan, &values)?;
+        let total = plan.recipe.steps.len();
+        for (index, step) in plan.recipe.steps.iter().enumerate() {
+            progress.report(format!(
+                "installing {}: step {} of {total}",
+                plan.label,
+                index + 1
+            ));
+            match step {
+                Step::Unpack(unpack) => {
+                    let (url, sha256, strip) = &plan.archives[&unpack.unpack];
+                    let url = values.fill(url)?;
+                    let into = PathBuf::from(values.fill(&unpack.into)?);
+                    let file = dir
+                        .join(&TOOLCHAIN.layout.downloads)
+                        .join(format!("{}.tar.gz", unpack.unpack));
+                    self.download(&unpack.unpack, &url, sha256, &file).await?;
+                    self.unpack(&file, &into, *strip).await?;
+                    remove_path(&file)?;
+                }
+                Step::Run(run) => {
+                    let argv = run
+                        .run
+                        .iter()
+                        .map(|a| values.fill(a))
+                        .collect::<Result<Vec<_>>>()?;
+                    let cwd = PathBuf::from(values.fill(&run.cwd)?);
+                    std::fs::create_dir_all(&cwd)
+                        .with_context(|| format!("creating {}", cwd.display()))?;
+                    self.run(&argv, &cwd, &env).await?;
+                }
+                Step::Remove(remove) => {
+                    for path in &remove.remove {
+                        remove_path(Path::new(&values.fill(path)?))?;
+                    }
+                }
+                Step::Keep(keep) => {
+                    let folder = PathBuf::from(values.fill(&keep.dir)?);
+                    for entry in std::fs::read_dir(&folder)
+                        .with_context(|| format!("reading {}", folder.display()))?
+                    {
+                        let entry = entry?;
+                        let name = entry.file_name();
+                        if !keep.keep.iter().any(|k| name == k.as_str()) {
+                            remove_path(&entry.path())?;
+                        }
+                    }
+                }
+                Step::Write(write) => {
+                    let path = PathBuf::from(values.fill(&write.write)?);
+                    write_atomic(&path, values.fill(&write.text)?.as_bytes())?;
+                }
+                Step::WriteJson(write) => {
+                    let path = PathBuf::from(values.fill(&write.write_json)?);
+                    let mut text = serde_json::to_string(&values.fill_json(&write.value)?)
+                        .context("encoding JSON")?;
+                    text.push('\n');
+                    write_atomic(&path, text.as_bytes())?;
+                }
+            }
+        }
+        remove_path(&dir.join(&TOOLCHAIN.layout.downloads))?;
+        for check in &plan.recipe.install_checks {
+            self.install_check(plan, &values, check, &env, dir).await?;
+        }
+        for check in &plan.recipe.checks {
+            run_check(plan, &values, check)?;
+        }
+        let marker = Marker {
+            identity: plan.identity.clone(),
+            root: dir.to_path_buf(),
+            versions: versions(plan, &values)?,
+        };
+        let text = serde_json::to_vec_pretty(&marker).context("encoding the install marker")?;
+        write_atomic(&dir.join(&TOOLCHAIN.layout.marker), &text)
+    }
+
+    fn step_environment(&self, plan: &Plan, values: &Values) -> Result<Vec<(OsString, OsString)>> {
+        let path = plan
+            .recipe
+            .environment
+            .path
+            .iter()
+            .map(|p| values.fill(p).map(PathBuf::from))
+            .collect::<Result<Vec<_>>>()?;
+        let set = plan
+            .recipe
+            .environment
+            .set
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), values.fill(v)?)))
+            .collect::<Result<Vec<_>>>()?;
+        self.host.child(&[], &path, &set)
+    }
+
+    async fn download(&self, name: &str, url: &str, sha256: &str, file: &Path) -> Result<()> {
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(self.settings.connect_timeout)
+            .read_timeout(self.settings.read_timeout)
+            .build()
+            .context("building the download client")?;
+        let fetch = async {
+            let mut response = client
+                .get(url)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .with_context(|| format!("downloading {name} from {url}"))?;
+            let mut out = tokio::fs::File::create(file)
+                .await
+                .with_context(|| format!("creating {}", file.display()))?;
+            let mut hasher = Sha256::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .with_context(|| format!("downloading {name} from {url}"))?
+            {
+                hasher.update(&chunk);
+                out.write_all(&chunk)
+                    .await
+                    .with_context(|| format!("writing {}", file.display()))?;
+            }
+            out.flush().await?;
+            anyhow::Ok(HEXLOWER.encode(&hasher.finalize()))
+        };
+        let actual = tokio::time::timeout(self.settings.step_timeout, fetch)
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "downloading {name} took longer than {:?}",
+                    self.settings.step_timeout
+                )
+            })??;
+        if !actual.eq_ignore_ascii_case(sha256) {
+            let _ = std::fs::remove_file(file);
+            bail!(
+                "the download of {name} does not match its pinned SHA-256 (expected {sha256}, got {actual}); nothing was installed"
+            );
+        }
+        Ok(())
+    }
+
+    async fn unpack(&self, file: &Path, into: &Path, strip: u32) -> Result<()> {
+        std::fs::create_dir_all(into).with_context(|| format!("creating {}", into.display()))?;
+        let tar = TOOLCHAIN.tar()?;
+        let argv = vec![
+            tar.to_string_lossy().into_owned(),
+            "-xzf".to_owned(),
+            file.to_string_lossy().into_owned(),
+            "-C".to_owned(),
+            into.to_string_lossy().into_owned(),
+            format!("--strip-components={strip}"),
+        ];
+        let env = self.host.child(&[], &[], &[])?;
+        self.run(&argv, into, &env).await
+    }
+
+    /// Runs `argv` in its own process group, with exactly `env`, bounded by the step timeout.
+    async fn run(&self, argv: &[String], cwd: &Path, env: &[(OsString, OsString)]) -> Result<()> {
+        let output = command_output(argv, cwd, env, self.settings.step_timeout).await?;
+        if !output.status.success() {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            let lines: Vec<&str> = text.lines().collect();
+            let tail =
+                lines[lines.len().saturating_sub(self.settings.output_tail_lines)..].join("\n");
+            bail!("{} failed ({}):\n{tail}", argv.join(" "), output.status);
+        }
+        Ok(())
+    }
+}
+
+/// Runs `argv` with exactly `env` and returns its output. The command runs in its own process
+/// group, which is killed if it takes longer than `timeout`.
+async fn command_output(
+    argv: &[String],
+    cwd: &Path,
+    env: &[(OsString, OsString)],
+    timeout: Duration,
+) -> Result<std::process::Output> {
+    let (program, args) = argv.split_first().context("an empty command")?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .with_context(|| format!("starting {program}"))?;
+    let group = child.id();
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(output) => output.with_context(|| format!("running {program}")),
+        Err(_) => {
+            if let Some(group) = group {
+                super::process::signal_group(group, libc::SIGKILL);
+            }
+            bail!("{} took longer than {timeout:?}", argv.join(" "))
+        }
+    }
+}
+
+/// The install's versions, for display.
+fn versions(plan: &Plan, values: &Values) -> Result<BTreeMap<String, String>> {
+    plan.recipe
+        .versions
+        .iter()
+        .map(|(k, v)| Ok((k.clone(), values.fill(v)?)))
+        .collect()
+}
+
+/// A file check, made before every activation.
+fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
+    let label = &plan.label;
+    match check {
+        Check::Json(check) => {
+            let path = values.fill(&check.json)?;
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("{label}: reading {path}"))?;
+            let value: Value =
+                serde_json::from_str(&text).with_context(|| format!("{label}: parsing {path}"))?;
+            let expected = values.fill(&check.equals)?;
+            let found = value.get(&check.field).and_then(Value::as_str);
+            ensure!(
+                found == Some(expected.as_str()),
+                "{label}: {path} has {} {found:?}, EVY pins {expected:?}",
+                check.field
+            );
+        }
+        Check::Text(check) => {
+            let path = values.fill(&check.text)?;
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("{label}: reading {path}"))?;
+            let expected = values.fill(&check.equals)?;
+            ensure!(
+                text.trim() == expected,
+                "{label}: {path} has {:?}, EVY pins {expected:?}",
+                text.trim()
+            );
+        }
+        Check::Minimum(check) => {
+            bail!("{label}: {} is checked only at install", check.what)
+        }
+    }
+    Ok(())
+}
+
+impl Installer {
+    /// An install check: file checks as before activation, and version minimums by running the
+    /// installed program.
+    async fn install_check(
+        &self,
+        plan: &Plan,
+        values: &Values,
+        check: &Check,
+        env: &[(OsString, OsString)],
+        cwd: &Path,
+    ) -> Result<()> {
+        let Check::Minimum(check) = check else {
+            return run_check(plan, values, check);
+        };
+        let label = &plan.label;
+        let argv = check
+            .minimum
+            .iter()
+            .map(|a| values.fill(a))
+            .collect::<Result<Vec<_>>>()?;
+        let output = command_output(&argv, cwd, env, self.settings.step_timeout).await?;
+        ensure!(
+            output.status.success(),
+            "{label}: checking {} failed ({})",
+            check.what,
+            output.status
+        );
+        let found = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let at_least = values.fill(&check.at_least)?;
+        ensure!(
+            version_at_least(&found, &at_least)?,
+            "{label}: {} is {found}, EVY needs at least {at_least}",
+            check.what
+        );
+        Ok(())
+    }
+}
+
+/// Dotted versions, compared part by part as numbers.
+fn version_at_least(found: &str, minimum: &str) -> Result<bool> {
+    let parse = |text: &str| -> Result<Vec<u64>> {
+        text.split('.')
+            .map(|part| {
+                part.parse::<u64>()
+                    .with_context(|| format!("{text:?} is not a dotted version"))
+            })
+            .collect()
+    };
+    Ok(parse(found)? >= parse(minimum)?)
+}
+
+/// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made
+/// writable first (npm and uv leave some).
+pub(crate) fn remove_path(path: &Path) -> Result<()> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    if !meta.is_dir() {
+        return std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()));
+    }
+    if std::fs::remove_dir_all(path).is_ok() {
+        return Ok(());
+    }
+    make_writable(path);
+    std::fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+}
+
+#[cfg(unix)]
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    if let Ok(meta) = dir.symlink_metadata()
+        && meta.is_dir()
+    {
+        let mode = meta.permissions().mode() | crate::contracts::FILES.private_dir_mode;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                make_writable(&entry.path());
+            }
+        }
+    }
+}
+
+/// Holds the installs lock until dropped; waits for another holder.
+async fn lock(path: &Path) -> Result<std::fs::File> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        file.lock()
+            .with_context(|| format!("locking {}", path.display()))?;
+        Ok(file)
+    })
+    .await
+    .context("waiting for the installs lock")?
+}
+
+#[cfg(test)]
+mod tests;
