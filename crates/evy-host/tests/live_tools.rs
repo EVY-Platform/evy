@@ -15,6 +15,7 @@ use evy_host::engine::{Engine, EngineHandle};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
 use evy_host::schedule::{RunState, ScheduleStatus};
+use evy_host::store::Store;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -22,7 +23,7 @@ use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ContainerGuard, Dir, refuse_approval_log};
+use support::live::{ContainerGuard, Dir, inspect_store, refuse_approval_log};
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
@@ -96,7 +97,10 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         HostConfig::new(&FX.host_name, &dir.path).with_settings(model.settings.clone());
     config.runtime = Some(RuntimeKind::Pi);
     config.no_relay = true;
+    let inspect = config.clone();
     let mut host = Engine::start(config).unwrap();
+    // A second connection to the engine's database, for assertions only.
+    let store = inspect_store(&inspect);
     // The first snapshot already shows the resolved origin and model.
     let expected = model.settings.model();
     assert_eq!(
@@ -112,11 +116,11 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     assert_eq!(pi_models["providers"]["ollama"]["baseUrl"], base);
 
     prompt(&host, None, &FX.prompts.create);
-    let created = wait_turn(&mut host, false).await;
+    let created = wait_turn(&mut host, &store, false).await;
     assert_eq!(created.runtime, RuntimeKind::Pi);
     assert_eq!(created.assistant_text.trim(), FX.answers.created);
     assert_tool(&created, &FX.tools.create);
-    let schedules = host.store.schedules().unwrap();
+    let schedules = store.schedules().unwrap();
     assert_eq!(schedules.len(), 1);
     let schedule = &schedules[0];
     assert_eq!(schedule.conversation_id, created.conversation_id);
@@ -135,11 +139,11 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         Some(created.conversation_id.clone()),
         &FX.prompts.run,
     );
-    let queued = wait_turn(&mut host, false).await;
+    let queued = wait_turn(&mut host, &store, false).await;
     assert_eq!(queued.runtime, RuntimeKind::Hermes);
     assert_eq!(queued.assistant_text.trim(), FX.answers.run_queued);
     assert_tool(&queued, &FX.tools.run);
-    let finished = wait_turn(&mut host, true).await;
+    let finished = wait_turn(&mut host, &store, true).await;
     assert_eq!(finished.runtime, RuntimeKind::Hermes);
     assert_eq!(finished.conversation_id, created.conversation_id);
     assert_eq!(finished.user_text, FX.prompts.task);
@@ -151,13 +155,13 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
             .is_some_and(|output| output.to_string().contains(&FX.blocked_mutation))
     }));
     assert_eq!(
-        host.store.schedule(&schedule.id).unwrap().unwrap().status,
+        store.schedule(&schedule.id).unwrap().unwrap().status,
         ScheduleStatus::Active
     );
 
     let occurrence = finished.scheduled.as_ref().unwrap();
     assert_eq!(occurrence.schedule_id, schedule.id);
-    let runs = host.store.runs().unwrap();
+    let runs = store.runs().unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].occurrence, *occurrence);
     assert_eq!(
@@ -209,7 +213,8 @@ async fn wait_ready(host: &mut EngineHandle, runtime: RuntimeKind) {
     assert_eq!(state.unwrap().unwrap(), RuntimeState::Ready);
 }
 
-async fn wait_turn(host: &mut EngineHandle, scheduled: bool) -> TurnBody {
+/// The next turn to finish, as `store` holds it.
+async fn wait_turn(host: &mut EngineHandle, store: &Store, scheduled: bool) -> TurnBody {
     let turn = timeout(TIMING.live(), async {
         let mut started = false;
         while let Some(event) = host.events.recv().await {
@@ -227,8 +232,7 @@ async fn wait_turn(host: &mut EngineHandle, scheduled: bool) -> TurnBody {
                     turn_id,
                 } => {
                     assert!(started, "turn finished without its start event");
-                    return host
-                        .store
+                    return store
                         .turns(&conversation_id)
                         .unwrap()
                         .into_iter()

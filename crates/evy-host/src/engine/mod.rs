@@ -27,12 +27,17 @@
 //!   update `settings.peers` and call the service.
 //! - **Model:** mirrors `ModelManager::status` into the snapshot; logs a warning when the served
 //!   context is below the configured context while Hermes is selected.
+//! - **History** (`history.rs`): a separate worker answers the UI's `HistoryRequest`s from the
+//!   same store, so opening a chat never waits on this loop and the loop never waits on a read.
+//!   It starts before startup and stops with the loop.
 //! - **Shutdown:** cancel the active turn and wait up to 5 s → shut down the ACP connection →
 //!   `stop()` both adapters, the current one first (a rollback whose stop failed can leave the
-//!   other running) → close sync → release the lock → resolve `done`. Ollama keeps running.
+//!   other running) → close sync → stop the history worker (a read in progress finishes; queued
+//!   requests are refused) → release the lock → resolve `done`. Ollama keeps running.
 //! - **Host death:** dropping every `commands` sender without `Shutdown` stops the engine
 //!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
-//!   more is committed, the lock is released and `done` resolves.
+//!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
+//!   resolves.
 
 // Parts of the permission engine the loop does not call yet (the local classifier, account
 // disconnection, audit pruning) stay allowed to be unused.
@@ -42,6 +47,7 @@ pub(crate) mod classifier;
 pub(crate) mod facts;
 #[allow(dead_code)]
 pub(crate) mod grants;
+mod history;
 #[allow(dead_code)]
 pub(crate) mod intent;
 #[allow(dead_code)]
@@ -52,6 +58,8 @@ mod scheduler;
 mod switch;
 mod turn;
 
+pub use history::HistoryGate;
+
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -59,7 +67,7 @@ use std::future::Future;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -70,7 +78,9 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::acp::{AcpConnection, TurnEvent};
-use crate::api::{ActiveTurn, Command, Event, HostSnapshot, LogLine, LogSink, RuntimeState};
+use crate::api::{
+    ActiveTurn, Command, Event, HistoryRequest, HostSnapshot, LogLine, LogSink, RuntimeState,
+};
 use crate::config::{
     Component, EngineSettings, HostConfig, HostLock, host_id as host_id_of, short_id,
 };
@@ -86,6 +96,7 @@ use crate::tools::permissions::{self as tools_permissions, ExecutorRequest, Perm
 use crate::tools::{ToolRequest, ToolServer};
 
 use grants::PermissionStore;
+use history::HistoryWorker;
 use intent::IntentExtractor;
 use scheduler::Scheduler;
 use switch::Switch;
@@ -98,8 +109,9 @@ pub struct EngineHandle {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// Published on every change.
     pub snapshot: watch::Receiver<HostSnapshot>,
-    /// The same store the engine writes; safe to read from the UI thread.
-    pub store: Arc<Store>,
+    /// Saved chats, read by the engine's history worker off the UI thread. Dropping every sender
+    /// ends only that worker.
+    pub history: mpsc::UnboundedSender<HistoryRequest>,
     /// Resolves when shutdown has fully finished (also if the engine loop ends for any reason).
     pub done: oneshot::Receiver<()>,
 }
@@ -163,6 +175,12 @@ pub struct EngineHooks {
     /// Filled at start with the private permission route's loopback URL and each runtime's
     /// adapter `Authorization` header, so a test can ask the way a runtime's gate does.
     pub permission_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
+    /// Each history read first waits for one message on this gate (or for its sender to be
+    /// dropped), so a test can hold a read open.
+    pub history_gate: Option<HistoryGate>,
+    /// Filled at start with the engine's own store, for engine tests only: their writes must
+    /// reach the engine's commit feed, which a second connection's would not.
+    pub store_observer: Arc<OnceLock<Weak<Store>>>,
 }
 
 pub struct Engine;
@@ -257,6 +275,7 @@ fn start_inner(
             })
             .collect(),
     );
+    let _ = parts.hooks.store_observer.set(Arc::downgrade(&store));
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");
@@ -315,6 +334,10 @@ fn start_inner(
     let (events, events_rx) = mpsc::unbounded_channel();
     let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
+    // Serves saved chats from now on, while startup below runs.
+    let (history_tx, history_rx) = mpsc::unbounded_channel();
+    let gate = parts.hooks.history_gate.clone();
+    let history = HistoryWorker::start(store.clone(), gate, history_rx, log.clone());
     let host_log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -375,6 +398,7 @@ fn start_inner(
         permissions: None,
         intent: parts.intent,
         memory_only: HashSet::new(),
+        history,
     };
     rt.spawn(core.run(done_tx));
 
@@ -382,7 +406,7 @@ fn start_inner(
         commands: commands_tx,
         events: events_rx,
         snapshot: snapshot_rx,
-        store,
+        history: history_tx,
         done: done_rx,
     })
 }
@@ -561,6 +585,8 @@ pub(crate) struct Core {
     intent: Arc<dyn IntentExtractor>,
     /// Operations dispatched without a store record (ordinary work while the store is down).
     memory_only: HashSet<String>,
+    /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
+    history: HistoryWorker,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -584,9 +610,10 @@ impl Core {
                 break Exit::Shutdown;
             }
         };
+        self.history.signal_stop();
         match exit {
             Exit::Shutdown => self.shutdown().await,
-            Exit::Abort(why) => self.abort(why),
+            Exit::Abort(why) => self.abort(why).await,
         }
         let _ = done.send(());
     }
@@ -1401,14 +1428,16 @@ impl Core {
             sync.shutdown().await;
         }
         self.runtime = Runtime::Stopped;
+        self.history.join().await;
         self.lock.take();
         self.log.info(Component::Engine, "stopped");
         self.drain_logs();
         self.publish();
     }
 
-    /// Host death: drop everything at once (children are killed, nothing more is committed).
-    fn abort(&mut self, why: &str) {
+    /// Host death: drop everything at once (children are killed, nothing more is committed). A
+    /// history read already running is still awaited: the lock must outlive it.
+    async fn abort(&mut self, why: &str) {
         self.log
             .warn(Component::Engine, format!("stopping abruptly: {why}"));
         self.tasks.abort_all();
@@ -1416,6 +1445,7 @@ impl Core {
         self.runtime = Runtime::Stopped;
         self.switch = None;
         self.sync.take();
+        self.history.join().await;
         self.lock.take();
         self.drain_logs();
         self.publish();

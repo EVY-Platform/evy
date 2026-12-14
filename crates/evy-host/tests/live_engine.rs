@@ -33,8 +33,8 @@ use tokio::time::timeout;
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
-    ADAPTERS, ContainerGuard, Dir, LIVE, RECALL, fixture, live_config, live_settings,
-    refuse_approval_log,
+    ADAPTERS, ContainerGuard, Dir, LIVE, RECALL, fixture, inspect_store, live_config,
+    live_settings, refuse_approval_log,
 };
 use support::timing::TIMING;
 
@@ -134,6 +134,7 @@ struct Host {
     seen: Vec<Event>,
     pos: usize,
     snapshot: watch::Receiver<HostSnapshot>,
+    /// A second connection to the engine's database, opened after startup for assertions only.
     store: Arc<Store>,
     done: Option<oneshot::Receiver<()>>,
     /// Lines from the engine log at warn level or above, printed as they arrive.
@@ -145,6 +146,7 @@ impl Host {
         let mut config = live_config(name, &dir.path);
         config.runtime = runtime;
         config.no_relay = true;
+        let inspect = config.clone();
         let handle: EngineHandle = match build {
             Build::App => Engine::start(config).expect("engine start"),
             Build::Parts(sync) => {
@@ -168,6 +170,7 @@ impl Host {
             }
         };
         assert_eq!(handle.snapshot.borrow().host_id, dir.host_id);
+        let store = inspect_store(&inspect);
         Host {
             name,
             commands: Some(handle.commands),
@@ -175,7 +178,7 @@ impl Host {
             seen: Vec::new(),
             pos: 0,
             snapshot: handle.snapshot,
-            store: handle.store,
+            store: Arc::new(store),
             done: Some(handle.done),
             warnings: Vec::new(),
         }

@@ -1,5 +1,7 @@
 //! `#[gpui::test]` view tests. The root view gets fabricated `EngineHandle` parts (channels, a
-//! snapshot watch, a `done` oneshot) and a real temp `Store`; there is no engine.
+//! snapshot watch, a `done` oneshot); there is no engine. Saved chats come from a fake history
+//! responder (`support/history.rs`) that the test seeds through a temp `Store` and can hold, fail
+//! or release request by request.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -28,6 +30,10 @@ use gpui_kit::base::TextSelection;
 use gpui_kit::component::Root;
 use gpui_kit::test::{ClickOptions, TestWindowExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
+
+#[path = "support/history.rs"]
+mod history_support;
+use history_support::{Asked, FakeHistory};
 
 /// Test data: host ids, shutdown timings, pointer positions and settings overrides
 /// (`config/fixtures/desktop/views.json`).
@@ -123,6 +129,7 @@ struct Harness {
     snapshot: watch::Sender<HostSnapshot>,
     done: Option<oneshot::Sender<()>>,
     store: Arc<Store>,
+    history: FakeHistory,
     _dir: tempfile::TempDir,
 }
 
@@ -131,10 +138,17 @@ impl Harness {
         self.events.send(event).unwrap();
     }
 
-    /// A prompt I sent was admitted.
-    fn start_user_turn(&self, conversation_id: &str, text: &str, runtime: RuntimeKind) {
+    /// A prompt I sent was admitted as `turn_id` (the id it is saved and finished under).
+    fn start_user_turn(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        text: &str,
+        runtime: RuntimeKind,
+    ) {
         self.send(Event::TurnStarted {
             conversation_id: conversation_id.into(),
+            turn_id: turn_id.into(),
             user_text: text.into(),
             runtime,
             scheduled: false,
@@ -145,6 +159,18 @@ impl Harness {
                     .limits
                     .title_chars,
             ),
+        });
+    }
+
+    /// A schedule run started in `conversation_id` as `turn_id`.
+    fn scheduled_start(&self, conversation_id: &str, turn_id: &str, text: &str) {
+        self.send(Event::TurnStarted {
+            conversation_id: conversation_id.into(),
+            turn_id: turn_id.into(),
+            user_text: text.into(),
+            runtime: RuntimeKind::Pi,
+            scheduled: true,
+            title: text.into(),
         });
     }
 
@@ -245,6 +271,24 @@ fn open_app_with_settings<'a>(
     fit_requests: Option<Rc<Cell<usize>>>,
     settings: &'static DesktopSettings,
 ) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
+    open_app_inner(cx, snapshot, fit_requests, settings, false)
+}
+
+/// Like [`open_app`], with the history responder holding every request from the start.
+fn open_app_holding_history(
+    cx: &mut TestAppContext,
+    snapshot: HostSnapshot,
+) -> (Entity<AppView>, &mut VisualTestContext, Harness) {
+    open_app_inner(cx, snapshot, None, desktop(), true)
+}
+
+fn open_app_inner<'a>(
+    cx: &'a mut TestAppContext,
+    snapshot: HostSnapshot,
+    fit_requests: Option<Rc<Cell<usize>>>,
+    settings: &'static DesktopSettings,
+    hold_history: bool,
+) -> (Entity<AppView>, &'a mut VisualTestContext, Harness) {
     cx.update(|cx| evy_desktop::init_with(settings, cx));
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(
@@ -258,11 +302,15 @@ fn open_app_with_settings<'a>(
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let (snapshot_tx, snapshot_rx) = watch::channel(snapshot);
     let (done_tx, done_rx) = oneshot::channel();
+    let (history_tx, history) = FakeHistory::start(store.clone(), cx.foreground_executor());
+    if hold_history {
+        history.hold();
+    }
     let handle = EngineHandle {
         commands: commands_tx,
         events: events_rx,
         snapshot: snapshot_rx,
-        store: store.clone(),
+        history: history_tx,
         done: done_rx,
     };
     let mut app = None;
@@ -282,6 +330,7 @@ fn open_app_with_settings<'a>(
         snapshot: snapshot_tx,
         done: Some(done_tx),
         store,
+        history,
         _dir: dir,
     };
     (app.unwrap(), vcx, fixture)
@@ -343,6 +392,47 @@ fn open_conversation(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Optio
     })
 }
 
+fn chat<R>(
+    app: &Entity<AppView>,
+    cx: &mut VisualTestContext,
+    f: impl FnOnce(&evy_desktop::chat_view::ChatView) -> R,
+) -> R {
+    app.read_with(cx, |a, cx| f(a.chat().read(cx)))
+}
+
+/// `c1` ("Ferry plans", one turn of mine: "hi" / "hello"), open, with nothing held.
+fn open_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t1",
+        "hi",
+        "hello",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    click(cx, "conversation-c1");
+}
+
+fn message(conversation_id: &str, text: &str) -> Event {
+    Event::Chunk {
+        conversation_id: conversation_id.into(),
+        kind: ChunkKind::Message,
+        text: text.into(),
+    }
+}
+
+fn finished(conversation_id: &str, turn_id: &str) -> Event {
+    Event::TurnFinished {
+        conversation_id: conversation_id.into(),
+        turn_id: turn_id.into(),
+    }
+}
+
 fn click(cx: &mut VisualTestContext, id: &str) {
     let id = gpui::SharedString::from(id.to_string());
     cx.update(|window, cx| window.click(id, cx));
@@ -374,20 +464,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     cx: &mut TestAppContext,
 ) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
-    add_turn(
-        &fx.store,
-        me(),
-        "c1",
-        "t1",
-        "hi",
-        "hello",
-        RuntimeKind::Pi,
-        2_000,
-    );
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    click(cx, "conversation-c1");
+    open_ferry_plans(&fx, cx);
     assert_eq!(open_conversation(&app, cx).as_deref(), Some("c1"));
 
     cx.simulate_input("what next?");
@@ -399,7 +476,7 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
             text: "what next?".into()
         }]
     );
-    fx.start_user_turn("c1", "what next?", RuntimeKind::Pi);
+    fx.start_user_turn("c1", "t3", "what next?", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
         kind: ChunkKind::Message,
@@ -622,7 +699,7 @@ fn chunks_stream_into_the_active_reply_of_a_new_chat(cx: &mut TestAppContext) {
     cx.simulate_input("tell me a story");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn("new1", "tell me a story", RuntimeKind::Hermes);
+    fx.start_user_turn("new1", "t-new1", "tell me a story", RuntimeKind::Hermes);
     for t in ["Once ", "upon ", "a **time**"] {
         fx.send(Event::Chunk {
             conversation_id: "new1".into(),
@@ -691,7 +768,7 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
     assert_eq!(summary(&rows(&app, cx)), open_stored);
 
     let mut expected = String::new();
-    fx.start_user_turn("open", "stream this", RuntimeKind::Pi);
+    fx.start_user_turn("open", "t-open-reply", "stream this", RuntimeKind::Pi);
     for i in 0..48 {
         let chunk = format!("c{i:02}-");
         expected.push_str(&chunk);
@@ -722,7 +799,12 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
 
     // The next turn belongs to a chat that is not open. Its chunks must not touch this one.
     let mut hidden = String::new();
-    fx.start_user_turn("hidden", "while you look elsewhere", RuntimeKind::Hermes);
+    fx.start_user_turn(
+        "hidden",
+        "t-hidden-reply",
+        "while you look elsewhere",
+        RuntimeKind::Hermes,
+    );
     for i in 0..48 {
         let chunk = format!("h{i:02}|");
         hidden.push_str(&chunk);
@@ -768,7 +850,7 @@ fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestA
     cx.simulate_input("ping");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn("c9", "ping", RuntimeKind::Pi);
+    fx.start_user_turn("c9", "t9", "ping", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c9".into(),
         kind: ChunkKind::Message,
@@ -804,12 +886,28 @@ fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_late_finish_for_an_earlier_turn_keeps_the_current_stream(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    cx.simulate_input("ping");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.start_user_turn("c9", "t-current", "ping", RuntimeKind::Pi);
+    fx.send(message("c9", "po"));
+    cx.run_until_parked();
+    // An earlier turn of the same chat finishes late: the stream is not that turn.
+    fx.send(finished("c9", "t-earlier"));
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), vec!["me: ping", "streaming: po"]);
+    assert!(app.read_with(cx, |a, cx| a.chat().read(cx).is_replying()));
+}
+
+#[gpui::test]
 fn a_failed_turn_shows_why_and_keeps_the_partial_reply(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
     cx.simulate_input("long one");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn("c2", "long one", RuntimeKind::Pi);
+    fx.start_user_turn("c2", "t-c2", "long one", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c2".into(),
         kind: ChunkKind::Message,
@@ -837,7 +935,7 @@ fn stop_cancels_the_active_turn(cx: &mut TestAppContext) {
     cx.simulate_input("go");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn("c3", "go", RuntimeKind::Pi);
+    fx.start_user_turn("c3", "t-c3", "go", RuntimeKind::Pi);
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Busy;
         s.active_turn = Some(evy_host::api::ActiveTurn {
@@ -972,6 +1070,34 @@ fn new_chat_clears_the_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_window_asks_for_the_chat_list_before_the_runtime_is_ready(cx: &mut TestAppContext) {
+    let mut preparing = ready_snapshot();
+    preparing.runtime.state = RuntimeState::Preparing {
+        step: "building image…".into(),
+    };
+    let (app, cx, fx) = open_app_holding_history(cx, preparing);
+    // Asked at once; New chat stays empty and nothing else is read.
+    assert_eq!(fx.history.held(), vec![Asked::List]);
+    assert_eq!(open_conversation(&app, cx), None);
+    // The window stays responsive while the reply is outstanding.
+    cx.simulate_input("draft");
+    assert_eq!(composer_text(&app, cx), "draft");
+    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
+    assert_eq!(fx.history.release(), Asked::List);
+    cx.run_until_parked();
+    app.read_with(cx, |a, cx| {
+        let sidebar = a.sidebar().read(cx);
+        assert_eq!(sidebar.conversations().len(), 1);
+        assert_eq!(
+            sidebar.selected(),
+            None,
+            "a list reply never selects a chat"
+        );
+    });
+    assert_eq!(fx.history.take_asked(), vec![Asked::List]);
+}
+
+#[gpui::test]
 fn store_changed_refreshes_the_sidebar(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     let titles = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
@@ -1077,7 +1203,7 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
     cx.simulate_input("plan my week");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn("new1", "plan my week", RuntimeKind::Pi);
+    fx.start_user_turn("new1", "t-new1", "plan my week", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -1141,20 +1267,7 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
 #[gpui::test]
 fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppContext) {
     let (app, cx, mut fx) = open_app(cx, ready_snapshot());
-    add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
-    add_turn(
-        &fx.store,
-        me(),
-        "c1",
-        "t1",
-        "hi",
-        "hello",
-        RuntimeKind::Pi,
-        2_000,
-    );
-    fx.send(Event::StoreChanged);
-    cx.run_until_parked();
-    click(cx, "conversation-c1");
+    open_ferry_plans(&fx, cx);
 
     // Two prompts before the engine says anything (the snapshot still reads Ready).
     cx.simulate_input("first");
@@ -1173,7 +1286,7 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     assert!(fx.commands().is_empty());
 
     // The first reply streams untouched.
-    fx.start_user_turn("c1", "first", RuntimeKind::Pi);
+    fx.start_user_turn("c1", "t2", "first", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
         kind: ChunkKind::Message,
@@ -1245,7 +1358,7 @@ fn a_stopped_partial_reply_no_longer_shows_it_is_replying(cx: &mut TestAppContex
     cx.simulate_input("long one");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn("c2", "long one", RuntimeKind::Pi);
+    fx.start_user_turn("c2", "t-c2", "long one", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c2".into(),
         kind: ChunkKind::Message,
@@ -1378,7 +1491,7 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     assert_eq!(fx.commands().len(), 1);
 
     // Cancel after the reply has started.
-    fx.start_user_turn("c-cancel", "second", RuntimeKind::Pi);
+    fx.start_user_turn("c-cancel", "t-cancel-2", "second", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
         kind: ChunkKind::Message,
@@ -1404,7 +1517,7 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     assert_eq!(fx.commands().len(), 1);
 
     // The engine goes away mid-reply, on the chat that is open.
-    fx.start_user_turn("c-cancel", "third", RuntimeKind::Pi);
+    fx.start_user_turn("c-cancel", "t-cancel-3", "third", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
         kind: ChunkKind::Message,
@@ -1446,7 +1559,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     cx.simulate_input("plan my week");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn("new1", "plan my week", RuntimeKind::Pi);
+    fx.start_user_turn("new1", "t1", "plan my week", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -1489,7 +1602,7 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
     cx.simulate_input("and Thursday");
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn("new2", "and Thursday", RuntimeKind::Pi);
+    fx.start_user_turn("new2", "t-new2", "and Thursday", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "new2".into(),
         kind: ChunkKind::Message,
@@ -2172,7 +2285,7 @@ fn replying_in_trip(app: &Entity<AppView>, cx: &mut VisualTestContext, fx: &mut 
     cx.simulate_input(&a.prompt);
     cx.simulate_keystrokes("enter");
     fx.commands();
-    fx.start_user_turn(&a.conversation, &a.prompt, RuntimeKind::Pi);
+    fx.start_user_turn(&a.conversation, "t-approval", &a.prompt, RuntimeKind::Pi);
     fx.set_snapshot(busy_in(&a.conversation));
     cx.run_until_parked();
 }
@@ -2254,7 +2367,7 @@ fn approval_arriving_before_the_turn_starts_opens_with_its_new_chat(cx: &mut Tes
     });
     assert_eq!(elsewhere.as_deref(), Some("new1"));
 
-    fx.start_user_turn("new1", "email Alice", RuntimeKind::Pi);
+    fx.start_user_turn("new1", "t-new1", "email Alice", RuntimeKind::Pi);
     cx.run_until_parked();
     assert_eq!(open_conversation(&app, cx).as_deref(), Some("new1"));
     assert_eq!(prompt(&app, cx).map(|p| p.request), Some(key("q1")));
@@ -2781,5 +2894,421 @@ fn approval_history_tells_declined_completed_and_uncertain_apart(cx: &mut TestAp
         !summary(&rows(&app, cx))
             .iter()
             .any(|r| lines.iter().any(|l| r.contains(&l.summary)))
+    );
+}
+
+// ---- history ordering (held replies) ------------------------------------------------------------
+
+fn title(app: &Entity<AppView>, cx: &mut VisualTestContext) -> String {
+    chat(app, cx, |c| c.title().to_string())
+}
+
+fn load_error(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Option<String> {
+    chat(app, cx, |c| c.load_error().map(str::to_string))
+}
+
+fn has_pending(app: &Entity<AppView>, cx: &mut VisualTestContext) -> bool {
+    chat(app, cx, |c| c.has_pending())
+}
+
+fn open(id: &str) -> Asked {
+    Asked::Open(id.into())
+}
+
+/// Two saved chats, `a` ("Alpha") and `b` ("Beta"), one turn each, listed in the sidebar.
+fn seed_two_chats(fx: &Harness, cx: &mut VisualTestContext) {
+    add_conversation(&fx.store, me(), "a", "Alpha", 1_000);
+    add_turn(
+        &fx.store,
+        me(),
+        "a",
+        "ta",
+        "qa",
+        "ra",
+        RuntimeKind::Pi,
+        2_000,
+    );
+    add_conversation(&fx.store, me(), "b", "Beta", 3_000);
+    add_turn(
+        &fx.store,
+        me(),
+        "b",
+        "tb",
+        "qb",
+        "rb",
+        RuntimeKind::Pi,
+        4_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+}
+
+/// Hold A's read, open B, then answer A (`fail`: with an error): B shows none of it.
+fn a_stale_reply_for_a_never_reaches_b(cx: &mut TestAppContext, fail: bool) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    seed_two_chats(&fx, cx);
+    fx.history.hold();
+    fx.history.take_asked();
+
+    click(cx, "conversation-a");
+    assert_eq!(fx.history.held(), vec![open("a")]);
+    click(cx, "conversation-b");
+    // One read in flight: B waits for A's.
+    assert_eq!(fx.history.held(), vec![open("a")]);
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("b"));
+    assert!(rows(&app, cx).is_empty());
+
+    if fail {
+        fx.history.fail("Couldn't read Alpha.");
+    } else {
+        fx.history.release();
+    }
+    cx.run_until_parked();
+    assert!(rows(&app, cx).is_empty(), "A's turns never reach B");
+    assert_ne!(title(&app, cx), "Alpha");
+    assert_eq!(load_error(&app, cx), None, "A's error never reaches B");
+    // B is read next.
+    assert_eq!(fx.history.held(), vec![open("b")]);
+
+    fx.history.release();
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), ["me: qb", "evy[Pi]: rb"]);
+    assert_eq!(title(&app, cx), "Beta");
+    assert_eq!(load_error(&app, cx), None);
+    assert_eq!(fx.history.take_asked(), vec![open("a"), open("b")]);
+    assert!(fx.history.held().is_empty());
+}
+
+#[gpui::test]
+fn a_stale_successful_read_of_a_never_reaches_b(cx: &mut TestAppContext) {
+    a_stale_reply_for_a_never_reaches_b(cx, false);
+}
+
+#[gpui::test]
+fn a_stale_failed_read_of_a_never_reaches_b(cx: &mut TestAppContext) {
+    a_stale_reply_for_a_never_reaches_b(cx, true);
+}
+
+#[gpui::test]
+fn a_peer_turn_and_then_my_commit_each_replace_nothing_twice(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    cx.simulate_input("what next?");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.start_user_turn("c1", "t3", "what next?", RuntimeKind::Pi);
+    fx.send(message("c1", "Let me"));
+    cx.run_until_parked();
+
+    add_turn(
+        &fx.store,
+        peer(),
+        "c1",
+        "t2",
+        "from b",
+        "answered on B",
+        RuntimeKind::Hermes,
+        3_000,
+    );
+    fx.send(Event::StoreChanged);
+    fx.send(message("c1", " check"));
+    cx.run_until_parked();
+    let mut shown = vec![
+        "me: hi",
+        "evy[Pi]: hello",
+        "me: from b",
+        "evy[Hermes from B]: answered on B",
+        "me: what next?",
+        "streaming: Let me check",
+    ];
+    assert_eq!(summary(&rows(&app, cx)), shown, "once, above the stream");
+    assert!(chat(&app, cx, |c| c.is_replying()));
+
+    // My commit's StoreChanged comes before TurnFinished.
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t3",
+        "what next?",
+        "Let me check.",
+        RuntimeKind::Pi,
+        4_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    fx.send(finished("c1", "t3"));
+    cx.run_until_parked();
+    shown[5] = "evy[Pi]: Let me check.";
+    assert_eq!(summary(&rows(&app, cx)), shown);
+    assert!(!chat(&app, cx, |c| c.is_replying()));
+    assert!(!has_pending(&app, cx));
+}
+
+#[gpui::test]
+fn a_finish_before_a_stale_read_keeps_the_pair_until_a_fresh_read(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    cx.simulate_input("two?");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.history.hold();
+    fx.start_user_turn("c1", "t2", "two?", RuntimeKind::Pi);
+    fx.send(message("c1", "Answer two"));
+    fx.send(finished("c1", "t2"));
+    cx.run_until_parked();
+
+    // The read asked at the start answers from before the commit.
+    fx.history.release_first(&open("c1"));
+    cx.run_until_parked();
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        [
+            "me: hi",
+            "evy[Pi]: hello",
+            "me: two?",
+            "evy[Pi]: Answer two"
+        ]
+    );
+    assert!(has_pending(&app, cx));
+
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t2",
+        "two?",
+        "Answer two.",
+        RuntimeKind::Pi,
+        3_000,
+    );
+    fx.history.resume();
+    cx.run_until_parked();
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        [
+            "me: hi",
+            "evy[Pi]: hello",
+            "me: two?",
+            "evy[Pi]: Answer two."
+        ]
+    );
+    assert!(!has_pending(&app, cx));
+}
+
+#[gpui::test]
+fn a_scheduled_run_filtered_from_history_retires_its_pending_pair(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    fx.history.hold();
+    fx.history.take_asked();
+
+    // A schedule run streams and finishes while its start's read is out.
+    fx.scheduled_start("c1", "ts-a", "daily summary");
+    fx.send(message("c1", "Summary from A"));
+    fx.send(finished("c1", "ts-a"));
+    cx.run_until_parked();
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("c1"));
+    let pending = [
+        "me: hi",
+        "evy[Pi]: hello",
+        "me: daily summary",
+        "evy[Pi]: Summary from A",
+    ];
+    assert_eq!(summary(&rows(&app, cx)), pending);
+    assert!(has_pending(&app, cx));
+    assert!(
+        rows(&app, cx).iter().any(|r| matches!(
+            r,
+            Row::Mine {
+                scheduled: true,
+                ..
+            }
+        )),
+        "shown as the scheduled prompt it is"
+    );
+
+    // A read from before the finish cannot retire it.
+    fx.history.release_first(&open("c1"));
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), pending);
+    assert!(has_pending(&app, cx));
+
+    // The peer's run of the same occurrence won.
+    add_turn(
+        &fx.store,
+        peer(),
+        "c1",
+        "ts-b",
+        "daily summary",
+        "Summary from B",
+        RuntimeKind::Hermes,
+        3_000,
+    );
+    fx.history.release_first(&open("c1"));
+    cx.run_until_parked();
+    assert!(!has_pending(&app, cx));
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        [
+            "me: hi",
+            "evy[Pi]: hello",
+            "me: daily summary",
+            "evy[Hermes from B]: Summary from B"
+        ],
+        "my losing run is not made up into history"
+    );
+}
+
+#[gpui::test]
+fn a_failed_refresh_keeps_the_rows_and_the_next_read_clears_the_error(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    fx.history.hold();
+    fx.history.take_asked();
+
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    fx.history.release_first(&Asked::List);
+    fx.history
+        .fail_first(&open("c1"), "Couldn't read this chat.");
+    cx.run_until_parked();
+    let before = ["me: hi", "evy[Pi]: hello"];
+    assert_eq!(summary(&rows(&app, cx)), before, "the rows I had stay");
+    assert_eq!(title(&app, cx), "Ferry plans");
+    assert_eq!(
+        load_error(&app, cx).as_deref(),
+        Some("Couldn't read this chat.")
+    );
+    assert!(fx.history.held().is_empty(), "no automatic retry");
+
+    // The next change reads again and recovers.
+    add_turn(
+        &fx.store,
+        me(),
+        "c1",
+        "t2",
+        "q2",
+        "a2",
+        RuntimeKind::Pi,
+        3_000,
+    );
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    fx.history.resume();
+    cx.run_until_parked();
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        ["me: hi", "evy[Pi]: hello", "me: q2", "evy[Pi]: a2"]
+    );
+    assert_eq!(load_error(&app, cx), None);
+}
+
+#[gpui::test]
+fn a_failed_partial_outlives_refreshes_and_late_replies(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    fx.history.hold();
+    cx.simulate_input("retry");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.start_user_turn("c1", "t2", "retry", RuntimeKind::Pi);
+    fx.send(message("c1", "Half"));
+    fx.send(Event::TurnFailed {
+        conversation_id: "c1".into(),
+        error: "the model stopped.".into(),
+        cancelled: false,
+    });
+    cx.run_until_parked();
+    let failed = [
+        "me: hi",
+        "evy[Pi]: hello",
+        "me: retry",
+        "streaming: Half",
+        "notice: EVY couldn't finish this reply: the model stopped.",
+    ];
+    assert_eq!(summary(&rows(&app, cx)), failed);
+
+    // The start's read answers late, then a refresh reads again.
+    fx.history.release_first(&open("c1"));
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), failed);
+    fx.history.resume();
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    assert_eq!(summary(&rows(&app, cx)), failed);
+}
+
+#[gpui::test]
+fn leaving_a_reply_reads_only_the_chat_on_screen(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    seed_two_chats(&fx, cx);
+    click(cx, "conversation-a");
+    cx.simulate_input("plan");
+    cx.simulate_keystrokes("enter");
+    fx.commands();
+    fx.start_user_turn("a", "ta2", "plan", RuntimeKind::Pi);
+    fx.send(message("a", "Monday"));
+    cx.run_until_parked();
+    fx.history.take_asked();
+
+    click(cx, "conversation-b");
+    assert_eq!(fx.history.take_asked(), vec![open("b")]);
+
+    add_turn(
+        &fx.store,
+        me(),
+        "a",
+        "ta2",
+        "plan",
+        "Monday: gym",
+        RuntimeKind::Pi,
+        5_000,
+    );
+    fx.send(finished("a", "ta2"));
+    cx.run_until_parked();
+    assert_eq!(open_conversation(&app, cx).as_deref(), Some("b"));
+    assert_eq!(summary(&rows(&app, cx)), ["me: qb", "evy[Pi]: rb"]);
+    assert_eq!(fx.history.take_asked(), vec![Asked::List, open("b")]);
+}
+
+#[gpui::test]
+fn a_held_read_never_blocks_typing_or_quit(cx: &mut TestAppContext) {
+    let (app, cx, mut fx) = open_app(cx, ready_snapshot());
+    open_ferry_plans(&fx, cx);
+    fx.history.hold();
+    fx.send(Event::StoreChanged);
+    cx.run_until_parked();
+    assert!(fx.history.held().contains(&open("c1")));
+
+    cx.simulate_input("draft");
+    assert_eq!(composer_text(&app, cx), "draft");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        fx.commands(),
+        vec![Command::SendPrompt {
+            conversation_id: Some("c1".into()),
+            text: "draft".into()
+        }]
+    );
+    fx.start_user_turn("c1", "t2", "draft", RuntimeKind::Pi);
+    fx.send(message("c1", "Sure"));
+    cx.run_until_parked();
+    assert_eq!(
+        summary(&rows(&app, cx)),
+        ["me: hi", "evy[Pi]: hello", "me: draft", "streaming: Sure"]
+    );
+
+    cx.simulate_keystrokes("cmd-q");
+    assert_eq!(fx.commands(), vec![Command::Shutdown]);
+    fx.done.take().unwrap().send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        app.read_with(cx, |a, _| a.shutdown_state()),
+        ShutdownState::Finished
+    );
+    assert!(
+        !fx.history.held().is_empty(),
+        "quit never waited for the read"
     );
 }
