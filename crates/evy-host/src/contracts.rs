@@ -90,6 +90,12 @@ pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = La
 });
 pub(crate) static INTENT: LazyLock<IntentContract> =
     LazyLock::new(|| load(resource!("intent.json"), IntentContract::validate));
+pub(crate) static PAGE_SUBJECT: LazyLock<PageSubjectContract> = LazyLock::new(|| {
+    load(
+        resource!("page-subject.json"),
+        PageSubjectContract::validate,
+    )
+});
 
 /// `config/contracts/store.sql`: the local store schema, applied on every open.
 pub const STORE_SQL: &str = resource!("store.sql").1;
@@ -640,8 +646,6 @@ pub struct PreflightContract {
     pub verbs: Vec<String>,
     /// What a gate reports about an effect it was allowed to attempt.
     pub outcomes: Vec<String>,
-    /// How a browser came to load a page.
-    pub navigations: Vec<String>,
     pub reasons: PreflightReasons,
 }
 
@@ -667,7 +671,7 @@ pub struct PreflightReasons {
 
 impl PreflightContract {
     fn validate(&self) -> Result<()> {
-        use crate::tools::permissions::{Navigation, Outcome, Verb};
+        use crate::tools::permissions::{Outcome, Verb};
         ensure!(
             self.route.starts_with('/') && self.route != MCP.route,
             "the preflight route must be a path of its own"
@@ -678,7 +682,6 @@ impl PreflightContract {
         );
         every_name("verbs", &self.verbs, Verb::ALL)?;
         every_name("outcomes", &self.outcomes, Outcome::ALL)?;
-        every_name("navigations", &self.navigations, Navigation::ALL)?;
         let reasons = [
             &self.reasons.no_active_turn,
             &self.reasons.unavailable,
@@ -1357,6 +1360,91 @@ impl IntentContract {
     }
 }
 
+/// `config/contracts/page-subject.json`: the versioned prompt and response schema with which
+/// the local model names what a web page is about, from its address and title. The schema
+/// offers exactly the permission categories and the unknown word.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PageSubjectContract {
+    pub prompt_version: String,
+    pub schema_version: String,
+    pub stream: bool,
+    pub think: bool,
+    /// The context matches intent extraction's, so naming never reloads the shared model.
+    pub options: IntentOptions,
+    pub roles: IntentRoles,
+    /// The system prompt, one line per entry.
+    pub system: Vec<String>,
+    pub user: PageSubjectUser,
+    /// The JSON schema of a reply, sent as Ollama's `format`.
+    pub schema: serde_json::Value,
+}
+
+/// How the user turn is laid out: the address line, then the title line.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PageSubjectUser {
+    pub address: String,
+    pub title: String,
+    /// The title of a page whose title EVY does not know.
+    pub no_title: String,
+    pub separator: String,
+}
+
+/// One reply: the subject word.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PageSubjectReply {
+    pub subject: String,
+}
+
+impl PageSubjectContract {
+    /// Every word a reply may name: the categories, then the unknown word.
+    pub(crate) fn subjects(&self) -> BTreeSet<String> {
+        let vocabulary = &PERMISSIONS.vocabulary;
+        (vocabulary.categories.iter())
+            .chain([&vocabulary.unknown_category])
+            .cloned()
+            .collect()
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.prompt_version.trim().is_empty() && !self.schema_version.trim().is_empty(),
+            "the prompt and schema need versions"
+        );
+        ensure!(!self.stream, "naming must not stream");
+        ensure!(
+            self.options.temperature == 0.0,
+            "naming must run at temperature zero"
+        );
+        ensure!(
+            self.options.num_predict > 0 && self.options.num_predict < self.options.num_ctx,
+            "a reply must fit the context"
+        );
+        ensure!(
+            self.options.num_ctx == INTENT.options.num_ctx,
+            "naming must load the model with the context intent extraction uses"
+        );
+        ensure!(!self.system.is_empty(), "no system prompt");
+        placeholders(&self.user.address, &["address"])?;
+        placeholders(&self.user.title, &["title"])?;
+        let offered = (self.schema.pointer("/properties/subject/enum"))
+            .and_then(|v| v.as_array())
+            .and_then(|values| {
+                values
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Option<BTreeSet<_>>>()
+            });
+        ensure!(
+            offered == Some(self.subjects()),
+            "the page subject schema must offer exactly the categories and the unknown word"
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,6 +1469,7 @@ mod tests {
         LazyLock::force(&PERMISSIONS);
         LazyLock::force(&PERMISSION_FEATURES);
         LazyLock::force(&INTENT);
+        LazyLock::force(&PAGE_SUBJECT);
         LazyLock::force(&PERMISSION_STORE);
     }
 

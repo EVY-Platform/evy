@@ -88,7 +88,9 @@ EVY reads what you asked for in each chat message with the agent's own model, on
 - **Which browser.** Your default browser when it is Chrome or Edge. Otherwise the first of Chrome and Edge that is installed. If neither is installed, the browser tools stay off and EVY's log says why. Firefox and Safari don't work yet.
 - **First time.** The browser has to let EVY connect once. EVY tells you in the chat when it can't reach it: in Chrome, open `chrome://inspect/#remote-debugging` and turn on remote debugging; in Edge, the same at `edge://inspect/#remote-debugging`. Then ask EVY again.
 - **What EVY installs.** The first time the browser is on, EVY downloads Google's `chrome-devtools-mcp` 1.16.0 with its own copy of Node.js (about 130 MB, in `runtimes/installs/`). It runs it unchanged, without the package's install scripts, with its usage statistics, performance lookups and update checks turned off. The runtime starts it. Pi and Hermes stay the same installs.
-- **What EVY checks.** Every browser step goes through EVY's gate, like a file or a command: EVY decides before the step runs and records it. In Phase 1 EVY doesn't ask about browser steps. It knows which address a step works on from the step itself and from the list of open tabs the browser reports, but it can't see what happens inside the browser: redirects, pop-ups, form submissions and what a script does. Because it's your own browser, a step on a page where you're signed in acts as you. If the gate is missing or broken, the browser tools don't run and chat and EVY's own tools keep working. **Stop** ends a browser step.
+- **What EVY checks.** Every browser step goes through EVY's gate, like a file or a command: EVY decides before the step runs and records it. It knows which page a step works on from the step itself and from the list of open tabs the browser reports. There is no list of sites: the first time a step uses a site, the model on your computer names what the page is about from its address and title, and nothing leaves your computer.
+- **When EVY asks.** On a bank, password or health page, EVY asks before reading it and before clicking or typing on it, every time, even when you asked for that page. On pages about taxes, email, messages, your calendar, contacts, documents, photos, school or an account, EVY asks once for that site and can remember your answer; if your request names the site, it doesn't ask. Other pages, like travel, shopping or news, go ahead without a question. A saved answer is for one site only. When nobody can answer, as in a scheduled task, the step waits for the question's time to run out and the task stops and says so.
+- **What EVY can't see.** If the model can't tell what a page is about, or isn't ready, the step goes ahead and EVY records that it couldn't tell. The model only sees the address and title, which the site chooses, so a misleading one can hide a bank or password page. In Phase 1 EVY can't see what happens inside the browser: redirects, pop-ups, form submissions and what a script does. Because it's your own browser, a step on a page where you're signed in acts as you. If the gate is missing or broken, the browser tools don't run and chat and EVY's own tools keep working. **Stop** ends a browser step.
 
 **To turn commands off**, quit EVY, remove `"shell"` from both lists and restart with `cargo run -p evy-desktop`. To turn file tools off too, set both lists to `[]`. [Disabling native tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
 
@@ -137,6 +139,12 @@ The intent benchmark uses the agent's model for this platform (`qwen3.5:9b-mlx` 
 
 ```sh
 cargo test --locked -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture
+```
+
+The page-subject test asks the same model to name 72 fictional sites from their address and title. `EVY_PAGE_SPLIT` picks the half: `tune` to work on the prompt, `final` for the held-out half. It prints every miss and the delays, and fails if a bank or password page would go ahead without a question.
+
+```sh
+EVY_PAGE_SPLIT=final cargo test --locked -p evy-host --test live_page_subject -- --ignored --nocapture
 ```
 
 `--no-fail-fast` runs every live binary even when one fails.

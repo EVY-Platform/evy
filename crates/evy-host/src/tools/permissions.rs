@@ -10,8 +10,8 @@
 //!   verb or an unknown field is refused with an HTTP error and reaches nothing.
 //! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming the protocol
 //!   version and its verb beside its own fields:
-//!   1. `prepare` before the tool runs, with the runtime's own tool name and resolved arguments
-//!      and what only the gate can observe ([`Observed`]). The answer is proceed (with the
+//!   1. `prepare` before the tool runs, with the runtime's own tool name and resolved arguments.
+//!      The answer is proceed (with the
 //!      operation's id and a one-time permit), deny or pause. The owner may be answering a
 //!      question meanwhile, so the call stays open for up to
 //!      [`ToolSettings::prepare_wait`](crate::config::ToolSettings).
@@ -32,7 +32,7 @@
 //!   dropped: the engine sees `reply.is_closed()` (or awaits `reply.closed()`) and retires the
 //!   question. A `send` that fails means the same.
 //!
-//! The requests and replies keep their payloads out of `Debug`: arguments, observed pages and
+//! The requests and replies keep their payloads out of `Debug`: arguments, page replies and
 //! permits never reach a log through them.
 
 use std::fmt;
@@ -128,7 +128,6 @@ pub(crate) struct PreflightRequest {
     pub arguments: Value,
     /// The directory relative paths resolve against, as the runtime sees it.
     pub cwd: Option<String>,
-    pub observed: Option<Observed>,
 }
 
 impl fmt::Debug for PreflightRequest {
@@ -139,78 +138,6 @@ impl fmt::Debug for PreflightRequest {
             .field("tool", &self.tool)
             .finish_non_exhaustive()
     }
-}
-
-/// What only the gate can see and the host cannot derive from the arguments. The engine turns it
-/// into policy facts; nothing in it is trusted to name a category or a risk.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Observed {
-    pub browser: Option<BrowserObserved>,
-}
-
-/// A browser step as the gate saw it at navigation or submission.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct BrowserObserved {
-    /// Where the request finally goes, after every redirect.
-    pub final_url: Option<String>,
-    pub navigation: Option<Navigation>,
-    /// The form a submission would send.
-    pub form: Option<FormObserved>,
-    /// Whether the page is shown to a signed-in account.
-    pub authenticated: Option<bool>,
-    /// Stable principal verified by the adapter for this origin. Never a page label or URL.
-    /// Without it a signed-in operation cannot use or create a remembered grant.
-    pub account_id: Option<String>,
-}
-
-/// How a browser came to load a page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Navigation {
-    /// The tool call named this address.
-    Direct,
-    /// Another address sent the browser here.
-    Redirect,
-    /// The page opened a new window or tab.
-    Popup,
-}
-
-impl Navigation {
-    pub(crate) const ALL: [Navigation; 3] =
-        [Navigation::Direct, Navigation::Redirect, Navigation::Popup];
-}
-
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FormObserved {
-    /// The resolved address the form posts to.
-    pub action: String,
-    pub method: String,
-    /// The fields that say who receives the submission, with their current values.
-    #[serde(default)]
-    pub recipients: Vec<FormField>,
-    /// What submitting it charges, as the page states it at submission.
-    pub charge: Option<Box<ChargeObserved>>,
-}
-
-/// A charge a form commits the owner to: an exact amount, its currency and how often.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ChargeObserved {
-    /// A plain decimal, such as `15.00`.
-    pub amount: String,
-    /// ISO 4217 code.
-    pub currency: String,
-    pub recurrence: crate::engine::policy::Recurrence,
-}
-
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FormField {
-    pub name: String,
-    pub value: String,
 }
 
 /// `claim`: the gate is about to act on a permitted operation.
@@ -224,8 +151,6 @@ pub(crate) struct ClaimRequest {
     /// The arguments the effect will really use. Any difference from what was prepared is a
     /// different operation.
     pub arguments: Value,
-    /// Fresh adapter observations at dispatch. Must agree with prepare.
-    pub observed: Option<Observed>,
 }
 
 impl fmt::Debug for ClaimRequest {
@@ -1110,20 +1035,6 @@ mod tests {
         assert_eq!(prepared.tool, sent["tool"]);
         assert_eq!(prepared.arguments, sent["arguments"]);
         assert_eq!(prepared.cwd.as_deref(), sent["cwd"].as_str());
-        let browser = prepared.observed.unwrap().browser.unwrap();
-        let seen = &sent["observed"]["browser"];
-        assert_eq!(browser.final_url.as_deref(), seen["final_url"].as_str());
-        assert_eq!(browser.navigation, Some(Navigation::Redirect));
-        assert_eq!(browser.authenticated, seen["authenticated"].as_bool());
-        let form = browser.form.unwrap();
-        assert_eq!(form.action, seen["form"]["action"]);
-        assert_eq!(form.method, seen["form"]["method"]);
-        let recipients: Vec<Value> = form
-            .recipients
-            .iter()
-            .map(|field| json!({"name": field.name, "value": field.value}))
-            .collect();
-        assert_eq!(json!(recipients), seen["form"]["recipients"]);
 
         assert_eq!(claim, parsed(&fx().claim));
         assert_eq!(claim.permit, replies.proceed["permit"]);
@@ -1148,7 +1059,7 @@ mod tests {
         });
         assert_eq!(send(&fx().minimal_prepare).await, ok(&replies.pause));
         let request = minimal.await.unwrap();
-        assert!(request.cwd.is_none() && request.observed.is_none());
+        assert!(request.cwd.is_none());
     }
 
     #[test]
@@ -1230,8 +1141,6 @@ mod tests {
         let secret = |value: &Value| value.as_str().unwrap().to_owned();
         for hidden in [
             secret(&fx().prepare["arguments"]["url"]),
-            secret(&fx().prepare["observed"]["browser"]["final_url"]),
-            secret(&fx().prepare["observed"]["browser"]["form"]["recipients"][0]["value"]),
             secret(&fx().claim["permit"]),
         ] {
             assert!(!shown.contains(&hidden), "{hidden} is shown");

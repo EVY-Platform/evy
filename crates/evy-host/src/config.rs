@@ -58,8 +58,8 @@ pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
     AcpSettings, ApprovalSettings, EngineSettings, HermesLifecycle, HostRankSettings,
-    InstallSettings, IntentSettings, Operational, PermissionSettings, PiLifecycle,
-    SchedulerSettings, StoreSettings, SyncSettings,
+    InstallSettings, IntentSettings, Operational, PageSubjectSettings, PermissionSettings,
+    PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use os::{Os, PerOs};
 pub use timing::Timing;

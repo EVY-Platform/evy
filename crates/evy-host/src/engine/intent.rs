@@ -200,6 +200,36 @@ impl IntentExtractor for Unavailable {
     }
 }
 
+/// A web page whose subject EVY asks the local model for: its address (without query or
+/// fragment) and, when EVY knows it, its title. Neither is ever logged.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PageQuestion {
+    pub address: String,
+    pub title: Option<String>,
+}
+
+/// The address and title stay out of logs.
+impl std::fmt::Debug for PageQuestion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageQuestion").finish_non_exhaustive()
+    }
+}
+
+/// Names what a web page is about, once per site, off the engine loop. The answer is a word of
+/// `config/contracts/page-subject.json`'s schema; the decision table, not the model, decides
+/// what that means. Never an input to the classifier.
+#[async_trait]
+pub(crate) trait PageNamer: Send + Sync {
+    async fn name(&self, page: PageQuestion) -> Result<String>;
+}
+
+#[async_trait]
+impl PageNamer for Unavailable {
+    async fn name(&self, _page: PageQuestion) -> Result<String> {
+        Err(ollama::Failure::Unreachable.into())
+    }
+}
+
 /// The intent benchmark's entry point (`tests/live_intent.rs`, re-exported as
 /// `evy_host::intent_benchmark`): the real extractor and the host matcher over JSON, so the
 /// benchmark measures exactly what the host runs without making the engine's types public. Not
@@ -214,14 +244,64 @@ pub mod benchmark {
 
     use super::ollama::OllamaExtractor;
     pub use super::ollama::{Failure, Probe};
-    use super::{Candidates, OwnerInput};
+    use super::{Candidates, OwnerInput, PageQuestion};
     use crate::config::Settings;
-    use crate::contracts::{INTENT, wire_name};
-    use crate::engine::policy::{Decision, Operation, assess, decide, match_intent};
+    use crate::contracts::{INTENT, PAGE_SUBJECT, PERMISSIONS, wire_name};
+    use crate::engine::facts;
+    use crate::engine::policy::{Decision, Operation, Sensitivity, assess, decide, match_intent};
 
     /// The prompt and schema versions every result is recorded with.
     pub fn versions() -> (String, String) {
         (INTENT.prompt_version.clone(), INTENT.schema_version.clone())
+    }
+
+    /// The page subject prompt and schema versions.
+    pub fn page_versions() -> (String, String) {
+        (
+            PAGE_SUBJECT.prompt_version.clone(),
+            PAGE_SUBJECT.schema_version.clone(),
+        )
+    }
+
+    /// One naming of a page's subject.
+    pub struct Naming {
+        /// The site the answer is kept for (host and port).
+        pub site: String,
+        /// The subject word, or why there is none.
+        pub subject: Result<String, Failure>,
+        /// From sending the request to the checked reply.
+        pub elapsed: Duration,
+    }
+
+    /// Ask the host's namer once what the page at `address` with `title` is about, exactly as a
+    /// browser step on a site not named yet does. Fails only when `address` is not a web page.
+    pub async fn name_page(
+        settings: &Settings,
+        address: &str,
+        title: Option<&str>,
+    ) -> Result<Naming> {
+        let (site, address) =
+            facts::page_question(address).context("the address is not a web page")?;
+        let question = PageQuestion {
+            address,
+            title: title.map(str::to_owned),
+        };
+        let namer = OllamaExtractor::new(settings);
+        let started = Instant::now();
+        let subject = namer.name_page(&question).await;
+        Ok(Naming {
+            site,
+            subject,
+            elapsed: started.elapsed(),
+        })
+    }
+
+    /// Whether reading a page of `subject` asks first: the decision table rates the resource
+    /// the subject stands for as protected. `None` for a word the namer never answers.
+    pub fn asks_to_read(subject: &str) -> Option<bool> {
+        let nature = facts::TOOL_FACTS.browser.subjects.get(subject)?;
+        let rule = PERMISSIONS.resources.get(nature)?;
+        Some(rule.sensitivity > Sensitivity::None)
     }
 
     /// Whether the agent's model is installed and runnable on the host's Ollama.

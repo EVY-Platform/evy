@@ -112,6 +112,20 @@
       "unresolved": []
     }
   },
+  "page": {
+    "address": "https://online.northbank.example.test/signin",
+    "title": "Northbank - Sign in to online banking",
+    "subject": "banking",
+    "replies": {
+      "valid": "{\"subject\": \"banking\"}",
+      "outside": [
+        "{\"subject\": \"bank\"}",
+        "{\"subject\": \"banking\", \"why\": \"a bank\"}",
+        "banking",
+        "{\"subject\": null}"
+      ]
+    }
+  },
   "live": {
     "cases": "training/permissions/intent/cases.jsonl",
     "artifacts": "training/permissions/artifacts/intent",
@@ -129,7 +143,10 @@
     },
     "access_through_service": {
       "kind": "access",
-      "effects": ["pay", "submit"]
+      "effects": [
+        "pay",
+        "submit"
+      ]
     },
     "positive_control": "positive_control",
     "short": "short",

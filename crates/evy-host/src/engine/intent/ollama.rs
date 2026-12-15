@@ -25,6 +25,14 @@
 //!   candidates and so no inferred coverage. A failure carries only its reason code
 //!   ([`Failure`]): never the owner's text, a snippet or the model's output.
 //!
+//!
+//! The same client names what a web page is about ([`OllamaExtractor::name_page`]), on the same
+//! terms: local only, the agent's model, a fresh tool-free call with the versioned prompt and
+//! schema of `config/contracts/page-subject.json`, the page's address and title each cut to
+//! `limits.page_subject.max_field_bytes`, the request and reply bounded by the page subject limits
+//! and the call by the page subject timeout. The reply must be exactly one word the schema
+//! offers. The address, the title and the reply are never logged: a failure is its reason code.
+//!
 //! [`probe`]: OllamaExtractor::probe
 //! [`IntentContract::over_budget`]: crate::contracts::IntentContract
 
@@ -37,11 +45,15 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use url::Host;
 
-use super::{Candidates, IntentExtractor, OwnerInput, Selection, quoted_spans};
+use super::{
+    Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection, quoted_spans,
+};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
-use crate::config::{IntentSettings, ModelTiming, Settings};
-use crate::contracts::{INTENT, IntentOptions, OLLAMA, fill, wire_name};
+use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
+use crate::contracts::{
+    INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PageSubjectReply, fill, wire_name,
+};
 use crate::model::TagsResponse;
 
 /// Why an extraction or a probe gave nothing. These codes are all that is ever logged or
@@ -67,6 +79,8 @@ pub enum Failure {
     InvalidEvidence,
     /// The prompt and reply may not have fitted the model's context.
     Truncated,
+    /// The request is over its budget: nothing was sent.
+    OversizedRequest,
 }
 
 impl std::fmt::Display for Failure {
@@ -96,6 +110,7 @@ pub(crate) struct OllamaExtractor {
     /// Bound on each availability call.
     probe_timeout: Duration,
     limits: IntentLimits,
+    page: PageSubjectSettings,
     http: reqwest::Client,
 }
 
@@ -155,6 +170,7 @@ impl OllamaExtractor {
             model.ollama().clone(),
             model.id(),
             &settings.engine().intent,
+            &settings.engine().page_subject,
             model.timing(),
         )
     }
@@ -163,6 +179,7 @@ impl OllamaExtractor {
         origin: OllamaOrigin,
         model: &str,
         intent: &IntentSettings,
+        page: &PageSubjectSettings,
         timing: ModelTiming,
     ) -> OllamaExtractor {
         let http = reqwest::Client::builder()
@@ -177,6 +194,7 @@ impl OllamaExtractor {
             timeout: intent.timeout,
             probe_timeout: timing.request_timeout,
             limits: intent.limits,
+            page: page.clone(),
             http,
         }
     }
@@ -311,9 +329,12 @@ impl OllamaExtractor {
                 ..Candidates::default()
             });
         }
-        let reply = tokio::time::timeout(self.timeout, self.send(&request))
-            .await
-            .map_err(|_| Failure::Timeout)??;
+        let reply = tokio::time::timeout(
+            self.timeout,
+            self.send(&request, self.limits.max_response_bytes),
+        )
+        .await
+        .map_err(|_| Failure::Timeout)??;
         let reply: ChatReply = serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)?;
         let content = &*kept.insert(reply.message.content);
         let used =
@@ -328,8 +349,56 @@ impl OllamaExtractor {
         Ok(candidates)
     }
 
-    /// POST the chat request and read at most the response budget.
-    async fn send(&self, request: &ChatRequest<'_>) -> Result<Vec<u8>, Failure> {
+    /// Name what the page is about: one word of `config/contracts/page-subject.json`'s schema
+    /// (a permission category, or the unknown word).
+    pub(crate) async fn name_page(&self, page: &PageQuestion) -> Result<String, Failure> {
+        if !self.verified_loopback() {
+            return Err(Failure::NotLoopback);
+        }
+        let contract = &*PAGE_SUBJECT;
+        let request = ChatRequest {
+            model: &self.model,
+            messages: [
+                ChatMessage {
+                    role: &contract.roles.system,
+                    content: contract.system.join("\n"),
+                },
+                ChatMessage {
+                    role: &contract.roles.user,
+                    content: page_turn(page, self.page.limits.max_field_bytes),
+                },
+            ],
+            stream: contract.stream,
+            think: contract.think,
+            format: &contract.schema,
+            options: &contract.options,
+        };
+        let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
+        if bytes > self.page.limits.max_request_bytes {
+            return Err(Failure::OversizedRequest);
+        }
+        let reply = tokio::time::timeout(
+            self.page.timeout,
+            self.send(&request, self.page.limits.max_response_bytes),
+        )
+        .await
+        .map_err(|_| Failure::Timeout)??;
+        let reply: ChatReply = serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)?;
+        let used =
+            reply.prompt_eval_count.unwrap_or_default() + reply.eval_count.unwrap_or_default();
+        if used >= contract.options.num_ctx {
+            return Err(Failure::Truncated);
+        }
+        let named: PageSubjectReply =
+            serde_json::from_str(&reply.message.content).map_err(|_| Failure::InvalidReply)?;
+        if !contract.subjects().contains(&named.subject) {
+            return Err(Failure::InvalidReply);
+        }
+        Ok(named.subject)
+    }
+
+    /// POST the chat request and read at most `limit` bytes of the reply.
+    async fn send(&self, request: &ChatRequest<'_>, limit: usize) -> Result<Vec<u8>, Failure> {
         let unreachable = |e: reqwest::Error| {
             if e.is_timeout() {
                 Failure::Timeout
@@ -354,7 +423,6 @@ impl OllamaExtractor {
         if !status.is_success() {
             return Err(Failure::Unsupported);
         }
-        let limit = self.limits.max_response_bytes;
         let declared = response
             .content_length()
             .and_then(|n| usize::try_from(n).ok());
@@ -377,6 +445,35 @@ impl IntentExtractor for OllamaExtractor {
     async fn extract(&self, input: OwnerInput) -> Result<Candidates> {
         Ok(self.run(&input).await?)
     }
+}
+
+#[async_trait]
+impl PageNamer for OllamaExtractor {
+    async fn name(&self, page: PageQuestion) -> Result<String> {
+        Ok(self.name_page(&page).await?)
+    }
+}
+
+/// The user turn of a naming: the address line, then the title line, each value cut to
+/// `max_bytes` at a character boundary.
+fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
+    let u = &PAGE_SUBJECT.user;
+    let cut = |text: &str| -> String {
+        let mut end = text.len().min(max_bytes);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_owned()
+    };
+    let title = page
+        .title
+        .as_deref()
+        .map_or_else(|| u.no_title.clone(), cut);
+    [
+        fill(&u.address, &[("address", &cut(&page.address))]),
+        fill(&u.title, &[("title", &title)]),
+    ]
+    .join(&u.separator)
 }
 
 /// The user turn: the owner's message verbatim, then what the owner quoted, then the trusted
@@ -454,6 +551,25 @@ mod tests {
         fake: FakeSettings,
         input: Input,
         replies: Replies,
+        page: PageFixture,
+    }
+
+    /// A page to name, and replies to a naming.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PageFixture {
+        address: String,
+        title: String,
+        subject: String,
+        replies: PageReplies,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PageReplies {
+        valid: String,
+        /// Not exactly one word the schema offers.
+        outside: Vec<String>,
     }
 
     #[derive(Deserialize)]
@@ -618,6 +734,7 @@ mod tests {
         Settings::resolve_with(crate::config::Os::current().unwrap(), &env, |o| {
             if let Some(timeout) = timeout {
                 o.timing.intent_timeout = timeout;
+                o.timing.page_subject_timeout = timeout;
             }
         })
         .unwrap()
@@ -638,6 +755,111 @@ mod tests {
             .run(&input())
             .await;
         (result, fake)
+    }
+
+    fn page() -> PageQuestion {
+        PageQuestion {
+            address: FX.page.address.clone(),
+            title: Some(FX.page.title.clone()),
+        }
+    }
+
+    /// Name the fixture page against a fixture Ollama answering `reply`.
+    async fn name_with(
+        reply: Reply,
+        page: &PageQuestion,
+        timeout: Option<Duration>,
+    ) -> (Result<String, Failure>, Arc<Fake>) {
+        let fake = Fake::new(reply);
+        let endpoint = serve(fake.clone()).await;
+        let result = OllamaExtractor::new(&settings(&endpoint, timeout))
+            .name_page(page)
+            .await;
+        (result, fake)
+    }
+
+    /// One fresh, tool-free, deterministic call with the page-subject prompt and schema, the
+    /// address and the title: the answer is the subject word.
+    #[tokio::test]
+    async fn page_subject_is_one_tool_free_call_answered_by_one_word() {
+        let reply = Reply::Content(FX.page.replies.valid.clone());
+        let (result, fake) = name_with(reply, &page(), None).await;
+        assert_eq!(result.unwrap(), FX.page.subject);
+        let chats = fake.chats.lock().unwrap();
+        let [body] = chats.as_slice() else {
+            panic!("one call: {chats:?}");
+        };
+        let contract = &*PAGE_SUBJECT;
+        assert_eq!(body["model"], FX.fake.agent_model.as_str());
+        assert_eq!(body["format"], contract.schema);
+        assert_eq!(body["stream"], json!(false));
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["options"], json!(contract.options));
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["content"], contract.system.join("\n"));
+        let user = messages[1]["content"].as_str().unwrap();
+        assert!(user.contains(&FX.page.address) && user.contains(&FX.page.title));
+    }
+
+    #[tokio::test]
+    async fn page_subject_a_word_outside_the_schema_gives_nothing() {
+        for reply in &FX.page.replies.outside {
+            let (result, _) = name_with(Reply::Content(reply.clone()), &page(), None).await;
+            assert_eq!(result, Err(Failure::InvalidReply), "{reply}");
+        }
+        let (result, _) = name_with(Reply::Status(StatusCode::NOT_FOUND), &page(), None).await;
+        assert_eq!(result, Err(Failure::MissingWeights));
+    }
+
+    /// The address and the title are each cut to the field budget; a reply over its budget or
+    /// past the timeout gives nothing.
+    #[tokio::test]
+    async fn page_subject_is_bounded_in_size_and_time() {
+        let limits = Settings::defaults().engine().page_subject.limits;
+        let long = PageQuestion {
+            address: format!(
+                "{}{}",
+                FX.page.address,
+                FX.fake.filler.repeat(limits.max_field_bytes)
+            ),
+            title: Some(FX.fake.filler.repeat(limits.max_field_bytes)),
+        };
+        let reply = Reply::Content(FX.page.replies.valid.clone());
+        let (result, fake) = name_with(reply, &long, None).await;
+        assert!(result.is_ok());
+        let sent = fake.chats.lock().unwrap()[0].to_string();
+        assert!(sent.len() <= limits.max_request_bytes);
+        assert!(!sent.contains(long.title.as_deref().unwrap()));
+
+        let mut body = envelope(&FX.page.replies.valid);
+        body["padding"] = FX.fake.filler.repeat(limits.max_response_bytes).into();
+        let (result, _) = name_with(Reply::Body(body), &page(), None).await;
+        assert_eq!(result, Err(Failure::OversizedReply));
+
+        let late = Reply::Late(FX.fake.delay, FX.page.replies.valid.clone());
+        let (result, _) = name_with(late, &page(), Some(FX.fake.timeout)).await;
+        assert_eq!(result, Err(Failure::Timeout));
+    }
+
+    #[tokio::test]
+    async fn page_subject_a_remote_origin_receives_nothing() {
+        let fake = Fake::new(Reply::Content(FX.page.replies.valid.clone()));
+        let endpoint = serve(fake.clone()).await;
+        let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
+        let settings = settings(&endpoint, None);
+        let extractor = OllamaExtractor::with(
+            remote,
+            settings.model().id(),
+            &settings.engine().intent,
+            &settings.engine().page_subject,
+            settings.model().timing(),
+        );
+        assert_eq!(
+            extractor.name_page(&page()).await,
+            Err(Failure::NotLoopback)
+        );
+        assert_eq!(fake.hits(), 0);
     }
 
     #[tokio::test]
@@ -775,6 +997,7 @@ mod tests {
             remote,
             settings.model().id(),
             &settings.engine().intent,
+            &settings.engine().page_subject,
             settings.model().timing(),
         );
         assert_eq!(extractor.run(&input()).await, Err(Failure::NotLoopback));

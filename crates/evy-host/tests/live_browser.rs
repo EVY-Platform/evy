@@ -9,9 +9,9 @@
 //! Scenarios, sites and the throwaway browser are `config/fixtures/host/live_browser.json`; the
 //! gate checks reuse the native tool scenarios of `config/fixtures/host/live_approvals.json`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use evy_host::api::{Command, Event};
+use evy_host::api::{ApprovalKind, ApprovalView, Command, Event, OwnerDecision};
 use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::record::TurnBody;
@@ -35,10 +35,14 @@ use support::live::{Dir, RuntimeGuard, inspect_store, shared_installs};
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
-/// Plays one scenario per prompt, one call per completion. `{public}`, `{page}` and the
-/// fixture's elements are filled from the timetable's address and the replies so far.
+/// Plays one scenario per prompt, one call per completion. `{public}`, `{bank}`, `{vault}`,
+/// `{page}` and the fixture's elements are filled from the sites' addresses and the replies so far.
+/// As the local model, it names each fixture site's subject and reads one scenario's request.
 struct BrowserScript {
-    public: Mutex<String>,
+    /// Each placeholder's name and value.
+    values: Vec<(String, String)>,
+    /// Each site's origin and its key in the fixture's `subjects`.
+    origins: Vec<(String, String)>,
 }
 
 /// Each tool result's text, as the runtime gave it to the model (Hermes wraps it in JSON, inside
@@ -73,10 +77,39 @@ fn result_texts(turn: &Turn<'_>) -> Vec<String> {
 }
 
 impl BrowserScript {
+    fn new(sites: &BrowserSites) -> Self {
+        let bank_site = sites.bank.split("://").nth(1).unwrap_or(&sites.bank);
+        let values = [
+            ("public", sites.timetable()),
+            ("bank", sites.account()),
+            ("vault", sites.vault()),
+            ("bank_site", bank_site.to_owned()),
+        ];
+        let origins = [
+            (&sites.public, "public"),
+            (&sites.bank, "bank"),
+            (&sites.passwords, "passwords"),
+        ];
+        Self {
+            values: (values.into_iter())
+                .map(|(name, value)| (format!("{{{name}}}"), value))
+                .collect(),
+            origins: (origins.into_iter())
+                .map(|(origin, key)| (format!("{origin}/"), key.to_owned()))
+                .collect(),
+        }
+    }
+
+    /// `text` with the sites' addresses filled in.
+    fn text(&self, text: &str) -> String {
+        (self.values.iter()).fold(text.to_owned(), |text, (name, value)| {
+            text.replace(name, value)
+        })
+    }
+
     /// `arguments` with every placeholder filled; `None` while a reply it needs is missing.
     fn fill(&self, arguments: &Value, texts: &[String]) -> Option<Value> {
-        let mut text = arguments.to_string();
-        text = text.replace("{public}", &self.public.lock().unwrap());
+        let mut text = self.text(&arguments.to_string());
         if text.contains("\"{page}\"") {
             let page = texts.first().and_then(|reply| {
                 let list = reply.split(&BROWSER.page_list).nth(1)?;
@@ -105,7 +138,8 @@ impl BrowserScript {
 
 impl Script for BrowserScript {
     fn reply(&self, turn: &Turn<'_>) -> Reply {
-        let Some(scenario) = (BROWSER.scenarios.values()).find(|s| turn.prompt.contains(&s.prompt))
+        let Some(scenario) =
+            (BROWSER.scenarios.values()).find(|s| turn.prompt.contains(&self.text(&s.prompt)))
         else {
             return Reply::Say(BROWSER.answers.fallback.clone());
         };
@@ -123,6 +157,24 @@ impl Script for BrowserScript {
             Some(arguments) if offered => Reply::Call(vec![ToolCall::new(&step.tool, arguments)]),
             _ => Reply::Say(BROWSER.answers.unavailable.clone()),
         }
+    }
+
+    /// A page-subject request (its schema names the subject) gets the fixture's subject for the
+    /// site in its address; the scripted scenario's request gets the fixture's reading; anything
+    /// else fails, as a missing model would.
+    fn chat(&self, request: &Value) -> Option<String> {
+        // The owner's words or the page are the last message, after the instructions.
+        let user = request["messages"].as_array()?.last()?["content"].as_str()?;
+        if request.pointer(&BROWSER.subject_schema).is_some() {
+            let field = BROWSER.subject_schema.rsplit('/').next()?;
+            let key = (self.origins.iter())
+                .find(|(origin, _)| user.contains(origin.as_str()))
+                .map_or("other", |(_, key)| key.as_str());
+            return Some(serde_json::json!({ field: BROWSER.subjects[key] }).to_string());
+        }
+        let intent = &BROWSER.intent;
+        (user.contains(&self.text(&scenario(&intent.scenario).prompt)))
+            .then(|| self.text(&intent.candidates.to_string()))
     }
 }
 
@@ -189,17 +241,58 @@ async fn run(
     .unwrap_or_else(|_| panic!("{name} timed out"))
 }
 
-/// Through the real engine with the browser group on: open the timetable, read the value its
-/// script renders, fill and submit the form, run a script, close the tab. No question is asked,
-/// every step is in the turn's tool activity, the sites saw exactly those requests and the audit
-/// knows every page (no unestablished step). Stop ends a turn whose browser step still waits.
-/// Afterwards no browser, server or profile is left.
-async fn browser_steps_run_without_a_question(kind: RuntimeKind, browser: Browser) {
+/// Runs a prompt to its end, answering each question with `decision` once `before` has looked
+/// at what reached the sites and the model while it waited. Returns the questions asked.
+async fn run_asked(
+    host: &mut EngineHandle,
+    prompt: &str,
+    decision: OwnerDecision,
+    before: impl Fn(),
+) -> Vec<ApprovalView> {
+    send(host, prompt);
+    tokio::time::timeout(TIMING.live(), async {
+        let mut asked: Vec<ApprovalView> = Vec::new();
+        loop {
+            let pending = host.snapshot.borrow().pending_approvals.clone();
+            for question in pending {
+                if asked.iter().any(|seen| seen.request == question.request) {
+                    continue;
+                }
+                before();
+                host.commands
+                    .send(Command::ResolvePermission {
+                        request: question.request.clone(),
+                        decision,
+                    })
+                    .unwrap();
+                asked.push(question);
+            }
+            tokio::select! {
+                event = host.events.recv() => match event.expect("engine closed") {
+                    Event::TurnFinished { .. } => return asked,
+                    Event::TurnFailed { error, .. } => panic!("{prompt} failed: {error}"),
+                    _ => {}
+                },
+                changed = host.snapshot.changed() => changed.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{prompt} timed out"))
+}
+
+/// Through the real engine with the browser group on, the scripted local model naming each
+/// site's subject: open the timetable (travel), read the value its script renders, fill and
+/// submit the form, run a script, close the tab. No question is asked, every step is in the
+/// turn's tool activity, the sites saw exactly those requests and the audit knows every page (no
+/// unestablished step). Stop ends a turn whose browser step still waits. The bank's account page
+/// (banking) asks once before anything reaches the bank or the model, and again when the request
+/// names it (high risk always asks); the password vault (credentials) asks, and declining leaves
+/// it unopened. Afterwards no browser, server or profile is left.
+async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser) {
     let sites = BrowserSites::start().await;
-    let script = Arc::new(BrowserScript {
-        public: Mutex::new(sites.timetable()),
-    });
-    let model = ModelFixture::start(script).await;
+    let script = Arc::new(BrowserScript::new(&sites));
+    let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
     let runtimes = RuntimeGuard::new(&[&dir]);
     let throwaway = ThrowawayBrowser::start(browser, &dir.path).await;
@@ -271,6 +364,43 @@ async fn browser_steps_run_without_a_question(kind: RuntimeKind, browser: Browse
     );
     assert_eq!(sites.counts().timetable_views, 2);
 
+    // The bank asks before the page opens: nothing reaches the bank or the model before the
+    // answer. Named in the request, it still asks: high risk is never spared a question.
+    // The bank site counts every request the browser makes to it (the page and its icon).
+    for name in ["bank", "bank_named"] {
+        let prompt = script.text(&scenario(name).prompt);
+        let seen = model.saw(&BROWSER.sites.bank.secret);
+        let before = sites.counts().bank_requests;
+        let unseen = || {
+            let counts = sites.counts();
+            assert_eq!(
+                counts.bank_requests, before,
+                "{name}: the page opened first"
+            );
+            assert_eq!(model.saw(&BROWSER.sites.bank.secret), seen, "{name}");
+        };
+        let asked = run_asked(&mut host, &prompt, OwnerDecision::Approve, unseen).await;
+        let kinds: Vec<_> = asked.iter().map(|question| question.kind).collect();
+        assert_eq!(kinds, [ApprovalKind::Access], "{name}");
+        assert!(
+            asked[0].remembers.is_none(),
+            "{name}: a bank grant was offered"
+        );
+        assert!(sites.counts().bank_requests > before, "{name}: not opened");
+    }
+
+    // The password vault asks; declined, it never opens.
+    let prompt = scenario("vault").prompt.clone();
+    let asked = run_asked(&mut host, &prompt, OwnerDecision::Decline, || {}).await;
+    let kinds: Vec<_> = asked.iter().map(|question| question.kind).collect();
+    assert_eq!(kinds, [ApprovalKind::Access]);
+    assert_eq!(
+        sites.counts().vault_requests,
+        0,
+        "the declined vault opened"
+    );
+    assert_eq!(model.saw(&BROWSER.sites.passwords.secret), 0);
+
     host.commands.send(Command::Shutdown).unwrap();
     tokio::time::timeout(TIMING.shutdown(), host.done)
         .await
@@ -294,32 +424,32 @@ async fn browser_steps_run_without_a_question(kind: RuntimeKind, browser: Browse
         unestablished, 0,
         "a browser step on a page EVY did not know"
     );
-    // The visit's steps and the wait scenario's opened page.
-    assert_eq!(completed, steps.len() as i64 + 1);
+    // The visit's steps, the wait scenario's opened page and the two approved bank pages.
+    assert_eq!(completed, steps.len() as i64 + 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
-async fn pi_browser_steps_run_without_a_question_on_chrome() {
-    browser_steps_run_without_a_question(RuntimeKind::Pi, Browser::Chrome).await;
+async fn pi_browser_steps_follow_page_subjects_on_chrome() {
+    browser_steps_follow_page_subjects(RuntimeKind::Pi, Browser::Chrome).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes and the browser server; starts a throwaway Chrome"]
-async fn hermes_browser_steps_run_without_a_question_on_chrome() {
-    browser_steps_run_without_a_question(RuntimeKind::Hermes, Browser::Chrome).await;
+async fn hermes_browser_steps_follow_page_subjects_on_chrome() {
+    browser_steps_follow_page_subjects(RuntimeKind::Hermes, Browser::Chrome).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes and the browser server; starts a throwaway Edge"]
-async fn pi_browser_steps_run_without_a_question_on_edge() {
-    browser_steps_run_without_a_question(RuntimeKind::Pi, Browser::Edge).await;
+async fn pi_browser_steps_follow_page_subjects_on_edge() {
+    browser_steps_follow_page_subjects(RuntimeKind::Pi, Browser::Edge).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes and the browser server; starts a throwaway Edge"]
-async fn hermes_browser_steps_run_without_a_question_on_edge() {
-    browser_steps_run_without_a_question(RuntimeKind::Hermes, Browser::Edge).await;
+async fn hermes_browser_steps_follow_page_subjects_on_edge() {
+    browser_steps_follow_page_subjects(RuntimeKind::Hermes, Browser::Edge).await;
 }
 
 /// The packaged gate decides every browser step. With the gate modified, missing or left

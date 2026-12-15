@@ -42,6 +42,11 @@
     "max_request_bytes": 32768,
     "max_response_bytes": 8192
   },
+  "page_subject": {
+    "max_field_bytes": 512,
+    "max_request_bytes": 16384,
+    "max_response_bytes": 4096
+  },
   "install": {
     "output_tail_lines": 40
   },

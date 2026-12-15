@@ -92,7 +92,7 @@ use crate::tools::{ToolRequest, ToolServer};
 
 use grants::PermissionStore;
 use history::HistoryWorker;
-use intent::IntentExtractor;
+use intent::{IntentExtractor, PageNamer};
 use scheduler::Scheduler;
 use switch::Switch;
 use turn::{SessionReady, Turn};
@@ -122,6 +122,8 @@ pub struct EngineParts {
     pub hooks: EngineHooks,
     /// Proposes what the owner asked for in each interactive turn.
     intent: Arc<dyn IntentExtractor>,
+    /// Names what a web page is about, once per site.
+    pages: Arc<dyn PageNamer>,
 }
 
 impl EngineParts {
@@ -136,7 +138,24 @@ impl EngineParts {
             sync,
             hooks: EngineHooks::default(),
             intent: Arc::new(intent::Unavailable),
+            pages: Arc::new(intent::Unavailable),
         }
+    }
+
+    pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
+        self.pages = pages;
+        self
+    }
+
+    /// Answer what each web page is about from a script instead of a model, for tests: the
+    /// page's address (without query or fragment) and title in, a subject word out (`None`: the
+    /// naming fails, so the page is not established).
+    pub fn with_page_script(self, script: PageScript) -> Self {
+        self.with_page_namer(Arc::new(approval::ScriptedPages(script)))
+    }
+
+    fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
+        self.with_intent(local.clone()).with_page_namer(local)
     }
 
     pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {
@@ -154,6 +173,11 @@ impl EngineParts {
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
 pub type IntentScript =
     Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// A page's address and title in, a subject word out (`None`: the naming fails).
+pub type PageScript = Arc<
+    dyn Fn(&str, Option<&str>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync,
+>;
 
 /// Test-only knobs. The defaults change nothing.
 #[derive(Clone, Debug, Default)]
@@ -217,9 +241,10 @@ impl Engine {
                 ))),
                 SyncConfig::from_host_config(config),
             )
-            // The one place the intent extractor is chosen: the agent's model on the Ollama on
-            // this machine only. It runs on every interactive turn.
-            .with_intent(Arc::new(intent::ollama::OllamaExtractor::new(
+            // The one place the intent extractor and the page namer are chosen: the agent's
+            // model on the Ollama on this machine only. Extraction runs on every interactive
+            // turn; naming once per site a browser step opens.
+            .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
                 &config.settings,
             )))
         })
@@ -397,6 +422,9 @@ fn start_inner(
         permission_requests,
         permissions,
         intent: parts.intent,
+        page_namer: parts.pages,
+        page_subjects: facts::Subjects::new(),
+        naming: HashSet::new(),
         memory_only: HashSet::new(),
         pages: HashMap::new(),
         history,
@@ -495,6 +523,11 @@ enum TaskMsg {
         /// An error is a failure's reason code only.
         result: Result<(intent::OwnerInput, intent::Candidates), String>,
     },
+    /// What the local model named a site's subject. An error is a failure's reason code only.
+    PageSubject {
+        site: String,
+        result: Result<String, String>,
+    },
 }
 
 #[allow(clippy::large_enum_variant)] // built and consumed once per loop iteration
@@ -590,6 +623,12 @@ pub(crate) struct Core {
     /// The last address known for each browser page, by runtime and connection (the browser's
     /// MCP server lives as long as the runtime's process). Memory only.
     pages: HashMap<(RuntimeKind, u64), facts::Pages>,
+    page_namer: Arc<dyn PageNamer>,
+    /// Each site's subject, as the local model named it, for the life of the host process.
+    /// Memory only, never logged.
+    page_subjects: facts::Subjects,
+    /// Sites being named now.
+    naming: HashSet<String>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }
@@ -844,6 +883,7 @@ impl Core {
                 conn_id,
                 result,
             } => self.on_intent(generation, conn_id, result),
+            TaskMsg::PageSubject { site, result } => self.on_page_subject(site, result),
         }
     }
 

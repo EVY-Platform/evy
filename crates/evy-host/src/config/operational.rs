@@ -11,7 +11,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub use super::limits::Limits;
 use super::limits::{
-    AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, PermissionLimits, SchedulerLimits,
+    AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, PageSubjectLimits, PermissionLimits,
+    SchedulerLimits,
 };
 use super::os::Os;
 pub use super::timing::Timing;
@@ -153,6 +154,7 @@ pub struct EngineSettings {
     pub approvals: ApprovalSettings,
     pub permissions: PermissionSettings,
     pub intent: IntentSettings,
+    pub page_subject: PageSubjectSettings,
 }
 
 /// How approval questions wait for the owner.
@@ -181,6 +183,14 @@ pub struct IntentSettings {
     /// dropped.
     pub timeout: Duration,
     pub limits: IntentLimits,
+}
+
+/// How the agent's model on the local Ollama names what a web page is about, once per site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageSubjectSettings {
+    /// Bound on one naming, during which the browser step waits.
+    pub timeout: Duration,
+    pub limits: PageSubjectLimits,
 }
 
 /// What the scheduler reads.
@@ -354,6 +364,10 @@ impl Operational {
                     timeout: t.intent_timeout,
                     limits: l.intent,
                 },
+                page_subject: PageSubjectSettings {
+                    timeout: t.page_subject_timeout,
+                    limits: l.page_subject,
+                },
             },
             sync: SyncSettings {
                 fixed_port_bind: host.sync.fixed_port_bind,
@@ -471,6 +485,7 @@ mod tests {
         assert_eq!(engine.permissions.busy_timeout, timing.request_timeout);
         assert_eq!(engine.permissions.grant_lifetime, timing.grant_lifetime);
         assert_eq!(engine.intent.timeout, timing.intent_timeout);
+        assert_eq!(engine.page_subject.timeout, timing.page_subject_timeout);
         assert_eq!(
             Some(engine.restart_backoff.clone()),
             timing.restart_delays()
@@ -691,6 +706,14 @@ mod tests {
             (
                 "intent timeout must be shorter than the approval timeout",
                 Box::new(|o| o.timing.intent_timeout = o.timing.approval_timeout),
+            ),
+            (
+                "page subject timeout must be shorter than the approval timeout",
+                Box::new(|o| o.timing.page_subject_timeout = o.timing.approval_timeout),
+            ),
+            (
+                "page subject request limit",
+                Box::new(|o| o.limits.page_subject.max_request_bytes = 0),
             ),
             (
                 "pending approval limit",

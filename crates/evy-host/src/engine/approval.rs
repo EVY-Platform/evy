@@ -40,10 +40,10 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::Core;
-use super::facts::{self, Derived, Shown, TOOL_FACTS};
+use super::facts::{self, Derived, PageQuery, Pages, Shown, Subjects, TOOL_FACTS};
 use super::grants::{GrantId, NewGrant, PermissionStore};
 use super::intent::ollama::Failure;
-use super::intent::{Candidates, IntentExtractor, OwnerInput, Selection};
+use super::intent::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection};
 use super::operations::{
     AuditReason, Authority, Code, Event as Audit, Outcome as Observed, Refusal, Source, Verdict,
 };
@@ -55,12 +55,12 @@ use super::turn::TurnPhase;
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::Component;
-use crate::contracts::wire_name;
+use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
 use crate::record::{new_id, now_ms};
 use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{
-    ClaimReply, ClaimRequest, CompleteRequest, ExecutorRequest, Observed as GateObserved, Outcome,
-    PreflightRequest, PrepareReply,
+    ClaimReply, ClaimRequest, CompleteRequest, ExecutorRequest, Outcome, PreflightRequest,
+    PrepareReply,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -162,7 +162,8 @@ impl Approvals {
 /// One gate call of this turn. Its facts live in `op`.
 struct GateOp {
     op: Operation,
-    observed: Option<GateObserved>,
+    /// Set while a browser step waits for its site's subject.
+    naming: Option<Naming>,
     staged: Vec<NewGrant>,
     tool: String,
     tool_call_id: String,
@@ -174,8 +175,17 @@ struct GateOp {
     state: OpState,
 }
 
+/// What a browser step's facts are derived from again once its site's subject is known. The
+/// page's address and title stay here, in memory only.
+struct Naming {
+    query: PageQuery,
+    request: PreflightRequest,
+    workspace: String,
+    pages: Pages,
+}
+
 enum OpState {
-    /// Waiting for intent extraction before deciding.
+    /// Waiting for intent extraction, or for the page's subject, before deciding.
     Held {
         reply: oneshot::Sender<PrepareReply>,
     },
@@ -284,6 +294,18 @@ impl IntentExtractor for Scripted {
     async fn extract(&self, input: OwnerInput) -> anyhow::Result<Candidates> {
         let json = (self.0)(&input.text).await.ok_or(Failure::Unreachable)?;
         Ok(Candidates::parse(&json).map_err(|_| Failure::InvalidReply)?)
+    }
+}
+
+/// A page namer answering from a script, for tests (see `EngineParts::with_page_script`).
+pub(super) struct ScriptedPages(pub super::PageScript);
+
+#[async_trait]
+impl PageNamer for ScriptedPages {
+    async fn name(&self, page: PageQuestion) -> anyhow::Result<String> {
+        Ok((self.0)(&page.address, page.title.as_deref())
+            .await
+            .ok_or(Failure::Unreachable)?)
     }
 }
 
@@ -476,7 +498,17 @@ impl Core {
         let workspace = self.adapter(runtime).describe().session_cwd;
         let no_pages = facts::Pages::default();
         let pages = (self.pages.get(&(runtime, context.connection))).unwrap_or(&no_pages);
-        let Derived { facts, shown } = facts::derive(runtime, &request, &workspace, pages);
+        let Derived {
+            facts,
+            shown,
+            query,
+        } = facts::derive(runtime, &request, &workspace, pages, &self.page_subjects);
+        let naming = query.map(|query| Naming {
+            query,
+            request: request.clone(),
+            workspace: workspace.clone(),
+            pages: pages.clone(),
+        });
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op,
             Err(e) => {
@@ -497,9 +529,7 @@ impl Core {
         // A retry of the same call with the same arguments is the same operation: the digest
         // leaves out the id and the turn.
         let retry = (turn.approvals.ops.iter_mut().rev()).find(|existing| {
-            existing.tool_call_id == request.tool_call_id
-                && existing.op.digest() == op.digest()
-                && existing.observed == request.observed
+            existing.tool_call_id == request.tool_call_id && existing.op.digest() == op.digest()
         });
         if let Some(existing) = retry {
             match &mut existing.state {
@@ -536,7 +566,7 @@ impl Core {
         turn.approvals.ops.push(GateOp {
             assessment,
             op,
-            observed: request.observed,
+            naming,
             staged: Vec::new(),
             tool: request.tool,
             tool_call_id: request.tool_call_id,
@@ -551,9 +581,122 @@ impl Core {
         if matches!(turn.approvals.intent, Intent::Deferred(_)) {
             self.begin_intent();
         }
-        let pending =
-            (self.turn.as_ref()).is_some_and(|t| matches!(t.approvals.intent, Intent::Pending));
-        if !pending {
+        self.start_naming();
+        let waits = (self.turn.as_ref()).is_some_and(|t| {
+            matches!(t.approvals.intent, Intent::Pending)
+                || t.approvals.op(&id).is_some_and(|g| g.naming.is_some())
+        });
+        if !waits {
+            self.decide_operation(&id);
+        }
+    }
+
+    /// Ask the local model what each site a held browser step waits for is about, once per
+    /// site, off the loop. Not while the owner's request is being read: both use the agent's
+    /// model, which answers one call at a time, so a naming would spend its short timeout
+    /// waiting.
+    fn start_naming(&mut self) {
+        let Some(turn) = self.turn.as_ref() else {
+            return;
+        };
+        if matches!(turn.approvals.intent, Intent::Pending) {
+            return;
+        }
+        let wanted: Vec<PageQuery> = (turn.approvals.ops.iter())
+            .filter_map(|gate| gate.naming.as_ref())
+            .map(|naming| naming.query.clone())
+            .collect();
+        let timeout = self.config.settings.engine().page_subject.timeout;
+        for PageQuery { site, question } in wanted {
+            if !self.naming.insert(site.clone()) {
+                continue;
+            }
+            let namer = self.page_namer.clone();
+            let answered = site.clone();
+            self.spawn_task(
+                async move {
+                    let result = match tokio::time::timeout(timeout, namer.name(question)).await {
+                        Ok(Ok(subject)) => Ok(subject),
+                        Ok(Err(error)) => Err(failure_code(&error)),
+                        Err(_) => Err(wire_name(&Failure::Timeout)),
+                    };
+                    super::TaskMsg::PageSubject {
+                        site: answered,
+                        result,
+                    }
+                },
+                move |_| super::TaskMsg::PageSubject {
+                    site,
+                    result: Err(wire_name(&Failure::Unreachable)),
+                },
+            );
+        }
+    }
+
+    /// The local model answered for `site`: a subject is kept for the life of the host process;
+    /// a failure is not, and the steps that waited go ahead with their page not established.
+    /// Only the reason code of a failure is logged, never the site, the address, the title or
+    /// the reply.
+    pub(super) fn on_page_subject(&mut self, site: String, result: Result<String, String>) {
+        self.naming.remove(&site);
+        let result = result.and_then(|subject| {
+            (PAGE_SUBJECT.subjects().contains(&subject))
+                .then_some(subject)
+                .ok_or_else(|| wire_name(&Failure::InvalidReply))
+        });
+        let subject = match result {
+            Ok(subject) => {
+                self.page_subjects.insert(site.clone(), subject.clone());
+                subject
+            }
+            Err(reason) => {
+                self.log.info(
+                    Component::Engine,
+                    format!(
+                        "could not tell what a web page is about ({reason}); the step goes \
+                         ahead and is recorded as not established"
+                    ),
+                );
+                PERMISSIONS.vocabulary.unknown_category.clone()
+            }
+        };
+        let answered: Subjects = [(site.clone(), subject)].into_iter().collect();
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        let mut named = Vec::new();
+        for gate in turn.approvals.ops.iter_mut() {
+            if !(gate.naming.as_ref()).is_some_and(|naming| naming.query.site == site) {
+                continue;
+            }
+            let Some(naming) = gate.naming.take() else {
+                continue;
+            };
+            let derived = facts::derive(
+                gate.op.runtime(),
+                &naming.request,
+                &naming.workspace,
+                &naming.pages,
+                &answered,
+            );
+            let id = gate.op.id().to_owned();
+            // The same id, turn and arguments: only the page's facts are new.
+            if let Ok(op) = Operation::new(
+                id.clone(),
+                gate.op.context().clone(),
+                derived.facts,
+                naming.request.arguments,
+            ) {
+                gate.assessment = policy::assess(&op);
+                gate.op = op;
+                gate.shown = derived.shown;
+            }
+            named.push(id);
+        }
+        if matches!(turn.approvals.intent, Intent::Pending) {
+            return;
+        }
+        for id in named {
             self.decide_operation(&id);
         }
     }
@@ -930,9 +1073,6 @@ impl Core {
             OpState::Claimed => return refused(&wire_name(&Code::AlreadyDispatched)),
             _ => return refused(&reasons.wrong_permit),
         };
-        if gate.observed != request.observed {
-            return refused(&wire_name(&Code::DigestChanged));
-        }
         let digest = match gate.op.digest_of(&request.arguments) {
             Ok(digest) => digest,
             Err(error) => {
@@ -1207,11 +1347,7 @@ impl Core {
                         owner,
                         host,
                         account: op.account().map(str::to_owned),
-                        account_label: gate
-                            .observed
-                            .as_ref()
-                            .and_then(|seen| seen.browser.as_ref())
-                            .and_then(|page| page.account_id.clone())
+                        account_label: (op.account().map(str::to_owned))
                             .or_else(|| op.resource().domain.clone()),
                         category: check.category.clone(),
                         kind: check.kind,
@@ -1388,11 +1524,12 @@ impl Core {
                 Intent::None
             }
         };
+        self.start_naming();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         let held: Vec<String> = (turn.approvals.ops.iter())
-            .filter(|g| matches!(g.state, OpState::Held { .. }))
+            .filter(|g| matches!(g.state, OpState::Held { .. }) && g.naming.is_none())
             .map(|g| g.op.id().to_owned())
             .collect();
         for id in held {

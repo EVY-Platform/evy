@@ -502,12 +502,11 @@ pub(crate) struct Resource {
     pub document: Option<String>,
     /// The final verified host of a web or provider resource.
     pub domain: Option<String>,
-    /// A form can post to another domain even when the recipient text is unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form_receiver: Option<String>,
     pub scope: Scope,
-    /// Names the integration itself vouches for (the service, the account's label). A page
-    /// title or a model's description is never one.
+    /// Names the owner's request can call it by: those the integration itself vouches for (the
+    /// service, the account's label) and, for a web page, its site and its title. A name only
+    /// says which thing a request means, never what the thing is, so a model's description is
+    /// never one.
     pub names: Vec<String>,
 }
 
@@ -582,6 +581,11 @@ impl Operation {
             parameters,
             digest,
         })
+    }
+
+    /// The live turn it was captured in.
+    pub(crate) fn context(&self) -> &TurnContext {
+        &self.turn
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -795,8 +799,6 @@ impl Grant {
             && self.owner == op.owner()
             && self.host == op.host()
             && self.account.as_deref() == op.account()
-            && (op.resource().form_receiver.is_none()
-                || matches!(self.selector, Some(Selector::Domain(_))))
             && (self.operation).is_none_or(|permitted| permitted == op.effect().kind())
             && (self.selector.as_ref()).is_none_or(|selector| selector.matches(op, category))
     }
@@ -1002,20 +1004,6 @@ pub(crate) fn decide_gate(
     coverage: &Coverage,
     grants: &[Grant],
 ) -> Ruling {
-    // A signed-in page whose principal is unknown has no reusable scope.
-    // Never consult even a domain-wide grant or offer to save a new one.
-    if op.facts.route == Route::Browser
-        && op.resource().visibility != Visibility::Public
-        && op.account().is_none()
-    {
-        let mut ruling = decide(op, assessment, coverage, &[]);
-        if let Decision::Ask(checks) = &mut ruling.decision {
-            for check in checks {
-                check.remember = false;
-            }
-        }
-        return ruling;
-    }
     if op.facts.route == Route::Shell && op.source() == TaskSource::Scheduled {
         return Decision::Deny(Reason::ScheduledMutation).into();
     }
@@ -1122,14 +1110,7 @@ pub(crate) fn decide(
         };
     }
 
-    // Saved browser permissions have one domain selector. They cannot represent
-    // both sides of a cross-domain post, so those require a fresh decision.
-    let same_site = op
-        .resource()
-        .form_receiver
-        .as_ref()
-        .is_none_or(|receiver| op.resource().domain.as_ref() == Some(receiver));
-    let remember = risk < Risk::High && same_site;
+    let remember = risk < Risk::High;
     if remember {
         if !assessment.category.is_known() {
             return Decision::Pause(Reason::UncertainCategory).into();
@@ -2319,7 +2300,13 @@ mod tests {
             request["arguments"]["path"] = path.into();
         }
         let request: PreflightRequest = serde_json::from_value(request).unwrap();
-        let derived = derive(case.runtime, &request, &gate.workspace, &Default::default());
+        let derived = derive(
+            case.runtime,
+            &request,
+            &gate.workspace,
+            &Default::default(),
+            &Default::default(),
+        );
         Operation::new(
             case.name.as_str(),
             TurnContext {

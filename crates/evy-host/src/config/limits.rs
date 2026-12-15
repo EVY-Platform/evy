@@ -26,6 +26,7 @@ pub struct Limits {
     pub approvals: ApprovalLimits,
     pub permissions: PermissionLimits,
     pub intent: IntentLimits,
+    pub page_subject: PageSubjectLimits,
     pub install: InstallLimits,
     /// Longest session id either runtime adapter accepts for a new import (it becomes a file
     /// name and, for Hermes, a variable value).
@@ -132,6 +133,18 @@ pub struct IntentLimits {
     pub max_response_bytes: usize,
 }
 
+/// What naming a web page's subject sends to the local model and accepts back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageSubjectLimits {
+    /// The page's address and its title are each cut to this many bytes before they are sent.
+    pub max_field_bytes: usize,
+    /// Largest request sent (prompt, address and title).
+    pub max_request_bytes: usize,
+    /// Largest reply accepted.
+    pub max_response_bytes: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallLimits {
@@ -186,6 +199,18 @@ impl Limits {
             ("permission history page", self.permissions.history_rows),
             ("intent request limit", self.intent.max_request_bytes),
             ("intent response limit", self.intent.max_response_bytes),
+            (
+                "page subject field limit",
+                self.page_subject.max_field_bytes,
+            ),
+            (
+                "page subject request limit",
+                self.page_subject.max_request_bytes,
+            ),
+            (
+                "page subject response limit",
+                self.page_subject.max_response_bytes,
+            ),
             ("install output tail", self.install.output_tail_lines),
             ("session id length", self.session_id_bytes),
         ];
