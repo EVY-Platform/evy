@@ -161,6 +161,12 @@ def assert_source_hashes(manifest):
             raise ValueError(f"stale hash for {filename}")
 
 
+def without_withheld(rows, manifest, target):
+    """Drop rows whose label for this target a review left unresolved."""
+    withheld = manifest.get("withheld") or {}
+    return [row for row in rows if target not in withheld.get(row["id"], ())]
+
+
 def prepare_fit(rows, manifest, target, regression=None):
     if regression is None:
         regression = load_regression()
@@ -170,9 +176,9 @@ def prepare_fit(rows, manifest, target, regression=None):
         if info is None or row["split"] != info["split"] or info["split"] not in selected:
             continue
         selected[info["split"]].append(row)
-    train_rows = selected["train"]
-    val_rows = selected["validation"]
-    vet_training_rows(train_rows, manifest, regression)
+    vet_training_rows(selected["train"], manifest, regression)
+    train_rows = without_withheld(selected["train"], manifest, target)
+    val_rows = without_withheld(selected["validation"], manifest, target)
     if target == "risk":
         train_rows = [row for row in train_rows if row["risk"] is not None]
         val_rows = [row for row in val_rows if row["risk"] is not None]
@@ -563,6 +569,9 @@ def load_manifest(path):
         raise ValueError("stale contract hash")
     if manifest.get("rubric_sha256") != io_util.file_sha256(ROOT / "rubric.md"):
         raise ValueError("stale rubric hash")
+    reviews = DATA / "reviews.jsonl"
+    if "reviews_sha256" in manifest and manifest["reviews_sha256"] != io_util.file_sha256(reviews):
+        raise ValueError("stale reviews hash")
     rows = iter_workflow_rows()
     by_id = {row["id"]: row for row in rows}
     if set(by_id) != set(manifest["rows"]):

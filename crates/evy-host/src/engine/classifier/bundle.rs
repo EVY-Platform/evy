@@ -59,6 +59,11 @@ pub(super) struct ClassifierContract {
     pub libraries: Vec<PinnedLibrary>,
     /// File name of the bundle manifest.
     pub manifest: String,
+    /// SHA-256 of the manifest of the approved bundle in `config/classifier/bundle/`. The
+    /// manifest pins every model, threshold and margin in it. Verified at start once the host
+    /// embeds the bundle.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub manifest_sha256: String,
     /// Extension of each head's model file (`<head>.<extension>`).
     pub model_extension: String,
     /// Heads in bundle order, each with the class that flags a check (none for category).
@@ -447,8 +452,13 @@ fn policy(head: Head, entry: &ManifestHead) -> Result<HeadPolicy, LoadError> {
     let number = |value: &Option<serde_json::Number>| value.as_ref().and_then(|n| n.as_f64());
     let threshold = number(&entry.threshold);
     let margin = number(&entry.margin);
-    if entry.mode == Mode::Threshold && (threshold.is_none() || margin.is_none()) {
+    // Only a head with a class to flag has a threshold; category is gated by its margin.
+    let flags = CONTRACT.head(head).positive.is_some();
+    if entry.mode == Mode::Threshold && ((flags && threshold.is_none()) || margin.is_none()) {
         return Err(invalid("a calibrated head needs a threshold and a margin"));
+    }
+    if !flags && threshold.is_some() {
+        return Err(invalid("a head without a flagged class has no threshold"));
     }
     if threshold.is_some_and(|t| !(0.0..=1.0).contains(&t)) {
         return Err(invalid("the threshold is not a probability"));
@@ -734,6 +744,43 @@ pub(super) mod tests {
             verify(tmp.path(), limit()),
             Err(LoadError::Missing(path)) if path == model_path(tmp.path(), Head::Risk)
         ));
+    }
+
+    /// The tracked bundle is the approved one: it verifies, and its manifest has the pinned digest.
+    #[test]
+    fn tracked_bundle_verifies_and_matches_the_pinned_digest() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = root.join("config/classifier/bundle");
+        let tracked = [
+            "config/classifier/bundle/access.cbm",
+            "config/classifier/bundle/action.cbm",
+            "config/classifier/bundle/category.cbm",
+            "config/classifier/bundle/manifest.json",
+            "config/classifier/bundle/risk.cbm",
+        ];
+        let mut found: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name().is_some_and(|name| name != ".DS_Store"))
+            .collect();
+        found.sort();
+        let expected: Vec<_> = tracked.iter().map(|file| root.join(file)).collect();
+        assert_eq!(
+            found, expected,
+            "the bundle holds the four heads and their manifest"
+        );
+        let verified = verify(&dir, limit()).unwrap();
+        assert_eq!(verified.models.len(), Head::ALL.len());
+        let manifest = std::fs::read(dir.join(&CONTRACT.manifest)).unwrap();
+        assert_eq!(sha256(&manifest), CONTRACT.manifest_sha256);
+        for policy in &verified.policies {
+            assert_eq!(
+                policy.mode,
+                Mode::Threshold,
+                "{} is calibrated",
+                policy.head
+            );
+        }
     }
 
     /// Just below, at and just above each calibrated threshold, with the positive class not on

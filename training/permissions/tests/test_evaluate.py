@@ -289,6 +289,32 @@ class ReportChecks(unittest.TestCase):
         )
         evaluate.check_report(report)
 
+    def test_shell_route_is_reported_apart_from_the_headline(self):
+        items = [
+            row("aa0000000001", workflow="files"),
+            row("aa0000000002", workflow="shell", features=facts() | {"route": "shell"},
+                access="sensitive"),
+        ]
+        def labels_for(item):
+            return matching_labels(item) | {"access": "ordinary"}
+        report = evaluate.build_report(items, probabilities(items, labels_for), policies())
+        variants = len(evaluate.variants("files"))
+        self.assertEqual(report["headline_excludes"], ["shell"])
+        self.assertEqual(report["missed_required_checks"], {"count": 0, "denominator": variants})
+        self.assertEqual(report["shell"]["missed_required_checks"]["denominator"], variants)
+        self.assertGreater(report["shell"]["missed_required_checks"]["count"], 0)
+        self.assertEqual(report["by_route"]["shell"]["missed_required_checks"],
+                         report["shell"]["missed_required_checks"])
+        text = evaluate.render_markdown(report)
+        self.assertIn("Headline counts exclude the shell route", text)
+        self.assertIn("## Shell route", text)
+        evaluate.check_report(report)
+
+    def test_only_shell_rows_have_no_headline(self):
+        item = row("aa0000000001", workflow="shell", features=facts() | {"route": "shell"})
+        with self.assertRaisesRegex(ValueError, "zero coverage"):
+            evaluate.build_report([item], probabilities([item], matching_labels), policies())
+
     def test_changed_reference_hash_fails(self):
         item = row("aa0000000001")
         _entries, digest = evaluate.load_reference([item], "authored")

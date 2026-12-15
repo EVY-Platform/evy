@@ -8,6 +8,7 @@
     }
   ],
   "manifest": "manifest.json",
+  "manifest_sha256": "398f778d2dbaf8a2f70c7a8bff070b1cc07e15532329c2ac19fd190e6e0bbdfe",
   "model_extension": "cbm",
   "heads": [
     {

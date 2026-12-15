@@ -134,7 +134,9 @@ def _confusion(labels, predictions, classes):
     return matrix
 
 
-def calibrate_target(model, classes, rows, target):
+def calibrate_target(model, classes, rows, target, manifest=None):
+    if manifest is not None:
+        rows = train.without_withheld(rows, manifest, target)
     validation = [row for row in rows if row["split"] == "validation" and row[target] is not None]
     calibration = [row for row in rows if row["split"] == "calibration" and row[target] is not None]
     probed = _describe(model, validation, target, classes, frozen_margin=None)
@@ -223,11 +225,11 @@ def main(argv=None):
     parser.add_argument("--manifest", type=Path, default=train.MANIFEST)
     parser.add_argument("--target", choices=corpus.TARGETS.keys())
     args = parser.parse_args(argv)
-    _manifest, rows = train.load_manifest(args.manifest)
+    manifest, rows = train.load_manifest(args.manifest)
     targets = (args.target,) if args.target else tuple(corpus.TARGETS)
     for target in targets:
         model, classes = load_model(args.run / target)
-        document = calibrate_target(model, classes, rows, target)
+        document = calibrate_target(model, classes, rows, target, manifest)
         path = args.run / target / "calibration.json"
         io_util.write_json(path, document)
         reason = document.get("reason", "")

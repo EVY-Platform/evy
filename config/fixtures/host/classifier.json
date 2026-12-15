@@ -438,6 +438,17 @@
       ]
     },
     {
+      "why": "a threshold on a head that flags no class",
+      "error": "policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/3/threshold",
+          "value": 0.5
+        }
+      ]
+    },
+    {
       "why": "an abstention class the head lacks",
       "error": "policy",
       "edits": [

@@ -87,7 +87,7 @@ class RegressionIsolation(unittest.TestCase):
 
         with patch.object(Path, "open", tracking):
             rows = list(corpus.load())
-        self.assertEqual(len(rows), 625)
+        self.assertEqual(len(rows), 775)
         regression = REGRESSION.resolve()
         expected = {(ROOT / "data" / f"{name}.jsonl").resolve() for name in corpus.WORKFLOWS}
         self.assertEqual({path.resolve() for path in opened}, expected)

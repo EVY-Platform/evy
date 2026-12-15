@@ -195,6 +195,32 @@ class BundleRoundTrip(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "threshold"):
             export.verify(self.bundle)
 
+    def test_category_is_calibrated_by_its_margin_alone(self):
+        manifest = _manifest(self.bundle)
+        for head in manifest["heads"]:
+            if head["name"] == "category":
+                head["mode"] = "threshold"
+                head["abstain_classes"] = []
+        manifest["policy_sha256"] = export.policy_sha256(manifest["heads"])
+        _save_manifest(self.bundle, manifest)
+        export.verify(self.bundle)
+        for head in manifest["heads"]:
+            if head["name"] == "category":
+                head["threshold"] = 0.5
+        manifest["policy_sha256"] = export.policy_sha256(manifest["heads"])
+        _save_manifest(self.bundle, manifest)
+        with self.assertRaisesRegex(ValueError, "threshold"):
+            export.verify(self.bundle)
+
+    def test_validation_golden_set_leaves_out_train_rows(self):
+        run = Path(self.copy_root.name) / "run"
+        out = Path(self.copy_root.name) / "small"
+        shutil.copytree(Path(self.__class__.temporary.name) / "run", run)
+        export.export_bundle(run, out, golden="validation")
+        sources = {item["source"] for item in _manifest(out)["golden"]}
+        self.assertEqual(sources, {"validation", "fixture"})
+        export.verify(out)
+
     def test_golden_vectors_that_do_not_reproduce_fail(self):
         manifest = _manifest(self.bundle)
         manifest["golden"][0]["probabilities"]["access"][0] += 0.25
@@ -211,3 +237,14 @@ class BundleRoundTrip(unittest.TestCase):
         _save_manifest(self.bundle, manifest)
         with self.assertRaisesRegex(ValueError, "sealed test"):
             export.verify(self.bundle)
+
+
+@unittest.skipUnless(HAS_CATBOOST, "catboost is installed in the training venv")
+class TrackedBundle(unittest.TestCase):
+    def test_tracked_bundle_is_the_pinned_one_and_reloads(self):
+        bundle = features.REPO / "config" / "classifier" / "bundle"
+        pin = json.loads((features.REPO / "config" / "contracts" / "permission-classifier.json")
+                         .read_text(encoding="utf-8"))["manifest_sha256"]
+        self.assertEqual(_sha256(bundle / "manifest.json"), pin)
+        summary = export.verify(bundle)
+        self.assertEqual(summary["heads"], list(HEADS))

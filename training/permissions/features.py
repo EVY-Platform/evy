@@ -209,15 +209,24 @@ def project_host_facts(facts, rules=None):
         if relation is not None:
             inputs["workspace_relation"] = relation
         inputs["scope_size"] = rules["scopes"][resource["scope"]]
+    inputs["evidence"] = _evidence(rules, inputs, kind)
+    return project({name: inputs[name] for name in COLUMNS if name in inputs})
+
+
+def _evidence(rules, inputs, kind):
     evidence = rules["evidence"]
     established = sum(
         1 for name in evidence["requires"]
         if inputs.get(name, _FIELDS[name]["missing"]) != _FIELDS[name]["missing"]
     )
     if established == 0:
-        inputs["evidence"] = evidence["none"]
-    elif established == len(evidence["requires"]) and kind not in evidence["unverified_resources"]:
-        inputs["evidence"] = evidence["verified"]
-    else:
-        inputs["evidence"] = evidence["partial"]
-    return project({name: inputs[name] for name in COLUMNS if name in inputs})
+        return evidence["none"]
+    if established == len(evidence["requires"]) and kind not in evidence["unverified_resources"]:
+        return evidence["verified"]
+    return evidence["partial"]
+
+
+def host_evidence(facts, rules=None):
+    """The evidence value the host projection gives a vector with these other inputs."""
+    rules = _PROJECTION if rules is None else rules
+    return _evidence(rules, facts, facts.get("resource_kind"))

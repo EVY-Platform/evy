@@ -216,6 +216,25 @@ def load_reviews(path):
     return records
 
 
+def withheld(records=None):
+    """{row id: targets} a review left unresolved. Those labels neither train nor score."""
+    if records is None:
+        records = load_reviews(REVIEWS)
+    found = {}
+    for key, record in records.items():
+        resolution = record.get("resolution")
+        fields = resolution.get("fields") if isinstance(resolution, dict) else None
+        if not isinstance(fields, dict):
+            continue
+        targets = {
+            target for target, decision in fields.items()
+            if isinstance(decision, dict) and decision.get("status") == "unresolved"
+        }
+        if targets:
+            found[key] = targets
+    return found
+
+
 def write_reviews(path, records):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -193,13 +193,19 @@ class FrozenManifest(unittest.TestCase):
             self.assertEqual(manifest["files"][f"{name}.jsonl"], sha256(ROOT / "data" / f"{name}.jsonl"))
         self.assertEqual(manifest["contract_sha256"], sha256(CONTRACT))
         self.assertEqual(manifest["rubric_sha256"], sha256(RUBRIC))
-        sparse = manifest["unsupported"]["category"]
-        self.assertIn("browsing", sparse["validation"])
-        self.assertIn("browsing", sparse["calibration"])
-        self.assertNotIn("access", manifest["unsupported"])
+        self.assertEqual(manifest["reviews_sha256"], sha256(ROOT / "data" / "reviews.jsonl"))
+        # Every subject now has validation and calibration rows; the sealed test is unchanged.
+        self.assertEqual(manifest["unsupported"], {})
         self.assertEqual(manifest["audit"]["new_feature_combinations"], {
-            "validation": 75, "calibration": 75, "test": 100,
+            "validation": 125, "calibration": 125, "test": 100,
         })
+        by_id = {row["id"]: row for row in self.rows}
+        for row_id, targets in manifest["withheld"].items():
+            self.assertTrue(set(targets) <= set(corpus.TARGETS))
+            self.assertIn(row_id, by_id)
+        for row in self.rows:
+            if row.get("parent"):
+                self.assertEqual(manifest["rows"][row["id"]]["parent"], row["parent"])
         self.assertEqual(manifest["audit"]["repeated_vectors"], [])
         self.assertTrue(any(item["ratio"] >= 0.9 for item in manifest["audit"]["near_duplicates"]))
         for name in ("validation", "calibration", "test"):
