@@ -122,13 +122,22 @@ scripts/fetch-classifier.sh
 cargo fmt --all -- --check
 python3 -m unittest discover -s training/permissions/tests
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked --no-fail-fast
+cargo nextest run --workspace --locked --no-fail-fast
+cargo test --workspace --locked --doc
 ```
+
+Install [cargo-nextest 0.9.154](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer. CI and the Linux images use that version.
+
+```sh
+curl -LsSf https://get.nexte.st/install.sh | sh -s -- --version 0.9.154
+```
+
+Nextest runs the workspace tests and chooses how many to run at once from the logical CPUs available to its process. Inside Docker that count can be lower than on the host. It does not run doctests, so those stay on `cargo test --doc`. Ignored tests stay ignored, including the live suites, and the ordinary cases in those binaries still run. The screenshot target is left out of this run.
 
 **EVY Formatting** and **EVY Permission tests** run on Ubuntu. CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
-fetch the classifier library (cached by its pin), then run Clippy and the workspace
-tests. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
+doctests. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh
@@ -182,7 +191,7 @@ scripts/linux-test.sh ubuntu
 scripts/linux-test.sh arch
 ```
 
-The default run executes `cargo test`, `cargo clippy` and the screenshot command inside the container. It needs about 15 GB of disk per distro. Results land in `target/linux-test/<distro>/`. On Apple silicon, Arch runs under emulation, so it is slow.
+The default run executes Nextest, doctests, `cargo clippy` and the screenshot command inside the container. Nextest uses the logical CPUs the container gives its process. It needs about 15 GB of disk per distro. Results land in `target/linux-test/<distro>/`. On Apple silicon, Arch runs under emulation, so it is slow.
 
 ```sh
 scripts/linux-test.sh ubuntu --live

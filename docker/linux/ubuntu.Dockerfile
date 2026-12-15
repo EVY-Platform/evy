@@ -65,6 +65,12 @@ RUN curl -fsSL "${OLLAMA_INSTALL_URL}" -o /tmp/ollama-install.sh \
     && rm /tmp/ollama-install.sh \
     && command -v ollama
 
+# The same Nextest release CI installs. The script selects the architecture and checks the archive checksum.
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://get.nexte.st/install.sh -o /tmp/nextest-install.sh \
+    && sh /tmp/nextest-install.sh --version 0.9.154 --install-dir /usr/local/cargo/bin \
+    && rm /tmp/nextest-install.sh \
+    && chmod a+rX /usr/local/cargo/bin/cargo-nextest
+
 # useradd --create-home writes /home/$TEST_USER; runuser sets HOME from that.
 # Stay root: the inside script chowns volumes, then drops to this user.
 ARG TEST_USER

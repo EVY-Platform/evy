@@ -124,7 +124,11 @@ fetch_classifier() {
 
 workspace_tests() {
     fetch_classifier || return 1
-    run_as_user cargo test --workspace --locked --no-fail-fast
+    run_as_user cargo nextest run --workspace --locked --no-fail-fast
+}
+
+doctests() {
+    run_as_user cargo test --workspace --locked --doc
 }
 
 clippy_all() {
@@ -302,7 +306,8 @@ run_root() {
         run_step "copy screenshots" copy_screenshots "$LIVE_SCREENSHOTS_DIR"
         run_step "window smoke" run_as_user "$0" --window-smoke
     else
-        run_step "cargo test" workspace_tests
+        run_step "cargo nextest" workspace_tests
+        run_step "cargo test --doc" doctests
         run_step "cargo clippy" clippy_all
         run_step "render screenshots" render_screenshots
         run_step "copy screenshots" copy_screenshots
