@@ -27,6 +27,7 @@ use tokio::time::timeout;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::live::{Dir, RuntimeGuard, fixture, inspect_store, shared_installs};
+use support::permission_capture::Capture;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
@@ -218,6 +219,8 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
     runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();
+    let private = [&FX.marker, &FX.file.path, &FX.other.path];
+    Capture::engine(&inspect, &private.map(String::as_str)).save();
 }
 
 /// One owner question this turn already answered.

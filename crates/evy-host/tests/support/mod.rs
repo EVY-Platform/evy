@@ -4,6 +4,7 @@
 pub mod approval_probe;
 pub mod engine_events;
 pub mod live;
+pub mod permission_capture;
 pub mod scripted_model;
 /// The shared test waits (`config/fixtures/defaults.json`).
 #[path = "../../../test-support/timing.rs"]

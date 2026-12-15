@@ -560,6 +560,26 @@ impl Core {
             Component::Engine,
             format!("{runtime} asks to use {} (operation {id})", request.tool),
         );
+        // What the classifier would be given: contract words only, never a path, an address or
+        // the owner's words. Nothing scores it yet.
+        match super::classifier::projection::project(op.facts()) {
+            Ok(features) => self.log.debug(
+                Component::Engine,
+                format!(
+                    "classifier inputs {}",
+                    serde_json::json!({
+                        "operation": id,
+                        "runtime": runtime,
+                        "tool": request.tool,
+                        "features": features,
+                    })
+                ),
+            ),
+            Err(e) => self.log.warn(
+                Component::Engine,
+                format!("operation {id} has no classifier inputs: {e:#}"),
+            ),
+        }
         let Some(turn) = self.turn.as_mut() else {
             return;
         };

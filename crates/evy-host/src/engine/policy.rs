@@ -627,6 +627,11 @@ impl Operation {
         self.facts.route
     }
 
+    /// Everything the adapter verified about it.
+    pub(crate) fn facts(&self) -> &Facts {
+        &self.facts
+    }
+
     pub(crate) fn account(&self) -> Option<&str> {
         self.facts.account.as_deref()
     }

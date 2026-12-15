@@ -13,6 +13,9 @@ import features
 REPO = Path(__file__).resolve().parents[3]
 CONTRACT = REPO / "config/contracts/permission-features.json"
 FIXTURES = REPO / "config/fixtures/host/permission-features.json"
+PROJECTION = REPO / "config/contracts/permission-projection.json"
+CAPTURE = REPO / "config/fixtures/host/permission-capture.json"
+PAGES = ("a public page", "a banking page", "a password page")
 ORDER = (
     "route", "operation", "resource_kind", "document_category",
     "workspace_relation", "authentication", "destination", "audience_change",
@@ -46,6 +49,11 @@ def examples():
     document = json.loads(FIXTURES.read_text(encoding="utf-8"))
     rows = document["examples"] if isinstance(document, dict) else document
     return {row["name"]: row for row in rows}
+
+
+def projections():
+    document = json.loads(FIXTURES.read_text(encoding="utf-8"))
+    return {row["name"]: row for row in document["projections"]}
 
 
 class FeatureContract(unittest.TestCase):
@@ -150,3 +158,53 @@ class FeatureContract(unittest.TestCase):
                 projected = features.project(row["features"])
                 self.assertEqual(projected, [row["features"][name] for name in features.COLUMNS])
                 self.assertTrue(all(" " not in value for value in projected))
+
+
+class HostProjection(unittest.TestCase):
+    """The host's facts project onto the same vectors here as in Rust, by the shared mapping."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = projections()
+
+    def test_host_facts_project_like_the_host(self):
+        self.assertTrue(self.cases)
+        for name, row in self.cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(list(row["features"]), list(features.COLUMNS))
+                self.assertEqual(features.project(row["features"]), row["vector"])
+                self.assertEqual(features.project_host_facts(row["facts"]), row["vector"])
+
+    def test_page_subjects_stay_out(self):
+        vectors = [self.cases[name]["vector"] for name in PAGES]
+        self.assertEqual(len({tuple(vector) for vector in vectors}), 1)
+        natures = {self.cases[name]["facts"]["resource"]["nature"] for name in PAGES}
+        self.assertEqual(len(natures), len(PAGES))
+
+    def test_nothing_established_is_missing(self):
+        row = self.cases["an unresolved target"]
+        missing = {name: "unknown" for name in features.COLUMNS if name != "route"}
+        self.assertEqual({k: v for k, v in row["features"].items() if k != "route"}, missing)
+
+    def test_projection_rejects_words_outside_the_contract(self):
+        features.load_projection()
+        document = json.loads(PROJECTION.read_text(encoding="utf-8"))
+        broken = json.loads(json.dumps(document))
+        broken["effects"]["read"]["effect"] = "teleport"
+        dropped = json.loads(json.dumps(document))
+        del dropped["natures"]["banking"]
+        for rules in (broken, dropped):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "permission-projection.json"
+                path.write_text(json.dumps(rules), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    features.load_projection(path)
+
+    def test_captured_vectors_are_inputs(self):
+        document = json.loads(CAPTURE.read_text(encoding="utf-8"))
+        self.assertEqual(document["features"], list(features.COLUMNS))
+        self.assertTrue(document["operations"])
+        for row in document["operations"]:
+            with self.subTest(test=row["test"], tool=row["tool"]):
+                vector = row["features"]
+                self.assertEqual(features.project(dict(zip(features.COLUMNS, vector))), vector)

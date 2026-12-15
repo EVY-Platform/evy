@@ -58,6 +58,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::live::{Dir, RuntimeGuard, end_processes_under, shared_installs};
+use super::permission_capture::RouteCall;
 use super::scripted_model::ModelFixture;
 use super::timing::TIMING;
 
@@ -180,6 +181,8 @@ struct PermissionLog {
     /// Every authorized request, oldest first.
     seen: Vec<Value>,
     prepared: BTreeMap<String, Prepared>,
+    /// Every `prepare` and `complete` answered, oldest first, for the capture.
+    calls: Vec<RouteCall>,
 }
 
 struct PermissionState {
@@ -261,6 +264,11 @@ impl PermissionServer {
     /// Every request so far, oldest first, and forgets them.
     pub fn take_seen(&self) -> Vec<Value> {
         std::mem::take(&mut self.state.log.lock().unwrap().seen)
+    }
+
+    /// Every `prepare` and `complete` call answered so far, with each decision.
+    pub fn calls(&self) -> Vec<RouteCall> {
+        self.state.log.lock().unwrap().calls.clone()
     }
 
     /// The verbs of [`PermissionServer::take_seen`] with the tool each `prepare` named.
@@ -352,12 +360,23 @@ async fn permission(
                     .unwrap_or_else(|| state.fallback.lock().unwrap().clone())
             };
             if decision != words.proceed {
+                state.log.lock().unwrap().calls.push(RouteCall::Prepare {
+                    body: request.clone(),
+                    decision: decision.clone(),
+                    operation: None,
+                });
                 return Json(json!({"decision": decision, "reason": words.denied_reason}))
                     .into_response();
             }
             let operation = uuid::Uuid::new_v4().to_string();
             let permit = uuid::Uuid::new_v4().simple().to_string();
-            state.log.lock().unwrap().prepared.insert(
+            let mut log = state.log.lock().unwrap();
+            log.calls.push(RouteCall::Prepare {
+                body: request.clone(),
+                decision: decision.clone(),
+                operation: Some(operation.clone()),
+            });
+            log.prepared.insert(
                 operation.clone(),
                 Prepared {
                     permit: permit.clone(),
@@ -365,6 +384,7 @@ async fn permission(
                     claimed: false,
                 },
             );
+            drop(log);
             Json(json!({"decision": decision, "operation": operation, "permit": permit}))
                 .into_response()
         }
@@ -387,7 +407,11 @@ async fn permission(
             }
         }
         // complete
-        Some(_) => Json(json!({})).into_response(),
+        Some(_) => {
+            let call = RouteCall::Complete { body: request };
+            state.log.lock().unwrap().calls.push(call);
+            Json(json!({})).into_response()
+        }
         None => StatusCode::BAD_REQUEST.into_response(),
     }
 }

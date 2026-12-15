@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use support::approval_probe::{Answer, EffectCounts, Meddle, PROBE, Sandbox};
+use support::permission_capture::Capture;
 
 #[allow(dead_code)]
 #[path = "support/approval_harness.rs"]
@@ -941,7 +942,7 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     config.runtime = Some(kind);
     config.no_relay = true;
     let layout = config.layout();
-    let mut host = Engine::start(config).unwrap();
+    let mut host = Engine::start(config.clone()).unwrap();
     tokio::time::timeout(
         TIMING.live(),
         host.snapshot.wait_for(|snapshot| {
@@ -998,6 +999,8 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     let unestablished = count("SELECT count(*) FROM audit WHERE reason = 'unestablished_resource'");
     let completed = count("SELECT count(*) FROM audit WHERE outcome = 'completed'");
     assert_eq!((unestablished, completed), (1, 2));
+    let commands = &FX.commands;
+    Capture::engine(&config, &[&commands.outside.file, &commands.changed]).save();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1169,6 +1172,13 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     assert!(gone(left.clone()).await, "cleanup ended {left}");
     quit(host).await;
     runtimes.assert_none_left().await;
+    let names = [
+        &FX.commands.pid,
+        &background.pid,
+        &background.check,
+        &background.left,
+    ];
+    Capture::engine(&config(), &names.map(String::as_str)).save();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

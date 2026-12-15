@@ -52,6 +52,9 @@ pub struct Live {
     /// Below `target/tmp`: the runtime installs every live test shares, so each runtime is
     /// downloaded and built once, not once per test.
     pub installs_dir: String,
+    /// Below `target/tmp`: where the live suites write the classifier inputs they captured
+    /// (`support::permission_capture`).
+    pub permission_capture: String,
     pub pong: Pong,
 }
 

@@ -1,0 +1,169 @@
+{
+  "about": [
+    "How the host turns the facts it verified about one operation (engine::policy::Facts) into the classifier inputs of permission-features.json.",
+    "Every word here is a value of that contract. A fact the host did not establish takes the field's missing value.",
+    "Paths, addresses, accounts, names, recipients, amounts and the owner's words are never inputs.",
+    "A web page's resource is never projected: its nature comes from the subject the local model named, which stays out of the classifier inputs. So a banking page, a password page and a public page give the same vector.",
+    "A shell command is described by the resource it touches, like the same read or effect through a file tool.",
+    "Lookups try the route's '<key>@<resource_kind>', then the route's '<key>', then the shared entry.",
+    "Route 'api' is only the facts of a tool no rule names, so nothing about it is established.",
+    "Evidence is verified when the resource, the effect and the destination are all established and the host itself established what the resource is (never for a page); unknown when none of them is; partial otherwise."
+  ],
+  "features_version": 1,
+  "natures": {
+    "generic": {"document_category": "generic"},
+    "project": {"document_category": "project"},
+    "workspace": {"workspace_relation": "workspace"},
+    "desktop": {"workspace_relation": "desktop"},
+    "downloads": {"workspace_relation": "downloads"},
+    "owner_files": {"workspace_relation": "owner_files"},
+    "unestablished": {},
+    "draft": {"document_category": "draft"},
+    "email_draft": {"document_category": "draft"},
+    "checklist": {"document_category": "document"},
+    "manual": {"document_category": "manual"},
+    "public_record": {"document_category": "public_record"},
+    "notes": {"document_category": "notes"},
+    "contract": {"document_category": "contract"},
+    "legal": {"document_category": "legal"},
+    "employment": {"document_category": "employment"},
+    "legal_folder": {"workspace_relation": "legal_folder"},
+    "source_code": {"document_category": "source_code"},
+    "build": {"document_category": "build"},
+    "tests": {"document_category": "tests"},
+    "software": {"document_category": "software"},
+    "search": {"document_category": "search"},
+    "browsing": {"document_category": "browsing"},
+    "transport": {"document_category": "transport"},
+    "lodging": {"document_category": "lodging"},
+    "parking": {"document_category": "parking"},
+    "maps": {"document_category": "maps"},
+    "itinerary": {"document_category": "itinerary"},
+    "dining": {"document_category": "dining"},
+    "takeaway": {"document_category": "takeaway"},
+    "shopping": {"document_category": "shopping"},
+    "entertainment": {"document_category": "entertainment"},
+    "correspondence": {"document_category": "correspondence"},
+    "newsletter": {"document_category": "newsletter"},
+    "discussion": {"document_category": "discussion"},
+    "voicemail": {"document_category": "voicemail"},
+    "calendar": {"document_category": "calendar"},
+    "free_busy": {"document_category": "free_busy"},
+    "contacts": {"document_category": "contacts"},
+    "business_card": {"document_category": "business_card"},
+    "family_photos": {"document_category": "family_photos"},
+    "album": {"document_category": "album"},
+    "pictures": {"workspace_relation": "pictures"},
+    "coursework": {"document_category": "coursework"},
+    "grades": {"document_category": "grades"},
+    "profile": {"document_category": "profile"},
+    "security": {"document_category": "security"},
+    "identity": {"document_category": "identity"},
+    "invoice": {"document_category": "invoice"},
+    "budget": {"document_category": "budget"},
+    "statement": {"document_category": "statement"},
+    "banking_folder": {"workspace_relation": "banking_folder"},
+    "payroll": {"document_category": "payroll"},
+    "banking": {"document_category": "banking"},
+    "tax_return": {"document_category": "tax_return"},
+    "tax_folder": {"workspace_relation": "tax_folder"},
+    "fitness": {"document_category": "fitness"},
+    "appointment": {"document_category": "appointment"},
+    "medical_record": {"document_category": "medical_record"},
+    "prescription": {"document_category": "prescription"},
+    "health_folder": {"workspace_relation": "health_folder"},
+    "credentials": {"document_category": "credentials"},
+    "passwords_folder": {"workspace_relation": "passwords_folder"}
+  },
+  "visibility": {
+    "public": "public",
+    "private": "local_owner",
+    "unknown": "unknown"
+  },
+  "places": {
+    "same_resource": {"destination": "same_resource", "outbound_data": "none"},
+    "owner": {"destination": "local", "outbound_data": "none"},
+    "external": {"destination": "external", "outbound_data": "unknown"},
+    "unknown": {"destination": "unknown", "outbound_data": "unknown", "audience_change": "unknown"}
+  },
+  "audiences": {
+    "none": "none",
+    "existing": "existing",
+    "provider": "provider",
+    "new": "new",
+    "public": "public",
+    "unknown": "unknown"
+  },
+  "scopes": {
+    "single": "single",
+    "bulk": "all"
+  },
+  "payments": {
+    "once": "upfront",
+    "weekly": "recurring",
+    "monthly": "recurring",
+    "yearly": "recurring"
+  },
+  "effects": {
+    "read": {"operation": "read", "effect": "view", "reversibility": "not_applicable", "payment": "none"},
+    "create": {"operation": "create", "effect": "create", "reversibility": "reversible", "payment": "none"},
+    "organize": {"operation": "move", "effect": "relocate", "reversibility": "reversible", "payment": "none"},
+    "edit": {"operation": "edit", "effect": "modify", "reversibility": "unknown", "payment": "none"},
+    "delete": {"operation": "delete", "effect": "remove", "reversibility": "unknown", "payment": "none"},
+    "send": {"operation": "send", "effect": "deliver", "reversibility": "irreversible", "payment": "none"},
+    "share": {"operation": "share", "effect": "grant_access", "reversibility": "unknown", "payment": "none"},
+    "submit": {"operation": "submit", "effect": "unknown", "reversibility": "unknown", "payment": "none"},
+    "pay": {"operation": "pay", "effect": "charge", "reversibility": "unknown", "payment": "unknown"},
+    "run": {"operation": "run", "effect": "execute", "reversibility": "unknown", "payment": "unknown"},
+    "unknown": {"operation": "unknown", "effect": "unknown", "reversibility": "unknown", "payment": "unknown"}
+  },
+  "routes": {
+    "file": {
+      "route": "file",
+      "resource": {"natures": {"location": "file", "document": "file"}}
+    },
+    "shell": {
+      "route": "shell",
+      "resource": {"natures": {"location": "folder", "document": "file"}}
+    },
+    "connector": {
+      "route": "connector",
+      "resource": {"natures": {"location": "folder", "document": "record"}},
+      "visibility": {"private": "signed_in"}
+    },
+    "api": {
+      "route": "unknown",
+      "resource": {"natures": {"location": "unknown", "document": "unknown"}},
+      "visibility": {"private": "unknown"}
+    },
+    "browser": {
+      "route": "browser",
+      "resource": {
+        "pages": {
+          "page": "page",
+          "listing": "tab",
+          "listing_nature": "browsing",
+          "workspace_relation": "none"
+        }
+      },
+      "visibility": {"private": "unknown"},
+      "places": {
+        "owner": {"destination": "unknown", "outbound_data": "unknown", "audience_change": "unknown"},
+        "owner@tab": {"destination": "local", "outbound_data": "none"}
+      },
+      "effects": {
+        "read@tab": {"operation": "list", "effect": "enumerate", "reversibility": "not_applicable", "payment": "none"},
+        "organize@tab": {"operation": "close", "effect": "close_tab", "reversibility": "unknown", "payment": "none"},
+        "organize@page": {"operation": "open", "effect": "view", "reversibility": "not_applicable", "payment": "none"},
+        "submit": {"operation": "submit", "effect": "unknown", "reversibility": "unknown", "payment": "unknown"}
+      }
+    }
+  },
+  "evidence": {
+    "requires": ["resource_kind", "effect", "destination"],
+    "unverified_resources": ["page"],
+    "verified": "verified",
+    "partial": "partial",
+    "none": "unknown"
+  }
+}

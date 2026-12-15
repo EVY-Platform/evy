@@ -40,7 +40,8 @@
 //!   resolves.
 
 mod approval;
-// The offline classifier has no caller in the turn loop.
+// The offline classifier has no caller in the turn loop; only its projection of each operation's
+// facts is logged.
 #[cfg_attr(not(test), allow(dead_code))]
 mod classifier;
 pub(crate) mod facts;
@@ -53,6 +54,9 @@ mod scheduler;
 mod switch;
 mod turn;
 
+/// The live tests' replay of the classifier inputs (`tests/support/permission_capture.rs`).
+#[doc(hidden)]
+pub use classifier::projection::capture as permission_capture;
 pub use history::HistoryGate;
 
 use std::any::Any;

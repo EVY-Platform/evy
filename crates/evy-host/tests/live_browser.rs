@@ -32,6 +32,7 @@ mod support;
 use harness::*;
 use support::approval_probe::PROBE;
 use support::live::{Dir, RuntimeGuard, inspect_store, shared_installs};
+use support::permission_capture::Capture;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
@@ -426,6 +427,16 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
     );
     // The visit's steps, the wait scenario's opened page and the two approved bank pages.
     assert_eq!(completed, steps.len() as i64 + 3);
+    let addresses = [sites.timetable(), sites.account(), sites.vault()];
+    let private = [
+        BROWSER.sites.bank.secret.as_str(),
+        BROWSER.sites.passwords.secret.as_str(),
+        BROWSER.submission.as_str(),
+        &addresses[0],
+        &addresses[1],
+        &addresses[2],
+    ];
+    Capture::engine(&config, &private).save();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

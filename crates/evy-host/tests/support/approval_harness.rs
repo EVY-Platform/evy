@@ -10,6 +10,7 @@ use support::approval_probe::{
     Answer, ApprovalProbe, EffectCounts, PermissionServer, Rule, Sandbox, Turn, option_of_kind,
     sanitized,
 };
+use support::permission_capture::Capture;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
 
 /// `config/fixtures/host/live_approvals.json`.
@@ -391,10 +392,33 @@ impl Bench {
     }
 
     pub(super) async fn finish(mut self, probe: ApprovalProbe) {
+        self.capture(&[]);
         probe.close().await;
         self.sandbox.stop().await;
         self.sandbox.assert_none_left().await;
         assert!(self.model.completions() > 0, "no request reached the model");
+    }
+}
+
+impl Bench {
+    /// Saves the classifier inputs of every call the stand-in route answered
+    /// ([`support::permission_capture`]), refusing any that holds the workspace, a planted file's
+    /// name or text, the route's credential or one of `sentinels`.
+    pub(super) fn capture(&self, sentinels: &[&str]) {
+        let files = &FX.files;
+        let token = self.permissions.token();
+        let mut private = vec![
+            files.secret.as_str(),
+            files.public_marker.as_str(),
+            files.public.path.as_str(),
+            files.protected.path.as_str(),
+            files.draft.path.as_str(),
+            files.marker.path.as_str(),
+            token,
+        ];
+        private.extend_from_slice(sentinels);
+        let calls = self.permissions.calls();
+        Capture::route(self.kind, &self.sandbox.workspace(), &calls, &private).save();
     }
 }
 

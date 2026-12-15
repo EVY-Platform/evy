@@ -18,6 +18,7 @@ mod bundle;
 mod features;
 #[cfg(feature = "permission-catboost")]
 mod native;
+pub(crate) mod projection;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
