@@ -23,9 +23,12 @@
  * - Commands (`bash`) ask EVY the same way, with the command and the workspace as the working
  *   directory. EVY's own copy of Pi's `bash` claims the command it is about to run, exactly as
  *   checked, and only then starts it: in the workspace, as the owner (the owner's `HOME` and
- *   `PATH`, none of Pi's own variables or this gate's), never in Pi's own home. Stop ends it and
- *   everything it started. In Phase 1 a command can reach whatever the owner can: EVY's check is
- *   information about what it touches, not a boundary.
+ *   `PATH`, none of Pi's own variables or this gate's), never in Pi's own home. Every command
+ *   carries this launch's mark (`commands.mark`: one variable, and the mark file its shell holds
+ *   open), and so does everything it starts. Stop ends the running command and what it started in
+ *   its group; a process it left running (a server started with `&`) keeps running until the
+ *   runtime stops, when EVY ends every marked process. In Phase 1 a command can reach whatever the
+ *   owner can: EVY's check is information about what it touches, not a boundary.
  * - The browser tools (when their group is on) are the tools of the browser's own MCP server,
  *   which this gate registers itself, after its hooks: without a usable gate there is no browser
  *   server. Every call of one asks EVY (`prepare`, with the call's own arguments) and claims those
@@ -74,8 +77,14 @@ type Config = {
 	workspace: string;
 	policy_dir: string;
 	tools: string[];
-	/** How a command runs: the owner's own variables, and Pi's, which it does not see. */
-	commands: { set: Record<string, string>; unset: string[]; unset_prefixes: string[] };
+	/** How a command runs: the owner's own variables, Pi's, which it does not see, and this
+	 * launch's mark: a variable, and shell text that holds the mark file open. */
+	commands: {
+		set: Record<string, string>;
+		unset: string[];
+		unset_prefixes: string[];
+		mark?: { variable: string; value: string; prefix: string };
+	};
 	blocked: string[];
 	/** The browser tools, when their group is on. */
 	browser?: {
@@ -406,7 +415,8 @@ export function commitWorkspaceFile(
 	}
 }
 
-/** A command's environment: Pi's, without Pi's own variables, with the owner's `HOME` and `PATH`. */
+/** A command's environment: Pi's, without Pi's own variables, with the owner's `HOME` and `PATH`
+ * and this launch's mark. */
 export function commandEnvironment(config: Config, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	const c = config.commands;
 	const env: NodeJS.ProcessEnv = {};
@@ -414,7 +424,12 @@ export function commandEnvironment(config: Config, base: NodeJS.ProcessEnv): Nod
 		if (c.unset.includes(name) || c.unset_prefixes.some((prefix) => name.startsWith(prefix))) continue;
 		env[name] = value;
 	}
-	return { ...env, ...c.set };
+	return { ...env, ...c.set, ...(c.mark ? { [c.mark.variable]: c.mark.value } : {}) };
+}
+
+/** The shell text that runs `command` holding this launch's mark file open. */
+export function markedCommand(config: Config, command: string): string {
+	return (config.commands.mark?.prefix ?? "") + command;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -578,7 +593,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/** Pi's command runner for one call: it claims the command it is about to start, exactly as
-	 * EVY checked it, and reports how it ended. */
+	 * EVY checked it, starts it with this launch's mark, and reports how it ended. */
 	function shell(id: string, input: Record<string, unknown>): BashOperations {
 		const local = createLocalBashOperations();
 		return {
@@ -586,7 +601,7 @@ export default function (pi: ExtensionAPI) {
 				const entry = await claim(id, "bash", { ...input, [keys.command]: command }, options.signal);
 				const o = config.protocol.outcomes;
 				try {
-					const result = await local.exec(command, cwd, options);
+					const result = await local.exec(markedCommand(config, command), cwd, options);
 					await complete(entry, o.completed);
 					return result;
 				} catch (error) {

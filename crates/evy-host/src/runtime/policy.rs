@@ -38,7 +38,9 @@
 //! **Commands.** A command runs as the owner, in the workspace: the gate gives it the owner's own
 //! `commands.owner_variables` (`HOME`, `PATH`) from the host's environment, and removes the
 //! runtime's own launch variables and `EVY_GATE_CONFIG` ([`CommandEnvironment`]). Pi's own `HOME`
-//! stays in EVY's data folder.
+//! stays in EVY's data folder. The one variable EVY adds is this launch's command mark
+//! (`commands.mark`): with the mark file the command's shell holds open, it lets the runtime's
+//! stop end what a command left running ([`process::MarkPlace`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -55,6 +57,7 @@ use crate::config::{DataLayout, ToolSettings};
 use crate::contracts::{MCP, PREFLIGHT};
 use crate::runtime::browser::BrowserServer;
 use crate::runtime::install::HostEnvironment;
+use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
 use crate::tools::permissions::{Outcome, PermissionEndpoint, Verb};
 
@@ -123,6 +126,32 @@ struct CommandRules {
     /// Prefixes of each runtime's own variables, which a command does not see. The owner's
     /// variables of that name never reach the runtime (the toolchain's allow-list).
     runtime_prefixes: BTreeMap<RuntimeKind, Vec<String>>,
+    /// How EVY recognises what a command leaves running ([`process::MarkPlace`]).
+    mark: MarkRules,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkRules {
+    /// The one variable EVY adds to a command's environment.
+    variable: String,
+    /// The mark file's name in the runtime's folder, next to its process record.
+    file: String,
+    /// The descriptor a command's shell holds the mark file open on.
+    descriptor: u8,
+    /// See [`process::MarkPlace::macos_file_flavor`].
+    macos_file_flavor: i32,
+}
+
+/// Where `kind` keeps the mark of what its commands leave running.
+pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
+    let rules = &CATALOG.commands.mark;
+    process::MarkPlace {
+        path: layout.runtime_dir(kind).join(&rules.file),
+        variable: rules.variable.clone(),
+        descriptor: rules.descriptor,
+        macos_file_flavor: rules.macos_file_flavor,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -674,9 +703,19 @@ pub struct CommandEnvironment {
     pub unset: Vec<String>,
     /// Prefixes of the runtime's own variables, which a command does not see either.
     pub unset_prefixes: Vec<String>,
+    /// This launch's mark, which every command and what it starts carries: the runtime's stop
+    /// ends what a command left running by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<CommandMark>,
 }
 
 impl CommandEnvironment {
+    /// The same environment, with `mark` on every command.
+    pub fn marked(mut self, mark: CommandMark) -> CommandEnvironment {
+        self.mark = Some(mark);
+        self
+    }
+
     /// The owner's `HOME` and `PATH` from `host`, without `launched` (the runtime's own launch
     /// variables) or the variable naming the gate file. Where the host has no value of its own,
     /// the runtime's stays.
@@ -706,6 +745,7 @@ impl CommandEnvironment {
                 .get(&kind)
                 .cloned()
                 .unwrap_or_default(),
+            mark: None,
         }
     }
 }
@@ -866,6 +906,45 @@ mod tests {
                     .is_empty(),
                 "{kind}"
             );
+        }
+    }
+
+    /// The command mark is the one variable EVY adds: neither an owner's variable nor a runtime's
+    /// own; its file is next to the runtime's process record, its descriptor one every shell
+    /// takes; and the gate file carries it.
+    #[test]
+    fn every_command_carries_the_launchs_mark() {
+        let (_dir, layout) = layout();
+        let rules = &CATALOG.commands;
+        for kind in RuntimeKind::ALL {
+            let place = command_marks(&layout, kind);
+            assert_eq!(
+                place.path.parent(),
+                Some(layout.runtime_dir(kind).as_path())
+            );
+            assert!(place.descriptor <= 9);
+            assert!(!rules.owner_variables.contains(&place.variable));
+            assert!(
+                !(rules.runtime_prefixes.values().flatten())
+                    .any(|prefix| place.variable.starts_with(prefix.as_str()))
+            );
+            let mark = place.create().unwrap();
+            let commands = CommandEnvironment::owner(kind, &HostEnvironment::from_vars([]), &[])
+                .marked(mark.clone());
+            let config = GateConfig::new(
+                kind,
+                &endpoint(),
+                &[ToolGroup::Shell],
+                Settings::defaults().tools(),
+                &GateLaunch {
+                    commands,
+                    ..gate_launch(&layout, kind)
+                },
+                &layout.runtime_dir(kind),
+            );
+            let written = serde_json::to_value(&config).unwrap();
+            assert_eq!(written["commands"]["mark"]["value"], mark.value.as_str());
+            assert_eq!(written["commands"]["mark"]["prefix"], mark.prefix.as_str());
         }
     }
 

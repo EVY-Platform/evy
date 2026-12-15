@@ -393,7 +393,7 @@ For both web tasks, the baseline to test is search through the host's browser, f
 
 ### Shell commands
 
-Both runtimes ship their shell tool in Phase 1: Pi `bash` and Hermes `terminal`. A command runs as me on my computer, with no isolation. It can reach my files, my network, the runtime's profile and EVY's own credentials. Every command and its result appears in tool activity. Scheduled turns get no shell access. A command never asks just for being a command. EVY asks only when the file, account or other resource it touches needs access or an action I have not granted, as for any other tool.
+Both runtimes ship their shell tool in Phase 1: Pi `bash` and Hermes `terminal`. A command runs as me on my computer, with no isolation. It can reach my files, my network, the runtime's profile and EVY's own credentials. Every command and its result appears in tool activity. Something a command leaves running, such as a server I started in the background, keeps running until the runtime stops, and EVY ends it then: when I switch runtimes, when I quit, or when EVY starts again after a crash. Scheduled turns get no shell access. A command never asks just for being a command. EVY asks only when the file, account or other resource it touches needs access or an action I have not granted, as for any other tool.
 
 ### What Phase 1 leaves open
 

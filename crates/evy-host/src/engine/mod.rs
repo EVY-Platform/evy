@@ -678,7 +678,10 @@ impl Core {
 
         for kind in RuntimeKind::ALL {
             let adapter = self.adapter(kind);
-            match AssertUnwindSafe(adapter.cleanup()).catch_unwind().await {
+            match AssertUnwindSafe(adapter.cleanup(self.log.clone()))
+                .catch_unwind()
+                .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => self.log.warn(
                     Component::Engine,

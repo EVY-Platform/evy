@@ -280,8 +280,9 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Graceful stop. The caller has already cancelled any active turn and dropped the connection.
     async fn stop(&self) -> Result<()>;
 
-    /// End what a previous crash left running (recorded runtime processes). Called at startup.
-    async fn cleanup(&self) -> Result<()>;
+    /// End what a previous crash left running (recorded runtime processes, and what their
+    /// commands left running). Called at startup; what it did goes to `log`.
+    async fn cleanup(&self, log: LogSink) -> Result<()>;
 }
 
 #[cfg(test)]

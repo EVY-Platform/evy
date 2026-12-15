@@ -384,7 +384,7 @@ async fn stop_and_restart_keeps_sessions_unblocked() {
     h.stop(conn).await;
 
     // cleanup() after a stop is fine.
-    h.adapter.cleanup().await.unwrap();
+    h.adapter.cleanup(LogSink::discard()).await.unwrap();
 }
 
 /// (h) `start` returns only once ACP works: `AgentInfo` is populated and a prompt right after it
@@ -434,7 +434,7 @@ async fn ready_when_start_returns() {
     conn.shutdown(TIMING.short_timeout()).await;
 
     let started = Instant::now();
-    h.adapter.cleanup().await.unwrap();
+    h.adapter.cleanup(LogSink::discard()).await.unwrap();
     eprintln!("cleanup: {:?}", started.elapsed());
     assert_eq!(h.processes(), vec![]);
 }

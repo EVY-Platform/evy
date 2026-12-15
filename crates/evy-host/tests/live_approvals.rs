@@ -746,7 +746,7 @@ fn alive(pid: &str) -> bool {
 /// exactly once without a question: in the workspace, with the owner's `HOME`, and without the
 /// gate file or the runtime's own variables. Hermes' own question about a flagged command that
 /// EVY let through is answered once by the gate and nothing is saved. Stop ends a running
-/// command and what it started.
+/// command and what it started in its group.
 async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
     let mut bench = Bench::new(kind).await;
     let commands = &FX.commands;
@@ -1010,6 +1010,177 @@ async fn pi_engine_records_what_a_command_touches() {
 #[ignore = "installs the runtimes"]
 async fn hermes_engine_records_what_a_command_touches() {
     engine_records_what_a_command_touches(RuntimeKind::Hermes).await;
+}
+
+/// Through the real engine: a process a command leaves running (Pi: `&`; Hermes: its background
+/// option) keeps running for the rest of the turn and after Stop, and ends when the runtime
+/// stops: when EVY quits, and at the next start's cleanup after a host crash. Hermes' own exit
+/// ends the processes its background commands started, so its crash case starts one that leaves
+/// them (a session of its own, under no Hermes process): only EVY's mark finds it.
+async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
+    use evy_host::api::{Command, Event, RuntimeState};
+    use evy_host::config::HostConfig;
+    use evy_host::engine::{Engine, EngineHandle};
+    use support::live::{Dir, RuntimeGuard, shared_installs};
+    use support::scripted_model::ModelFixture;
+    use support::timing::TIMING;
+
+    let scenarios = match kind {
+        RuntimeKind::Pi => &FX.pi.scenarios,
+        RuntimeKind::Hermes => &FX.hermes.scenarios,
+    };
+    let script = harness::Scripted::new(scenarios);
+    let model = ModelFixture::start(script.clone()).await;
+    let dir = Dir::new();
+    let runtimes = RuntimeGuard::new(&[&dir]);
+    let settings = model
+        .settings
+        .clone()
+        .with_native_tools(kind, &[ToolGroup::Shell])
+        .unwrap();
+    let config = || {
+        let mut config = shared_installs(
+            HostConfig::new(&PROBE.host_name, &dir.path).with_settings(settings.clone()),
+        );
+        config.runtime = Some(kind);
+        config.no_relay = true;
+        config
+    };
+    let layout = config().layout();
+    let workspace = match kind {
+        RuntimeKind::Pi => layout.pi_workspace(),
+        RuntimeKind::Hermes => layout.hermes_workspace(),
+    };
+    let mark = policy::command_marks(&layout, kind).path;
+    let background = &FX.commands.background;
+    let pid = |name: &str| {
+        std::fs::read_to_string(workspace.join(name))
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    };
+    let ready = |mut host: EngineHandle| async move {
+        tokio::time::timeout(
+            TIMING.live(),
+            host.snapshot.wait_for(|snapshot| {
+                snapshot.runtime.kind == kind
+                    && snapshot.switch.is_none()
+                    && snapshot.runtime.state == RuntimeState::Ready
+            }),
+        )
+        .await
+        .expect("the runtime became ready")
+        .unwrap();
+        host
+    };
+    let prompt = |host: &EngineHandle, name: &str| {
+        host.commands
+            .send(Command::SendPrompt {
+                conversation_id: None,
+                text: scenarios[name].prompt.clone(),
+            })
+            .unwrap();
+    };
+    /// Until the turn ends; whether it was cancelled.
+    async fn turn_end(host: &mut EngineHandle) -> bool {
+        tokio::time::timeout(TIMING.live(), async {
+            loop {
+                match host.events.recv().await.expect("engine closed") {
+                    Event::TurnFinished { .. } => return false,
+                    Event::TurnFailed {
+                        cancelled, error, ..
+                    } => {
+                        assert!(cancelled, "the turn failed: {error}");
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the turn ended")
+    }
+    let quit = |host: EngineHandle| async move {
+        host.commands.send(Command::Shutdown).unwrap();
+        tokio::time::timeout(TIMING.shutdown(), host.done)
+            .await
+            .expect("engine shutdown timed out")
+            .expect("engine dropped shutdown notification");
+    };
+    let gone = |pid: String| async move {
+        let deadline = std::time::Instant::now() + TIMING.timeout();
+        while alive(&pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(TIMING.poll()).await;
+        }
+        !alive(&pid)
+    };
+
+    // A background process, a later step of the same turn that finds it, then a long command
+    // the owner stops.
+    let mut host = ready(Engine::start(config()).unwrap()).await;
+    prompt(&host, "command_background");
+    let deadline = std::time::Instant::now() + TIMING.live();
+    while pid(&FX.commands.pid).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the long command never started"
+        );
+        tokio::time::sleep(TIMING.poll()).await;
+    }
+    host.commands.send(Command::CancelTurn).unwrap();
+    assert!(turn_end(&mut host).await, "the turn was stopped");
+    let left = pid(&background.pid).expect("the background command's process");
+    let check = std::fs::read_to_string(workspace.join(&background.check)).unwrap_or_default();
+    assert_eq!(check.trim(), background.running, "the later step found it");
+    assert!(
+        gone(pid(&FX.commands.pid).unwrap()).await,
+        "Stop ends the running command"
+    );
+    assert!(
+        alive(&left),
+        "Stop leaves the background process {left} running"
+    );
+    assert!(mark.is_file());
+
+    // Quitting stops the runtime, and what its commands left running.
+    quit(host).await;
+    assert!(
+        !alive(&left),
+        "the background process {left} outlived the runtime"
+    );
+    assert!(!mark.exists());
+    runtimes.assert_none_left().await;
+
+    // A host that crashes leaves it running; the next start's cleanup ends it.
+    let mut host = ready(Engine::start(config()).unwrap()).await;
+    prompt(&host, "command_left_running");
+    assert!(!turn_end(&mut host).await);
+    let left = pid(&background.left).expect("the background command's process");
+    assert!(alive(&left));
+    let EngineHandle { commands, done, .. } = host;
+    drop(commands);
+    tokio::time::timeout(TIMING.shutdown(), done)
+        .await
+        .expect("the engine stopped")
+        .ok();
+    tokio::time::sleep(TIMING.settle()).await;
+    assert!(alive(&left), "the crash left {left} running");
+    let host = ready(Engine::start(config()).unwrap()).await;
+    assert!(gone(left.clone()).await, "cleanup ended {left}");
+    quit(host).await;
+    runtimes.assert_none_left().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_what_commands_leave_running_ends_with_the_runtime() {
+    what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_what_commands_leave_running_ends_with_the_runtime() {
+    what_commands_leave_running_ends_with_the_runtime(RuntimeKind::Hermes).await;
 }
 
 /// The Hermes gate's own checks against the installed Hermes (`runtimes/hermes/

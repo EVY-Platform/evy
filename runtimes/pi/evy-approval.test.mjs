@@ -75,12 +75,13 @@ test("refuses links and vanished replacements without creating a file", t => {
 // Commands
 // ---------------------------------------------------------------------------------------------
 
-test("a command's environment is the owner's, without Pi's own variables", () => {
-	const config = { commands: { set: { HOME: "/owner", PATH: "/owner/bin" }, unset: ["EVY_GATE_CONFIG", "NODE_ENV"], unset_prefixes: ["PI_"] } };
-	const env = commandEnvironment(config, {
-		HOME: "/evy/pi", PATH: "/pi/bin", LANG: "C", PI_OFFLINE: "1", NODE_ENV: "production", EVY_GATE_CONFIG: "/gate.json",
-	});
-	assert.deepEqual(env, { HOME: "/owner", PATH: "/owner/bin", LANG: "C" });
+test("a command's environment is the owner's, without Pi's own variables, with the launch's mark", () => {
+	const commands = { set: { HOME: "/owner", PATH: "/owner/bin" }, unset: ["EVY_GATE_CONFIG", "NODE_ENV"], unset_prefixes: ["PI_"] };
+	const base = { HOME: "/evy/pi", PATH: "/pi/bin", LANG: "C", PI_OFFLINE: "1", NODE_ENV: "production", EVY_GATE_CONFIG: "/gate.json" };
+	assert.deepEqual(commandEnvironment({ commands }, base), { HOME: "/owner", PATH: "/owner/bin", LANG: "C" });
+	const mark = { variable: "EVY_COMMAND_MARK", value: "launch", prefix: "" };
+	assert.deepEqual(commandEnvironment({ commands: { ...commands, mark } }, base),
+		{ HOME: "/owner", PATH: "/owner/bin", LANG: "C", EVY_COMMAND_MARK: "launch" });
 });
 
 /** The real gate against a stand-in for EVY that lets everything through and records each verb.
@@ -91,6 +92,9 @@ async function startGate(t, extra = {}) {
 	const home = join(root, "home");
 	const policy = join(root, "policy");
 	for (const dir of [workspace, home, policy]) fs.mkdirSync(dir);
+	const markFile = join(root, "commands.mark");
+	fs.writeFileSync(markFile, "launch");
+	const mark = { variable: "EVY_COMMAND_MARK", value: "launch", prefix: `exec 9<'${markFile}' || exit 126\n` };
 	const verbs = [];
 	const server = createServer((request, response) => {
 		let body = "";
@@ -119,7 +123,7 @@ async function startGate(t, extra = {}) {
 		workspace,
 		policy_dir: policy,
 		tools: ["bash"],
-		commands: { set: { HOME: home, PATH: process.env.PATH }, unset: ["EVY_GATE_CONFIG"], unset_prefixes: ["PI_"] },
+		commands: { set: { HOME: home, PATH: process.env.PATH }, unset: ["EVY_GATE_CONFIG"], unset_prefixes: ["PI_"], mark },
 		blocked: [],
 		gate: {
 			decision_field: "decision", proceed: "proceed", claimed_field: "ok", reason_field: "reason",
@@ -154,11 +158,11 @@ async function startGate(t, extra = {}) {
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 	const ctx = { cwd: root, signal: undefined, sessionManager: { getSessionId: () => "session" } };
-	return { workspace, home, verbs, tools, hooks, servers, ctx };
+	return { workspace, home, verbs, tools, hooks, servers, ctx, markFile };
 }
 
 async function shellGate(t) {
-	const { workspace, home, verbs, tools, hooks, ctx } = await startGate(t);
+	const { workspace, home, verbs, tools, hooks, ctx, markFile } = await startGate(t);
 	/** Pi's order: the `tool_call` hook with what the model asked, then the tool with `params`. */
 	const call = async (id, asked, params = asked) => {
 		const blocked = await hooks.get("tool_call")({ toolName: "bash", toolCallId: id, input: asked }, ctx);
@@ -169,7 +173,7 @@ async function shellGate(t) {
 			return { error: error.message };
 		}
 	};
-	return { workspace, home, verbs, call };
+	return { workspace, home, verbs, call, markFile };
 }
 
 test("a command EVY checked runs in the workspace as the owner, and is claimed first", async (t) => {
@@ -183,6 +187,19 @@ test("a command EVY checked runs in the workspace as the owner, and is claimed f
 	assert.deepEqual(verbs.map((v) => v.verb), ["prepare", "claim", "complete"]);
 	assert.equal(verbs[0].cwd, workspace);
 	assert.equal(verbs[2].outcome, "completed");
+});
+
+test("a command carries the launch's mark, which EVY does not claim", async (t) => {
+	const { workspace, verbs, call, markFile } = await shellGate(t);
+	const command = "printf '%s' \"$EVY_COMMAND_MARK\" > mark.txt; ls /dev/fd > fds.txt";
+	await call("c3", { command });
+	assert.equal(fs.readFileSync(join(workspace, "mark.txt"), "utf8"), "launch");
+	assert.ok(fs.readFileSync(join(workspace, "fds.txt"), "utf8").split("\n").includes("9"));
+	assert.equal(verbs[1].arguments.command, command);
+	// Without its mark file a command does not run.
+	fs.rmSync(markFile);
+	await call("c4", { command: "touch unmarked" });
+	assert.equal(fs.existsSync(join(workspace, "unmarked")), false);
 });
 
 test("a command that differs from the one EVY checked does not run", async (t) => {

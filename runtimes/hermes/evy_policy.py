@@ -29,12 +29,16 @@ This module replaces that method with one that, for each call:
   the resolved absolute paths, then reports the outcome (``complete``).
 
 A command runs as the owner, in the workspace: its environment has the owner's ``HOME`` and
-``PATH`` and none of Hermes' own variables or this gate's (``_make_run_env`` is wrapped). If
-Hermes flags a command EVY already let through and asks about it, the gate gives Hermes' one-time
-answer ("once") for that exact command: nothing is saved for the session or for good. Hermes'
-own floor still refuses what it always refuses. ``process_manage`` stays refused, and saved
-command exceptions are emptied at every start and never consulted. In Phase 1 a command can reach
-whatever the owner can: EVY's check is information about what it touches, not a boundary.
+``PATH`` and none of Hermes' own variables or this gate's (``_make_run_env`` is wrapped, and so is
+the background runner's ``_spawn_env``). Every command, in the foreground or in the background,
+carries this launch's mark (``commands.mark``: one variable, and the mark file its shell holds
+open), and so does everything it starts: a background command keeps running after the turn and
+after Stop, and EVY ends every marked process when the runtime stops. If Hermes flags a command
+EVY already let through and asks about it, the gate gives Hermes' one-time answer ("once") for
+that exact command: nothing is saved for the session or for good. Hermes' own floor still refuses
+what it always refuses. ``process_manage`` stays refused, and saved command exceptions are emptied
+at every start and never consulted. In Phase 1 a command can reach whatever the owner can: EVY's
+check is information about what it touches, not a boundary.
 
 Fail closed: the gateway exists only through this launcher; an unreadable config stops the
 launch; a policy directory the gateway could write to turns every native tool off; an
@@ -311,12 +315,19 @@ def preview_matches(config, proposal, baseline):
 
 def command_environment(config, env):
     """A command's environment: Hermes', without Hermes' own variables, with the owner's ``HOME``
-    and ``PATH``."""
+    and ``PATH`` and this launch's mark."""
     commands = config["commands"]
     prefixes = tuple(commands["unset_prefixes"])
     kept = {name: value for name, value in env.items()
             if name not in commands["unset"] and not name.startswith(prefixes)}
-    return {**kept, **commands["set"]}
+    mark = commands.get("mark")
+    return {**kept, **commands["set"], **({mark["variable"]: mark["value"]} if mark else {})}
+
+
+def marked_command(config, command):
+    """The shell text that runs ``command`` holding this launch's mark file open."""
+    mark = config["commands"].get("mark")
+    return (mark["prefix"] if mark else "") + command
 
 
 class Permitted:
@@ -347,9 +358,28 @@ def install_commands(config, permitted):
     answered once."""
     from approval import gate as approvals
     from terminal_backends import local
+    from terminal_backends.process_registry import ProcessRegistry
 
     make_run_env = local._make_run_env
     local._make_run_env = lambda env: command_environment(config, make_run_env(env))
+
+    # A foreground command: ``[bash, ..., "-c", script]``, with the environment built above.
+    scope_foreground = local._foreground_scope_argv
+
+    def marked_foreground(args, run_env):
+        mark = config["commands"].get("mark")
+        if mark and run_env.get(mark["variable"]) == mark["value"] and args:
+            args = [*args[:-1], marked_command(config, args[-1])]
+        return scope_foreground(args, run_env)
+
+    local._foreground_scope_argv = marked_foreground
+
+    # A background command: ``[shell, "-lic", "set +m; " + command]`` and its own environment.
+    spawn_env = ProcessRegistry._spawn_env
+    ProcessRegistry._spawn_env = staticmethod(lambda env_vars: command_environment(config, spawn_env(env_vars)))
+    scope_background = ProcessRegistry._scope_argv
+    ProcessRegistry._scope_argv = lambda self, session, command, *rest: scope_background(
+        self, session, marked_command(config, command), *rest)
 
     ask_human = approvals._ask_human
 

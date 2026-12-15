@@ -8,8 +8,8 @@
 //! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install ([`install::Installer::locate`]); start the gateway in its own process group with `HERMES_HOME=<hermes-data>` and its lock folder in the data folder, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then retry, within the start timeout, starting `hermes -p evy acp` in the gateway's group until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
 //! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, [`IMPORT_SCRIPT`] on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
-//! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record and any control-socket folder the gateway left in a temporary folder |
-//! | `cleanup` | the same for a gateway recorded by a host that crashed, if it is still that process |
+//! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record and any control-socket folder the gateway left in a temporary folder; then end every process a command left running (marked with this launch's `runtimes/hermes/commands.mark`, see [`process::MarkPlace`]) |
+//! | `cleanup` | the same for a gateway recorded by a host that crashed, if it is still that process, and what its commands left running |
 //!
 //! The children's environment is the toolchain's allow-list, the real `HOME` and the launch
 //! section of `config/runtimes/hermes/install.json`: nothing from the owner's own Hermes setup
@@ -155,6 +155,8 @@ pub struct HermesAdapter {
     browser: Option<BrowserChoice>,
     timing: ToolSettings,
     gateway: tokio::sync::Mutex<Option<Gateway>>,
+    /// The sink handed to the last `start` or `cleanup`, for `stop` log lines.
+    log: std::sync::Mutex<LogSink>,
 }
 
 impl HermesAdapter {
@@ -173,6 +175,7 @@ impl HermesAdapter {
             browser: config.browser.clone(),
             timing: config.settings.tools(),
             gateway: tokio::sync::Mutex::new(None),
+            log: std::sync::Mutex::new(LogSink::discard()),
         }
     }
 
@@ -235,7 +238,8 @@ impl HermesAdapter {
                     RuntimeKind::Hermes,
                     self.installer.host(),
                     LAUNCH.env.keys(),
-                ),
+                )
+                .marked(policy::command_marks(&self.layout, RuntimeKind::Hermes).create()?),
                 browser,
             },
             log,
@@ -336,6 +340,10 @@ impl HermesAdapter {
             .join(&LAUNCH.record)
     }
 
+    fn log(&self) -> LogSink {
+        self.log.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Write the EVY-managed profile config and create Hermes' folders. Overwrites the config
     /// every time, so EVY's settings always win.
     fn write_files(&self, gate: Option<&Activation>) -> Result<()> {
@@ -410,7 +418,15 @@ impl HermesAdapter {
         }
         process::end_recorded(&self.record_path(), self.lifecycle.stop_timeout, poll).await?;
         self.remove_socket_leftovers();
-        Ok(())
+        // What the commands of that launch left running (a background command).
+        policy::command_marks(&self.layout, RuntimeKind::Hermes)
+            .end_logged(
+                self.lifecycle.stop_timeout,
+                poll,
+                &self.log(),
+                RuntimeKind::Hermes.as_str(),
+            )
+            .await
     }
 
     /// Removes the control-socket folders a stopped gateway of this data folder left in a
@@ -563,6 +579,7 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
+        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log.clone();
         // A supervised restart can find the gateway still running a turn (only the ACP process
         // died): stop it gracefully so it releases its session locks.
         self.stop_gateway().await?;
@@ -648,7 +665,8 @@ impl RuntimeAdapter for HermesAdapter {
         self.stop_gateway().await
     }
 
-    async fn cleanup(&self) -> Result<()> {
+    async fn cleanup(&self, log: LogSink) -> Result<()> {
+        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log;
         self.stop_gateway().await
     }
 }
@@ -1371,7 +1389,7 @@ mod tests {
             &[("TMPDIR", temporary.path())],
         );
         assert!(process::group_alive(group));
-        next.cleanup().await.unwrap();
+        next.cleanup(LogSink::discard()).await.unwrap();
         assert!(!process::group_alive(group), "the gateway was ended");
         assert!(!next.record_path().exists());
         assert!(!leftover.exists(), "the socket folder was removed");

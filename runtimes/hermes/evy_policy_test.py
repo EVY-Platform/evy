@@ -69,6 +69,11 @@ class CommandGate(unittest.TestCase):
         for folder in (cls.workspace, cls.home, policy):
             os.mkdir(folder)
         cls.route = Route()
+        mark_file = os.path.join(cls.root, "commands.mark")
+        with open(mark_file, "w") as f:
+            f.write("launch")
+        cls.mark = {"variable": "EVY_COMMAND_MARK", "value": "launch",
+                    "prefix": f"exec 9<'{mark_file}' || exit 126\n"}
         cls.config = {
             "runtime": "hermes",
             "url": f"http://127.0.0.1:{cls.route.server.server_port}/",
@@ -84,7 +89,7 @@ class CommandGate(unittest.TestCase):
             "policy_dir": policy,
             "tools": ["terminal"],
             "commands": {"set": {"HOME": cls.home, "PATH": os.environ["PATH"]},
-                         "unset": ["EVY_GATE_CONFIG"], "unset_prefixes": ["HERMES_"]},
+                         "unset": ["EVY_GATE_CONFIG"], "unset_prefixes": ["HERMES_"], "mark": cls.mark},
             "command_tools": ["terminal"],
             "blocked": ["process_manage"],
             "gate": {
@@ -176,11 +181,28 @@ class CommandGate(unittest.TestCase):
         env = evy_policy.command_environment(self.config, {
             "HOME": "/hermes", "PATH": "/venv/bin", "LANG": "C", "HERMES_HOME": "/data",
             "EVY_GATE_CONFIG": "/gate.json"})
-        self.assertEqual(env, {"HOME": self.home, "PATH": os.environ["PATH"], "LANG": "C"})
+        self.assertEqual(env, {"HOME": self.home, "PATH": os.environ["PATH"], "LANG": "C",
+                               self.mark["variable"]: self.mark["value"]})
         from terminal_backends import local
+        from terminal_backends.process_registry import ProcessRegistry
+        for run_env in (local._make_run_env({}), ProcessRegistry._spawn_env({})):
+            self.assertEqual(run_env["HOME"], self.home)
+            self.assertFalse([name for name in run_env if name.startswith("HERMES_") or name == "EVY_GATE_CONFIG"])
+
+    def test_every_command_holds_the_launchs_mark_in_the_foreground_and_in_the_background(self):
+        from terminal_backends import local
+        from terminal_backends.process_registry import ProcessRegistry
         run_env = local._make_run_env({})
-        self.assertEqual(run_env["HOME"], self.home)
-        self.assertFalse([name for name in run_env if name.startswith("HERMES_") or name == "EVY_GATE_CONFIG"])
+        self.assertEqual(run_env[self.mark["variable"]], self.mark["value"])
+        argv, _, _ = local._foreground_scope_argv(["bash", "-c", "true"], run_env)
+        self.assertEqual(argv, ["bash", "-c", self.mark["prefix"] + "true"])
+        # Another environment (not a command's) is left as it is.
+        argv, _, _ = local._foreground_scope_argv(["bash", "-c", "true"], {})
+        self.assertEqual(argv, ["bash", "-c", "true"])
+        background = ProcessRegistry._spawn_env({})
+        self.assertEqual(background[self.mark["variable"]], self.mark["value"])
+        argv = ProcessRegistry._scope_argv(None, None, "sleep 1 &", "unit", "Local")
+        self.assertEqual(argv[1:], ["-lic", "set +m; " + self.mark["prefix"] + "sleep 1 &"])
 
     def test_a_browser_tool_is_asked_and_claimed_and_its_page_list_reported(self):
         result = self.dispatch(None, BROWSER + "list_pages", {})

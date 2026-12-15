@@ -7,8 +7,8 @@
 //! | `start` | end a pi-acp an earlier start left running; check the install ([`install::Installer::locate`]); start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`), as the ACP child; record it in `runtimes/pi/process.json` |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
-//! | `stop` | SIGTERM to the process group (pi-acp and the Pi it started), wait within the stop wait, then SIGKILL |
-//! | `cleanup` | end the recorded process group, if it is still the one EVY started |
+//! | `stop` | SIGTERM to the process group (pi-acp and the Pi it started), wait within the stop wait, then SIGKILL; then the same for every process a command left running (marked with this launch's `runtimes/pi/commands.mark`, see [`process::MarkPlace`]) |
+//! | `cleanup` | end the recorded process group, if it is still the one EVY started, and what its commands left running |
 //!
 //! The child's environment is the toolchain's allow-list plus the launch section of
 //! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
@@ -92,7 +92,8 @@ pub struct PiAdapter {
     /// The browser the browser tools attach to, when not the owner's own.
     browser: Option<BrowserChoice>,
     timing: ToolSettings,
-    /// The sink handed to the last `start`, for `discard_session` and `stop` log lines.
+    /// The sink handed to the last `start` or `cleanup`, for `discard_session` and `stop` log
+    /// lines.
     log: Mutex<LogSink>,
     /// The process group of the running pi-acp.
     group: Mutex<Option<u32>>,
@@ -174,7 +175,8 @@ impl PiAdapter {
                     RuntimeKind::Pi,
                     self.installer.host(),
                     LAUNCH.env.keys(),
-                ),
+                )
+                .marked(self.command_marks().create()?),
                 browser,
             },
             log,
@@ -233,6 +235,24 @@ impl PiAdapter {
         self.layout
             .runtime_dir(RuntimeKind::Pi)
             .join(&LAUNCH.record)
+    }
+
+    /// The mark of what this runtime's commands leave running.
+    fn command_marks(&self) -> process::MarkPlace {
+        policy::command_marks(&self.layout, RuntimeKind::Pi)
+    }
+
+    /// Ends the processes the commands of the last launch left running (a server started with
+    /// `&`), within the stop wait.
+    async fn end_commands(&self) -> Result<()> {
+        self.command_marks()
+            .end_logged(
+                self.lifecycle.stop_wait,
+                self.lifecycle.stop_poll,
+                &self.log(),
+                RuntimeKind::Pi.as_str(),
+            )
+            .await
     }
 
     /// Where `import_history` writes `session_id`.
@@ -427,6 +447,7 @@ impl RuntimeAdapter for PiAdapter {
             self.lifecycle.stop_poll,
         )
         .await?;
+        self.end_commands().await?;
         // Verified before anything runs from it.
         let installed = self.installer.locate(install::packaged(RuntimeKind::Pi)?)?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
@@ -529,17 +550,18 @@ impl RuntimeAdapter for PiAdapter {
             self.lifecycle.stop_poll,
         )
         .await?;
-        Ok(())
+        self.end_commands().await
     }
 
-    async fn cleanup(&self) -> Result<()> {
+    async fn cleanup(&self, log: LogSink) -> Result<()> {
+        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log;
         process::end_recorded(
             &self.record_path(),
             self.lifecycle.stop_wait,
             self.lifecycle.stop_poll,
         )
         .await?;
-        Ok(())
+        self.end_commands().await
     }
 }
 

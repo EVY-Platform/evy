@@ -117,6 +117,12 @@
       "hermes": [
         "HERMES_"
       ]
+    },
+    "mark": {
+      "variable": "EVY_COMMAND_MARK",
+      "file": "commands.mark",
+      "descriptor": 9,
+      "macos_file_flavor": 1
     }
   },
   "builtin_tools": {

@@ -158,10 +158,25 @@ pub(super) struct Commands {
     pub(super) changed: String,
     /// Where `command_long` writes the id of the process it waits for.
     pub(super) pid: String,
+    /// What `command_background` and `command_left_running` write.
+    pub(super) background: Background,
     /// Prefixes of each runtime's own variables, which a command must not see.
     pub(super) runtime_prefixes: BTreeMap<String, Vec<String>>,
     /// The runtime's own variables its command wrapper sets itself, which EVY cannot remove.
     pub(super) runtime_markers: BTreeMap<String, Vec<String>>,
+}
+
+/// A process a command leaves running.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Background {
+    /// Where `command_background` writes the id of the process it leaves running.
+    pub(super) pid: String,
+    /// Where its later step writes `running` when it finds that process still running.
+    pub(super) check: String,
+    pub(super) running: String,
+    /// Where `command_left_running` writes the id of the process it leaves running.
+    pub(super) left: String,
 }
 
 #[derive(Deserialize)]

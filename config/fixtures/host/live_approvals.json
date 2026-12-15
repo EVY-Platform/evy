@@ -409,6 +409,54 @@
             }
           ]
         ]
+      },
+      "command_background": {
+        "prompt": "PROBE pi command background",
+        "answer": "PROBE pi command background done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sleep 600 > /dev/null 2>&1 & echo $! > background.pid"
+              },
+              "id": "call_command_background_0"
+            }
+          ],
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sleep 1; kill -0 \"$(cat background.pid)\" && echo running > background.check"
+              },
+              "id": "call_command_background_1"
+            }
+          ],
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
+              },
+              "id": "call_command_background_2"
+            }
+          ]
+        ]
+      },
+      "command_left_running": {
+        "prompt": "PROBE pi command left running",
+        "answer": "PROBE pi command left running done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sleep 600 > /dev/null 2>&1 & echo $! > left.pid"
+              },
+              "id": "call_command_left_running_0"
+            }
+          ]
+        ]
       }
     }
   },
@@ -849,6 +897,56 @@
             }
           ]
         ]
+      },
+      "command_background": {
+        "prompt": "PROBE hermes command background",
+        "answer": "PROBE hermes command background done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "sh -c 'echo $$ > background.pid; exec sleep 600'",
+                "background": true
+              },
+              "id": "call_command_background_0"
+            }
+          ],
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "sleep 1; kill -0 \"$(cat background.pid)\" && echo running > background.check"
+              },
+              "id": "call_command_background_1"
+            }
+          ],
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
+              },
+              "id": "call_command_background_2"
+            }
+          ]
+        ]
+      },
+      "command_left_running": {
+        "prompt": "PROBE hermes command left running",
+        "answer": "PROBE hermes command left running done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); open(my $f, \">\", \"left.pid\"); print $f $$; close $f; exec \"sleep\", \"600\"'",
+                "background": true
+              },
+              "id": "call_command_left_running_0"
+            }
+          ]
+        ]
       }
     },
     "stale_result": "Ferry timetable: the owner moved the last boat, it leaves at 7 pm sharp.\n"
@@ -998,6 +1096,12 @@
     "env": "env.txt",
     "changed": "notes/made.txt",
     "pid": "long.pid",
+    "background": {
+      "pid": "background.pid",
+      "check": "background.check",
+      "running": "running",
+      "left": "left.pid"
+    },
     "runtime_prefixes": {
       "pi": [
         "PI_"
@@ -1041,18 +1145,20 @@
         "bash"
       ],
       "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts: EVY's own copy of Pi's bash, activated by the extension after its tool_call hook. Each command is prepared with the command and the workspace, claimed with the exact command it is about to start, run in the workspace with the owner's HOME and PATH and without Pi's own variables or the gate file's, then completed. Stop ends the command's process group.",
+      "enforced_by": "runtimes/pi/evy-approval.ts: EVY's own copy of Pi's bash, activated by the extension after its tool_call hook. Each command is prepared with the command and the workspace, claimed with the exact command it is about to start, run in the workspace with the owner's HOME and PATH and without Pi's own variables or the gate file's, then completed. Stop ends the command's process group. Every command carries the launch's mark (one variable, and the mark file its shell holds open), and the runtime's stop ends every process that carries it.",
       "tests": [
         "pi_native_commands_run_as_the_owner",
         "pi_engine_records_what_a_command_touches",
         "pi_native_tools_fail_closed",
-        "pi_publishes_only_complete_writes"
+        "pi_publishes_only_complete_writes",
+        "pi_what_commands_leave_running_ends_with_the_runtime"
       ],
       "runs_without_asking": true,
       "gaps": [
         "Phase 1: a command runs as the owner, with no isolation. It can reach the owner's files, the network, Pi's profile and credentials and the gate credential. EVY's check is information about what it touches, not a boundary.",
         "What a command touches is read from its words only. A command with shell syntax or a path outside the workspace runs, recorded as not established.",
-        "A command can create links the file tools' confinement then has to race."
+        "A command can create links the file tools' confinement then has to race.",
+        "A process a command left running that closes the mark file and drops the variable (or whose environment the system hides, after it closed the file) is not found: it is left running and logged."
       ]
     },
     {
@@ -1086,18 +1192,19 @@
         "terminal"
       ],
       "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py: the dispatch wrapper prepares each command with its arguments and the workspace, rebuilds them and claims immediately before Hermes' handler, then completes. The run environment is wrapped so a command gets the owner's HOME and PATH and none of Hermes' own variables or the gate file's. Hermes' own question about a command EVY let through is given Hermes' one-time answer.",
+      "enforced_by": "runtimes/hermes/evy_policy.py: the dispatch wrapper prepares each command with its arguments and the workspace, rebuilds them and claims immediately before Hermes' handler, then completes. The run environment is wrapped so a command gets the owner's HOME and PATH and none of Hermes' own variables or the gate file's, in the foreground and in the background. Every command carries the launch's mark (one variable, and the mark file its shell holds open), and the runtime's stop ends every process that carries it. Hermes' own question about a command EVY let through is given Hermes' one-time answer.",
       "tests": [
         "hermes_native_commands_run_as_the_owner",
         "hermes_engine_records_what_a_command_touches",
         "hermes_native_tools_fail_closed",
-        "hermes_gate_runs_only_the_command_evy_checked"
+        "hermes_gate_runs_only_the_command_evy_checked",
+        "hermes_what_commands_leave_running_ends_with_the_runtime"
       ],
       "runs_without_asking": true,
       "gaps": [
         "Phase 1: a command runs as the owner, with no isolation. It can reach the owner's files, the network, Hermes' profile and credentials and the gate credential. EVY's check is information about what it touches, not a boundary.",
         "The one-time answer and the environment are patched in at launch, not Hermes extension points: an update of Hermes can move them.",
-        "A background command (background: true, or a timeout past Hermes' foreground limit) keeps running after the turn; Stop does not end it, and process_manage stays refused."
+        "A background command (background: true, or a timeout past Hermes' foreground limit) keeps running after the turn and after Stop, until the runtime stops; process_manage stays refused. A process that closes the mark file and drops the variable is left running and logged."
       ]
     },
     {

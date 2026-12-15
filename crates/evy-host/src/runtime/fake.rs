@@ -592,7 +592,7 @@ impl RuntimeAdapter for FakeAdapter {
         Ok(())
     }
 
-    async fn cleanup(&self) -> Result<()> {
+    async fn cleanup(&self, _log: LogSink) -> Result<()> {
         self.cleanups.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

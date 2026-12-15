@@ -116,7 +116,7 @@ impl Harness {
                 .with_settings(Settings::resolve(&Environment::from_process()).unwrap()),
         );
         let adapter = PiAdapter::new(&config);
-        adapter.cleanup().await.unwrap();
+        adapter.cleanup(LogSink::discard()).await.unwrap();
         Harness {
             adapter,
             _guard: RuntimeGuard::over(dir.path()),
@@ -487,7 +487,7 @@ async fn f_stop_and_cleanup_leave_no_process() {
     tokio::time::sleep(TIMING.settle()).await;
     eprintln!("after killing the client, processes: {:?}", h.processes());
     let t = Instant::now();
-    h.adapter.cleanup().await.unwrap();
+    h.adapter.cleanup(LogSink::discard()).await.unwrap();
     eprintln!("cleanup: {:.2?}", t.elapsed());
     assert_eq!(h.processes(), vec![]);
 
@@ -498,6 +498,6 @@ async fn f_stop_and_cleanup_leave_no_process() {
     h.finish(started.conn).await;
     // Both are idempotent.
     h.adapter.stop().await.unwrap();
-    h.adapter.cleanup().await.unwrap();
+    h.adapter.cleanup(LogSink::discard()).await.unwrap();
     assert_eq!(h.processes(), vec![]);
 }
