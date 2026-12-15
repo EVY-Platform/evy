@@ -173,8 +173,8 @@ impl From<Category> for String {
     }
 }
 
-/// The four independent answers about one operation. A rule table gives them today; a local
-/// classifier may propose them later. Neither grants anything.
+/// The four independent answers about one operation. The rule table gives them; a local
+/// classifier's answers are joined with them by [`join`]. Neither grants anything.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Assessment {
@@ -861,6 +861,11 @@ pub(crate) struct Check {
     /// Whether an approval may be remembered as a grant for the category. Never at high risk.
     pub remember: bool,
     pub reason: Reason,
+    /// Which answer required it: the table's, the classifier's or both.
+    pub source: CheckSource,
+    /// A subject the classifier predicted where the table has none: it words the question
+    /// only, and never matches or creates a grant.
+    pub wording: Option<Category>,
 }
 
 /// How a required kind is met without asking.
@@ -899,6 +904,213 @@ pub(crate) enum Decision {
     /// Hold this step until the missing fact is resolved. Never a guess.
     Pause(Reason),
     Deny(Reason),
+}
+
+/// One classifier head's answer about whether its check is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Opinion {
+    /// Sensitive access, or a consequential action.
+    Flag,
+    /// Resolved without flagging.
+    Clear,
+    Abstain,
+}
+
+impl Opinion {
+    #[cfg(test)]
+    pub(crate) const ALL: [Opinion; 3] = [Opinion::Flag, Opinion::Clear, Opinion::Abstain];
+}
+
+/// What the local classifier said about one operation, in the decision table's terms. A head
+/// that abstained has no rating or subject.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Prediction {
+    pub access: Opinion,
+    pub action: Opinion,
+    pub risk: Option<Risk>,
+    pub category: Option<Category>,
+    /// The adapter verified the operation's target and effect (the evidence input). Set by the
+    /// host from the inputs, never by the classifier.
+    #[serde(default)]
+    pub verified: bool,
+}
+
+/// Which answer required a check. The wire names are what audit records keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckSource {
+    /// The decision table alone.
+    Table,
+    /// The classifier alone: it added the check.
+    Classifier,
+    /// Both independently.
+    Both,
+}
+
+impl CheckSource {
+    pub(crate) const ALL: [CheckSource; 3] = [
+        CheckSource::Table,
+        CheckSource::Classifier,
+        CheckSource::Both,
+    ];
+}
+
+/// One kind of check an operation needs before any authority is considered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Required {
+    kind: Kind,
+    reason: Reason,
+    source: CheckSource,
+    /// The label behind it is a flag standing in for one the table could not give (row four):
+    /// only the owner's answer to this question meets it.
+    resolved: bool,
+}
+
+/// The table's answer about one operation and the one the host uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Joined {
+    /// The decision table's own labels, kept beside the joined ones.
+    pub table: Assessment,
+    /// Per head the stricter of the table and the classifier. The category is always the
+    /// table's.
+    pub assessment: Assessment,
+    /// Each kind a check needs, in order, and which answer needs it.
+    required: Vec<Required>,
+    /// A subject the classifier predicted where the table has none, to word a question.
+    wording: Option<Category>,
+}
+
+impl Joined {
+    /// The table's answer alone: no prediction.
+    pub(crate) fn table(table: &Assessment) -> Joined {
+        join(table, None)
+    }
+
+    /// Whether the classifier needs a check the table does not.
+    pub(crate) fn added(&self) -> bool {
+        (self.required.iter()).any(|r| r.source == CheckSource::Classifier)
+    }
+
+    /// Which answer needs a check of `kind`, if one is needed.
+    pub(crate) fn source(&self, kind: Kind) -> Option<CheckSource> {
+        (self.required.iter())
+            .find(|r| r.kind == kind)
+            .map(|r| r.source)
+    }
+}
+
+/// The checks an assessment needs: sensitive access needs access, a consequential effect needs
+/// action, and medium or high risk with neither needs action.
+fn required_by(assessment: &Assessment) -> Vec<(Kind, Reason)> {
+    let mut required = Vec::new();
+    if assessment.access == AccessLabel::Sensitive {
+        required.push((Kind::Access, Reason::SensitiveAccess));
+    }
+    if assessment.action == ActionLabel::Consequential {
+        required.push((Kind::Action, Reason::ConsequentialAction));
+    }
+    if required.is_empty() && assessment.risk.is_some_and(|risk| risk >= Risk::Medium) {
+        required.push((Kind::Action, Reason::ElevatedRisk));
+    }
+    required
+}
+
+/// Join the decision table's labels with the classifier's: the one seam between the two.
+///
+/// Per head the host uses the stricter answer. The classifier can add a check and can never
+/// remove one, and a prediction never clears a pause:
+///
+/// | The table says | The classifier says | The host uses |
+/// | --- | --- | --- |
+/// | A check is required | anything | required |
+/// | No check is required | flags | required, recorded as the classifier's |
+/// | No check is required | clears, abstains, times out or is unavailable | not required |
+/// | It cannot label the head, though the adapter verified the target and effect | flags | required: a question in place of a pause, never met by the owner's request or a grant and never remembered |
+/// | It cannot label the head | anything else | unknown: a pause |
+///
+/// Risk is the higher of the two ratings; an abstaining risk head leaves the table's. Where the
+/// table has no rating, the classifier's applies only when a flag stood in for an unknown
+/// label. The category is always the table's: a predicted one can word a question and never
+/// matches or creates a grant. Every check the table needs stays needed, even where the
+/// stricter labels would need another (sensitive access in place of elevated risk).
+pub(crate) fn join(table: &Assessment, prediction: Option<&Prediction>) -> Joined {
+    let flags = |opinion: fn(&Prediction) -> Opinion| {
+        prediction.is_some_and(|p| opinion(p) == Opinion::Flag)
+    };
+    let verified = prediction.is_some_and(|p| p.verified);
+    let access_flag = flags(|p| p.access);
+    let action_flag = flags(|p| p.action);
+    // Row four: a flag stands in for a label the table could not give, only on verified facts.
+    let resolved_access = table.access == AccessLabel::Unknown && access_flag && verified;
+    let resolved_action = table.action == ActionLabel::Unknown && action_flag && verified;
+    let access = match table.access {
+        AccessLabel::Ordinary if access_flag => AccessLabel::Sensitive,
+        AccessLabel::Unknown if resolved_access => AccessLabel::Sensitive,
+        label => label,
+    };
+    let action = match table.action {
+        ActionLabel::Routine if action_flag => ActionLabel::Consequential,
+        ActionLabel::Unknown if resolved_action => ActionLabel::Consequential,
+        label => label,
+    };
+    let predicted_risk = prediction.and_then(|p| p.risk);
+    let risk = match (table.risk, predicted_risk) {
+        (Some(table), Some(predicted)) => Some(table.max(predicted)),
+        (Some(table), None) => Some(table),
+        (None, predicted) if resolved_access || resolved_action => predicted,
+        (None, _) => None,
+    };
+    let assessment = Assessment {
+        access,
+        action,
+        risk,
+        category: table.category.clone(),
+    };
+
+    // What the classifier would ask for on its own.
+    let predicted_needs = |kind: Kind| match kind {
+        Kind::Access => access_flag,
+        Kind::Action => {
+            action_flag || (!access_flag && predicted_risk.is_some_and(|risk| risk >= Risk::Medium))
+        }
+    };
+    let by_table = required_by(table);
+    let by_joined = required_by(&assessment);
+    let required = Kind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let from_table = by_table.iter().find(|(k, _)| *k == kind);
+            let from_joined = by_joined.iter().find(|(k, _)| *k == kind);
+            let (_, reason) = from_table.or(from_joined)?;
+            let source = match (from_table.is_some(), predicted_needs(kind)) {
+                (true, true) => CheckSource::Both,
+                (true, false) => CheckSource::Table,
+                (false, _) => CheckSource::Classifier,
+            };
+            let resolved = match kind {
+                Kind::Access => resolved_access,
+                Kind::Action => resolved_action,
+            };
+            Some(Required {
+                kind,
+                reason: *reason,
+                source,
+                resolved: resolved && from_table.is_none(),
+            })
+        })
+        .collect();
+    let wording = (!table.category.is_known())
+        .then(|| prediction.and_then(|p| p.category.clone()))
+        .flatten()
+        .filter(Category::is_known);
+    Joined {
+        table: table.clone(),
+        assessment,
+        required,
+        wording,
+    }
 }
 
 /// Category and sensitivity of a resource.
@@ -1003,19 +1215,22 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
 /// Any other call, a command included, uses [`decide`]: the table rates a command by the resource
 /// it touches and its effect, exactly as it rates the same facts through a file or a browser, so
 /// a command never asks just for being a command.
+///
+/// These gate rules read the table's own labels: neither model changes them. Every other call is
+/// decided on the joined answer.
 pub(crate) fn decide_gate(
     op: &Operation,
-    assessment: &Assessment,
+    joined: &Joined,
     coverage: &Coverage,
     grants: &[Grant],
 ) -> Ruling {
     if op.facts.route == Route::Shell && op.source() == TaskSource::Scheduled {
         return Decision::Deny(Reason::ScheduledMutation).into();
     }
-    if let Some(ruling) = workspace_change(op, assessment, coverage) {
+    if let Some(ruling) = workspace_change(op, &joined.table, coverage) {
         return ruling;
     }
-    decide(op, assessment, coverage, grants)
+    rule(op, joined, coverage, grants)
 }
 
 /// A workspace file change, when the shared table is not the rule for it.
@@ -1055,6 +1270,8 @@ fn workspace_change(
             risk,
             remember: false,
             reason: Reason::ConsequentialAction,
+            source: CheckSource::Table,
+            wording: None,
         }])
         .into(),
     )
@@ -1069,6 +1286,16 @@ pub(crate) fn decide(
     coverage: &Coverage,
     grants: &[Grant],
 ) -> Ruling {
+    rule(op, &Joined::table(assessment), coverage, grants)
+}
+
+/// [`decide`] on a joined answer: its labels and the checks each answer needs.
+///
+/// A check the classifier alone added on an operation whose subject the table cannot establish
+/// is asked without remembering, worded by the predicted subject where there is one; a check
+/// the table needs there still pauses. A check that stands in for a pause is always asked.
+fn rule(op: &Operation, joined: &Joined, coverage: &Coverage, grants: &[Grant]) -> Ruling {
+    let assessment = &joined.assessment;
     let applies = coverage.operation == op.id();
     if applies && coverage.prohibited {
         return Decision::Deny(Reason::OwnerProhibited).into();
@@ -1089,22 +1316,13 @@ pub(crate) fn decide(
         && !coverage.mismatch
         && op.source() == TaskSource::Interactive
         && risk < Risk::High;
-    let mut required = Vec::new();
-    if assessment.access == AccessLabel::Sensitive {
-        required.push((Kind::Access, Reason::SensitiveAccess));
-    }
-    if assessment.action == ActionLabel::Consequential {
-        required.push((Kind::Action, Reason::ConsequentialAction));
-    }
-    if required.is_empty() && risk >= Risk::Medium {
-        required.push((Kind::Action, Reason::ElevatedRisk));
-    }
+    let mut required = joined.required.clone();
 
     let mut met = Vec::new();
-    required.retain(|&(kind, _)| {
-        let covered = requested && coverage.kinds.contains(&kind);
+    required.retain(|r| {
+        let covered = requested && !r.resolved && coverage.kinds.contains(&r.kind);
         if covered {
-            met.push((kind, Basis::Request));
+            met.push((r.kind, Basis::Request));
         }
         !covered
     });
@@ -1115,30 +1333,37 @@ pub(crate) fn decide(
         };
     }
 
-    let remember = risk < Risk::High;
-    if remember {
-        if !assessment.category.is_known() {
-            return Decision::Pause(Reason::UncertainCategory).into();
-        }
-        required.retain(|&(kind, _)| {
-            let grant = (grants.iter()).position(|g| g.covers(op, &assessment.category, kind));
-            met.extend(grant.map(|at| (kind, Basis::Grant(at))));
-            grant.is_none()
-        });
-        if required.is_empty() {
-            return Ruling {
-                decision: Decision::Proceed,
-                met,
-            };
+    let known = assessment.category.is_known();
+    let remember = risk < Risk::High && known;
+    if risk < Risk::High {
+        if !known {
+            if required.iter().any(|r| r.source != CheckSource::Classifier) {
+                return Decision::Pause(Reason::UncertainCategory).into();
+            }
+        } else {
+            required.retain(|r| {
+                let grant = (grants.iter())
+                    .position(|g| !r.resolved && g.covers(op, &assessment.category, r.kind));
+                met.extend(grant.map(|at| (r.kind, Basis::Grant(at))));
+                grant.is_none()
+            });
+            if required.is_empty() {
+                return Ruling {
+                    decision: Decision::Proceed,
+                    met,
+                };
+            }
         }
     }
     let checks = (required.into_iter())
-        .map(|(kind, reason)| Check {
-            kind,
+        .map(|r| Check {
+            kind: r.kind,
             category: assessment.category.clone(),
             risk,
-            remember,
-            reason,
+            remember: remember && !r.resolved,
+            reason: r.reason,
+            source: r.source,
+            wording: joined.wording.clone(),
         })
         .collect();
     Ruling {
@@ -1448,6 +1673,42 @@ mod tests {
         routes: Routes,
         replays: ReplaySetup,
         intent: Intent,
+        join: JoinCases,
+    }
+
+    /// The decision table joined with a classifier's prediction.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct JoinCases {
+        #[serde(rename = "why")]
+        _why: String,
+        cases: Vec<JoinCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct JoinCase {
+        name: String,
+        operation: String,
+        /// In place of the rule table's labels.
+        table: Option<Assessment>,
+        prediction: Prediction,
+        #[serde(default)]
+        grants: Vec<String>,
+        /// Kinds the owner's current instruction covers.
+        #[serde(default)]
+        covered: Vec<Kind>,
+        /// Every kind the joined answer needs, in order, with which answer needs it.
+        required: Vec<RequiredCheck>,
+        wording: Option<Category>,
+        expect: Expect,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RequiredCheck {
+        kind: Kind,
+        source: CheckSource,
     }
 
     #[derive(Deserialize)]
@@ -1745,6 +2006,162 @@ mod tests {
         FX.edits.iter().for_each(run);
     }
 
+    /// One case per row of the join table, the risk rule and the category rule, as each runtime.
+    #[test]
+    fn policy_joins_the_table_with_a_prediction() {
+        let rows = [
+            "Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Risk", "Category",
+        ];
+        for row in rows {
+            assert!(
+                FX.join.cases.iter().any(|c| c.name.starts_with(row)),
+                "no join case for {row}"
+            );
+        }
+        for case in &FX.join.cases {
+            let name = &case.name;
+            let decisions = RuntimeKind::ALL.map(|runtime| {
+                let op = operation(name, &case.operation, &serde_json::Value::Null, runtime);
+                let table = case.table.clone().unwrap_or_else(|| assess(&op));
+                let joined = join(&table, Some(&case.prediction));
+                assert_eq!(joined.table, table, "{name}: the table's answer is kept");
+                assert_eq!(
+                    joined.assessment.category, table.category,
+                    "{name}: the category is the table's"
+                );
+                let required: Vec<RequiredCheck> = (joined.required.iter())
+                    .map(|r| RequiredCheck {
+                        kind: r.kind,
+                        source: r.source,
+                    })
+                    .collect();
+                assert_eq!(required, case.required, "{name}");
+                assert_eq!(joined.wording, case.wording, "{name}");
+                for r in &case.required {
+                    assert_eq!(joined.source(r.kind), Some(r.source), "{name}");
+                }
+                assert_eq!(
+                    joined.added(),
+                    case.required
+                        .iter()
+                        .any(|r| r.source == CheckSource::Classifier),
+                    "{name}"
+                );
+                let grants: Vec<Grant> = (case.grants.iter())
+                    .map(|name| FX.grants[name].clone())
+                    .collect();
+                let coverage = Coverage::of(&op, case.covered.iter().copied());
+                let decision = decide_gate(&op, &joined, &coverage, &grants).decision;
+                check(name, &decision, &joined.assessment, &case.expect);
+                if let Decision::Ask(checks) = &decision {
+                    for c in checks {
+                        assert_eq!(joined.source(c.kind), Some(c.source), "{name}");
+                        assert_eq!(c.wording, case.wording, "{name}");
+                    }
+                }
+                decision
+            });
+            assert_eq!(decisions[0], decisions[1], "{name}");
+        }
+    }
+
+    /// Every prediction, on every fixture operation, with and without the owner's request and
+    /// saved grants: the joined decision asks for at least every kind the table asks for, a
+    /// table pause becomes at most a question, a denial stays a denial, and no prediction, or
+    /// one that abstains throughout, leaves the table's answer exactly.
+    #[test]
+    fn policy_join_never_removes_a_check() {
+        let category = |name: &str| -> Category {
+            serde_json::from_value(serde_json::Value::String(name.to_owned())).unwrap()
+        };
+        let categories: Vec<Option<Category>> = std::iter::once(None)
+            .chain(
+                ["email", "banking", &PERMISSIONS.vocabulary.unknown_category]
+                    .map(|name| Some(category(name))),
+            )
+            .collect();
+        let risks: Vec<Option<Risk>> = std::iter::once(None).chain(Risk::ALL.map(Some)).collect();
+        let all_grants: Vec<Grant> = FX.grants.values().cloned().collect();
+        let kinds = |decision: &Decision| -> BTreeSet<Kind> {
+            match decision {
+                Decision::Ask(checks) => checks.iter().map(|c| c.kind).collect(),
+                _ => BTreeSet::new(),
+            }
+        };
+        let mut compared = 0;
+        for name in FX.operations.keys() {
+            for runtime in RuntimeKind::ALL {
+                let op = operation(name, name, &serde_json::Value::Null, runtime);
+                let table = assess(&op);
+                let situations = [
+                    (Coverage::none(&op), &[][..]),
+                    (Coverage::none(&op), &all_grants[..]),
+                    (Coverage::of(&op, Kind::ALL), &[][..]),
+                ];
+                for (coverage, grants) in &situations {
+                    let alone = decide_gate(&op, &Joined::table(&table), coverage, grants);
+                    assert_eq!(
+                        decide_gate(&op, &join(&table, None), coverage, grants),
+                        alone,
+                        "{name}: no prediction"
+                    );
+                    for access in Opinion::ALL {
+                        for action in Opinion::ALL {
+                            for risk in &risks {
+                                for predicted in &categories {
+                                    for verified in [false, true] {
+                                        let prediction = Prediction {
+                                            access,
+                                            action,
+                                            risk: *risk,
+                                            category: predicted.clone(),
+                                            verified,
+                                        };
+                                        let joined = join(&table, Some(&prediction));
+                                        let ruling = decide_gate(&op, &joined, coverage, grants);
+                                        let why = format!("{name} on {runtime}: {prediction:?}");
+                                        compared += 1;
+                                        let silent = access == Opinion::Abstain
+                                            && action == Opinion::Abstain
+                                            && risk.is_none();
+                                        if silent {
+                                            assert_eq!(ruling, alone, "{why}");
+                                        }
+                                        match &alone.decision {
+                                            Decision::Deny(_) => {
+                                                assert_eq!(ruling.decision, alone.decision, "{why}")
+                                            }
+                                            Decision::Pause(_) => assert!(
+                                                matches!(
+                                                    ruling.decision,
+                                                    Decision::Pause(_) | Decision::Ask(_)
+                                                ),
+                                                "{why}: a pause was cleared: {ruling:?}"
+                                            ),
+                                            Decision::Ask(_) | Decision::Proceed => assert!(
+                                                matches!(
+                                                    ruling.decision,
+                                                    Decision::Ask(_) | Decision::Proceed
+                                                ),
+                                                "{why}: {ruling:?}"
+                                            ),
+                                        }
+                                        assert!(
+                                            kinds(&ruling.decision)
+                                                .is_superset(&kinds(&alone.decision)),
+                                            "{why}: {alone:?} became {ruling:?}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > FX.operations.len());
+    }
+
     #[test]
     fn policy_grant_boundaries() {
         for wanted in [Outcome::Proceed, Outcome::Ask, Outcome::Pause] {
@@ -1833,7 +2250,7 @@ mod tests {
                     let grants: Vec<Grant> = (case.grants.iter())
                         .map(|name| FX.grants[name].clone())
                         .collect();
-                    let ruling = decide_gate(&op, &assessment, &coverage, &grants);
+                    let ruling = decide_gate(&op, &Joined::table(&assessment), &coverage, &grants);
                     let name = format!("{} by {route:?} on {runtime}", case.name);
                     check(&name, &ruling.decision, &assessment, &case.expect);
                     rulings.push(ruling);
@@ -1863,13 +2280,13 @@ mod tests {
             assert_eq!(op.route(), Route::Shell, "{case}");
             let labels = assess(&op);
             let rule = |op: &Operation, coverage: &Coverage| {
-                decide_gate(op, &labels, coverage, &[]).decision
+                decide_gate(op, &Joined::table(&labels), coverage, &[]).decision
             };
             assert_eq!(rule(&op, &Coverage::none(&op)), Decision::Proceed, "{case}");
             // A request for it changes nothing: nothing was needed.
             let covered = Coverage::of(&op, Kind::ALL);
             assert_eq!(
-                decide_gate(&op, &labels, &covered, &[]),
+                decide_gate(&op, &Joined::table(&labels), &covered, &[]),
                 Ruling::from(Decision::Proceed),
                 "{case}"
             );
@@ -2374,8 +2791,9 @@ mod tests {
         for case in ["pi write in the workspace", "hermes write in the workspace"] {
             let mut op = gate_file(case, Some("/workspace/notes/report.txt"));
             op.turn.source = TaskSource::Scheduled;
-            let rule =
-                |op: &Operation| decide_gate(op, &assess(op), &Coverage::none(op), &[]).decision;
+            let rule = |op: &Operation| {
+                decide_gate(op, &Joined::table(&assess(op)), &Coverage::none(op), &[]).decision
+            };
             assert_eq!(rule(&op), Decision::Deny(Reason::ScheduledMutation));
             op.facts.effect = Effect::new(EffectKind::Edit, None).unwrap();
             op.facts.target_version = Some("old".into());
@@ -2388,21 +2806,27 @@ mod tests {
                 ..assess(&op)
             };
             let covered = Coverage::of(&op, Kind::ALL);
-            let decision = decide_gate(&op, &high, &covered, &[]).decision;
+            let decision = decide_gate(&op, &Joined::table(&high), &covered, &[]).decision;
             assert!(
                 matches!(decision, Decision::Ask(checks) if checks.len() == 2
                 && checks.iter().all(|check| !check.remember))
             );
             let coverage = judge(&op, "edit", "the draft", Some(("edit", "report.txt")));
             assert_eq!(
-                decide_gate(&op, &assess(&op), &coverage, &[]).decision,
+                decide_gate(&op, &Joined::table(&assess(&op)), &coverage, &[]).decision,
                 Decision::Deny(Reason::OwnerProhibited)
             );
         }
         let mut read = gate_file("pi read in the workspace", None);
         read.turn.source = TaskSource::Scheduled;
         assert_eq!(
-            decide_gate(&read, &assess(&read), &Coverage::none(&read), &[]).decision,
+            decide_gate(
+                &read,
+                &Joined::table(&assess(&read)),
+                &Coverage::none(&read),
+                &[]
+            )
+            .decision,
             Decision::Proceed
         );
     }

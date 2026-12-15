@@ -16,15 +16,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use evy_host::api::{
-    ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, Command, ConversationHistory,
-    ConversationSummary, ConversationTurn, Event, HistoryRequest, HostSnapshot, LogSink,
-    ModelState, ModelStatus, OwnerDecision, PeerState, PromptSelection, RuntimeState, ScheduleRank,
-    SwitchStep, ToolActivity,
+    ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, ClassifierStatus, Command,
+    ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
+    HostSnapshot, LogSink, ModelState, ModelStatus, OwnerDecision, PeerState, PromptSelection,
+    RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
 };
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::contracts::{MCP, PREFLIGHT, RPC, fill};
-use evy_host::engine::{Engine, EngineHooks, EngineParts, IntentScript, PageScript};
+use evy_host::engine::{
+    ClassifierScript, Engine, EngineHooks, EngineParts, IntentScript, PageScript,
+    fetched_library_dir,
+};
 use evy_host::host_rank::{Connectivity, HostRank};
 use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::record::{
@@ -100,6 +103,8 @@ struct ApprovalData {
     /// Arguments a runtime might send at claim instead of the prepared ones.
     changed_arguments: Value,
     intents: BTreeMap<String, IntentCase>,
+    /// What the scripted classifier answers, by name.
+    predictions: BTreeMap<String, Value>,
     /// An extractor reply that is not in the agreed shape.
     malformed_intent: String,
 }
@@ -484,6 +489,10 @@ struct Opts {
     /// Names each page's subject: [`scripted_pages`] unless a test brings its own (none: no
     /// namer, so no page is established).
     pages: Option<PageScript>,
+    /// Answers the classifier (none: no classifier, so the decision table alone decides).
+    classifier: Option<ClassifierScript>,
+    /// Load the packaged classifier with the native library from this folder instead.
+    packaged_classifier: Option<PathBuf>,
 }
 
 impl Default for Opts {
@@ -499,6 +508,8 @@ impl Default for Opts {
             settings: None,
             intent: None,
             pages: Some(scripted_pages().0),
+            classifier: None,
+            packaged_classifier: None,
         }
     }
 }
@@ -541,6 +552,13 @@ impl Host {
         }
         if let Some(script) = opts.pages {
             parts = parts.with_page_script(script);
+        }
+        if let Some(script) = opts.classifier {
+            parts = parts.with_classifier_script(script);
+        }
+        if let Some(library) = opts.packaged_classifier {
+            config.classifier_library = Some(library);
+            parts = parts.with_packaged_classifier();
         }
         parts.hooks = opts.hooks;
         let tool_endpoints = parts.hooks.tool_endpoints.clone();
@@ -4282,6 +4300,246 @@ async fn approval_stop_cancels_an_unfinished_extraction() {
     ));
     assert!(host.finish(&chat).await.cancelled);
     assert!(host.snap().pending_approvals.is_empty());
+    host.shutdown().await;
+}
+
+/// A classifier that answers each operation with the named fixture prediction.
+fn scripted_classifier(answer: &'static str) -> ClassifierScript {
+    Arc::new(move |_inputs| {
+        let json = FX.approvals.predictions[answer].to_string();
+        Box::pin(std::future::ready(Some(json)))
+    })
+}
+
+/// A classifier whose every answer the test gives through the reply handle it receives.
+fn held_classifier() -> (
+    ClassifierScript,
+    mpsc::UnboundedReceiver<oneshot::Sender<String>>,
+) {
+    let (started, calls) = mpsc::unbounded_channel();
+    let script: ClassifierScript = Arc::new(move |_inputs| {
+        let (reply, answer) = oneshot::channel();
+        started.send(reply).unwrap();
+        Box::pin(async move { answer.await.ok() })
+    });
+    (script, calls)
+}
+
+/// The permission history, newest first.
+async fn permission_history(host: &Host) -> Vec<evy_host::api::AuditView> {
+    let (reply, history) = oneshot::channel();
+    host.ask(HistoryRequest::Permissions { reply });
+    answered("permission history", history)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// A step the table lets go ahead asks when the classifier flags it; the history says EVY added
+/// the check. One it clears goes ahead.
+#[tokio::test]
+async fn classifier_adds_a_check_the_table_did_not_need() {
+    let opts = Opts {
+        classifier: Some(scripted_classifier("flags_action")),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    assert_eq!(host.snap().classifier, ClassifierStatus::Ready);
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let write = call("workspace_write");
+    let waiting = gate.ask("write", write);
+    let question = host.questions(1).await;
+    assert_eq!(question.kind, ApprovalKind::Action);
+    host.answer(&question, OwnerDecision::Approve);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(proceeds(&reply), "{reply}");
+    assert!(claimed(&gate.claim(&reply, write).await));
+    host.wait_logged("adds a check").await;
+    let history = permission_history(&host).await;
+    assert!(history.iter().any(|row| row.added_by_evy), "{history:#?}");
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+
+    let opts = Opts {
+        classifier: Some(scripted_classifier("clears")),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    gate.run("write", write).await;
+    // Clearing never removes a check the table needs.
+    let waiting = gate.ask("page", call("mail_page"));
+    let question = host.questions(1).await;
+    assert_eq!(question.kind, ApprovalKind::Access);
+    host.answer(&question, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// No answer within the classifier's timeout: the step is decided on the table, and an answer
+/// that comes later changes nothing.
+#[tokio::test]
+async fn classifier_timeout_and_late_answers_leave_the_table() {
+    let (script, mut calls) = held_classifier();
+    let opts = Opts {
+        classifier: Some(script),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = gate.ask("write", call("workspace_write"));
+    let late = timeout(TIMING.timeout(), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(proceeds(&reply), "{reply}");
+    host.wait_logged("no answer from the local permission model")
+        .await;
+    // The scoring was given up: its answer has nowhere to go.
+    assert!(late.is_closed());
+    let _ = late.send(FX.approvals.predictions["flags_action"].to_string());
+    assert!(host.snap().pending_approvals.is_empty());
+    assert!(
+        !(host.seen.iter())
+            .any(|e| matches!(e, Event::Log(l) if l.message.contains("adds a check")))
+    );
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Stop while a step waits for the classifier denies it and cancels the scoring.
+#[tokio::test]
+async fn classifier_stop_while_scoring_denies_the_step() {
+    let (script, mut calls) = held_classifier();
+    let opts = Opts {
+        classifier: Some(script),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = gate.ask("write", call("workspace_write"));
+    let mut scoring = timeout(TIMING.timeout(), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    host.wait_logged("asks to use").await;
+    assert!(host.snap().pending_approvals.is_empty());
+    host.send(Command::CancelTurn);
+    timeout(TIMING.timeout(), scoring.closed())
+        .await
+        .expect("scoring still running");
+    assert!(denied(
+        &waiting.await.unwrap().unwrap(),
+        reason("cancelled")
+    ));
+    assert!(host.finish(&chat).await.cancelled);
+    assert!(host.snap().pending_approvals.is_empty());
+    host.shutdown().await;
+}
+
+/// An answer for an operation of an earlier turn never decides one of the next turn: the
+/// earlier scoring is cancelled with its turn, and the new operation waits for its own.
+#[tokio::test]
+async fn classifier_answers_are_matched_by_operation() {
+    let (script, mut calls) = held_classifier();
+    let opts = Opts {
+        classifier: Some(script),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let first = gate.ask("write", call("workspace_write"));
+    let earlier = timeout(TIMING.timeout(), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    host.send(Command::CancelTurn);
+    assert!(denied(&first.await.unwrap().unwrap(), reason("cancelled")));
+    assert!(host.finish(&chat).await.cancelled);
+
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let second = gate.ask("write", call("workspace_write"));
+    let current = timeout(TIMING.timeout(), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // The earlier answer is a flag; it cannot reach the new operation.
+    let _ = earlier.send(FX.approvals.predictions["flags_action"].to_string());
+    assert!(host.snap().pending_approvals.is_empty());
+    current
+        .send(FX.approvals.predictions["clears"].to_string())
+        .unwrap();
+    let reply = second.await.unwrap().unwrap();
+    assert!(proceeds(&reply), "{reply}");
+    assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+}
+
+/// Without a classifier, or when the packaged one cannot load, the snapshot says so and the
+/// table alone decides: ordinary work goes ahead and sensitive steps still ask.
+#[tokio::test]
+async fn classifier_unavailable_leaves_the_table_in_charge() {
+    let missing = tempfile::tempdir().unwrap();
+    for packaged in [None, Some(missing.path().to_owned())] {
+        let opts = Opts {
+            packaged_classifier: packaged.clone(),
+            ..Opts::default()
+        };
+        let (_fixture, mut host) = approval_host(opts).await;
+        let snap = host
+            .wait_snap("the classifier unavailable", |s| {
+                matches!(s.classifier, ClassifierStatus::Unavailable(_))
+            })
+            .await;
+        if packaged.is_some() {
+            let ClassifierStatus::Unavailable(why) = snap.classifier else {
+                unreachable!()
+            };
+            assert!(why.contains("fetch-classifier.sh"), "{why}");
+            host.wait_logged("the decision table alone decides").await;
+        }
+        let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+        gate.run("write", call("workspace_write")).await;
+        let waiting = gate.ask("page", call("mail_page"));
+        let question = host.questions(1).await;
+        assert_eq!(question.kind, ApprovalKind::Access);
+        host.answer(&question, OwnerDecision::Decline);
+        assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+        assert!(host.stop(&chat).await.cancelled);
+        host.shutdown().await;
+    }
+}
+
+/// The packaged bundle and the pinned library load at startup, off the engine loop.
+#[tokio::test]
+async fn classifier_packaged_loads_and_scores_ordinary_work() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let library = fetched_library_dir(&root);
+    let opts = Opts {
+        packaged_classifier: Some(library.clone()),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let snap = host
+        .wait_snap("the classifier started", |s| {
+            s.classifier != ClassifierStatus::Starting
+        })
+        .await;
+    assert_eq!(
+        snap.classifier,
+        ClassifierStatus::Ready,
+        "no CatBoost library in {}: run scripts/fetch-classifier.sh",
+        library.display()
+    );
+    host.wait_logged("the local permission model is ready")
+        .await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    gate.run("write", call("workspace_write")).await;
+    assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 

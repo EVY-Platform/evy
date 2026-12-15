@@ -77,7 +77,7 @@ Pi and Hermes start with EVY's time and schedule tools and their [native file an
 
 Scheduled turns have read-only workspace access and run no commands. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
 
-EVY reads what you asked for in each chat message with the agent's own model, on this computer only, when the turn first uses a native tool. A [matching request](docs/architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits for this reading for up to 30 seconds. If the model is missing, too slow or gives an answer EVY can't check, the ordinary questions apply and nothing else stops. Until the model is ready, or while it runs on another computer, the status line says EVY may ask you more often. Scheduled runs are never read. The [permission classifier](docs/architecture.html#classifier) stays off and is never called during a turn.
+EVY reads what you asked for in each chat message with the agent's own model, on this computer only, when the turn first uses a native tool. A [matching request](docs/architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits for this reading for up to 30 seconds. If the model is missing, too slow or gives an answer EVY can't check, the ordinary questions apply and nothing else stops. Until the model is ready, or while it runs on another computer, the status line says EVY may ask you more often. Scheduled runs are never read. A [permission classifier](docs/architecture.html#classifier) on this computer also looks at every step: it can add a question and never removes one. If it cannot start, the status line says EVY is checking each step with its rules alone, and steps are decided by the rules as before.
 
 **When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the gate's prepare budget](docs/architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](docs/architecture.html#questions). **Stop** declines the question, cancels approvals that haven't been claimed and cancels in-flight intent extraction. High-risk operations always require confirmation. Below high risk, **Allow and remember** takes effect when the runtime claims the approved operation. Saved permissions expire after 30 days by default. Hermes' own questions never offer it.
 
@@ -107,9 +107,13 @@ This starts two connected hosts on the same computer with separate data director
 [GitHub Actions](.github/workflows/ci.yml) checks every pull request and push to `dev`.
 Run the same checks from the repository root with Rust, Python 3 and `jq` installed.
 Activate the [Python 3.12 training environment](training/permissions/README.md) for
-the CatBoost tests. The default tests run without Ollama and install nothing.
+the CatBoost tests. The default tests run without Ollama. The permission classifier's tests
+load the pinned CatBoost library, which `scripts/fetch-classifier.sh` downloads once into
+`target/classifier` and checks against its pinned SHA-256; without it they fail and name the
+script.
 
 ```sh
+scripts/fetch-classifier.sh
 cargo fmt --all -- --check
 python3 -m unittest discover -s training/permissions/tests
 cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -118,8 +122,9 @@ cargo test --workspace --locked --no-fail-fast
 
 **EVY Formatting** and **EVY Permission tests** run on Ubuntu. CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
-run Clippy and the workspace tests. The desktop tests render seven scenes in
-`target/screenshots/` using Mesa on Ubuntu and Metal on macOS.
+fetch the classifier library (cached by its pin), then run Clippy and the workspace
+tests. The desktop tests render seven scenes in `target/screenshots/` using Mesa on
+Ubuntu and Metal on macOS.
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
@@ -178,5 +183,5 @@ scripts/linux-test.sh ubuntu --clean
 - [Roadmap](docs/roadmap.md) sets out the seven milestones and how to tell when each is complete.
 - [Phase 1 user experience](docs/phase_1.md) walks through installation, device pairing and everyday requests.
 - [Phase 1 technical design](docs/phase_1_specs.md) describes how devices run tasks and keep conversations in sync.
-- [Desktop architecture](docs/architecture.html) explains how the desktop app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [optional classifier](docs/architecture.html#classifier).
+- [Desktop architecture](docs/architecture.html) explains how the desktop app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [permission classifier](docs/architecture.html#classifier).
 - [Tools and protocols](docs/tools.md) records the options under consideration and the questions still open.

@@ -40,9 +40,6 @@
 //!   resolves.
 
 mod approval;
-// The offline classifier has no caller in the turn loop; only its projection of each operation's
-// facts is logged.
-#[cfg_attr(not(test), allow(dead_code))]
 mod classifier;
 pub(crate) mod facts;
 pub(crate) mod grants;
@@ -54,6 +51,9 @@ mod scheduler;
 mod switch;
 mod turn;
 
+/// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
+#[doc(hidden)]
+pub use classifier::fetched_library_dir;
 /// The live tests' replay of the classifier inputs (`tests/support/permission_capture.rs`).
 #[doc(hidden)]
 pub use classifier::projection::capture as permission_capture;
@@ -128,6 +128,18 @@ pub struct EngineParts {
     intent: Arc<dyn IntentExtractor>,
     /// Names what a web page is about, once per site.
     pages: Arc<dyn PageNamer>,
+    /// Adds the checks the local classifier finds to the decision table's.
+    classifier: ClassifierSource,
+}
+
+/// Where the local classifier comes from.
+enum ClassifierSource {
+    /// None: the decision table alone decides.
+    Absent,
+    /// The packaged bundle and the pinned native library, loaded off the loop at startup.
+    Packaged,
+    /// Ready now.
+    Ready(Arc<dyn classifier::Score>),
 }
 
 impl EngineParts {
@@ -143,7 +155,23 @@ impl EngineParts {
             hooks: EngineHooks::default(),
             intent: Arc::new(intent::Unavailable),
             pages: Arc::new(intent::Unavailable),
+            classifier: ClassifierSource::Absent,
         }
+    }
+
+    /// Load the packaged classifier at startup, as [`Engine::start`] does. The library comes
+    /// from `HostConfig::classifier_library`, else the data directory.
+    pub fn with_packaged_classifier(mut self) -> Self {
+        self.classifier = ClassifierSource::Packaged;
+        self
+    }
+
+    /// Answer the classifier from a script instead of the native models, for tests: an
+    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
+    /// table's answer stands).
+    pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
+        self.classifier = ClassifierSource::Ready(Arc::new(approval::ScriptedClassifier(script)));
+        self
     }
 
     pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
@@ -177,6 +205,11 @@ impl EngineParts {
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
 pub type IntentScript =
     Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// An operation's projected classifier inputs in, a prediction's JSON out (`None`: scoring
+/// fails).
+pub type ClassifierScript =
+    Arc<dyn Fn(Vec<String>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// A page's address and title in, a subject word out (`None`: the naming fails).
 pub type PageScript = Arc<
@@ -251,6 +284,7 @@ impl Engine {
             .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
                 &config.settings,
             )))
+            .with_packaged_classifier()
         })
     }
 
@@ -427,6 +461,8 @@ fn start_inner(
         permissions,
         intent: parts.intent,
         page_namer: parts.pages,
+        classifier_source: Some(parts.classifier),
+        classifier: None,
         page_subjects: facts::Subjects::new(),
         naming: HashSet::new(),
         memory_only: HashSet::new(),
@@ -532,6 +568,17 @@ enum TaskMsg {
         site: String,
         result: Result<String, String>,
     },
+    /// The classifier loaded (with a line for the log) or why it could not.
+    ClassifierStarted {
+        result: Result<(Arc<dyn classifier::Score>, String), String>,
+    },
+    /// The classifier's answer about operation `operation` of turn `generation`. An error is
+    /// the reason there is none, for the log only.
+    Classified {
+        generation: u64,
+        operation: String,
+        result: Result<policy::Prediction, String>,
+    },
 }
 
 #[allow(clippy::large_enum_variant)] // built and consumed once per loop iteration
@@ -628,6 +675,11 @@ pub(crate) struct Core {
     /// MCP server lives as long as the runtime's process). Memory only.
     pages: HashMap<(RuntimeKind, u64), facts::Pages>,
     page_namer: Arc<dyn PageNamer>,
+    /// Taken by startup.
+    classifier_source: Option<ClassifierSource>,
+    /// The local classifier once it is ready. `None` before that and when it is unavailable:
+    /// the decision table alone decides.
+    classifier: Option<Arc<dyn classifier::Score>>,
     /// Each site's subject, as the local model named it, for the life of the host process.
     /// Memory only, never logged.
     page_subjects: facts::Subjects,
@@ -742,6 +794,7 @@ impl Core {
         }
 
         self.refresh_grants();
+        self.start_classifier();
 
         self.model.start(self.log.clone());
         let mut model = self.model.status();
@@ -891,6 +944,12 @@ impl Core {
                 result,
             } => self.on_intent(generation, conn_id, result),
             TaskMsg::PageSubject { site, result } => self.on_page_subject(site, result),
+            TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
+            TaskMsg::Classified {
+                generation,
+                operation,
+                result,
+            } => self.on_classified(generation, &operation, result),
         }
     }
 

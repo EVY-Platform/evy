@@ -116,7 +116,14 @@ run_step() {
     return 0
 }
 
+# The pinned CatBoost library the permission classifier's tests load, into the target volume
+# (CARGO_TARGET_DIR), where the tests look for it.
+fetch_classifier() {
+    run_as_user "$ROOT/scripts/fetch-classifier.sh"
+}
+
 workspace_tests() {
+    fetch_classifier || return 1
     run_as_user cargo test --workspace --locked --no-fail-fast
 }
 
@@ -128,6 +135,7 @@ clippy_all() {
 # ignored binaries run here under `--workspace --locked`, like every other cargo command
 # in this harness, and `--no-fail-fast` so one failure does not hide the rest.
 live_tests() {
+    fetch_classifier || return 1
     run_as_user cargo test --workspace --locked --no-fail-fast --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
 }
 

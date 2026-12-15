@@ -1280,6 +1280,7 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
         category: category.into(),
         outcome,
         summary: summary.into(),
+        added_by_evy: false,
     })
     .collect();
     scene.history.set_permissions(history);

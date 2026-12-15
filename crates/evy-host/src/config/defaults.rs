@@ -50,7 +50,7 @@ pub(crate) struct HostResource {
     pub host_rank: ProbesResource,
     /// How sync binds a fixed port and finds peers.
     pub sync: DiscoveryResource,
-    /// The optional local permission classifier (see [`super::ClassifierSettings`]).
+    /// The local permission classifier (see [`super::ClassifierSettings`]).
     pub classifier: super::ClassifierSettings,
 }
 

@@ -478,7 +478,7 @@ Before Pi or Hermes executes a tool, the Rust host compares two sources of infor
 
 Both run on every turn. There is no off or shadow mode and no build switch. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, the table's answer stands and the turn continues. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
 
-That is the Phase 1 target. The [current host](architecture.html#classifier) keeps both off and never calls CatBoost during a turn. The [validation report](../training/permissions/reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays. The intent benchmark last failed on missed prohibitions, on 14 December 2026.
+The [current host](architecture.html#classifier) runs both on every turn. The [validation report](../training/permissions/reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays. The intent benchmark last failed on missed prohibitions, on 14 December 2026.
 
 - **Specific request.** Below high risk, a verified instruction can cover the exact access, action or both that the owner requested once. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
 - **High risk.** Ask every time for all required checks. Even if neither flag is set or the owner explicitly requested the operation, require confirmation with [device authorisation](#device-authorisation). Ignore saved permissions.

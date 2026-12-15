@@ -109,6 +109,17 @@ jobs:
       - name: Check available disk space
         run: df -h .
 
+      # The pinned CatBoost model library the permission classifier loads; its parity tests run
+      # on both platforms. The script checks the SHA-256 of a cached copy too.
+      - name: Cache the classifier library
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/classifier
+          key: classifier-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/contracts/permission-classifier.json') }}
+
+      - name: Fetch the classifier library
+        run: scripts/fetch-classifier.sh
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 

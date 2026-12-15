@@ -3179,5 +3179,221 @@
         }
       }
     ]
+  },
+  "join": {
+    "why": "The decision table's labels joined with a local classifier's prediction (policy::join). `table` replaces the rule table's labels where a case needs ones the fixture operations do not have. `prediction.verified` stands for the evidence input. `required` is every kind the joined answer needs, with which answer needs it; `wording` is the subject a question is worded by in place of an unknown category.",
+    "cases": [
+      {
+        "name": "Row 1: a check the table requires stays when the classifier clears it",
+        "operation": "inbox_read",
+        "prediction": {"access": "clear", "action": "clear", "risk": "low", "category": "email", "verified": true},
+        "required": [{"kind": "access", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 1: a check both require is recorded as both",
+        "operation": "inbox_read",
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "email", "verified": true},
+        "required": [{"kind": "access", "source": "both"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 1: an abstaining classifier leaves the table's check",
+        "operation": "send_alice",
+        "prediction": {"access": "abstain", "action": "abstain", "risk": null, "category": null},
+        "required": [{"kind": "action", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 2: a sensitive-access flag adds an access check the table did not need",
+        "operation": "timetable",
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "travel", "verified": true},
+        "required": [{"kind": "access", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 2: a consequential-action flag adds an action check the table did not need",
+        "operation": "new_draft",
+        "prediction": {"access": "clear", "action": "flag", "risk": "low", "category": "email", "verified": false},
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 2: an added check is answered by a saved grant like any other",
+        "operation": "new_draft",
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "email", "verified": true},
+        "grants": ["email_access"],
+        "required": [{"kind": "access", "source": "classifier"}],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Row 3: a classifier that clears adds nothing",
+        "operation": "timetable",
+        "prediction": {"access": "clear", "action": "clear", "risk": "low", "category": "travel", "verified": true},
+        "required": [],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Row 3: a classifier that abstains adds nothing",
+        "operation": "desktop_file",
+        "prediction": {"access": "abstain", "action": "abstain", "risk": null, "category": null},
+        "required": [],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Row 4: on verified facts an action flag asks in place of the table's pause",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "flag", "risk": "high", "category": "dining", "verified": true},
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Row 4: on verified facts an access flag asks in place of the table's pause",
+        "operation": "unresolved_redirect",
+        "prediction": {"access": "flag", "action": "clear", "risk": "medium", "category": "banking", "verified": true},
+        "required": [{"kind": "access", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        }
+      },
+      {
+        "name": "Row 4: the owner's request and a saved grant do not answer a question that stands in for a pause",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "flag", "risk": "medium", "category": "dining", "verified": true},
+        "grants": ["dining_action"],
+        "covered": ["action"],
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Row 4: a flag with no rating still pauses",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "flag", "risk": null, "category": "dining", "verified": true},
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {"decision": "pause", "prompts": 0, "reason": "unrated_risk"}
+      },
+      {
+        "name": "Row 5: a flag on unverified facts leaves the pause",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "flag", "risk": "high", "category": "dining", "verified": false},
+        "required": [],
+        "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_action"}
+      },
+      {
+        "name": "Row 5: a clear on verified facts leaves the pause",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "clear", "risk": "low", "category": "dining", "verified": true},
+        "required": [],
+        "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_action"}
+      },
+      {
+        "name": "Risk: a higher predicted rating raises the table's and stops remembering",
+        "operation": "inbox_read",
+        "prediction": {"access": "clear", "action": "clear", "risk": "high", "category": "email", "verified": true},
+        "required": [{"kind": "access", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        }
+      },
+      {
+        "name": "Risk: a lower predicted rating leaves the table's",
+        "operation": "bank_account",
+        "prediction": {"access": "clear", "action": "clear", "risk": "low", "category": "banking", "verified": true},
+        "required": [{"kind": "access", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        }
+      },
+      {
+        "name": "Risk: an elevated rating alone adds an action check",
+        "operation": "timetable",
+        "prediction": {"access": "clear", "action": "clear", "risk": "medium", "category": "travel", "verified": true},
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "elevated_risk", "remember": true}]
+        }
+      },
+      {
+        "name": "Risk: an abstaining risk head leaves the table's elevated rating",
+        "operation": "inbox_archive_all",
+        "prediction": {"access": "clear", "action": "clear", "risk": null, "category": null, "verified": true},
+        "required": [{"kind": "action", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "elevated_risk", "remember": true}]
+        }
+      },
+      {
+        "name": "Category: the table's subject stays when the classifier names another",
+        "operation": "timetable",
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "banking", "verified": true},
+        "required": [{"kind": "access", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Category: a check only the classifier adds on an unknown subject is asked, worded by its subject, never remembered and never answered by a grant",
+        "operation": "new_draft",
+        "table": {"access": "ordinary", "action": "routine", "risk": "low", "category": "unknown"},
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "email", "verified": true},
+        "grants": ["email_access"],
+        "required": [{"kind": "access", "source": "classifier"}],
+        "wording": "email",
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        }
+      },
+      {
+        "name": "Category: a check the table needs on an unknown subject still pauses",
+        "operation": "inbox_read",
+        "table": {"access": "sensitive", "action": "routine", "risk": "low", "category": "unknown"},
+        "prediction": {"access": "clear", "action": "flag", "risk": "low", "category": "email", "verified": true},
+        "required": [{"kind": "access", "source": "table"}, {"kind": "action", "source": "classifier"}],
+        "wording": "email",
+        "expect": {"decision": "pause", "prompts": 0, "reason": "uncertain_category"}
+      }
+    ]
   }
 }

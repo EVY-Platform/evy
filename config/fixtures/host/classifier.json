@@ -1,9 +1,8 @@
 {
   "settings": {
     "valid": {
-      "mode": "shadow",
       "bundle": "bundle",
-      "library": "native/libcatboostmodel.dylib",
+      "library": "native",
       "timeout_ms": 50,
       "queue": 1,
       "max_file_bytes": 65536
@@ -42,9 +41,9 @@
     ],
     "malformed": [
       {
-        "why": "an assisting mode is a separate decision",
+        "why": "the classifier has no mode: it always runs",
         "set": {
-          "mode": "assist"
+          "mode": "off"
         }
       },
       {

@@ -91,6 +91,9 @@ pub struct HostConfig {
     /// The browser the browser tools attach to, when not the owner's own (tests attach to a
     /// throwaway browser profile).
     pub browser: Option<crate::runtime::browser::BrowserChoice>,
+    /// The folder holding the pinned CatBoost library, when not the data folder's own
+    /// (`classifier.library`). Tests share the one `scripts/fetch-classifier.sh` downloads.
+    pub classifier_library: Option<PathBuf>,
 }
 
 impl HostConfig {
@@ -107,6 +110,7 @@ impl HostConfig {
             settings: Arc::new(Settings::defaults()),
             runtime_installs: None,
             browser: None,
+            classifier_library: None,
         }
     }
 
@@ -153,24 +157,18 @@ pub struct Settings {
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
 }
 
-/// Configured classifier mode. Turns currently use only the permission rules in either mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ClassifierMode {
-    Off,
-    Shadow,
-}
-
-/// The `classifier` section of `config/host.json`: the optional CatBoost permission classifier.
-/// Relative paths are inside the data directory. A missing bundle or native library, or a build
-/// without the `permission-catboost` feature, leaves `shadow` behaving as `off`.
+/// The `classifier` section of `config/host.json`: the CatBoost permission classifier, which
+/// scores every native operation. Relative paths are inside the data directory. A missing native
+/// library or a bundle that fails its checks leaves the decision table alone in charge; nothing
+/// turns the classifier off.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassifierSettings {
-    pub mode: ClassifierMode,
-    /// The exported bundle directory (`manifest.json` and one model per head).
+    /// Where the packaged bundle (`manifest.json` and one model per head) is staged, as this
+    /// path with its digest appended.
     pub bundle: PathBuf,
-    /// The pinned CatBoost model library, loaded at runtime.
+    /// The folder holding the pinned CatBoost model library for this platform, loaded at
+    /// runtime ([`HostConfig::classifier_library`] can name another).
     pub library: PathBuf,
     /// Bound on one prediction, queueing included. A later result is dropped.
     #[serde(rename = "timeout_ms", deserialize_with = "operational::millis")]
@@ -182,15 +180,13 @@ pub struct ClassifierSettings {
 }
 
 impl ClassifierSettings {
-    /// The bundle directory for a host whose data directory is `data_dir`.
-    #[cfg(any(test, feature = "permission-catboost"))]
+    /// The bundle staging path for a host whose data directory is `data_dir`.
     pub(crate) fn bundle_dir(&self, data_dir: &Path) -> PathBuf {
         data_dir.join(&self.bundle)
     }
 
-    /// The native library for a host whose data directory is `data_dir`.
-    #[cfg(any(test, feature = "permission-catboost"))]
-    pub(crate) fn library_path(&self, data_dir: &Path) -> PathBuf {
+    /// The library folder for a host whose data directory is `data_dir`.
+    pub(crate) fn library_dir(&self, data_dir: &Path) -> PathBuf {
         data_dir.join(&self.library)
     }
 
@@ -559,7 +555,7 @@ impl Settings {
         &self.views.hermes
     }
 
-    /// The optional permission classifier.
+    /// The permission classifier.
     pub fn classifier(&self) -> &ClassifierSettings {
         &self.classifier
     }
@@ -1081,7 +1077,6 @@ mod tests {
         .unwrap();
         let cases: ClassifierCases = serde_json::from_value(fixture["settings"].clone()).unwrap();
         let defaults = Settings::defaults();
-        assert_eq!(defaults.classifier().mode, ClassifierMode::Off);
 
         let valid: ClassifierSettings = serde_json::from_value(cases.valid.clone()).unwrap();
         let mut accepted = defaults.clone();
@@ -1090,7 +1085,7 @@ mod tests {
         assert_eq!(accepted.classifier(), &valid);
         let data_dir = Path::new(&FX.layout.data_dir);
         assert_eq!(valid.bundle_dir(data_dir), data_dir.join(&valid.bundle));
-        assert_eq!(valid.library_path(data_dir), data_dir.join(&valid.library));
+        assert_eq!(valid.library_dir(data_dir), data_dir.join(&valid.library));
 
         for case in &cases.rejected {
             let settings: ClassifierSettings =

@@ -10,7 +10,6 @@
       "mcp": "http://127.0.0.1:4321/mcp",
       "model": "qwen3.5:9b-mlx",
       "label": "qwen3.5:9b-mlx",
-      "classifier_mode": "off",
       "ollama_context": 65536,
       "pi_context": 65536,
       "data_dir_under_home": "Library/Application Support/EVY/default"
@@ -24,7 +23,6 @@
       "mcp": "http://127.0.0.1:4321/mcp",
       "model": "qwen3.5:9b",
       "label": "qwen3.5:9b",
-      "classifier_mode": "off",
       "ollama_context": 65536,
       "pi_context": 65536,
       "data_dir_under_home": ".local/share/EVY/default"

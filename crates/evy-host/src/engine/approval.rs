@@ -4,8 +4,10 @@
 //! - **Gate calls.** A runtime's gate sends `prepare` before a tool runs. The engine turns the
 //!   call into policy facts ([`super::facts`]), builds one immutable [`Operation`] with a
 //!   host-issued id (a retry of the same tool call with the same arguments keeps it), assesses
-//!   it, matches it against what the owner asked for in this turn (each match is consumed once),
-//!   looks up saved grants and decides. Proceed records the operation as pending with the
+//!   it, has the local classifier score it off the loop (the call waits for the answer, the
+//!   classifier's timeout or the end of the turn) and joins the two answers
+//!   ([`policy::join`]), matches it against what the owner asked for in this turn (each match
+//!   is consumed once), looks up saved grants and decides. Proceed records the operation as pending with the
 //!   authority each check relies on and answers with a one-time permit; deny and pause are
 //!   recorded and answered at once; a question holds the gate's call until the owner answers,
 //!   the question expires, the gate hangs up, or the turn is stopped, switched or shut down.
@@ -26,10 +28,10 @@
 //! - **Lifetime.** All of this belongs to the turn. Stop, expiry, overflow, a switch's drain
 //!   (questions stay answerable until the turn ends) and shutdown retire it: waiting gates are
 //!   denied, permits not yet claimed are cancelled in the store, native requests are answered
-//!   `cancelled`, in-flight intent extraction is cancelled, and a reply that still ends normally
-//!   afterwards is not committed. An accepted Stop wins over that late normal end even when
-//!   nothing was waiting. Expiry and overflow end the turn with a message in its chat,
-//!   scheduled turns included.
+//!   `cancelled`, in-flight intent extraction and scoring are cancelled, and a reply that still
+//!   ends normally afterwards is not committed. An accepted Stop wins over that late normal end
+//!   even when nothing was waiting. Expiry and overflow end the turn with a message in its
+//!   chat, scheduled turns included.
 //! - **Privacy.** Arguments, previews, recipients and amounts are never logged or serialized;
 //!   `Debug` shows ids and states only.
 
@@ -48,8 +50,8 @@ use super::operations::{
     AuditReason, Authority, Code, Event as Audit, Outcome as Observed, Refusal, Source, Verdict,
 };
 use super::policy::{
-    self, Basis, Check, Coverage, Decision, Kind, Operation, Reason, Recurrence, Ruling,
-    TaskSource, TurnContext,
+    self, Basis, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason, Recurrence,
+    Ruling, TaskSource, TurnContext,
 };
 use super::turn::TurnPhase;
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
@@ -96,6 +98,15 @@ pub(super) enum Intent {
 struct IntentExtraction(tokio::task::AbortHandle);
 
 impl Drop for IntentExtraction {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Cancel scoring when the operation's turn is retired, including on early exits.
+struct Scoring(tokio::task::AbortHandle);
+
+impl Drop for Scoring {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -167,12 +178,25 @@ struct GateOp {
     staged: Vec<NewGrant>,
     tool: String,
     tool_call_id: String,
+    /// The decision table's labels.
     assessment: policy::Assessment,
+    /// Set while the local classifier scores this operation. Dropped on retirement, which
+    /// cancels it.
+    scoring: Option<Scoring>,
+    /// What the local classifier said, once it answered in time.
+    prediction: Option<policy::Prediction>,
     shown: Shown,
     /// Latest answer time, shared by extraction and every sequential question.
     deadline: Instant,
     expires_at_ms: i64,
     state: OpState,
+}
+
+impl GateOp {
+    /// Still waiting for its site's subject or for the classifier.
+    fn waits(&self) -> bool {
+        self.naming.is_some() || self.scoring.is_some()
+    }
 }
 
 /// What a browser step's facts are derived from again once its site's subject is known. The
@@ -306,6 +330,27 @@ impl PageNamer for ScriptedPages {
         Ok((self.0)(&page.address, page.title.as_deref())
             .await
             .ok_or(Failure::Unreachable)?)
+    }
+}
+
+/// A classifier answering from a script, for tests (see
+/// `EngineParts::with_classifier_script`).
+pub(super) struct ScriptedClassifier(pub super::ClassifierScript);
+
+#[async_trait]
+impl super::classifier::Score for ScriptedClassifier {
+    async fn score(&self, vector: Vec<String>) -> Result<policy::Prediction, String> {
+        let verified = super::classifier::verified(&vector);
+        let json = (self.0)(vector)
+            .await
+            .ok_or_else(|| String::from("the script gave no answer"))?;
+        let prediction: policy::Prediction =
+            serde_json::from_str(&json).map_err(|e| format!("the script's answer: {e}"))?;
+        // Like the native models: whether the facts were verified comes from the inputs.
+        Ok(policy::Prediction {
+            verified,
+            ..prediction
+        })
     }
 }
 
@@ -560,31 +605,14 @@ impl Core {
             Component::Engine,
             format!("{runtime} asks to use {} (operation {id})", request.tool),
         );
-        // What the classifier would be given: contract words only, never a path, an address or
-        // the owner's words. Nothing scores it yet.
-        match super::classifier::projection::project(op.facts()) {
-            Ok(features) => self.log.debug(
-                Component::Engine,
-                format!(
-                    "classifier inputs {}",
-                    serde_json::json!({
-                        "operation": id,
-                        "runtime": runtime,
-                        "tool": request.tool,
-                        "features": features,
-                    })
-                ),
-            ),
-            Err(e) => self.log.warn(
-                Component::Engine,
-                format!("operation {id} has no classifier inputs: {e:#}"),
-            ),
-        }
+        let scoring = self.start_scoring(&op, generation);
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         turn.approvals.ops.push(GateOp {
             assessment,
+            scoring,
+            prediction: None,
             op,
             naming,
             staged: Vec::new(),
@@ -604,7 +632,7 @@ impl Core {
         self.start_naming();
         let waits = (self.turn.as_ref()).is_some_and(|t| {
             matches!(t.approvals.intent, Intent::Pending)
-                || t.approvals.op(&id).is_some_and(|g| g.naming.is_some())
+                || t.approvals.op(&id).is_some_and(GateOp::waits)
         });
         if !waits {
             self.decide_operation(&id);
@@ -716,6 +744,7 @@ impl Core {
         if matches!(turn.approvals.intent, Intent::Pending) {
             return;
         }
+        named.retain(|id| turn.approvals.op(id).is_some_and(|g| !g.waits()));
         for id in named {
             self.decide_operation(&id);
         }
@@ -776,7 +805,14 @@ impl Core {
             saved.into_iter().map(|s| (s.id, s.grant)).unzip();
         let category = gate.assessment.category.clone();
         let unestablished = facts::unestablished(op);
-        let ruling = policy::decide_gate(op, &gate.assessment, &coverage, &grants);
+        let joined = policy::join(&gate.assessment, gate.prediction.as_ref());
+        if joined.added() {
+            self.log.info(
+                Component::Engine,
+                format!("the local permission model adds a check to operation {id}"),
+            );
+        }
+        let ruling = policy::decide_gate(op, &joined, &coverage, &grants);
 
         // The authority behind every required kind not left to ask, and the owner's requests
         // it spends.
@@ -811,6 +847,7 @@ impl Core {
                         source,
                         verdict: Verdict::Denied,
                         reason: Some(AuditReason::Policy(reason)),
+                        check: None,
                     }),
                 );
             }
@@ -823,6 +860,7 @@ impl Core {
                     source: Source::Policy,
                     verdict: Verdict::Denied,
                     reason: Some(AuditReason::Policy(reason)),
+                    check: None,
                 }),
             ),
             Decision::Proceed => {
@@ -837,6 +875,7 @@ impl Core {
                             source: Source::Policy,
                             verdict: Verdict::Allowed,
                             reason: Some(AuditReason::Policy(Reason::UnestablishedResource)),
+                            check: None,
                         },
                     );
                 }
@@ -887,6 +926,7 @@ impl Core {
         let Some(gate) = turn.approvals.op_mut(id) else {
             return;
         };
+        gate.scoring = None;
         let previous = std::mem::replace(
             &mut gate.state,
             OpState::Closed {
@@ -928,11 +968,16 @@ impl Core {
         let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id)) else {
             return;
         };
+        let joined = policy::join(&gate.assessment, gate.prediction.as_ref());
+        let checks: Vec<(Kind, CheckSource)> = (authority.iter())
+            .filter_map(|(kind, _)| joined.source(*kind).map(|source| (*kind, source)))
+            .collect();
         let begun = match self.store() {
-            Some(store) if store_ok => Some(store.begin(
+            Some(store) if store_ok => Some(store.begin_checked(
                 &gate.op,
                 &gate.assessment.category,
                 &authority,
+                &checks,
                 store.policy_version(),
                 now_ms(),
             )),
@@ -1037,6 +1082,7 @@ impl Core {
                 source: Source::Prompt,
                 verdict: Verdict::Requested,
                 reason: Some(AuditReason::Policy(check.reason)),
+                check: Some(check.source),
             },
         );
         let Some(turn) = self.turn.as_mut() else {
@@ -1349,6 +1395,7 @@ impl Core {
                     source: Source::Prompt,
                     verdict: Verdict::Denied,
                     reason: Some(AuditReason::Policy(check.reason)),
+                    check: Some(check.source),
                 }),
             );
             return;
@@ -1432,6 +1479,169 @@ impl Core {
             },
         };
         self.emit(Event::GrantRevoked { grant, outcome });
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The local classifier
+    // -----------------------------------------------------------------------------------------
+
+    /// Load the classifier the engine was given, off the loop. Until it is ready, and for good
+    /// if it fails, the decision table alone decides.
+    pub(super) fn start_classifier(&mut self) {
+        use super::ClassifierSource;
+        use crate::api::ClassifierStatus;
+        match self.classifier_source.take() {
+            None | Some(ClassifierSource::Absent) => {
+                self.snap.classifier =
+                    ClassifierStatus::Unavailable(String::from("this host was started without it"));
+            }
+            Some(ClassifierSource::Ready(scorer)) => {
+                self.classifier = Some(scorer);
+                self.snap.classifier = ClassifierStatus::Ready;
+            }
+            Some(ClassifierSource::Packaged) => {
+                let settings = self.config.settings.classifier().clone();
+                let data_dir = self.config.data_dir.clone();
+                let library_dir = (self.config.classifier_library.clone())
+                    .unwrap_or_else(|| settings.library_dir(&data_dir));
+                self.snap.classifier = ClassifierStatus::Starting;
+                self.spawn_task(
+                    async move {
+                        let loaded = tokio::task::spawn_blocking(move || {
+                            super::classifier::start(&settings, &data_dir, &library_dir)
+                        })
+                        .await;
+                        let result = match loaded {
+                            Ok(Ok(classifier)) => {
+                                let description = classifier.describe();
+                                let scorer: std::sync::Arc<dyn super::classifier::Score> =
+                                    std::sync::Arc::new(classifier);
+                                Ok((scorer, description))
+                            }
+                            Ok(Err(e)) => Err(e.to_string()),
+                            Err(e) => Err(format!("loading stopped: {e}")),
+                        };
+                        super::TaskMsg::ClassifierStarted { result }
+                    },
+                    |panic| super::TaskMsg::ClassifierStarted {
+                        result: Err(format!("loading panicked: {panic}")),
+                    },
+                );
+            }
+        }
+    }
+
+    pub(super) fn on_classifier_started(
+        &mut self,
+        result: Result<(std::sync::Arc<dyn super::classifier::Score>, String), String>,
+    ) {
+        use crate::api::ClassifierStatus;
+        match result {
+            Ok((scorer, description)) => {
+                self.log.info(
+                    Component::Engine,
+                    format!("the local permission model is ready: {description}"),
+                );
+                self.classifier = Some(scorer);
+                self.snap.classifier = ClassifierStatus::Ready;
+            }
+            Err(reason) => {
+                self.log.warn(
+                    Component::Engine,
+                    format!(
+                        "the local permission model is unavailable, so the decision table alone \
+                         decides: {reason}"
+                    ),
+                );
+                self.snap.classifier = ClassifierStatus::Unavailable(reason);
+            }
+        }
+    }
+
+    /// Score `op`'s projected inputs off the loop, if the classifier is ready. The operation
+    /// waits for the answer, the classifier's timeout or the end of its turn.
+    fn start_scoring(&mut self, op: &Operation, generation: u64) -> Option<Scoring> {
+        let scorer = self.classifier.clone()?;
+        // Contract words only: never a path, an address, a page's subject or the owner's words.
+        let vector = match super::classifier::projection::project(op.facts()) {
+            Ok(vector) => vector,
+            Err(e) => {
+                self.log.warn(
+                    Component::Engine,
+                    format!(
+                        "operation {} has no inputs for the local permission model, so the \
+                         decision table alone decides: {e:#}",
+                        op.id()
+                    ),
+                );
+                return None;
+            }
+        };
+        let timeout = self.config.settings.classifier().timeout;
+        let operation = op.id().to_owned();
+        let failed = operation.clone();
+        let task = self.spawn_task(
+            async move {
+                let result = match tokio::time::timeout(timeout, scorer.score(vector)).await {
+                    Ok(result) => result,
+                    Err(_) => Err(String::from("no answer in time")),
+                };
+                super::TaskMsg::Classified {
+                    generation,
+                    operation,
+                    result,
+                }
+            },
+            move |panic| super::TaskMsg::Classified {
+                generation,
+                operation: failed,
+                result: Err(format!("scoring panicked: {panic}")),
+            },
+        );
+        Some(Scoring(task))
+    }
+
+    /// The classifier answered for operation `id` of turn `generation`. An answer for another
+    /// turn, for an operation already decided or after its timeout is dropped. A failure leaves
+    /// the table's answer.
+    pub(super) fn on_classified(
+        &mut self,
+        generation: u64,
+        id: &str,
+        result: Result<policy::Prediction, String>,
+    ) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        if turn.generation != generation {
+            return;
+        }
+        let intent_pending = matches!(turn.approvals.intent, Intent::Pending);
+        let Some(gate) = turn.approvals.op_mut(id) else {
+            return;
+        };
+        if gate.scoring.take().is_none() || !matches!(gate.state, OpState::Held { .. }) {
+            return;
+        }
+        match result {
+            Ok(prediction) => {
+                self.log.debug(
+                    Component::Engine,
+                    format!("operation {id}: the local permission model says {prediction:?}"),
+                );
+                gate.prediction = Some(prediction);
+            }
+            Err(reason) => self.log.info(
+                Component::Engine,
+                format!(
+                    "no answer from the local permission model for operation {id} ({reason}), \
+                     so the decision table alone decides"
+                ),
+            ),
+        }
+        if !intent_pending && !gate.waits() {
+            self.decide_operation(id);
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1549,7 +1759,7 @@ impl Core {
             return;
         };
         let held: Vec<String> = (turn.approvals.ops.iter())
-            .filter(|g| matches!(g.state, OpState::Held { .. }) && g.naming.is_none())
+            .filter(|g| matches!(g.state, OpState::Held { .. }) && !g.waits())
             .map(|g| g.op.id().to_owned())
             .collect();
         for id in held {
@@ -1642,6 +1852,7 @@ impl Core {
                     source: Source::Policy,
                     verdict: Verdict::Denied,
                     reason: Some(AuditReason::Store(Code::Cancelled)),
+                    check: None,
                 }),
             );
         }
@@ -1659,9 +1870,12 @@ impl Core {
             return;
         };
         let approvals = &mut turn.approvals;
-        // Cancel the call and discard any result already queued.
+        // Cancel the calls and discard any result already queued.
         approvals.extraction = None;
         approvals.intent = Intent::None;
+        for gate in approvals.ops.iter_mut() {
+            gate.scoring = None;
+        }
         if !approvals.questions.is_empty() {
             approvals.interrupted = true;
         }
@@ -1694,6 +1908,7 @@ impl Core {
                             source: Source::Policy,
                             verdict: Verdict::Denied,
                             reason: Some(AuditReason::Store(code)),
+                            check: None,
                         }
                     })
                 });

@@ -20,6 +20,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{Contract, Head, LoadError, features};
+use crate::config::Os;
 use crate::contracts::{FeatureKind, PERMISSION_FEATURES, PERMISSIONS, wire_name};
 
 /// `config/contracts/permission-classifier.json`.
@@ -52,18 +53,20 @@ static POLICY_SHA256: LazyLock<String> = LazyLock::new(|| {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ClassifierContract {
-    /// The CatBoost release the bundle and the library come from.
-    #[allow(dead_code)] // provenance, recorded beside the library digests
+    /// The CatBoost release the bundle and the libraries come from.
     pub catboost_version: String,
-    /// Native libraries accepted, by digest. Any other file is refused before it is loaded.
+    /// Native libraries accepted, one per platform, by digest. Any other file is refused before
+    /// it is loaded.
     pub libraries: Vec<PinnedLibrary>,
+    /// How a developer or CI machine gets the library for its platform.
+    pub fetch: Fetch,
     /// File name of the bundle manifest.
     pub manifest: String,
-    /// SHA-256 of the manifest of the approved bundle in `config/classifier/bundle/`. The
-    /// manifest pins every model, threshold and margin in it. Verified at start once the host
-    /// embeds the bundle.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// SHA-256 of the manifest of the approved bundle in `config/classifier/bundle/`, which the
+    /// host embeds. The manifest pins every model, threshold and margin in it.
     pub manifest_sha256: String,
+    /// How the embedded bundle is staged under the data directory.
+    pub staging: Staging,
     /// Extension of each head's model file (`<head>.<extension>`).
     pub model_extension: String,
     /// Heads in bundle order, each with the class that flags a check (none for category).
@@ -72,9 +75,7 @@ pub(super) struct ClassifierContract {
     pub unknown_class: String,
     pub evidence: EvidenceContract,
     /// The CatBoost prediction type requested: raw scores, turned into probabilities here.
-    #[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
     pub prediction_type: String,
-    #[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
     pub class_info: ClassInfoContract,
     /// Largest absolute probability difference from Python accepted for a golden vector.
     pub parity_tolerance: f64,
@@ -84,14 +85,46 @@ pub(super) struct ClassifierContract {
     pub margin_tolerance: MarginTolerance,
 }
 
+/// One platform's CatBoost model library.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PinnedLibrary {
+    /// The operating system it runs on.
+    pub os: Os,
+    /// Rust's names for the processors it runs on (`std::env::consts::ARCH`).
+    pub arch: Vec<String>,
+    /// The same platform as `uname` names it, for `scripts/fetch-classifier.sh`.
+    pub uname: Uname,
     pub file: String,
-    /// Where the file was obtained.
-    #[allow(dead_code)] // provenance
+    /// Where the file is published.
     pub source: String,
     pub sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Uname {
+    pub system: String,
+    pub machines: Vec<String>,
+}
+
+/// `scripts/fetch-classifier.sh` and where it puts the library by default: `dir` in Cargo's
+/// target directory (`CARGO_TARGET_DIR`, else `target` in the repository).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Fetch {
+    pub script: String,
+    pub target: String,
+    pub dir: String,
+}
+
+/// The staged bundle is `<bundle>-<first digest_chars of the manifest digest>`; a copy being
+/// written starts with `temporary_prefix`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Staging {
+    pub digest_chars: usize,
+    pub temporary_prefix: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,7 +146,6 @@ pub(super) struct EvidenceContract {
 /// Where a model records its class names.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
 pub(super) struct ClassInfoContract {
     /// Model info key holding a JSON object.
     pub key: String,
@@ -160,7 +192,42 @@ impl ClassifierContract {
                 "{} needs a sha256 digest",
                 library.file
             );
+            ensure!(
+                !library.arch.is_empty()
+                    && !library.uname.system.is_empty()
+                    && !library.uname.machines.is_empty()
+                    && library.source.ends_with(&library.file),
+                "{} needs its platform and where it is published",
+                library.file
+            );
         }
+        for os in Os::ALL {
+            let mut arches: Vec<&String> = (self.libraries.iter())
+                .filter(|l| l.os == os)
+                .flat_map(|l| &l.arch)
+                .collect();
+            let all = arches.len();
+            arches.sort();
+            arches.dedup();
+            ensure!(
+                all > 0 && arches.len() == all,
+                "{} needs exactly one library per processor",
+                os.as_str()
+            );
+        }
+        ensure!(
+            ![&self.fetch.script, &self.fetch.target, &self.fetch.dir]
+                .iter()
+                .any(|path| path.is_empty()),
+            "the classifier library needs its fetch script and folder"
+        );
+        ensure!(
+            self.manifest_sha256.len() == Sha256::output_size() * 2
+                && self.staging.digest_chars > 0
+                && self.staging.digest_chars <= self.manifest_sha256.len()
+                && !self.staging.temporary_prefix.is_empty(),
+            "the bundle needs a digest and a staging name"
+        );
         for tolerance in [
             self.parity_tolerance,
             self.probability_sum_tolerance,
@@ -178,6 +245,24 @@ impl ClassifierContract {
     /// The contract entry of `head`.
     pub(super) fn head(&self, head: Head) -> &HeadContract {
         &self.heads[head.index()]
+    }
+
+    /// The library pinned for `os` on processor `arch`.
+    pub(super) fn library(&self, os: Os, arch: &str) -> Option<&PinnedLibrary> {
+        (self.libraries.iter()).find(|l| l.os == os && l.arch.iter().any(|a| a == arch))
+    }
+
+    /// The library pinned for the machine this runs on.
+    pub(super) fn this_library(&self) -> Result<&PinnedLibrary, LoadError> {
+        let os = Os::current().map_err(|e| LoadError::Library(e.to_string()))?;
+        self.library(os, std::env::consts::ARCH).ok_or_else(|| {
+            LoadError::Library(format!(
+                "no CatBoost {} library is pinned for {} on {}",
+                self.catboost_version,
+                os.as_str(),
+                std::env::consts::ARCH
+            ))
+        })
     }
 
     /// Position of the evidence fact in the feature vector.
@@ -421,6 +506,145 @@ pub(super) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, 
         golden: manifest.golden,
         models,
     })
+}
+
+/// The approved bundle of `config/classifier/bundle/`, compiled in: each file's name and bytes.
+fn packaged() -> [(String, &'static [u8]); 5] {
+    let model = |head: Head| {
+        model_path(Path::new(""), head)
+            .to_string_lossy()
+            .into_owned()
+    };
+    [
+        (
+            CONTRACT.manifest.clone(),
+            include_bytes!("../../../../../config/classifier/bundle/manifest.json"),
+        ),
+        (
+            model(Head::Access),
+            include_bytes!("../../../../../config/classifier/bundle/access.cbm"),
+        ),
+        (
+            model(Head::Action),
+            include_bytes!("../../../../../config/classifier/bundle/action.cbm"),
+        ),
+        (
+            model(Head::Risk),
+            include_bytes!("../../../../../config/classifier/bundle/risk.cbm"),
+        ),
+        (
+            model(Head::Category),
+            include_bytes!("../../../../../config/classifier/bundle/category.cbm"),
+        ),
+    ]
+}
+
+/// Where the packaged bundle is staged for `bundle` (the configured path in the data
+/// directory): that path with the start of the pinned manifest digest appended.
+pub(super) fn staged_dir(bundle: &Path) -> PathBuf {
+    let short = &CONTRACT.manifest_sha256[..CONTRACT.staging.digest_chars];
+    let name = bundle
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    bundle.with_file_name(format!("{name}-{short}"))
+}
+
+/// Write the packaged bundle beside `bundle`, by digest, unless an intact copy is already
+/// there, and remove older copies. Like a runtime's gate, the folder appears whole or not at
+/// all, and the owner may read it but not change it. Returns the staged folder.
+///
+/// The packaged manifest must be the pinned one; the staged copy must hold exactly the packaged
+/// files, byte for byte, or it is written again.
+pub(super) fn stage(bundle: &Path) -> Result<PathBuf, LoadError> {
+    let files = packaged();
+    if sha256(files[0].1) != CONTRACT.manifest_sha256 {
+        return Err(LoadError::Malformed(
+            "the packaged bundle is not the pinned one".into(),
+        ));
+    }
+    let staged = staged_dir(bundle);
+    let fail =
+        |path: &Path, e: anyhow::Error| LoadError::Unreadable(path.to_owned(), format!("{e:#}"));
+    let parent = staged.parent().map(Path::to_owned).unwrap_or_default();
+    crate::config::create_private_dir(&parent).map_err(|e| fail(&parent, e))?;
+    if staged.symlink_metadata().is_ok() && !intact(&staged, &files) {
+        remove(&staged).map_err(|e| fail(&staged, e))?;
+    }
+    let name = bundle
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temporary_name = format!("{}{name}-", CONTRACT.staging.temporary_prefix);
+    if staged.symlink_metadata().is_err() {
+        let temporary = parent.join(format!("{temporary_name}{}", uuid::Uuid::new_v4().simple()));
+        let written = write_all(&temporary, &files).and_then(|()| {
+            std::fs::rename(&temporary, &staged)
+                .map_err(|e| anyhow::anyhow!("staging {}: {e}", staged.display()))
+        });
+        if let Err(e) = written {
+            let _ = remove(&temporary);
+            return Err(fail(&staged, e));
+        }
+    }
+    if !intact(&staged, &files) {
+        return Err(LoadError::Malformed(format!(
+            "{} does not hold the packaged bundle",
+            staged.display()
+        )));
+    }
+    // Older bundles, and copies an interrupted start left behind.
+    let own = format!("{name}-");
+    let entries = std::fs::read_dir(&parent).map_err(|e| fail(&parent, e.into()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if path != staged && (file.starts_with(&own) || file.starts_with(&temporary_name)) {
+            remove(&path).map_err(|e| fail(&path, e))?;
+        }
+    }
+    Ok(staged)
+}
+
+fn write_all(dir: &Path, files: &[(String, &[u8])]) -> anyhow::Result<()> {
+    crate::config::create_private_dir(dir)?;
+    for (name, bytes) in files {
+        crate::runtime::write_atomic(&dir.join(name), bytes)?;
+    }
+    set_mode(dir, crate::contracts::FILES.sealed_dir_mode)
+}
+
+/// A real folder holding exactly the packaged files, as regular files with the packaged bytes.
+fn intact(dir: &Path, files: &[(String, &[u8])]) -> bool {
+    let is_dir = dir.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let names: BTreeSet<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let wanted: BTreeSet<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    is_dir
+        && names == wanted
+        && files.iter().all(|(name, bytes)| {
+            let path = dir.join(name);
+            path.symlink_metadata().is_ok_and(|m| m.is_file())
+                && std::fs::read(&path).is_ok_and(|found| found == *bytes)
+        })
+}
+
+fn remove(path: &Path) -> anyhow::Result<()> {
+    if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        set_mode(path, crate::contracts::FILES.private_dir_mode)?;
+    }
+    crate::runtime::install::remove_path(path)
+}
+
+fn set_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| anyhow::anyhow!("setting the mode of {}: {e}", path.display()))
 }
 
 /// `<dir>/<head>.<extension>`.
@@ -783,10 +1007,49 @@ pub(super) mod tests {
         }
     }
 
+    /// The packaged bundle is the tracked one, staged by digest: a second start keeps the
+    /// intact copy, a changed copy is written again, and older copies are removed.
+    #[test]
+    fn the_packaged_bundle_is_staged_by_digest_and_rewritten_when_changed() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (name, bytes) in packaged() {
+            let tracked = std::fs::read(root.join("config/classifier/bundle").join(&name)).unwrap();
+            assert!(tracked == bytes, "{name} is the tracked file");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("classifier/bundle");
+        let older = bundle.with_file_name("bundle-older");
+        std::fs::create_dir_all(&older).unwrap();
+        let staged = stage(&bundle).unwrap();
+        assert_eq!(staged, staged_dir(&bundle));
+        assert!(!older.exists(), "older copies are removed");
+        assert!(
+            staged
+                .to_string_lossy()
+                .ends_with(&CONTRACT.manifest_sha256[..CONTRACT.staging.digest_chars])
+        );
+        verify(&staged, limit()).unwrap();
+        let mode = {
+            use std::os::unix::fs::PermissionsExt as _;
+            staged.metadata().unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!(mode, crate::contracts::FILES.sealed_dir_mode);
+        assert_eq!(stage(&bundle).unwrap(), staged, "an intact copy is kept");
+
+        // A changed model is noticed at the next start and written again.
+        set_mode(&staged, crate::contracts::FILES.private_dir_mode).unwrap();
+        let model = model_path(&staged, Head::Risk);
+        let mut bytes = std::fs::read(&model).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&model, bytes).unwrap();
+        assert!(verify(&staged, limit()).is_err());
+        assert_eq!(stage(&bundle).unwrap(), staged);
+        verify(&staged, limit()).unwrap();
+    }
+
     /// Just below, at and just above each calibrated threshold, with the positive class not on
     /// top (so only the threshold can flag it) and on top (where it flags as the winner).
     #[test]
-    #[ignore = "needs the exported permission bundle"]
     fn exported_bundle_verifies_and_thresholds_hold_at_the_boundary() {
         let dir = real_bundle();
         let verified = verify(&dir, limit()).unwrap();
@@ -823,7 +1086,6 @@ pub(super) mod tests {
 
     /// A flipped model byte fails its digest check. The native library is not opened.
     #[test]
-    #[ignore = "needs the exported permission bundle"]
     fn classifier_refuses_a_bad_checksum() {
         let tmp = tempfile::tempdir().unwrap();
         copy_bundle(tmp.path());

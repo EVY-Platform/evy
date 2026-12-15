@@ -169,7 +169,9 @@ impl Core {
     ) -> ApprovalView {
         let text = &*TEXT;
         let labels = &text.labels;
-        let subject = (text.subjects.get(check.category.as_str()))
+        // An unknown subject is worded by the one the classifier predicted, where it named one.
+        let worded = check.wording.as_ref().unwrap_or(&check.category);
+        let subject = (text.subjects.get(worded.as_str()))
             .or_else(|| text.subjects.get(Category::unknown().as_str()))
             .cloned()
             .unwrap_or_default();

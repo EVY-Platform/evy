@@ -1162,7 +1162,7 @@ mod tests {
     /// each time and a lower one may be remembered for its site, and only there.
     #[test]
     fn tool_facts_page_subjects_rule_as_the_decision_table_says() {
-        use crate::engine::policy::{Coverage, Decision, Grant, Selector, decide_gate};
+        use crate::engine::policy::{Coverage, Decision, Grant, Joined, Selector, decide_gate};
         let table = table();
         let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
         assert!(!FX.page_rulings.is_empty());
@@ -1193,7 +1193,8 @@ mod tests {
                 };
                 let op = derive_on(&ruling.arguments);
                 let assessment = assess(&op);
-                let ruled = decide_gate(&op, &assessment, &Coverage::none(&op), &[]);
+                let ruled =
+                    decide_gate(&op, &Joined::table(&assessment), &Coverage::none(&op), &[]);
                 let checks = match ruled.decision {
                     Decision::Proceed => Vec::new(),
                     Decision::Ask(checks) => checks,
@@ -1222,7 +1223,12 @@ mod tests {
                         revoked: false,
                     })
                     .collect();
-                let again = decide_gate(&op, &assessment, &Coverage::none(&op), &grants);
+                let again = decide_gate(
+                    &op,
+                    &Joined::table(&assessment),
+                    &Coverage::none(&op),
+                    &grants,
+                );
                 assert!(matches!(again.decision, Decision::Proceed), "{name}");
                 let mut moved = ruling.arguments.clone();
                 let mut url = url::Url::parse(moved["url"].as_str().unwrap()).unwrap();
@@ -1251,8 +1257,12 @@ mod tests {
                         .unwrap()
                 };
                 let assessed = assess(&elsewhere);
-                let there =
-                    decide_gate(&elsewhere, &assessed, &Coverage::none(&elsewhere), &grants);
+                let there = decide_gate(
+                    &elsewhere,
+                    &Joined::table(&assessed),
+                    &Coverage::none(&elsewhere),
+                    &grants,
+                );
                 assert!(matches!(there.decision, Decision::Ask(_)), "{name}");
             }
         }

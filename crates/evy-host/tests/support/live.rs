@@ -131,9 +131,13 @@ pub fn live_config(name: &str, path: &Path) -> HostConfig {
     shared_installs(HostConfig::new(name, path).with_settings(live_settings()))
 }
 
-/// `config` with the runtime installs every live test shares (never the owner's data folder).
+/// `config` with the runtime installs every live test shares (never the owner's data folder),
+/// and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
 pub fn shared_installs(mut config: HostConfig) -> HostConfig {
     config.runtime_installs = Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&LIVE.installs_dir));
+    config.classifier_library = Some(evy_host::engine::fetched_library_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    ));
     config
 }
 

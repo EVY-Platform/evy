@@ -409,6 +409,8 @@ pub struct AuditView {
     pub outcome: AuditOutcome,
     /// One plain sentence, e.g. "I declined an email action."
     pub summary: String,
+    /// EVY's own classifier added this check; the decision table alone would not have asked.
+    pub added_by_evy: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -597,6 +599,21 @@ pub struct HostSnapshot {
     pub pending_approvals: Vec<ApprovalView>,
     /// The permissions I asked EVY to remember on this host.
     pub grants: Vec<GrantView>,
+    /// Whether EVY's local classifier is scoring each step beside the decision table.
+    pub classifier: ClassifierStatus,
+}
+
+/// The local permission classifier, which can add a check to any native step and never remove
+/// one. While it is not ready the decision table alone decides every step.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
+pub enum ClassifierStatus {
+    /// Loading at host start.
+    #[default]
+    Starting,
+    Ready,
+    /// Why it could not start (for the log and diagnostics; not shown to the owner as is).
+    Unavailable(String),
 }
 
 impl HostSnapshot {
@@ -625,6 +642,7 @@ impl HostSnapshot {
             missed_schedules: Vec::new(),
             pending_approvals: Vec::new(),
             grants: Vec::new(),
+            classifier: ClassifierStatus::default(),
         }
     }
 

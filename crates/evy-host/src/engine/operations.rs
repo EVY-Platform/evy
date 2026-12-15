@@ -34,7 +34,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::grants::{PermissionStore, StoreUnavailable, approval_kind, from_word, grant_in, word};
-use super::policy::{Category, Kind, Operation, Reason, TaskSource};
+use super::policy::{Category, CheckSource, Kind, Operation, Reason, TaskSource};
 use crate::api::{AuditOutcome, AuditView};
 use crate::contracts::{PERMISSION_STORE, PERMISSIONS, fill};
 
@@ -292,6 +292,8 @@ pub(crate) struct Event {
     pub source: Source,
     pub verdict: Verdict,
     pub reason: Option<AuditReason>,
+    /// Which answer required the check, when the decision concerns one.
+    pub check: Option<CheckSource>,
 }
 
 /// One audit event as written.
@@ -306,14 +308,16 @@ pub(super) struct Row<'a> {
     pub source: Source,
     pub reason: Option<AuditReason>,
     pub outcome: AuditOutcome,
+    /// Which answer required the check this event concerns.
+    pub check: Option<CheckSource>,
 }
 
 /// Append an audit event, in a transaction that [`PermissionStore::audited`] prunes.
 pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO audit(ts_ms, operation, grant_id, generation, kind, category,
-                           policy_version, source, reason, outcome)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                           policy_version, source, reason, outcome, check_source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             row.ts_ms,
             row.operation,
@@ -324,7 +328,8 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
             row.policy_version,
             word(&row.source),
             row.reason.map(AuditReason::word),
-            word(&row.outcome)
+            word(&row.outcome),
+            row.check.map(|check| word(&check))
         ],
     )
     .context("appending an audit event")?;
@@ -356,6 +361,7 @@ impl Record {
             source,
             reason: None,
             outcome,
+            check: None,
         }
     }
 }
@@ -403,11 +409,13 @@ struct Held {
     grant: Option<String>,
     expires_at_ms: Option<i64>,
     spent: bool,
+    /// Which answer required the check it meets.
+    check: Option<CheckSource>,
 }
 
 fn authorities_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<Held>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT kind, source, grant_id, expires_at_ms, spent FROM authorities
+        "SELECT kind, source, grant_id, expires_at_ms, spent, check_source FROM authorities
          WHERE operation = ?1 ORDER BY kind",
     )?;
     let rows = stmt.query_map([id], |row| {
@@ -417,17 +425,19 @@ fn authorities_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<Held>> {
             row.get::<_, Option<String>>(2)?,
             row.get::<_, Option<i64>>(3)?,
             row.get::<_, bool>(4)?,
+            row.get::<_, Option<String>>(5)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (kind, source, grant, expires_at_ms, spent) = row?;
+        let (kind, source, grant, expires_at_ms, spent, check) = row?;
         out.push(Held {
             kind: from_word(&kind)?,
             source: from_word(&source)?,
             grant,
             expires_at_ms,
             spent,
+            check: check.as_deref().map(from_word).transpose()?,
         });
     }
     Ok(out)
@@ -531,18 +541,33 @@ impl PermissionStore {
         })
     }
 
-    /// Record `op` as pending on `authority`, one entry per kind of check it needed (none for
-    /// an operation the policy let proceed by itself). `category` is its assessed subject and
-    /// `policy_version` the decision table it was decided under.
-    ///
-    /// Repeating the request for a pending operation with the same digest changes nothing. An
-    /// operation that never reached dispatch, or failed with no effect, is begun again with this
-    /// fresh authority. One that was dispatched is refused.
+    /// [`PermissionStore::begin_checked`] with no record of which answer required each check.
+    #[cfg(test)]
     pub(crate) fn begin(
         &self,
         op: &Operation,
         category: &Category,
         authority: &[(Kind, Authority)],
+        policy_version: u32,
+        now_ms: i64,
+    ) -> Result<Begun, Refusal> {
+        self.begin_checked(op, category, authority, &[], policy_version, now_ms)
+    }
+
+    /// Record `op` as pending on `authority`, one entry per kind of check it needed (none for
+    /// an operation the policy let proceed by itself), with which answer required each check
+    /// (`checks`). `category` is its assessed subject and `policy_version` the decision table
+    /// it was decided under.
+    ///
+    /// Repeating the request for a pending operation with the same digest changes nothing. An
+    /// operation that never reached dispatch, or failed with no effect, is begun again with this
+    /// fresh authority. One that was dispatched is refused.
+    pub(crate) fn begin_checked(
+        &self,
+        op: &Operation,
+        category: &Category,
+        authority: &[(Kind, Authority)],
+        checks: &[(Kind, CheckSource)],
         policy_version: u32,
         now_ms: i64,
     ) -> Result<Begun, Refusal> {
@@ -637,16 +662,20 @@ impl PermissionStore {
                     Authority::PromptResponse { expires_at_ms } => (None, Some(*expires_at_ms)),
                     Authority::OwnerRequest => (None, None),
                 };
+                let check = (checks.iter())
+                    .find(|(k, _)| k == kind)
+                    .map(|(_, check)| word(check));
                 tx.execute(
                     "INSERT INTO authorities(operation, kind, source, grant_id, expires_at_ms,
-                                             spent)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                                             spent, check_source)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
                     params![
                         op.id(),
                         word(kind),
                         word(&held.source()),
                         grant,
-                        expires_at_ms
+                        expires_at_ms,
+                        check
                     ],
                 )?;
             }
@@ -748,6 +777,7 @@ impl PermissionStore {
                 let mut row = record.row(now_ms, h.source, AuditOutcome::Allowed);
                 row.kind = Some(h.kind);
                 row.grant = h.grant.as_deref();
+                row.check = h.check;
                 append(tx, &row)?;
             }
             if held.is_empty() {
@@ -896,6 +926,7 @@ impl PermissionStore {
                     source: event.source,
                     reason: event.reason,
                     outcome: event.verdict.outcome(),
+                    check: event.check,
                 },
             )
         })
@@ -926,7 +957,8 @@ impl PermissionStore {
         limit: usize,
     ) -> Result<Vec<AuditView>, StoreUnavailable> {
         let mut stmt = conn.prepare_cached(
-            "SELECT ts_ms, kind, category, source, outcome FROM audit ORDER BY id DESC LIMIT ?1",
+            "SELECT ts_ms, kind, category, source, outcome, check_source FROM audit
+             ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
             Ok((
@@ -935,20 +967,23 @@ impl PermissionStore {
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (ts_ms, kind, category, source, outcome) = row?;
+            let (ts_ms, kind, category, source, outcome, check) = row?;
             let kind: Option<Kind> = kind.as_deref().map(from_word).transpose()?;
             let source: Source = from_word(&source)?;
             let outcome: AuditOutcome = from_word(&outcome)?;
+            let check: Option<CheckSource> = check.as_deref().map(from_word).transpose()?;
             out.push(AuditView {
                 ts_ms,
                 kind: kind.map(approval_kind),
-                summary: sentence(outcome, source, kind, &category),
+                summary: sentence(outcome, source, kind, check, &category),
                 category,
                 outcome,
+                added_by_evy: check == Some(CheckSource::Classifier),
             });
         }
         Ok(out)
@@ -964,13 +999,20 @@ impl PermissionStore {
 }
 
 /// The owner's sentence for one audit event.
-fn sentence(outcome: AuditOutcome, source: Source, kind: Option<Kind>, category: &str) -> String {
+fn sentence(
+    outcome: AuditOutcome,
+    source: Source,
+    kind: Option<Kind>,
+    check: Option<CheckSource>,
+    category: &str,
+) -> String {
     let history = &PERMISSION_STORE.history;
     let text = (history.sentences.iter())
         .find(|s| {
             s.outcome == outcome
                 && s.source.is_none_or(|wanted| wanted == source)
                 && s.kind.is_none_or(|wanted| Some(wanted) == kind)
+                && s.check.is_none_or(|wanted| Some(wanted) == check)
         })
         .map(|s| s.text.as_str())
         .expect("every outcome has a sentence for any source and kind");
@@ -1057,7 +1099,7 @@ mod tests {
             .prepare(
                 "SELECT quote(ts_ms) || quote(operation) || quote(grant_id) || quote(generation)
                      || quote(kind) || quote(category) || quote(policy_version) || quote(source)
-                     || quote(reason) || quote(outcome)
+                     || quote(reason) || quote(outcome) || quote(check_source)
                  FROM audit",
             )
             .unwrap();
@@ -1657,6 +1699,7 @@ mod tests {
                     source: Source::Policy,
                     verdict: Verdict::Requested,
                     reason: Some(AuditReason::Policy(Reason::ConsequentialAction)),
+                    check: Some(CheckSource::Classifier),
                 },
                 FX.now_ms,
             )
@@ -1702,12 +1745,17 @@ mod tests {
                         source: said.source,
                         verdict: said.verdict,
                         reason: None,
+                        check: said.check,
                     },
                     FX.now_ms,
                 )
                 .unwrap();
             let latest = &store.history(1).unwrap()[0];
             assert_eq!(latest.summary, said.text);
+            assert_eq!(
+                latest.added_by_evy,
+                said.check == Some(CheckSource::Classifier)
+            );
             assert_eq!(latest.kind, said.kind.map(approval_kind));
             assert_eq!(latest.outcome, said.verdict.outcome());
         }
@@ -1716,9 +1764,12 @@ mod tests {
         for outcome in crate::contracts::PERMISSION_STORE.outcomes.iter() {
             for source in Source::ALL {
                 for kind in [None, Some(Kind::Access), Some(Kind::Action)] {
-                    let text =
-                        sentence(*outcome, source, kind, category(&op("x", "send")).as_str());
-                    assert!(text.contains(subject.as_str()), "{text}");
+                    let checks = CheckSource::ALL.map(Some);
+                    for check in std::iter::once(None).chain(checks) {
+                        let category = category(&op("x", "send"));
+                        let text = sentence(*outcome, source, kind, check, category.as_str());
+                        assert!(text.contains(subject.as_str()), "{text}");
+                    }
                 }
             }
         }

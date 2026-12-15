@@ -330,47 +330,47 @@ mod tests {
     use serde_json::Value;
 
     use super::super::bundle::{self, model_path, sha256};
-    use super::super::tests::{FX, copy_bundle, settings};
+    use super::super::tests::{FX, copy_bundle, repo, settings};
     use super::super::*;
 
-    /// The pinned library: `EVY_TEST_CATBOOST_LIBRARY`, else the git-ignored download under
-    /// `training/permissions/artifacts/native/`.
+    /// The pinned library for this platform: `EVY_TEST_CATBOOST_LIBRARY`, else where
+    /// `scripts/fetch-classifier.sh` puts it. Missing, the test fails and says how to get it.
     fn real_library() -> PathBuf {
         let path = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../training/permissions/artifacts/native")
-                    .join(&CONTRACT.libraries[0].file)
+                let library = CONTRACT.this_library().unwrap();
+                super::super::fetched_library_dir(&repo()).join(&library.file)
             });
         assert!(
             path.is_file(),
-            "no CatBoost library at {} (set EVY_TEST_CATBOOST_LIBRARY or download \
-             it as training/permissions/README.md describes)",
-            path.display()
+            "no CatBoost library at {}: run {} (or set EVY_TEST_CATBOOST_LIBRARY)",
+            path.display(),
+            CONTRACT.fetch.script
         );
         path
     }
 
-    /// The real bundle and library copied into a fresh data directory, laid out as the
-    /// fixture's settings say, after `edit` changes the bundle.
-    fn host(edit: impl FnOnce(&Path)) -> (tempfile::TempDir, ClassifierSettings) {
+    /// The bundle under test and the real library, copied into a fresh folder, after `edit`
+    /// changes the bundle. Returns the folder, the settings, the bundle and the library.
+    fn host(edit: impl FnOnce(&Path)) -> (tempfile::TempDir, ClassifierSettings, PathBuf, PathBuf) {
         let library = real_library();
-        let settings = settings();
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = settings.bundle_dir(tmp.path());
-        copy_bundle(&dir);
-        let target = settings.library_path(tmp.path());
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::copy(library, target).unwrap();
-        edit(&dir);
         let settings = ClassifierSettings {
             max_file_bytes: crate::config::Settings::defaults()
                 .classifier()
                 .max_file_bytes,
-            ..settings
+            ..settings()
         };
-        (tmp, settings)
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = settings.bundle_dir(tmp.path());
+        copy_bundle(&dir);
+        let target = settings
+            .library_dir(tmp.path())
+            .join(library.file_name().unwrap());
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(library, &target).unwrap();
+        edit(&dir);
+        (tmp, settings, dir, target)
     }
 
     fn edit_manifest(dir: &Path, edit: impl FnOnce(&mut Value)) {
@@ -393,20 +393,18 @@ mod tests {
     }
 
     fn load(edit: impl FnOnce(&Path)) -> Result<Classifier, LoadError> {
-        let (tmp, settings) = host(edit);
-        Classifier::load(&settings, tmp.path())
+        let (_tmp, settings, bundle, library) = host(edit);
+        Classifier::load(&settings, &bundle, &library)
     }
 
     /// Scores every golden vector and prints per-head probability drift from the exported
     /// scores. The same Rust decision function runs on both score sets, so agreement means the
     /// decision stayed stable and a mistake shared by both calls stays hidden.
     #[tokio::test]
-    #[ignore = "needs the exported permission bundle and the pinned CatBoost library"]
     async fn classifier_golden_vectors_match_python() {
-        let (tmp, settings) = host(|_| {});
-        let classifier = Classifier::load(&settings, tmp.path()).unwrap();
-        let verified =
-            bundle::verify(&settings.bundle_dir(tmp.path()), settings.max_file_bytes).unwrap();
+        let (_tmp, settings, bundle, library) = host(|_| {});
+        let classifier = Classifier::load(&settings, &bundle, &library).unwrap();
+        let verified = bundle::verify(&bundle, settings.max_file_bytes).unwrap();
         let mut drift = [0.0_f64; 4];
         for golden in &verified.golden {
             let got = classifier
@@ -442,14 +440,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the exported permission bundle and the pinned CatBoost library"]
     fn classifier_refuses_swapped_model_files() {
         let result = load(|dir| swap_models(dir, Head::Access, Head::Action));
         assert!(matches!(result, Err(LoadError::SwappedHeads)), "{result:?}");
     }
 
     #[test]
-    #[ignore = "needs the exported permission bundle and the pinned CatBoost library"]
     fn classifier_refuses_a_model_of_another_dimension() {
         let result = load(|dir| swap_models(dir, Head::Action, Head::Category));
         assert!(
@@ -463,38 +459,37 @@ mod tests {
     fn classifier_reports_a_missing_or_unpinned_library() {
         let settings = settings();
         let tmp = tempfile::tempdir().unwrap();
-        bundle::tests::write_synthetic(&settings.bundle_dir(tmp.path()), |_| {});
-        let library = settings.library_path(tmp.path());
+        let bundle = settings.bundle_dir(tmp.path());
+        bundle::tests::write_synthetic(&bundle, |_| {});
+        let library = settings
+            .library_dir(tmp.path())
+            .join(&CONTRACT.this_library().unwrap().file);
         std::fs::create_dir_all(library.parent().unwrap()).unwrap();
         std::fs::write(&library, b"not the pinned library").unwrap();
-        let result = Classifier::load(&settings, tmp.path());
+        let result = Classifier::load(&settings, &bundle, &library);
         assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
         std::fs::remove_file(&library).unwrap();
-        let startup = Startup::start(&settings, tmp.path());
-        assert!(
-            matches!(startup, Startup::Unavailable(LoadError::Library(_))),
-            "{startup:?}"
-        );
-        assert!(startup.classifier().is_none());
+        let result = Classifier::load(&settings, &bundle, &library);
+        assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
     }
 
-    /// Startup reads only the data directory: a copied bundle and library, no network and no
-    /// training checkout.
+    /// Startup reads only the data directory and the library folder: the packaged bundle is
+    /// staged there, no network and no training checkout.
     #[tokio::test]
-    #[ignore = "needs the exported permission bundle and the pinned CatBoost library"]
     async fn classifier_starts_offline_from_the_data_directory() {
-        let (tmp, settings) = host(|_| {});
-        let startup = tokio::task::spawn_blocking({
+        let library = real_library();
+        let settings = crate::config::Settings::defaults().classifier().clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let libraries = tmp.path().join("libraries");
+        std::fs::create_dir_all(&libraries).unwrap();
+        std::fs::copy(&library, libraries.join(library.file_name().unwrap())).unwrap();
+        let classifier = tokio::task::spawn_blocking({
             let dir = tmp.path().to_owned();
-            move || Startup::start(&settings, &dir)
+            move || super::super::start(&settings, &dir, &libraries)
         })
         .await
-        .unwrap();
-        let classifier = match &startup {
-            Startup::Shadow(classifier) => classifier,
-            Startup::Unavailable(error) => panic!("{error}"),
-            Startup::Off => panic!("permission classifier off"),
-        };
+        .unwrap()
+        .unwrap_or_else(|e| panic!("{e}"));
         let vector = FX.predictions[0].vector.clone();
         let got = classifier.predict_vector(vector).await.unwrap();
         for head in Head::ALL {

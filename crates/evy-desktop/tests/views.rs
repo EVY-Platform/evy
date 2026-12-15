@@ -14,9 +14,9 @@ use evy_desktop::chat_view::{ApprovalPrompt, Row, choice_id};
 use evy_desktop::settings::{AppAction, DesktopSettings, LayoutSettings, desktop};
 use evy_host::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
-    AuditOutcome, AuditView, ChunkKind, Command, Event, GrantView, HostSnapshot, LogLevel, LogLine,
-    ModelState, OwnerDecision, PeerState, PeerStatus, RevokeOutcome, RuntimeState, SwitchStatus,
-    SwitchStep,
+    AuditOutcome, AuditView, ChunkKind, ClassifierStatus, Command, Event, GrantView, HostSnapshot,
+    LogLevel, LogLine, ModelState, OwnerDecision, PeerState, PeerStatus, RevokeOutcome,
+    RuntimeState, SwitchStatus, SwitchStep,
 };
 use evy_host::config::{Os, PerOs};
 use evy_host::engine::EngineHandle;
@@ -1068,6 +1068,30 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
             text: "draft".into()
         }]
     );
+}
+
+/// When EVY's own second look at each step could not start, the status line says its rules
+/// decide alone; while it starts or once it runs, nothing is added.
+#[gpui::test]
+fn the_status_line_says_when_evy_checks_steps_with_its_rules_alone(cx: &mut TestAppContext) {
+    let (app, cx, fx) = open_app(cx, ready_snapshot());
+    let status = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, cx| a.chat().read(cx).status_line())
+            .to_string()
+    };
+    let model = ready_snapshot().model.model;
+    assert_eq!(status(&app, cx), format!("Ready · {model}"));
+    fx.set_snapshot(|s| s.classifier = ClassifierStatus::Unavailable("no library".into()));
+    cx.run_until_parked();
+    let text = status(&app, cx);
+    assert_eq!(
+        text,
+        format!("Ready · {model} · EVY is checking each step with its rules alone")
+    );
+    assert!(!text.contains("library"), "{text}");
+    fx.set_snapshot(|s| s.classifier = ClassifierStatus::Ready);
+    cx.run_until_parked();
+    assert_eq!(status(&app, cx), format!("Ready · {model}"));
 }
 
 #[gpui::test]
@@ -2203,6 +2227,8 @@ struct AuditFixture {
     category: String,
     outcome: AuditOutcome,
     summary: String,
+    #[serde(default)]
+    added_by_evy: bool,
 }
 
 fn ap() -> &'static ApprovalFixture {
@@ -2273,6 +2299,7 @@ fn history() -> Vec<AuditView> {
             category: h.category.clone(),
             outcome: h.outcome,
             summary: h.summary.clone(),
+            added_by_evy: h.added_by_evy,
         })
         .collect()
 }
@@ -2960,7 +2987,14 @@ fn approval_history_tells_declined_completed_and_uncertain_apart(cx: &mut TestAp
             Some(expected.as_str()),
             "outcome {i}"
         );
+        // A check EVY added on its own is marked; the table's are not.
+        assert_eq!(
+            has(cx, &format!("history-{i}-added")),
+            lines[i].added_by_evy,
+            "outcome {i}"
+        );
     }
+    assert!(lines.iter().any(|l| l.added_by_evy));
     assert_eq!(rows(&app, cx), before, "never added to the transcript");
     assert!(
         !summary(&rows(&app, cx))

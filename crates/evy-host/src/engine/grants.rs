@@ -433,6 +433,7 @@ impl Ended<'_> {
                 source: Source::OwnerRequest,
                 reason: Some(AuditReason::Store(self.code)),
                 outcome: AuditOutcome::Revoked,
+                check: None,
             },
         )?;
         operations::invalidate_by_grant(tx, self.id, self.code, now_ms)
@@ -816,6 +817,9 @@ pub(super) mod tests {
         pub source: Source,
         pub verdict: operations::Verdict,
         pub text: String,
+        /// Which answer required the check.
+        #[serde(default)]
+        pub check: Option<crate::engine::policy::CheckSource>,
     }
 
     #[derive(Deserialize)]

@@ -16,7 +16,7 @@ use crate::api::AuditOutcome;
 use crate::engine::intent::Term;
 use crate::engine::operations::{Code, Source, State};
 use crate::engine::policy::{
-    AccessLabel, ActionLabel, Audience, EffectKind, Kind, Reason, Risk, Sensitivity,
+    AccessLabel, ActionLabel, Audience, CheckSource, EffectKind, Kind, Reason, Risk, Sensitivity,
 };
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Frequency, ScheduleStatus};
@@ -363,6 +363,8 @@ pub(crate) struct PermissionStoreContract {
     pub side_files: Vec<String>,
     pub states: Vec<State>,
     pub sources: Vec<Source>,
+    /// Which answer required a check: the decision table, the local classifier or both.
+    pub check_sources: Vec<CheckSource>,
     pub outcomes: Vec<AuditOutcome>,
     /// The store's own reason codes, beside the policy's.
     pub reasons: Vec<Code>,
@@ -387,6 +389,9 @@ pub(crate) struct HistorySentence {
     pub outcome: AuditOutcome,
     pub source: Option<Source>,
     pub kind: Option<Kind>,
+    /// Which answer required the check; absent matches any.
+    #[serde(default)]
+    pub check: Option<CheckSource>,
     /// Mentions `{subject}`.
     pub text: String,
 }
@@ -433,6 +438,10 @@ impl PermissionStoreContract {
             "sources must list every source in order"
         );
         ensure!(
+            self.check_sources == CheckSource::ALL,
+            "check sources must list every check source in order"
+        );
+        ensure!(
             self.outcomes == AUDIT_OUTCOMES,
             "outcomes must list every audit outcome in order"
         );
@@ -452,10 +461,10 @@ impl PermissionStoreContract {
         }
         for outcome in AUDIT_OUTCOMES {
             ensure!(
-                self.history
-                    .sentences
-                    .iter()
-                    .any(|s| s.outcome == outcome && s.source.is_none() && s.kind.is_none()),
+                self.history.sentences.iter().any(|s| s.outcome == outcome
+                    && s.source.is_none()
+                    && s.kind.is_none()
+                    && s.check.is_none()),
                 "the {} outcome needs a sentence for any source and kind",
                 wire_name(&outcome)
             );

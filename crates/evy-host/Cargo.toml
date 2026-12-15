@@ -44,12 +44,6 @@ proc-macro2.workspace = true
 quote.workspace = true
 serde.workspace = true
 
-[features]
-# The CatBoost permission classifier. Off by default: the default build never needs the native
-# library. With it on, the pinned CatBoost model library is loaded at runtime from a configured
-# path, so the binary still links and starts without it.
-permission-catboost = []
-
 [lib]
 path = "src/lib.rs"
 

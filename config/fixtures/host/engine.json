@@ -390,6 +390,10 @@
     "changed_arguments": {
       "selector": "#buy-yearly"
     },
+    "predictions": {
+      "clears": {"access": "clear", "action": "clear", "risk": "low", "category": "files"},
+      "flags_action": {"access": "clear", "action": "flag", "risk": "low", "category": "files"}
+    },
     "malformed_intent": "{\"requests\": [",
     "intents": {
       "taxes": {

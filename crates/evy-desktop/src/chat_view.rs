@@ -19,8 +19,8 @@
 use std::collections::HashSet;
 
 use evy_host::api::{
-    ChunkKind, Command, ConversationHistory, ConversationTurn, Event, HistoryRequest, HostSnapshot,
-    ModelState, PeerStatus, RuntimeState, SwitchStep, ToolActivity,
+    ChunkKind, ClassifierStatus, Command, ConversationHistory, ConversationTurn, Event,
+    HistoryRequest, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep, ToolActivity,
 };
 use evy_host::runtime::RuntimeKind;
 use gpui::{
@@ -383,6 +383,13 @@ impl ChatView {
                         "{text} · EVY may ask me more often while the model is on another computer"
                     )
                 }
+            }
+            _ => text,
+        };
+        // EVY's own second look at each step could not start: its rules decide alone.
+        let text = match (&s.runtime.state, &s.classifier) {
+            (RuntimeState::Ready | RuntimeState::Busy, ClassifierStatus::Unavailable(_)) => {
+                format!("{text} · EVY is checking each step with its rules alone")
             }
             _ => text,
         };

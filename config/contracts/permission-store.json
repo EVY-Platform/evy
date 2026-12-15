@@ -11,6 +11,7 @@
     "pending", "dispatching", "completed", "failed", "unknown", "expired", "cancelled", "revoked"
   ],
   "sources": ["owner_request", "prompt", "grant", "policy", "recovery"],
+  "check_sources": ["table", "classifier", "both"],
   "outcomes": [
     "requested", "allowed", "denied", "expired", "cancelled", "revoked", "dispatched",
     "completed", "failed", "unknown"
@@ -44,6 +45,9 @@
       "unknown": "something EVY could not identify"
     },
     "sentences": [
+      {"outcome": "requested", "source": null, "kind": "access", "check": "classifier", "text": "EVY added a check of its own and asked me before looking at {subject}."},
+      {"outcome": "requested", "source": null, "kind": "action", "check": "classifier", "text": "EVY added a check of its own and asked me about an action involving {subject}."},
+      {"outcome": "requested", "source": null, "kind": null, "check": "classifier", "text": "EVY added a check of its own and asked me about {subject}."},
       {"outcome": "requested", "source": null, "kind": "access", "text": "EVY asked me before looking at {subject}."},
       {"outcome": "requested", "source": null, "kind": "action", "text": "EVY asked me about an action involving {subject}."},
       {"outcome": "requested", "source": null, "kind": null, "text": "EVY asked me about {subject}."},

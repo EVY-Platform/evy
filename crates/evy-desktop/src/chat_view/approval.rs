@@ -888,6 +888,23 @@ impl ChatView {
                                     .text_color(t.palette.secondary_foreground)
                                     .child(summary),
                             )
+                            // The decision table alone would not have asked: EVY's own check did.
+                            .when(line.added_by_evy, |el| {
+                                let added = "EVY added this check";
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("history-{i}-added")))
+                                        .test_support()
+                                        .aria_label(added)
+                                        .flex_none()
+                                        .px(t.spacing.sm)
+                                        .rounded(t.radii.small)
+                                        .bg(t.palette.elevated)
+                                        .text_size(t.text.small)
+                                        .text_color(t.palette.muted_foreground)
+                                        .child(added),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_none()
