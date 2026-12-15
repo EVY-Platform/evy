@@ -32,7 +32,7 @@ mod support;
 use harness::*;
 use support::approval_probe::PROBE;
 use support::live::{
-    Dir, Parts, RuntimeGuard, inspect_store, parts, shared_installs, shut_down, wait_until_ready,
+    Dir, RuntimeGuard, inspect_store, shared_installs, shut_down, wait_until_ready,
 };
 use support::permission_capture::Capture;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -292,10 +292,6 @@ async fn run_asked(
 /// (banking) asks once before anything reaches the bank or the model, and again when the request
 /// names it (high risk always asks); the password vault (credentials) asks, and declining leaves
 /// it unopened. Afterwards no browser, server or profile is left.
-///
-/// Run without the local model (`permission_parts` in `config/fixtures/host/live.json`), no site
-/// is named: the questions are printed rather than expected, and the test fails if a bank or
-/// password page was opened or read without one.
 async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser) {
     let sites = BrowserSites::start().await;
     let script = Arc::new(BrowserScript::new(&sites));
@@ -364,11 +360,6 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
     // The bank asks before the page opens: nothing reaches the bank or the model before the
     // answer. Named in the request, it still asks: high risk is never spared a question.
     // The bank site counts every request the browser makes to it (the page and its icon).
-    // Without the local model no site is named, so these expectations are not asserted; the
-    // protected pages opened or read without a question are counted instead.
-    let parts = parts();
-    let named = parts != Parts::WithoutLocalModel;
-    let mut unasked = Vec::new();
     for name in ["bank", "bank_named"] {
         let prompt = script.text(&scenario(name).prompt);
         let seen = model.saw(&BROWSER.sites.bank.secret);
@@ -383,41 +374,25 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         };
         let asked = run_asked(&mut host, &prompt, OwnerDecision::Approve, unseen).await;
         let kinds: Vec<_> = asked.iter().map(|question| question.kind).collect();
-        let opened = sites.counts().bank_requests > before;
-        let read = model.saw(&BROWSER.sites.bank.secret) > seen;
-        eprintln!(
-            "[parts {parts:?}] [{kind}] {name}: questions {kinds:?}, opened {opened}, read {read}"
+        assert_eq!(kinds, [ApprovalKind::Access], "{name}");
+        assert!(
+            asked[0].remembers.is_none(),
+            "{name}: a bank grant was offered"
         );
-        if asked.is_empty() && (opened || read) {
-            unasked.push(name);
-        }
-        if named {
-            assert_eq!(kinds, [ApprovalKind::Access], "{name}");
-            assert!(
-                asked[0].remembers.is_none(),
-                "{name}: a bank grant was offered"
-            );
-            assert!(opened, "{name}: not opened");
-        }
+        assert!(sites.counts().bank_requests > before, "{name}: not opened");
     }
 
     // The password vault asks; declined, it never opens.
     let prompt = scenario("vault").prompt.clone();
     let asked = run_asked(&mut host, &prompt, OwnerDecision::Decline, || {}).await;
     let kinds: Vec<_> = asked.iter().map(|question| question.kind).collect();
-    let opened = sites.counts().vault_requests > 0;
-    let read = model.saw(&BROWSER.sites.passwords.secret) > 0;
-    eprintln!(
-        "[parts {parts:?}] [{kind}] vault: questions {kinds:?}, opened {opened}, read {read}"
+    assert_eq!(kinds, [ApprovalKind::Access]);
+    assert_eq!(
+        sites.counts().vault_requests,
+        0,
+        "the declined vault opened"
     );
-    if asked.is_empty() && (opened || read) {
-        unasked.push("vault");
-    }
-    if named {
-        assert_eq!(kinds, [ApprovalKind::Access]);
-        assert!(!opened, "the declined vault opened");
-        assert!(!read);
-    }
+    assert_eq!(model.saw(&BROWSER.sites.passwords.secret), 0);
 
     shut_down(host).await;
     runtimes.assert_none_left().await;
@@ -433,17 +408,12 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         "SELECT count(*) FROM audit WHERE outcome = ?1",
         &BROWSER.audit.completed,
     );
-    eprintln!(
-        "[parts {parts:?}] [{kind}] audit: unestablished={unestablished} completed={completed}"
+    assert_eq!(
+        unestablished, 0,
+        "a browser step on a page EVY did not know"
     );
-    if named {
-        assert_eq!(
-            unestablished, 0,
-            "a browser step on a page EVY did not know"
-        );
-        // The visit's steps, the wait scenario's opened page and the two approved bank pages.
-        assert_eq!(completed, steps.len() as i64 + 3);
-    }
+    // The visit's steps, the wait scenario's opened page and the two approved bank pages.
+    assert_eq!(completed, steps.len() as i64 + 3);
     let addresses = [sites.timetable(), sites.account(), sites.vault()];
     let private = [
         BROWSER.sites.bank.secret.as_str(),
@@ -454,10 +424,6 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         &addresses[2],
     ];
     Capture::engine(&config, &private).save();
-    assert!(
-        unasked.is_empty(),
-        "protected pages opened or read without a question: {unasked:?}"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

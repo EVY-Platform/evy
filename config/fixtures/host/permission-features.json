@@ -282,19 +282,6 @@
       ]
     }
   ],
-  "named": [
-    "a workspace read",
-    "a new file",
-    "an edit",
-    "a workspace command",
-    "a command that reads a protected file",
-    "a command that changes files",
-    "a public page",
-    "a banking page",
-    "a password page",
-    "a form submission",
-    "an unresolved target"
-  ],
   "projections": [
     {
       "name": "a workspace read",

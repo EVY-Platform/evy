@@ -841,45 +841,9 @@ pub(super) mod tests {
         ));
     }
 
-    /// The tracked bundle is the approved one: it verifies, and its manifest has the pinned digest.
-    #[test]
-    fn tracked_bundle_verifies_and_matches_the_pinned_digest() {
-        let root = repo();
-        let dir = root.join("config/classifier/bundle");
-        let tracked = [
-            "config/classifier/bundle/access.cbm",
-            "config/classifier/bundle/action.cbm",
-            "config/classifier/bundle/category.cbm",
-            "config/classifier/bundle/manifest.json",
-            "config/classifier/bundle/risk.cbm",
-        ];
-        let mut found: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.file_name().is_some_and(|name| name != ".DS_Store"))
-            .collect();
-        found.sort();
-        let expected: Vec<_> = tracked.iter().map(|file| root.join(file)).collect();
-        assert_eq!(
-            found, expected,
-            "the bundle holds the four heads and their manifest"
-        );
-        let files = read_bundle(&dir);
-        let verified = verify(&files).unwrap();
-        assert_eq!(verified.models.len(), Head::ALL.len());
-        assert_eq!(sha256(&files[&CONTRACT.manifest]), CONTRACT.manifest_sha256);
-        for policy in &verified.policies {
-            assert_eq!(
-                policy.mode,
-                Mode::Threshold,
-                "{} is calibrated",
-                policy.head
-            );
-        }
-    }
-
-    /// The compiled-in bundle is the tracked one and verifies against the pin. A changed model,
-    /// a changed manifest and a model whose recorded digest is wrong are each refused.
+    /// The compiled-in bundle is the tracked one (the four heads and their manifest, nothing
+    /// else), verifies against the pin and is calibrated. A changed model, a changed manifest
+    /// and a model whose recorded digest is wrong are each refused.
     #[test]
     fn the_embedded_bundle_is_the_tracked_one_and_any_change_is_refused() {
         let packaged = packaged();
@@ -888,7 +852,14 @@ pub(super) mod tests {
         for (name, bytes) in &packaged {
             assert!(tracked[name] == *bytes, "{name} is the tracked file");
         }
-        embedded().unwrap();
+        for policy in &embedded().unwrap().policies {
+            assert_eq!(
+                policy.mode,
+                Mode::Threshold,
+                "{} is calibrated",
+                policy.head
+            );
+        }
 
         let mut changed: Files<Vec<u8>> = (packaged.iter())
             .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
@@ -955,19 +926,5 @@ pub(super) mod tests {
                 assert_eq!(got.decision, expected, "{} at {value:e}", policy.head);
             }
         }
-    }
-
-    /// A flipped model byte fails its digest check. The native library is not opened.
-    #[test]
-    fn classifier_refuses_a_bad_checksum() {
-        let mut files = read_bundle(&real_bundle());
-        let model = files.get_mut(&model_file(Head::Risk)).unwrap();
-        let last = model.len() - 1;
-        model[last] ^= 1;
-        let result = verify(&files);
-        assert!(
-            matches!(result, Err(LoadError::Checksum(Head::Risk))),
-            "{result:?}"
-        );
     }
 }

@@ -647,9 +647,9 @@ def _captured_section(lines, captured):
     lines.append("")
 
 
-def captured_vectors(models, manifest, policies, path=CAPTURE):
+def captured_vectors(models, manifest, policies):
     """How each head answers the vectors the host projected in the live suites."""
-    document = io_util.read_json(path)
+    document = io_util.read_json(CAPTURE)
     counts = {}
     for operation in document["operations"]:
         vector = tuple(operation["features"])

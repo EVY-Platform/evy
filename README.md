@@ -171,8 +171,6 @@ cargo test --locked -p evy-host --lib classifier::replay
 cargo test --release --locked -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture
 ```
 
-To run the engine's live suites without one of the two helpers, set `EVY_TEST_PERMISSION_PARTS` to `without_local_model` (the scripted model refuses every request EVY makes of it) or `without_classifier` (the classifier library folder is an empty folder in the test's data directory). Unset, both run. The suites print what each run had and asked, one `[parts …]` line per test.
-
 `--no-fail-fast` runs every live binary even when one fails.
 
 ### Test on Linux

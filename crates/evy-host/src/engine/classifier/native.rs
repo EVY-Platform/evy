@@ -427,12 +427,8 @@ mod tests {
     /// no training checkout.
     #[tokio::test]
     async fn classifier_starts_offline_from_the_data_directory() {
-        let library = real_library();
         let settings = crate::config::Settings::defaults().classifier().clone();
-        let tmp = tempfile::tempdir().unwrap();
-        let libraries = tmp.path().join("libraries");
-        std::fs::create_dir_all(&libraries).unwrap();
-        std::fs::copy(&library, libraries.join(library.file_name().unwrap())).unwrap();
+        let libraries = real_library().parent().unwrap().to_owned();
         let classifier =
             tokio::task::spawn_blocking(move || super::super::start(&settings, &libraries))
                 .await

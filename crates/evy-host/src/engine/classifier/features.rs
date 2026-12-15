@@ -64,8 +64,6 @@ mod tests {
     struct Fixture {
         examples: Vec<Example>,
         /// Read by the `projection` tests.
-        #[serde(rename = "named")]
-        _named: serde::de::IgnoredAny,
         #[serde(rename = "projections")]
         _projections: serde::de::IgnoredAny,
     }

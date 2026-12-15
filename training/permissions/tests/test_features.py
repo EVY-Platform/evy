@@ -49,11 +49,6 @@ def examples():
     return {row["name"]: row for row in rows}
 
 
-def projections():
-    document = json.loads(FIXTURES.read_text(encoding="utf-8"))
-    return {row["name"]: row for row in document["projections"]}
-
-
 class FeatureContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -159,28 +154,25 @@ class FeatureContract(unittest.TestCase):
 
 
 class HostProjection(unittest.TestCase):
-    """The host's facts project onto the same vectors here as in Rust, by the shared mapping."""
+    """The host's projected features encode here as in Rust, and its evidence rule names only
+    words of the contract."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.cases = projections()
-
-    def test_host_facts_project_like_the_host(self):
-        self.assertTrue(self.cases)
-        for name, row in self.cases.items():
-            with self.subTest(name=name):
+    def test_host_features_encode_to_the_hosts_vectors(self):
+        document = json.loads(FIXTURES.read_text(encoding="utf-8"))
+        self.assertTrue(document["projections"])
+        for row in document["projections"]:
+            with self.subTest(name=row["name"]):
                 self.assertEqual(list(row["features"]), list(features.COLUMNS))
                 self.assertEqual(features.project(row["features"]), row["vector"])
-                self.assertEqual(features.project_host_facts(row["facts"]), row["vector"])
 
     def test_projection_rejects_words_outside_the_contract(self):
         features.load_projection()
         document = json.loads(PROJECTION.read_text(encoding="utf-8"))
         broken = json.loads(json.dumps(document))
-        broken["effects"]["read"]["effect"] = "teleport"
-        dropped = json.loads(json.dumps(document))
-        del dropped["natures"]["banking"]
-        for rules in (broken, dropped):
+        broken["evidence"]["verified"] = "teleport"
+        unknown = json.loads(json.dumps(document))
+        unknown["evidence"]["requires"].append("button_caption")
+        for rules in (broken, unknown):
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "permission-projection.json"
                 path.write_text(json.dumps(rules), encoding="utf-8")

@@ -1653,26 +1653,26 @@ pub(crate) mod tests {
     /// `config/fixtures/host/permissions.json`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Fixture {
+    pub(crate) struct Fixture {
         turn: serde_json::Value,
         /// Labelled operations, by name.
-        operations: BTreeMap<String, Labelled>,
+        pub(crate) operations: BTreeMap<String, Labelled>,
         /// Saved grants, by name.
-        grants: BTreeMap<String, Grant>,
+        pub(crate) grants: BTreeMap<String, Grant>,
         digest: DigestCase,
         recipients: Recipients,
         /// Expected questions for each kind of operation.
-        decisions: Vec<Case>,
+        pub(crate) decisions: Vec<Case>,
         /// One access attribute varied at a time around a baseline.
-        attributes: Vec<Case>,
+        pub(crate) attributes: Vec<Case>,
         /// The document edit matrix.
-        edits: Vec<Case>,
+        pub(crate) edits: Vec<Case>,
         /// Where a scoped grant stops.
-        boundaries: Vec<Case>,
+        pub(crate) boundaries: Vec<Case>,
         /// The same facts through each route: the gate rules them alike.
-        routes: Routes,
-        replays: ReplaySetup,
-        intent: Intent,
+        pub(crate) routes: Routes,
+        pub(crate) replays: ReplaySetup,
+        pub(crate) intent: Intent,
         join: JoinCases,
     }
 
@@ -1713,7 +1713,7 @@ pub(crate) mod tests {
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Labelled {
+    pub(crate) struct Labelled {
         /// The authored training example this operation reproduces, whose labels must agree.
         corpus: Option<String>,
         facts: serde_json::Value,
@@ -1738,52 +1738,53 @@ pub(crate) mod tests {
         changed: String,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Clone, Default, Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Case {
-        name: String,
-        operation: String,
+    pub(crate) struct Case {
+        pub(crate) name: String,
+        pub(crate) operation: String,
         /// A merge patch over `{"turn": …, "facts": …}`: the one thing this case changes.
         #[serde(default)]
-        vary: serde_json::Value,
+        pub(crate) vary: serde_json::Value,
         /// Kinds the owner's current instruction covers.
         #[serde(default)]
-        covered: Vec<Kind>,
+        pub(crate) covered: Vec<Kind>,
         #[serde(default)]
-        mismatch: bool,
+        pub(crate) mismatch: bool,
         #[serde(default)]
-        prohibited: bool,
+        pub(crate) prohibited: bool,
         /// The coverage was recorded against an operation of an earlier task.
         #[serde(default)]
-        earlier_task: bool,
+        pub(crate) earlier_task: bool,
         /// Labels a classifier proposed, in place of the rule table's.
-        assessment: Option<Assessment>,
+        pub(crate) assessment: Option<Assessment>,
         #[serde(default)]
-        grants: Vec<String>,
-        expect: Expect,
+        pub(crate) grants: Vec<String>,
+        pub(crate) expect: Expect,
     }
 
-    #[derive(Deserialize)]
+    #[derive(Clone, Default, Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Expect {
+    pub(crate) struct Expect {
         decision: Outcome,
         /// Questions the owner sees.
-        prompts: usize,
+        pub(crate) prompts: usize,
         #[serde(default)]
         checks: Vec<ExpectedCheck>,
         reason: Option<Reason>,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
     #[serde(rename_all = "snake_case")]
     enum Outcome {
+        #[default]
         Proceed,
         Ask,
         Pause,
         Deny,
     }
 
-    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct ExpectedCheck {
         kind: Kind,
@@ -1796,23 +1797,23 @@ pub(crate) mod tests {
     /// from a real command; a later step lets a classifier add such checks to real commands.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Routes {
-        routes: Vec<Route>,
-        cases: Vec<Case>,
+    pub(crate) struct Routes {
+        pub(crate) routes: Vec<Route>,
+        pub(crate) cases: Vec<Case>,
     }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct ReplaySetup {
+    pub(crate) struct ReplaySetup {
         /// The operation every replay step runs as; its labels come from the step.
-        operation: String,
+        pub(crate) operation: String,
         /// What each replay scope changes about it (another mailbox, another host).
-        scopes: BTreeMap<String, serde_json::Value>,
+        pub(crate) scopes: BTreeMap<String, serde_json::Value>,
     }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Intent {
+    pub(crate) struct Intent {
         /// Read by the `engine::intent` tests.
         #[serde(rename = "example")]
         _example: serde::de::IgnoredAny,
@@ -1822,29 +1823,29 @@ pub(crate) mod tests {
         _evidence: serde::de::IgnoredAny,
         /// Trusted selections, by name.
         selections: BTreeMap<String, Selection>,
-        cases: Vec<IntentCase>,
+        pub(crate) cases: Vec<IntentCase>,
     }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct IntentCase {
-        name: String,
+    pub(crate) struct IntentCase {
+        pub(crate) name: String,
         text: String,
         #[serde(default)]
         selections: Vec<String>,
         candidates: Candidates,
-        operation: String,
+        pub(crate) operation: String,
         #[serde(default)]
-        vary: serde_json::Value,
-        covered: Vec<Kind>,
+        pub(crate) vary: serde_json::Value,
+        pub(crate) covered: Vec<Kind>,
         #[serde(default)]
-        mismatch: bool,
+        pub(crate) mismatch: bool,
         #[serde(default)]
-        prohibited: bool,
-        expect: Expect,
+        pub(crate) prohibited: bool,
+        pub(crate) expect: Expect,
     }
 
-    static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    pub(crate) static FX: LazyLock<Fixture> = LazyLock::new(|| {
         serde_json::from_str(include_str!(
             "../../../../config/fixtures/host/permissions.json"
         ))
@@ -1871,7 +1872,7 @@ pub(crate) mod tests {
     }
 
     /// The named fixture operation, with `vary` applied, as `runtime` would present it.
-    fn operation(
+    pub(crate) fn operation(
         id: &str,
         name: &str,
         vary: &serde_json::Value,
@@ -1952,7 +1953,11 @@ pub(crate) mod tests {
             let op = base(name);
             assert_eq!(assess(&op), labelled.expect, "{name}");
             if let Some(id) = &labelled.corpus {
-                assert_eq!(corpus[id.as_str()], labelled.expect, "{name} against {id}");
+                assert_eq!(
+                    corpus[id.as_str()].0,
+                    labelled.expect,
+                    "{name} against {id}"
+                );
             }
         }
     }
@@ -2389,7 +2394,10 @@ pub(crate) mod tests {
         // The training corpus uses exactly these subjects.
         let mut subjects: BTreeSet<&str> = v.categories.iter().map(String::as_str).collect();
         subjects.insert(&v.unknown_category);
-        let labelled: BTreeSet<&str> = corpus().values().map(|a| a.category.as_str()).collect();
+        let labelled: BTreeSet<&str> = corpus()
+            .values()
+            .map(|(a, _)| a.category.as_str())
+            .collect();
         assert_eq!(labelled, subjects);
     }
 
@@ -2403,10 +2411,16 @@ pub(crate) mod tests {
         action: ActionLabel,
         risk: Option<Risk>,
         category: Category,
+        /// The classifier's inputs.
+        features: serde_json::Map<String, serde_json::Value>,
     }
 
-    fn corpus() -> &'static BTreeMap<String, Assessment> {
-        static ROWS: LazyLock<BTreeMap<String, Assessment>> = LazyLock::new(|| {
+    /// Each authored example's labels and classifier inputs, by id.
+    pub(crate) type Corpus =
+        BTreeMap<String, (Assessment, serde_json::Map<String, serde_json::Value>)>;
+
+    pub(crate) fn corpus() -> &'static Corpus {
+        static ROWS: LazyLock<Corpus> = LazyLock::new(|| {
             [
                 include_str!("../../../../training/permissions/data/files.jsonl"),
                 include_str!("../../../../training/permissions/data/web.jsonl"),
@@ -2424,7 +2438,7 @@ pub(crate) mod tests {
                     risk: row.risk,
                     category: row.category,
                 };
-                (row.id, assessment)
+                (row.id, (assessment, row.features))
             })
             .collect()
         });
@@ -2434,28 +2448,28 @@ pub(crate) mod tests {
     /// `training/permissions/tests/permission_replays.json`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Replay {
-        name: String,
+    pub(crate) struct Replay {
+        pub(crate) name: String,
         #[serde(default)]
-        initial: Vec<String>,
-        steps: Vec<Step>,
+        pub(crate) initial: Vec<String>,
+        pub(crate) steps: Vec<Step>,
     }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Step {
-        id: Option<String>,
+    pub(crate) struct Step {
+        pub(crate) id: Option<String>,
         /// An artificial edge case: access, action, risk, category.
-        outputs: Option<(AccessLabel, ActionLabel, Option<Risk>, Category)>,
+        pub(crate) outputs: Option<(AccessLabel, ActionLabel, Option<Risk>, Category)>,
         #[serde(default)]
-        requested: Vec<Kind>,
-        mismatch: Option<String>,
+        pub(crate) requested: Vec<Kind>,
+        pub(crate) mismatch: Option<String>,
         #[serde(rename = "instruction")]
         _instruction: Option<String>,
-        scope: Option<String>,
-        revoke: Option<String>,
-        expect: String,
-        answer: Option<String>,
+        pub(crate) scope: Option<String>,
+        pub(crate) revoke: Option<String>,
+        pub(crate) expect: String,
+        pub(crate) answer: Option<String>,
         #[serde(default)]
         store: Vec<String>,
     }
@@ -2535,7 +2549,7 @@ pub(crate) mod tests {
                 let decisions = RuntimeKind::ALL.map(|runtime| {
                     let op = operation(&at, &setup.operation, vary, runtime);
                     let assessment = match (&step.id, &step.outputs) {
-                        (Some(id), None) => corpus[id.as_str()].clone(),
+                        (Some(id), None) => corpus[id.as_str()].0.clone(),
                         (None, Some((access, action, risk, category))) => Assessment {
                             access: *access,
                             action: *action,
@@ -2574,7 +2588,7 @@ pub(crate) mod tests {
         let name = &FX.replays.operation;
         let op = base(name);
         let ask_kinds = ["access", "action", "access+action", "confirm"];
-        for (id, assessment) in corpus() {
+        for (id, (assessment, _)) in corpus() {
             let both =
                 Kind::ALL.map(|kind| category_grant(&grant_key(kind, &assessment.category), &op));
             let explicit = decide(&op, assessment, &Coverage::of(&op, Kind::ALL), &[]);

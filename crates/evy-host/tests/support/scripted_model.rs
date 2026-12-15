@@ -336,14 +336,12 @@ async fn completion(
     )
 }
 
-/// EVY's own call: answered from the script, as Ollama's native chat answers. Run without the
-/// local model ([`super::live::Parts::WithoutLocalModel`]), every call is refused.
+/// EVY's own call: answered from the script, as Ollama's native chat answers.
 async fn native_chat(
     State(state): State<Arc<FixtureState>>,
     Json(request): Json<Value>,
 ) -> Response {
-    let refused = super::live::parts() == super::live::Parts::WithoutLocalModel;
-    match state.script.chat(&request).filter(|_| !refused) {
+    match state.script.chat(&request) {
         Some(content) => Json(json!({
             "model": state.model,
             "message": {"role": "assistant", "content": content},

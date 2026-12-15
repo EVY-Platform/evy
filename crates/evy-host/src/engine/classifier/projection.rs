@@ -475,9 +475,10 @@ pub mod capture {
             }
         }
 
-        /// The classifier inputs the host projects for a `prepare` call (its whole body). No
-        /// site has a subject here, and none is needed: a page's subject is never an input.
-        pub fn prepare(&mut self, call: &Value) -> Result<Vec<String>> {
+        /// The classifier inputs the host projects for a `prepare` call (its whole body), which
+        /// the route let through as `permitted`, if it did. No site has a subject here, and none
+        /// is needed: a page's subject is never an input.
+        pub fn prepare(&mut self, call: &Value, permitted: Option<&str>) -> Result<Vec<String>> {
             let request: PreflightRequest = fields(call)?;
             let derived = facts::derive(
                 self.runtime,
@@ -486,15 +487,12 @@ pub mod capture {
                 &self.pages,
                 &Subjects::new(),
             );
-            super::project(&derived.facts)
-        }
-
-        /// The route let a `prepare` call through as `operation`.
-        pub fn permitted(&mut self, operation: &str, call: &Value) -> Result<()> {
-            let request: PreflightRequest = fields(call)?;
-            self.prepared
-                .insert(operation.to_owned(), (request.tool, request.arguments));
-            Ok(())
+            let features = super::project(&derived.facts)?;
+            if let Some(operation) = permitted {
+                self.prepared
+                    .insert(operation.to_owned(), (request.tool, request.arguments));
+            }
+            Ok(features)
         }
 
         /// A `complete` call: a browser step's reply tells which pages are open.
@@ -542,8 +540,6 @@ mod tests {
     /// Python tests.
     #[derive(Deserialize)]
     struct Fixture {
-        /// The cases the plan names, each with its expected vector.
-        named: Vec<String>,
         projections: Vec<Case>,
     }
 
@@ -623,9 +619,6 @@ mod tests {
 
     #[test]
     fn projection_gives_each_case_its_vector() {
-        for name in &FX.named {
-            case(name);
-        }
         for case in &FX.projections {
             let name = &case.name;
             let columns: Vec<_> = PERMISSION_FEATURES.fields.iter().map(|f| &f.name).collect();
@@ -867,13 +860,13 @@ mod tests {
             "a workspace command",
             "an unresolved target",
         ] {
-            let projected = replay.prepare(&call(name)).unwrap();
+            let projected = replay.prepare(&call(name), None).unwrap();
             assert_eq!(projected, case(name).vector, "{name}");
             capture::check(&projected).unwrap();
         }
         // Before the page is known, a step on it establishes no page.
         let form = call("a form submission");
-        let unknown = replay.prepare(&form).unwrap();
+        let unknown = replay.prepare(&form, None).unwrap();
         assert_ne!(unknown, case("a form submission").vector);
         let open = envelope(
             0,
@@ -882,14 +875,13 @@ mod tests {
                 "tool": "mcp__chrome_devtools__list_pages", "arguments": {}, "cwd": GATE.workspace,
             }),
         );
-        replay.prepare(&open).unwrap();
-        replay.permitted("op-1", &open).unwrap();
+        replay.prepare(&open, Some("op-1")).unwrap();
         let done = serde_json::json!({
             "operation": "op-1", "outcome": "completed", "reply": GATE.open_pages,
         });
         replay.complete(&envelope(2, done)).unwrap();
         assert_eq!(
-            replay.prepare(&form).unwrap(),
+            replay.prepare(&form, None).unwrap(),
             case("a form submission").vector
         );
         assert_eq!(

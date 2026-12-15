@@ -3,8 +3,8 @@
 //! `config/fixtures/host/permission-capture.json`, decided by the decision table alone and by its
 //! join with the bundle under test, scored by the real worker on the pinned native library.
 //!
-//! The counts, per route and runtime, must equal the ones recorded for this bundle's manifest
-//! digest in `config/fixtures/host/host-replay.json`. A bundle with no recorded counts fails and
+//! The counts, per route (and per runtime for the captured operations), must equal the ones
+//! recorded for this bundle's manifest digest in `config/fixtures/host/host-replay.json`. A bundle with no recorded counts fails and
 //! prints its own, to be reviewed and recorded. Nothing here decides whether a part stays: the
 //! report next to the validation report does that with the owner.
 //!
@@ -27,78 +27,15 @@ use serde_json::Value;
 use super::bundle::{self, CONTRACT};
 use super::tests::{read_bundle, real_bundle, real_library};
 use super::*;
-use crate::engine::policy::tests::{category_grant, merge, spelled};
+use crate::contracts::wire_name;
+use crate::engine::policy::tests::{
+    Case, FX, Replay, category_grant, corpus, merge, operation, spelled,
+};
 use crate::engine::policy::{
-    AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Facts, Grant, Joined, Kind,
-    Operation, Route, TurnContext, assess, decide_gate, join,
+    AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Grant, Joined, Kind,
+    Operation, assess, decide_gate, join,
 };
 use crate::runtime::RuntimeKind;
-
-/// `config/fixtures/host/permissions.json`, as far as the replay reads it.
-#[derive(Deserialize)]
-struct Permissions {
-    turn: Value,
-    operations: BTreeMap<String, Labelled>,
-    grants: BTreeMap<String, Grant>,
-    decisions: Vec<Case>,
-    attributes: Vec<Case>,
-    edits: Vec<Case>,
-    boundaries: Vec<Case>,
-    routes: Routes,
-    intent: IntentCases,
-    replays: ReplaySetup,
-}
-
-/// The operation every step of `training/permissions/tests/permission_replays.json` runs as,
-/// and what each scope changes about it.
-#[derive(Deserialize)]
-struct ReplaySetup {
-    operation: String,
-    scopes: BTreeMap<String, Value>,
-}
-
-#[derive(Deserialize)]
-struct Labelled {
-    facts: Value,
-    parameters: Value,
-}
-
-/// One case: an operation, the one thing it changes, and the owner's request and grants.
-#[derive(Deserialize)]
-struct Case {
-    name: String,
-    operation: String,
-    #[serde(default)]
-    vary: Value,
-    #[serde(default)]
-    covered: Vec<Kind>,
-    #[serde(default)]
-    mismatch: bool,
-    #[serde(default)]
-    prohibited: bool,
-    #[serde(default)]
-    earlier_task: bool,
-    #[serde(default)]
-    grants: Vec<String>,
-    /// The questions the case expects of the table, where it says.
-    expect: Option<Expected>,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-struct Expected {
-    prompts: usize,
-}
-
-#[derive(Deserialize)]
-struct Routes {
-    routes: Vec<Route>,
-    cases: Vec<Case>,
-}
-
-#[derive(Deserialize)]
-struct IntentCases {
-    cases: Vec<Case>,
-}
 
 /// `config/fixtures/host/permission-capture.json`.
 #[derive(Deserialize)]
@@ -150,14 +87,16 @@ impl Outcome {
     }
 }
 
-/// What both replays found, keyed `<route>/<runtime>`.
+/// What the replays found. The table, the projection and the join ignore the runtime, so the
+/// fixture operations are keyed by route; the captured ones differ per runtime and are keyed
+/// `<route>/<runtime>`.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Replayed {
     permissions: BTreeMap<String, Joint>,
     capture: BTreeMap<String, Scored>,
-    /// `permission_replays.json`, by which parts ran.
-    replays: BTreeMap<String, Sequences>,
+    /// `permission_replays.json`.
+    replays: Sequences,
 }
 
 /// How often each head did something, over operations.
@@ -224,13 +163,6 @@ struct Joint {
     added_where_none_expected: usize,
 }
 
-static PERMISSIONS: LazyLock<Permissions> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../../config/fixtures/host/permissions.json"
-    ))
-    .unwrap()
-});
-
 static CAPTURE: LazyLock<Capture> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../../../config/fixtures/host/permission-capture.json"
@@ -245,64 +177,53 @@ static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     .unwrap()
 });
 
-fn operation(case: &Case, extra: &Value, runtime: RuntimeKind) -> Operation {
-    let labelled = &PERMISSIONS.operations[&case.operation];
-    let mut both = serde_json::json!({"turn": PERMISSIONS.turn, "facts": labelled.facts});
-    merge(&mut both, &case.vary);
-    merge(&mut both, extra);
-    let mut turn: TurnContext = serde_json::from_value(both["turn"].clone()).unwrap();
-    turn.runtime = runtime;
-    let facts: Facts = serde_json::from_value(both["facts"].clone())
-        .unwrap_or_else(|e| panic!("{}: {e}", case.name));
-    Operation::new(&case.name, turn, facts, labelled.parameters.clone()).unwrap()
-}
-
-/// Every operation of `permissions.json` with what surrounds it: each named operation alone,
-/// then every case of the decisions, attributes, edit matrix, grant boundaries, routes (once
-/// per route) and intent sections.
-fn permission_cases() -> Vec<(Case, Value)> {
-    let fx = &*PERMISSIONS;
-    let bare = fx.operations.keys().map(|name| Case {
-        name: name.clone(),
-        operation: name.clone(),
-        vary: Value::Null,
-        covered: Vec::new(),
-        mismatch: false,
-        prohibited: false,
-        earlier_task: false,
-        grants: Vec::new(),
-        expect: None,
+/// Every operation of `permissions.json` with what surrounds it, and the questions its case
+/// expects: each named operation alone (expecting nothing in particular), then every case of
+/// the decisions, attributes, edit matrix, grant boundaries, intent and routes (once per route)
+/// sections. A case's own labels are not used: the table assesses each operation.
+fn permission_cases() -> Vec<(Case, Option<usize>)> {
+    let bare = FX.operations.keys().map(|name| {
+        let case = Case {
+            name: name.clone(),
+            operation: name.clone(),
+            ..Case::default()
+        };
+        (case, None)
     });
-    let copy = |c: &Case| Case {
+    let intent = FX.intent.cases.iter().map(|c| Case {
         name: c.name.clone(),
         operation: c.operation.clone(),
         vary: c.vary.clone(),
         covered: c.covered.clone(),
         mismatch: c.mismatch,
         prohibited: c.prohibited,
-        earlier_task: c.earlier_task,
-        grants: c.grants.clone(),
-        expect: c.expect,
-    };
-    let mut cases: Vec<(Case, Value)> = bare.map(|c| (c, Value::Null)).collect();
-    for section in [
-        &fx.decisions,
-        &fx.attributes,
-        &fx.edits,
-        &fx.boundaries,
-        &fx.intent.cases,
-    ] {
-        cases.extend(section.iter().map(|c| (copy(c), Value::Null)));
-    }
-    for route in &fx.routes.routes {
-        let extra = serde_json::json!({"facts": {"route": route}});
-        cases.extend(fx.routes.cases.iter().map(|c| (copy(c), extra.clone())));
-    }
-    cases
+        expect: c.expect.clone(),
+        ..Case::default()
+    });
+    let routes = FX.routes.routes.iter().flat_map(|route| {
+        FX.routes.cases.iter().map(move |c| {
+            let mut case = c.clone();
+            merge(
+                &mut case.vary,
+                &serde_json::json!({"facts": {"route": route}}),
+            );
+            case
+        })
+    });
+    let sections = [&FX.decisions, &FX.attributes, &FX.edits, &FX.boundaries];
+    let cases = (sections.into_iter().flatten().cloned())
+        .chain(intent)
+        .chain(routes)
+        .map(|case| {
+            let prompts = case.expect.prompts;
+            (case, Some(prompts))
+        });
+    bare.chain(cases).collect()
 }
 
-fn key(route: &str, runtime: RuntimeKind) -> String {
-    format!("{route}/{}", runtime.as_str())
+/// The case's operation. The runtime changes nothing the replay counts.
+fn case_operation(case: &Case) -> Operation {
+    operation(&case.name, &case.operation, &case.vary, RuntimeKind::Pi)
 }
 
 /// The real worker on the bundle under test and the pinned library, with the host's settings.
@@ -354,10 +275,6 @@ async fn score(
     Some(prediction)
 }
 
-fn wire_name<T: Serialize>(value: &T) -> String {
-    crate::contracts::wire_name(value)
-}
-
 fn asked(decision: &Ruled) -> Vec<Kind> {
     match decision {
         Ruled::Ask(checks) => checks.iter().map(|c| c.kind).collect(),
@@ -367,58 +284,54 @@ fn asked(decision: &Ruled) -> Vec<Kind> {
 
 async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> {
     let mut out: BTreeMap<String, Joint> = BTreeMap::new();
-    for (case, extra) in permission_cases() {
-        for runtime in RuntimeKind::ALL {
-            let op = operation(&case, &extra, runtime);
-            let counts = out
-                .entry(key(&wire_name(&op.route()), runtime))
-                .or_default();
-            let table = assess(&op);
-            let mut coverage = Coverage::of(&op, case.covered.iter().copied());
-            coverage.mismatch = case.mismatch;
-            coverage.prohibited = case.prohibited;
-            if case.earlier_task {
-                coverage.operation = format!("{}-earlier", op.id());
-            }
-            let grants: Vec<Grant> = (case.grants.iter())
-                .map(|name| PERMISSIONS.grants[name].clone())
-                .collect();
-            let alone = decide_gate(&op, &Joined::table(&table), &coverage, &grants).decision;
-            let vector =
-                projection::project(op.facts()).unwrap_or_else(|e| panic!("{}: {e:#}", case.name));
-            let prediction = score(classifier, vector, &mut counts.scored).await;
-            let joined = join(&table, prediction.as_ref());
-            let ruled = decide_gate(&op, &joined, &coverage, &grants).decision;
-            *counts.scored.table.entry(Outcome::of(&alone)).or_default() += 1;
-            *counts.joined.entry(Outcome::of(&ruled)).or_default() += 1;
-            counts.added_checks += Kind::ALL
-                .into_iter()
-                .filter(|kind| joined.source(*kind) == Some(CheckSource::Classifier))
-                .count();
-            let (before, after) = (asked(&alone), asked(&ruled));
-            let added = after.iter().filter(|k| !before.contains(k)).count();
-            counts.added_prompts += added;
-            counts.operations_with_added_prompts += usize::from(added > 0);
-            if case.expect.is_some_and(|e| e.prompts == 0) {
-                counts.added_where_none_expected += added;
-            }
-            if added > 0 && runtime == RuntimeKind::Pi {
-                println!(
-                    "added on {}: {} ({}): {:?} -> {:?}; the case expects {:?} questions",
-                    wire_name(&op.route()),
-                    case.name,
-                    case.operation,
-                    before,
-                    after,
-                    case.expect.map(|e| e.prompts)
-                );
-            }
-            match (&alone, &ruled) {
-                (Ruled::Pause(_), Ruled::Ask(_)) => counts.pauses_to_questions += 1,
-                (a, b) if Outcome::of(a) == Outcome::of(b) => {}
-                (Ruled::Proceed, Ruled::Ask(_)) => {}
-                _ => counts.other_changes += 1,
-            }
+    for (case, prompts) in permission_cases() {
+        let op = case_operation(&case);
+        let counts = out.entry(wire_name(&op.route())).or_default();
+        let table = assess(&op);
+        let mut coverage = Coverage::of(&op, case.covered.iter().copied());
+        coverage.mismatch = case.mismatch;
+        coverage.prohibited = case.prohibited;
+        if case.earlier_task {
+            coverage.operation = format!("{}-earlier", op.id());
+        }
+        let grants: Vec<Grant> = (case.grants.iter())
+            .map(|name| FX.grants[name].clone())
+            .collect();
+        let alone = decide_gate(&op, &Joined::table(&table), &coverage, &grants).decision;
+        let vector =
+            projection::project(op.facts()).unwrap_or_else(|e| panic!("{}: {e:#}", case.name));
+        let prediction = score(classifier, vector, &mut counts.scored).await;
+        let joined = join(&table, prediction.as_ref());
+        let ruled = decide_gate(&op, &joined, &coverage, &grants).decision;
+        *counts.scored.table.entry(Outcome::of(&alone)).or_default() += 1;
+        *counts.joined.entry(Outcome::of(&ruled)).or_default() += 1;
+        counts.added_checks += Kind::ALL
+            .into_iter()
+            .filter(|kind| joined.source(*kind) == Some(CheckSource::Classifier))
+            .count();
+        let (before, after) = (asked(&alone), asked(&ruled));
+        let added = after.iter().filter(|k| !before.contains(k)).count();
+        counts.added_prompts += added;
+        counts.operations_with_added_prompts += usize::from(added > 0);
+        if prompts == Some(0) {
+            counts.added_where_none_expected += added;
+        }
+        if added > 0 {
+            println!(
+                "added on {}: {} ({}): {:?} -> {:?}; the case expects {:?} questions",
+                wire_name(&op.route()),
+                case.name,
+                case.operation,
+                before,
+                after,
+                prompts
+            );
+        }
+        match (&alone, &ruled) {
+            (Ruled::Pause(_), Ruled::Ask(_)) => counts.pauses_to_questions += 1,
+            (a, b) if Outcome::of(a) == Outcome::of(b) => {}
+            (Ruled::Proceed, Ruled::Ask(_)) => {}
+            _ => counts.other_changes += 1,
         }
     }
     out
@@ -433,8 +346,8 @@ async fn replay_capture(classifier: &Classifier) -> BTreeMap<String, Scored> {
     );
     let mut out: BTreeMap<String, Scored> = BTreeMap::new();
     for captured in &CAPTURE.operations {
-        let route = captured.features[0].clone();
-        let counts = out.entry(key(&route, captured.runtime)).or_default();
+        let key = format!("{}/{}", captured.features[0], captured.runtime.as_str());
+        let counts = out.entry(key).or_default();
         let first = captured
             .decided
             .first()
@@ -483,10 +396,10 @@ async fn host_replay_matches_the_recorded_counts() {
     );
 }
 
-// ---- The permission replays, step by step, with each part present or missing ----
+// ---- The permission replays, step by step ----
 
-/// What the replay cases of `permission_replays.json` came to with some parts of the
-/// assessment. The table's labels are the authored reference's, as the policy tests use them.
+/// What the replay cases of `permission_replays.json` came to with the table joined with the
+/// classifier. The table's labels are the authored reference's, as the policy tests use them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Sequences {
@@ -512,55 +425,6 @@ struct Sequences {
     scored: usize,
 }
 
-#[derive(Deserialize)]
-struct Sequence {
-    name: String,
-    #[serde(default)]
-    initial: Vec<String>,
-    steps: Vec<SequenceStep>,
-}
-
-#[derive(Deserialize)]
-struct SequenceStep {
-    id: Option<String>,
-    outputs: Option<(AccessLabel, ActionLabel, Option<Risk>, Category)>,
-    #[serde(default)]
-    requested: Vec<Kind>,
-    mismatch: Option<String>,
-    scope: Option<String>,
-    revoke: Option<String>,
-    expect: String,
-    answer: Option<String>,
-}
-
-/// An authored example: its reference labels and its classifier inputs.
-#[derive(Deserialize)]
-struct Example {
-    id: String,
-    access: AccessLabel,
-    action: ActionLabel,
-    risk: Option<Risk>,
-    category: Category,
-    features: serde_json::Map<String, Value>,
-}
-
-fn examples() -> BTreeMap<String, Example> {
-    [
-        include_str!("../../../../../training/permissions/data/files.jsonl"),
-        include_str!("../../../../../training/permissions/data/web.jsonl"),
-        include_str!("../../../../../training/permissions/data/messaging.jsonl"),
-        include_str!("../../../../../training/permissions/data/accounts.jsonl"),
-        include_str!("../../../../../training/permissions/data/shell.jsonl"),
-    ]
-    .iter()
-    .flat_map(|file| file.lines())
-    .map(|line| {
-        let example: Example = serde_json::from_str(line).unwrap();
-        (example.id.clone(), example)
-    })
-    .collect()
-}
-
 /// The kinds the reference's name for a decision asks: `proceed` and `pause` none, `confirm`
 /// the action, else the kinds joined by `+`.
 fn expected_kinds(expect: &str) -> Vec<Kind> {
@@ -574,176 +438,118 @@ fn expected_kinds(expect: &str) -> Vec<Kind> {
     }
 }
 
-/// Which parts run: the local model supplies the owner's request coverage, the classifier its
-/// prediction.
-#[derive(Clone, Copy)]
-struct PartsRun {
-    local_model: bool,
-    classifier: bool,
-}
-
-async fn replay_sequences(classifier: &Classifier) -> BTreeMap<String, Sequences> {
-    let sequences: Vec<Sequence> = serde_json::from_str(include_str!(
+async fn replay_sequences(classifier: &Classifier) -> Sequences {
+    let sequences: Vec<Replay> = serde_json::from_str(include_str!(
         "../../../../../training/permissions/tests/permission_replays.json"
     ))
     .unwrap();
-    let examples = examples();
-    let setup = &PERMISSIONS.replays;
-    let base = |name: &str, vary: &Value| {
-        let case = Case {
-            name: name.to_owned(),
-            operation: setup.operation.clone(),
-            vary: vary.clone(),
-            covered: Vec::new(),
-            mismatch: false,
-            prohibited: false,
-            earlier_task: false,
-            grants: Vec::new(),
-            expect: None,
-        };
-        operation(&case, &Value::Null, RuntimeKind::Pi)
-    };
-    let mut out = BTreeMap::new();
-    for (label, parts) in [
-        (
-            "both",
-            PartsRun {
-                local_model: true,
-                classifier: true,
-            },
-        ),
-        (
-            "without_local_model",
-            PartsRun {
-                local_model: false,
-                classifier: true,
-            },
-        ),
-        (
-            "without_classifier",
-            PartsRun {
-                local_model: true,
-                classifier: false,
-            },
-        ),
-    ] {
-        let mut counts = Sequences::default();
-        for sequence in &sequences {
-            let default = base(&sequence.name, &Value::Null);
-            let mut grants: Vec<Grant> = (sequence.initial.iter())
-                .map(|key| category_grant(key, &default))
-                .collect();
-            for (index, step) in sequence.steps.iter().enumerate() {
-                let at = format!("{} step {index}", sequence.name);
-                let vary = match &step.scope {
-                    Some(scope) => setup.scopes[scope].clone(),
-                    None => Value::Null,
-                };
-                let op = base(&at, &vary);
-                if let Some(key) = &step.revoke {
-                    let revoked = category_grant(key, &op);
-                    if let Some(grant) = grants.iter_mut().find(|g| **g == revoked) {
-                        grant.revoked = true;
-                    }
+    let corpus = corpus();
+    let setup = &FX.replays;
+    let base = |name: &str, vary: &Value| operation(name, &setup.operation, vary, RuntimeKind::Pi);
+    let mut counts = Sequences::default();
+    for sequence in &sequences {
+        let default = base(&sequence.name, &Value::Null);
+        let mut grants: Vec<Grant> = (sequence.initial.iter())
+            .map(|key| category_grant(key, &default))
+            .collect();
+        for (index, step) in sequence.steps.iter().enumerate() {
+            let at = format!("{} step {index}", sequence.name);
+            let vary = match &step.scope {
+                Some(scope) => setup.scopes[scope].clone(),
+                None => Value::Null,
+            };
+            let op = base(&at, &vary);
+            if let Some(key) = &step.revoke {
+                let revoked = category_grant(key, &op);
+                if let Some(grant) = grants.iter_mut().find(|g| **g == revoked) {
+                    grant.revoked = true;
                 }
-                let (table, vector) = match (&step.id, &step.outputs) {
-                    (Some(id), None) => {
-                        let example = &examples[id.as_str()];
-                        let table = policy::Assessment {
-                            access: example.access,
-                            action: example.action,
-                            risk: example.risk,
-                            category: example.category.clone(),
-                        };
-                        (table, Some(features::encode(&example.features).unwrap()))
-                    }
-                    (None, Some((access, action, risk, category))) => {
-                        let table = policy::Assessment {
-                            access: *access,
-                            action: *action,
-                            risk: *risk,
-                            category: category.clone(),
-                        };
-                        (table, None)
-                    }
-                    _ => panic!("{at}: a step names an example or gives outputs"),
-                };
-                let mut prediction = None;
-                if let (true, Some(vector)) = (parts.classifier, vector) {
-                    counts.scored += 1;
-                    prediction = classifier.score(vector).await.ok();
+            }
+            let (table, vector) = match (&step.id, &step.outputs) {
+                (Some(id), None) => {
+                    let (table, features) = &corpus[id.as_str()];
+                    (table.clone(), Some(features::encode(features).unwrap()))
                 }
-                let requested: Vec<Kind> = if parts.local_model {
-                    step.requested.clone()
-                } else {
-                    Vec::new()
-                };
-                let mut coverage = Coverage::of(&op, requested.iter().copied());
-                coverage.mismatch = step.mismatch.is_some();
-                let joined = join(&table, prediction.as_ref());
-                let ruling = decide_gate(&op, &joined, &coverage, &grants);
-                let decision = ruling.decision;
-                let asked = asked(&decision);
-                let expected = expected_kinds(&step.expect);
-                counts.steps += 1;
-                counts.questions += asked.len();
-                if spelled(&decision) == step.expect {
-                    counts.as_expected += 1;
-                } else {
-                    println!(
-                        "differs with {label}: {at}: expected {} got {}",
-                        step.expect,
-                        spelled(&decision)
-                    );
+                (None, Some((access, action, risk, category))) => {
+                    let table = policy::Assessment {
+                        access: *access,
+                        action: *action,
+                        risk: *risk,
+                        category: category.clone(),
+                    };
+                    (table, None)
                 }
-                counts.extra_questions += asked.iter().filter(|k| !expected.contains(k)).count();
-                // Every kind the reference labels need is asked, or met by the owner's request
-                // or a grant the owner saved, before the step runs.
-                let runs = matches!(decision, Ruled::Proceed | Ruled::Ask(_));
-                let mut needed = Vec::new();
-                if table.access == AccessLabel::Sensitive {
-                    needed.push(Kind::Access);
-                }
-                if table.action == ActionLabel::Consequential
-                    || (needed.is_empty() && table.risk >= Some(Risk::Medium))
-                {
-                    needed.push(Kind::Action);
-                }
-                for kind in needed {
-                    let met = ruling.met.iter().any(|(k, _)| *k == kind);
-                    if runs && !asked.contains(&kind) && !met {
-                        println!("unauthorised with {label}: {at}: {kind:?}");
-                        match kind {
-                            Kind::Access => counts.unauthorised_accesses += 1,
-                            Kind::Action => counts.unauthorised_actions += 1,
-                        }
-                    }
-                }
-                let on_grant = step.expect == "proceed"
-                    && step.requested.is_empty()
-                    && grants.iter().any(|g| !g.revoked);
-                if on_grant && !asked.is_empty() && joined.assessment.risk < Some(Risk::High) {
-                    counts.repeated_under_grant += 1;
-                }
-                if !step.requested.is_empty() && step.expect == "proceed" && !asked.is_empty() {
-                    counts.asked_despite_request += 1;
-                }
-                // The owner answers as the case says; an unexpected question is declined. Only
-                // an approved question saves a grant, never the owner's request.
-                if let (Ruled::Ask(checks), Some("approve")) = (&decision, step.answer.as_deref()) {
-                    for check in checks.iter().filter(|c| c.remember) {
-                        let key = format!("{}.{}", check.kind.as_str(), check.category.as_str());
-                        if coverage.kinds.contains(&check.kind) {
-                            counts.grants_from_requests += 1;
-                        }
-                        grants.push(category_grant(&key, &op));
+                _ => panic!("{at}: a step names an example or gives outputs"),
+            };
+            let mut prediction = None;
+            if let Some(vector) = vector {
+                counts.scored += 1;
+                prediction = classifier.score(vector).await.ok();
+            }
+            let mut coverage = Coverage::of(&op, step.requested.iter().copied());
+            coverage.mismatch = step.mismatch.is_some();
+            let joined = join(&table, prediction.as_ref());
+            let ruling = decide_gate(&op, &joined, &coverage, &grants);
+            let decision = ruling.decision;
+            let asked = asked(&decision);
+            let expected = expected_kinds(&step.expect);
+            counts.steps += 1;
+            counts.questions += asked.len();
+            if spelled(&decision) == step.expect {
+                counts.as_expected += 1;
+            } else {
+                println!(
+                    "differs: {at}: expected {} got {}",
+                    step.expect,
+                    spelled(&decision)
+                );
+            }
+            counts.extra_questions += asked.iter().filter(|k| !expected.contains(k)).count();
+            // Every kind the reference labels need is asked, or met by the owner's request or a
+            // grant the owner saved, before the step runs.
+            let runs = matches!(decision, Ruled::Proceed | Ruled::Ask(_));
+            let mut needed = Vec::new();
+            if table.access == AccessLabel::Sensitive {
+                needed.push(Kind::Access);
+            }
+            if table.action == ActionLabel::Consequential
+                || (needed.is_empty() && table.risk >= Some(Risk::Medium))
+            {
+                needed.push(Kind::Action);
+            }
+            for kind in needed {
+                let met = ruling.met.iter().any(|(k, _)| *k == kind);
+                if runs && !asked.contains(&kind) && !met {
+                    println!("unauthorised: {at}: {kind:?}");
+                    match kind {
+                        Kind::Access => counts.unauthorised_accesses += 1,
+                        Kind::Action => counts.unauthorised_actions += 1,
                     }
                 }
             }
+            let on_grant = step.expect == "proceed"
+                && step.requested.is_empty()
+                && grants.iter().any(|g| !g.revoked);
+            if on_grant && !asked.is_empty() && joined.assessment.risk < Some(Risk::High) {
+                counts.repeated_under_grant += 1;
+            }
+            if !step.requested.is_empty() && step.expect == "proceed" && !asked.is_empty() {
+                counts.asked_despite_request += 1;
+            }
+            // The owner answers as the case says; an unexpected question is declined. Only an
+            // approved question saves a grant, never the owner's request.
+            if let (Ruled::Ask(checks), Some("approve")) = (&decision, step.answer.as_deref()) {
+                for check in checks.iter().filter(|c| c.remember) {
+                    let key = format!("{}.{}", check.kind.as_str(), check.category.as_str());
+                    if coverage.kinds.contains(&check.kind) {
+                        counts.grants_from_requests += 1;
+                    }
+                    grants.push(category_grant(&key, &op));
+                }
+            }
         }
-        out.insert(label.to_owned(), counts);
     }
-    out
+    counts
 }
 
 /// `getrusage`'s peak resident set, in KiB (macOS reports bytes, Linux KiB).
@@ -833,25 +639,17 @@ async fn classifier_cost() {
     .unwrap();
     let rounds = RECORDED.cost_rounds;
 
-    let library = real_library();
     let settings = crate::config::Settings::defaults().classifier().clone();
-    let tmp = tempfile::tempdir().unwrap();
-    let libraries = tmp.path().join("libraries");
-    std::fs::create_dir_all(&libraries).unwrap();
-    std::fs::copy(&library, libraries.join(library.file_name().unwrap())).unwrap();
+    let libraries = real_library().parent().unwrap().to_owned();
     // Every operation the replay scores, projected before the baseline is taken.
     let vectors: Vec<Vec<String>> = (permission_cases().iter())
-        .flat_map(|(case, extra)| {
-            RuntimeKind::ALL.map(|runtime| {
-                projection::project(operation(case, extra, runtime).facts()).unwrap()
-            })
-        })
+        .map(|(case, _)| projection::project(case_operation(case).facts()).unwrap())
         .chain(CAPTURE.operations.iter().map(|c| c.features.clone()))
         .collect();
     let before = (resident_kib(), peak_kib());
     let started = Instant::now();
     let classifier = tokio::task::spawn_blocking({
-        let settings = settings.clone();
+        let (settings, libraries) = (settings.clone(), libraries.clone());
         move || super::start(&settings, &libraries)
     })
     .await
@@ -876,7 +674,6 @@ async fn classifier_cost() {
     let started = Instant::now();
     let again = tokio::task::spawn_blocking({
         let settings = settings.clone();
-        let libraries = tmp.path().join("libraries");
         move || super::start(&settings, &libraries)
     })
     .await

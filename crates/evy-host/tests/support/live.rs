@@ -58,41 +58,6 @@ pub struct Live {
     /// (`support::permission_capture`).
     pub permission_capture: String,
     pub pong: Pong,
-    pub permission_parts: PermissionParts,
-}
-
-/// The environment variable that takes a part of the permission assessment away from a live
-/// run, for the always-on plan's step 6: unset runs both parts.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PermissionParts {
-    pub variable: String,
-    /// The scripted local model refuses every request EVY makes of it (reading the owner's
-    /// request, naming a page), as an Ollama without the model does.
-    pub without_local_model: String,
-    /// The host's classifier library folder is an empty folder in its data directory.
-    pub without_classifier: String,
-    /// That folder's name.
-    pub empty_library: String,
-}
-
-/// Which parts of the permission assessment a live run has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Parts {
-    Both,
-    WithoutLocalModel,
-    WithoutClassifier,
-}
-
-/// The parts this run has, from [`PermissionParts::variable`]. An unknown value fails.
-pub fn parts() -> Parts {
-    let names = &LIVE.permission_parts;
-    match std::env::var(&names.variable).ok() {
-        None => Parts::Both,
-        Some(value) if value == names.without_local_model => Parts::WithoutLocalModel,
-        Some(value) if value == names.without_classifier => Parts::WithoutClassifier,
-        Some(value) => panic!("{} has an unknown value {value:?}", names.variable),
-    }
 }
 
 /// A liveness prompt and the word its reply must contain (case-insensitive).
@@ -170,21 +135,11 @@ pub fn live_config(name: &str, path: &Path) -> HostConfig {
 
 /// `config` with the runtime installs every live test shares (never the owner's data folder),
 /// and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
-///
-/// Run [`Parts::WithoutClassifier`], the library folder is an empty folder in the data directory
-/// instead.
 pub fn shared_installs(mut config: HostConfig) -> HostConfig {
     config.runtime_installs = Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&LIVE.installs_dir));
-    config.classifier_library = Some(match parts() {
-        Parts::WithoutClassifier => {
-            let empty = config.data_dir.join(&LIVE.permission_parts.empty_library);
-            std::fs::create_dir_all(&empty).expect("create the empty library folder");
-            empty
-        }
-        _ => evy_host::engine::fetched_library_dir(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        ),
-    });
+    config.classifier_library = Some(evy_host::engine::fetched_library_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    ));
     config
 }
 
