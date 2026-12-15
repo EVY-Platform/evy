@@ -261,6 +261,7 @@ struct Mark {
     dev: u64,
     ino: u64,
     /// [`MarkPlace::macos_file_flavor`].
+    #[cfg(target_os = "macos")]
     flavor: i32,
 }
 
@@ -323,6 +324,7 @@ impl MarkPlace {
             entry,
             dev: meta.dev(),
             ino: meta.ino(),
+            #[cfg(target_os = "macos")]
             flavor: self.macos_file_flavor,
         })
     }
