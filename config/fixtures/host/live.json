@@ -5,5 +5,11 @@
   "pong": {
     "prompt": "Reply with exactly: pong",
     "reply": "pong"
+  },
+  "permission_parts": {
+    "variable": "EVY_TEST_PERMISSION_PARTS",
+    "without_local_model": "without_local_model",
+    "without_classifier": "without_classifier",
+    "empty_library": "empty-classifier-library"
   }
 }

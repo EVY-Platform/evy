@@ -21,6 +21,8 @@ mod bundle;
 mod features;
 mod native;
 pub(crate) mod projection;
+#[cfg(test)]
+mod replay;
 
 use std::fmt;
 use std::path::{Path, PathBuf};

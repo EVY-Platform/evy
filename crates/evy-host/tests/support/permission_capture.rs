@@ -82,6 +82,39 @@ fn here() -> (String, String) {
     (suite, test)
 }
 
+/// One line for the always-on plan's step 6 measurement: which parts of the permission
+/// assessment this run had ([`super::live::parts`]), whether the classifier started, how many
+/// predictions it gave and checks it added, how often the local model could not name a page, and
+/// which answer required each check the audit recorded. Read from the host's own log and audit.
+fn summarize(test: &str, log: &str, db: Option<&rusqlite::Connection>) {
+    let count = |needle: &str| log.lines().filter(|line| line.contains(needle)).count();
+    let sources: Vec<(String, i64)> = db
+        .and_then(|db| {
+            let mut query = db
+                .prepare(
+                    "SELECT coalesce(check_source, '-'), count(*) FROM audit \
+                     WHERE outcome = 'requested' GROUP BY 1 ORDER BY 1",
+                )
+                .ok()?;
+            let rows = query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .ok()?;
+            Some(rows.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default();
+    eprintln!(
+        "[parts {:?}] {test}: classifier ready {}, unavailable {}; predictions {}, no answer {}, \
+         added checks {}; pages the local model could not name {}; questions by source {sources:?}",
+        super::live::parts(),
+        count("the local permission model is ready"),
+        count("the local permission model is unavailable"),
+        count("the local permission model says"),
+        count("no answer from the local permission model"),
+        count("the local permission model adds a check"),
+        count("could not tell what a web page is about"),
+    );
+}
+
 impl Capture {
     /// Every operation the engine of `config`'s data dir logged, with what its audit recorded.
     /// `sentinels` are the test's private values; the data dir is always one.
@@ -110,6 +143,7 @@ impl Capture {
                 .map(Result::unwrap)
                 .collect()
         };
+        summarize(&test, &log, db.as_ref());
         let records = (log.lines())
             .filter_map(|line| serde_json::from_str::<Logged>(&line[line.find('{')?..]).ok())
             .map(|logged| Captured {

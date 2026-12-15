@@ -77,7 +77,12 @@ Pi and Hermes start with EVY's time and schedule tools and their [native file an
 
 Scheduled turns have read-only workspace access and run no commands. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
 
-EVY reads what you asked for in each chat message with the agent's own model, on this computer only, when the turn first uses a native tool. A [matching request](docs/architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits for this reading for up to 30 seconds. If the model is missing, too slow or gives an answer EVY can't check, the ordinary questions apply and nothing else stops. Until the model is ready, or while it runs on another computer, the status line says EVY may ask you more often. Scheduled runs are never read. A [permission classifier](docs/architecture.html#classifier) on this computer also looks at every step: it can add a question and never removes one. If it cannot start, the status line says EVY is checking each step with its rules alone, and steps are decided by the rules as before.
+EVY's rules decide every step. Two helpers on this computer join them on every chat turn, and there is no setting to turn either one off:
+
+- **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](docs/architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer. Scheduled runs are never read.
+- **A [permission classifier](docs/architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
+
+**When one of them is missing.** If the model is missing, too slow or gives an answer EVY can't check, nothing you wrote counts as permission and the ordinary questions apply. A website it can't name goes ahead without a question and EVY records that it couldn't tell, so a bank or password page can open unasked. The first site after the model loads usually isn't named in time. Until the model is ready, or while it runs on another computer, the status line says EVY may ask you more often. If the classifier can't start, for example because its library is missing, the status line says EVY is checking each step with its rules alone and the rules decide as before. Neither one ever stops ordinary work. The [host replay report](training/permissions/reports/398f778d2dba-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
 
 **When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the gate's prepare budget](docs/architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](docs/architecture.html#questions). **Stop** declines the question, cancels approvals that haven't been claimed and cancels in-flight intent extraction. High-risk operations always require confirmation. Below high risk, **Allow and remember** takes effect when the runtime claims the approved operation. Saved permissions expire after 30 days by default. Hermes' own questions never offer it.
 
@@ -151,6 +156,15 @@ The page-subject test asks the same model to name 72 fictional sites from their 
 ```sh
 EVY_PAGE_SPLIT=final cargo test --locked -p evy-host --test live_page_subject -- --ignored --nocapture
 ```
+
+The host replay puts every operation in `config/fixtures/host/permissions.json` and `permission-capture.json`, and every step of `training/permissions/tests/permission_replays.json`, through the rules alone and through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default and runs on its own:
+
+```sh
+cargo test --locked -p evy-host --lib classifier::replay -- --nocapture
+cargo test --release --locked -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture
+```
+
+To run the engine's live suites without one of the two helpers, set `EVY_TEST_PERMISSION_PARTS` to `without_local_model` (the scripted model refuses every request EVY makes of it) or `without_classifier` (the classifier library folder is an empty folder in the test's data directory). Unset, both run. The suites print what each run had and asked, one `[parts …]` line per test.
 
 `--no-fail-fast` runs every live binary even when one fails.
 

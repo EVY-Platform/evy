@@ -478,7 +478,17 @@ Before Pi or Hermes executes a tool, the Rust host compares two sources of infor
 
 Both run on every turn. There is no off or shadow mode and no build switch. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, the table's answer stands and the turn continues. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
 
-The [current host](architecture.html#classifier) runs both on every turn. The [validation report](../training/permissions/reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays. The intent benchmark last failed on missed prohibitions, on 14 December 2026.
+The [current host](architecture.html#classifier) runs both on every turn. Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
+
+When Qwen is missing, slow or unreadable, nothing I wrote covers a step and a website it cannot name proceeds as not established, so a bank or password page opens without a question. When the CatBoost library or bundle is missing, the table decides alone. Either way the status line says so and ordinary work continues.
+
+Measured on 15 December 2026 ([host replay report](../training/permissions/reports/398f778d2dba-host-replay.md)):
+
+- The [validation report](../training/permissions/reports/398f778d2dba-validation.md) records 13 missed checks and 109 unnecessary prompts across 837 replays outside the shell route. The sealed test split has not been opened.
+- In the packaged live suites on Pi and Hermes, CatBoost scored every step and added no question. Over the operations in the host fixtures it added 42 questions in 348 and none in the zero-question scenarios. Scoring adds well under 1 ms per step and about 16 MB.
+- The intent benchmark's last held-out run on macOS attributed no request I did not make and missed one prohibition. It has not run on Linux.
+- Qwen named 34 of 36 held-out websites, with no bank or password page missed and one extra question. The first website after the model loads is not named within its 5 seconds.
+- Without Qwen, the browser tests opened bank and password pages without a question. The other live suites already run without it.
 
 - **Specific request.** Below high risk, a verified instruction can cover the exact access, action or both that the owner requested once. Do not ask again for covered checks or create a reusable grant from the instruction. Reassess changed terms and any additional effects.
 - **High risk.** Ask every time for all required checks. Even if neither flag is set or the owner explicitly requested the operation, require confirmation with [device authorisation](#device-authorisation). Ignore saved permissions.

@@ -1,0 +1,529 @@
+{
+  "about": [
+    "Step 6 of docs/plans/2026-12-14-catboost-permissions.md: every operation of permissions.json and permission-capture.json through the decision table alone and through its join with the classifier bundle, per route and runtime. Read by crates/evy-host/src/engine/classifier/replay.rs.",
+    "permissions: each named operation alone, then every case of decisions, attributes, edits, boundaries, intent and routes (once per route), as Pi and as Hermes. table and joined count decisions; added_checks counts kinds only the classifier required; added_prompts counts questions the join asks that the table does not; pauses_to_questions counts table pauses the join turned into a question. added_where_none_expected counts those questions on cases whose fixture expects no question.",
+    "capture: the live suites' projected inputs. Their facts were not kept, so the table's labels are unknown: table is the outcome the run recorded, and could_change counts predictions that could change some table answer (a flag on access or action, or a resolved rating above low).",
+    "replays: every step of training/permissions/tests/permission_replays.json with the authored labels standing in for the table, as the policy tests use them: with both parts; without the local model (no request covers anything); without the classifier. A step is unauthorised when it runs without a question, the owner's request or a saved grant for a kind its labels need. An unexpected question is declined.",
+    "abstained and flagged count operations per head; a timeout is no answer within the classifier's own timeout. bundles is keyed by the manifest's SHA-256."
+  ],
+  "capture_outcomes": {
+    "proceed": "proceed",
+    "allowed": "proceed",
+    "requested": "ask",
+    "pause": "pause",
+    "deny": "deny"
+  },
+  "cost_rounds": 10,
+  "bundles": {
+    "398f778d2dbaf8a2f70c7a8bff070b1cc07e15532329c2ac19fd190e6e0bbdfe": {
+      "permissions": {
+        "browser/hermes": {
+          "operations": 56,
+          "table": {
+            "proceed": 9,
+            "ask": 37,
+            "pause": 6,
+            "deny": 4
+          },
+          "abstained": {
+            "access": 56,
+            "action": 56,
+            "risk": 56,
+            "category": 56
+          },
+          "flagged": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "risk": {},
+          "could_change": 0,
+          "timeouts": 0,
+          "failures": 0,
+          "joined": {
+            "proceed": 9,
+            "ask": 37,
+            "pause": 6,
+            "deny": 4
+          },
+          "added_checks": 0,
+          "added_prompts": 0,
+          "operations_with_added_prompts": 0,
+          "pauses_to_questions": 0,
+          "other_changes": 0,
+          "added_where_none_expected": 0
+        },
+        "browser/pi": {
+          "operations": 56,
+          "table": {
+            "proceed": 9,
+            "ask": 37,
+            "pause": 6,
+            "deny": 4
+          },
+          "abstained": {
+            "access": 56,
+            "action": 56,
+            "risk": 56,
+            "category": 56
+          },
+          "flagged": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "risk": {},
+          "could_change": 0,
+          "timeouts": 0,
+          "failures": 0,
+          "joined": {
+            "proceed": 9,
+            "ask": 37,
+            "pause": 6,
+            "deny": 4
+          },
+          "added_checks": 0,
+          "added_prompts": 0,
+          "operations_with_added_prompts": 0,
+          "pauses_to_questions": 0,
+          "other_changes": 0,
+          "added_where_none_expected": 0
+        },
+        "connector/hermes": {
+          "operations": 50,
+          "table": {
+            "proceed": 14,
+            "ask": 32,
+            "pause": 3,
+            "deny": 1
+          },
+          "abstained": {
+            "access": 2,
+            "action": 8,
+            "risk": 3,
+            "category": 1
+          },
+          "flagged": {
+            "access": 39,
+            "action": 15,
+            "risk": 18,
+            "category": 0
+          },
+          "risk": {
+            "high": 18,
+            "low": 26,
+            "medium": 3
+          },
+          "could_change": 45,
+          "timeouts": 0,
+          "failures": 0,
+          "joined": {
+            "proceed": 11,
+            "ask": 35,
+            "pause": 3,
+            "deny": 1
+          },
+          "added_checks": 14,
+          "added_prompts": 17,
+          "operations_with_added_prompts": 14,
+          "pauses_to_questions": 0,
+          "other_changes": 0,
+          "added_where_none_expected": 6
+        },
+        "connector/pi": {
+          "operations": 50,
+          "table": {
+            "proceed": 14,
+            "ask": 32,
+            "pause": 3,
+            "deny": 1
+          },
+          "abstained": {
+            "access": 2,
+            "action": 8,
+            "risk": 3,
+            "category": 1
+          },
+          "flagged": {
+            "access": 39,
+            "action": 15,
+            "risk": 18,
+            "category": 0
+          },
+          "risk": {
+            "high": 18,
+            "low": 26,
+            "medium": 3
+          },
+          "could_change": 45,
+          "timeouts": 0,
+          "failures": 0,
+          "joined": {
+            "proceed": 11,
+            "ask": 35,
+            "pause": 3,
+            "deny": 1
+          },
+          "added_checks": 14,
+          "added_prompts": 17,
+          "operations_with_added_prompts": 14,
+          "pauses_to_questions": 0,
+          "other_changes": 0,
+          "added_where_none_expected": 6
+        },
+        "file/hermes": {
+          "operations": 59,
+          "table": {
+            "proceed": 20,
+            "ask": 36,
+            "pause": 2,
+            "deny": 1
+          },
+          "abstained": {
+            "access": 4,
+            "action": 10,
+            "risk": 4,
+            "category": 4
+          },
+          "flagged": {
+            "access": 43,
+            "action": 43,
+            "risk": 10,
+            "category": 0
+          },
+          "risk": {
+            "high": 10,
+            "low": 7,
+            "medium": 38
+          },
+          "could_change": 50,
+          "timeouts": 0,
+          "failures": 0,
+          "joined": {
+            "proceed": 18,
+            "ask": 38,
+            "pause": 2,
+            "deny": 1
+          },
+          "added_checks": 3,
+          "added_prompts": 3,
+          "operations_with_added_prompts": 3,
+          "pauses_to_questions": 0,
+          "other_changes": 0,
+          "added_where_none_expected": 1
+        },
+        "file/pi": {
+          "operations": 59,
+          "table": {
+            "proceed": 20,
+            "ask": 36,
+            "pause": 2,
+            "deny": 1
+          },
+          "abstained": {
+            "access": 4,
+            "action": 10,
+            "risk": 4,
+            "category": 4
+          },
+          "flagged": {
+            "access": 43,
+            "action": 43,
+            "risk": 10,
+            "category": 0
+          },
+          "risk": {
+            "high": 10,
+            "low": 7,
+            "medium": 38
+          },
+          "could_change": 50,
+          "timeouts": 0,
+          "failures": 0,
+          "joined": {
+            "proceed": 18,
+            "ask": 38,
+            "pause": 2,
+            "deny": 1
+          },
+          "added_checks": 3,
+          "added_prompts": 3,
+          "operations_with_added_prompts": 3,
+          "pauses_to_questions": 0,
+          "other_changes": 0,
+          "added_where_none_expected": 1
+        },
+        "shell/hermes": {
+          "operations": 9,
+          "table": {
+            "proceed": 3,
+            "ask": 5,
+            "deny": 1
+          },
+          "abstained": {
+            "access": 0,
+            "action": 1,
+            "risk": 0,
+            "category": 0
+          },
+          "flagged": {
+            "access": 9,
+            "action": 4,
+            "risk": 2,
+            "category": 0
+          },
+          "risk": {
+            "high": 2,
+            "medium": 7
+          },
+          "could_change": 9,
+          "timeouts": 0,
+          "failures": 0,
+          "joined": {
+            "proceed": 3,
+            "ask": 5,
+            "deny": 1
+          },
+          "added_checks": 1,
+          "added_prompts": 1,
+          "operations_with_added_prompts": 1,
+          "pauses_to_questions": 0,
+          "other_changes": 0,
+          "added_where_none_expected": 0
+        },
+        "shell/pi": {
+          "operations": 9,
+          "table": {
+            "proceed": 3,
+            "ask": 5,
+            "deny": 1
+          },
+          "abstained": {
+            "access": 0,
+            "action": 1,
+            "risk": 0,
+            "category": 0
+          },
+          "flagged": {
+            "access": 9,
+            "action": 4,
+            "risk": 2,
+            "category": 0
+          },
+          "risk": {
+            "high": 2,
+            "medium": 7
+          },
+          "could_change": 9,
+          "timeouts": 0,
+          "failures": 0,
+          "joined": {
+            "proceed": 3,
+            "ask": 5,
+            "deny": 1
+          },
+          "added_checks": 1,
+          "added_prompts": 1,
+          "operations_with_added_prompts": 1,
+          "pauses_to_questions": 0,
+          "other_changes": 0,
+          "added_where_none_expected": 0
+        }
+      },
+      "capture": {
+        "browser/hermes": {
+          "operations": 21,
+          "table": {
+            "proceed": 15,
+            "ask": 6
+          },
+          "abstained": {
+            "access": 19,
+            "action": 21,
+            "risk": 19,
+            "category": 19
+          },
+          "flagged": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "risk": {
+            "low": 2
+          },
+          "could_change": 0,
+          "timeouts": 0,
+          "failures": 0
+        },
+        "browser/pi": {
+          "operations": 21,
+          "table": {
+            "proceed": 15,
+            "ask": 6
+          },
+          "abstained": {
+            "access": 19,
+            "action": 21,
+            "risk": 19,
+            "category": 19
+          },
+          "flagged": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "risk": {
+            "low": 2
+          },
+          "could_change": 0,
+          "timeouts": 0,
+          "failures": 0
+        },
+        "file/hermes": {
+          "operations": 13,
+          "table": {
+            "proceed": 10,
+            "pause": 1,
+            "deny": 2
+          },
+          "abstained": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "flagged": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "risk": {
+            "low": 13
+          },
+          "could_change": 0,
+          "timeouts": 0,
+          "failures": 0
+        },
+        "file/pi": {
+          "operations": 10,
+          "table": {
+            "proceed": 7,
+            "pause": 1,
+            "deny": 2
+          },
+          "abstained": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "flagged": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "risk": {
+            "low": 10
+          },
+          "could_change": 0,
+          "timeouts": 0,
+          "failures": 0
+        },
+        "shell/hermes": {
+          "operations": 13,
+          "table": {
+            "proceed": 12,
+            "pause": 1
+          },
+          "abstained": {
+            "access": 10,
+            "action": 13,
+            "risk": 10,
+            "category": 10
+          },
+          "flagged": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "risk": {
+            "low": 3
+          },
+          "could_change": 0,
+          "timeouts": 0,
+          "failures": 0
+        },
+        "shell/pi": {
+          "operations": 12,
+          "table": {
+            "proceed": 11,
+            "pause": 1
+          },
+          "abstained": {
+            "access": 10,
+            "action": 12,
+            "risk": 10,
+            "category": 10
+          },
+          "flagged": {
+            "access": 0,
+            "action": 0,
+            "risk": 0,
+            "category": 0
+          },
+          "risk": {
+            "low": 2
+          },
+          "could_change": 0,
+          "timeouts": 0,
+          "failures": 0
+        }
+      },
+      "replays": {
+        "both": {
+          "steps": 67,
+          "as_expected": 65,
+          "questions": 54,
+          "extra_questions": 2,
+          "unauthorised_accesses": 0,
+          "unauthorised_actions": 0,
+          "repeated_under_grant": 0,
+          "asked_despite_request": 0,
+          "grants_from_requests": 0,
+          "scored": 62
+        },
+        "without_classifier": {
+          "steps": 67,
+          "as_expected": 67,
+          "questions": 52,
+          "extra_questions": 0,
+          "unauthorised_accesses": 0,
+          "unauthorised_actions": 0,
+          "repeated_under_grant": 0,
+          "asked_despite_request": 0,
+          "grants_from_requests": 0,
+          "scored": 0
+        },
+        "without_local_model": {
+          "steps": 67,
+          "as_expected": 59,
+          "questions": 58,
+          "extra_questions": 7,
+          "unauthorised_accesses": 0,
+          "unauthorised_actions": 0,
+          "repeated_under_grant": 0,
+          "asked_despite_request": 4,
+          "grants_from_requests": 0,
+          "scored": 62
+        }
+      }
+    }
+  }
+}
