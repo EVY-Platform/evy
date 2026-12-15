@@ -15,12 +15,14 @@
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use evy_host::config::{Environment, Settings};
 use evy_host::intent_benchmark as bench;
 use serde::Deserialize;
-use serde_json::json;
+
+#[allow(dead_code)] // each test binary uses a different part
+mod support;
+use support::live::{percentile, unload_model};
 
 /// `config/fixtures/host/page_subjects.json`.
 #[derive(Deserialize)]
@@ -34,15 +36,7 @@ struct Fixture {
     least_sites: usize,
     /// Named once after unloading the model, to measure a cold start.
     warm_up: Site,
-    unload: Unload,
     sites: Vec<Site>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Unload {
-    path: String,
-    keep_alive: u64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -93,13 +87,6 @@ fn page_subject_sites_are_fictional_and_cover_every_subject() {
     assert!(critical("banking") && critical("credentials") && !critical("browsing"));
 }
 
-fn percentile(sorted: &[Duration], p: usize) -> Duration {
-    if sorted.is_empty() {
-        return Duration::ZERO;
-    }
-    sorted[(sorted.len() * p / 100).min(sorted.len() - 1)]
-}
-
 #[tokio::test]
 #[ignore = "needs a local Ollama with the agent's model"]
 async fn live_page_subjects() {
@@ -116,19 +103,7 @@ async fn live_page_subjects() {
     );
 
     // Cold: unload the model, then time one naming.
-    let unload = &FX.unload;
-    let _ = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .post(format!(
-            "{}{}",
-            settings.model().ollama().base(),
-            unload.path
-        ))
-        .json(&json!({ "model": settings.model().id(), "keep_alive": unload.keep_alive }))
-        .send()
-        .await;
+    unload_model(&settings).await;
     let warm_up = &FX.warm_up;
     let cold = bench::name_page(&settings, &warm_up.address, warm_up.title.as_deref())
         .await
@@ -186,8 +161,8 @@ async fn live_page_subjects() {
     );
     println!(
         "delay: cold {cold:?} ({cold_answer}), p50 {:?}, p95 {:?}",
-        percentile(&delays, 50),
-        percentile(&delays, 95)
+        percentile(&delays, 50).unwrap_or_default(),
+        percentile(&delays, 95).unwrap_or_default()
     );
     assert_eq!(
         critical_missed, 0,

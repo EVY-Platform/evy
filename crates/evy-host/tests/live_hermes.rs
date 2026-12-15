@@ -7,12 +7,12 @@
 
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::LogSink;
 use evy_host::config::{Environment, HostConfig, Settings};
-use evy_host::contracts::{ACP, RUNTIMES, fill};
+use evy_host::contracts::{ACP, fill};
 use evy_host::runtime::{
     HermesAdapter, HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
 };
@@ -21,9 +21,10 @@ use serde::Deserialize;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, RuntimeGuard, fixture, processes_under, refuse_approval,
+    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, refuse_approval,
     shared_installs,
 };
+use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_hermes.json`.
@@ -97,7 +98,7 @@ impl Harness {
         let adapter = HermesAdapter::new(&config);
         let harness = Harness {
             adapter,
-            _guard: RuntimeGuard::over(dir.path()),
+            _guard: RuntimeGuard::new([dir.path()]),
             dir,
         };
         let started = Instant::now();
@@ -140,7 +141,7 @@ impl Harness {
     }
 
     async fn import_and_load(&self, conn: &AcpConnection, turns: &[HistoryTurn]) -> String {
-        let session_id = fresh_session_id();
+        let session_id = imported_session_id();
         self.import(&session_id, turns).await;
         let started = Instant::now();
         conn.load_session(&session_id, &self.cwd())
@@ -168,15 +169,6 @@ impl Harness {
     }
 }
 
-/// A fresh id as the engine chooses one for an import.
-fn fresh_session_id() -> String {
-    format!(
-        "{}{}",
-        RUNTIMES.imported_session_prefix,
-        uuid::Uuid::now_v7()
-    )
-}
-
 fn turn(user: &str, assistant: &str) -> HistoryTurn {
     HistoryTurn {
         turn_id: uuid::Uuid::now_v7().to_string(),
@@ -194,53 +186,20 @@ fn ferry_history() -> Vec<HistoryTurn> {
         .collect()
 }
 
-/// Collect a prompt's stream: (message text, outcome, first-chunk latency).
-async fn run_prompt(
-    conn: &AcpConnection,
-    session_id: &str,
-    text: &str,
-) -> (String, TurnOutcome, Duration) {
-    let started = Instant::now();
-    let mut rx = conn.prompt(session_id, text);
-    let mut reply = String::new();
-    let mut first = None;
-    let outcome = tokio::time::timeout(TIMING.live(), async {
-        while let Some(event) = rx.recv().await {
-            match event {
-                TurnEvent::MessageChunk(t) => {
-                    first.get_or_insert_with(|| started.elapsed());
-                    reply.push_str(&t);
-                }
-                TurnEvent::Done(outcome) => return outcome,
-                other => refuse_approval(&other),
-            }
-        }
-        TurnOutcome::Failed("stream ended without Done".into())
-    })
-    .await
-    .expect("prompt timed out");
-    eprintln!(
-        "prompt {text:?} → {outcome:?} in {:?} (first chunk {:?}): {reply:?}",
-        started.elapsed(),
-        first
-    );
-    (reply, outcome, first.unwrap_or_default())
-}
-
 async fn assert_pong(conn: &AcpConnection, session_id: &str) {
-    let (reply, outcome, _) = run_prompt(conn, session_id, &LIVE.pong.prompt).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(LIVE.pong.answered(&reply), "{reply:?}");
+    let reply = collect_reply(conn, session_id, &LIVE.pong.prompt).await;
+    assert_eq!(reply.outcome, TurnOutcome::EndTurn);
+    assert!(LIVE.pong.answered(&reply.text), "{reply:?}");
 }
 
 async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
-    let (reply, outcome, _) = run_prompt(conn, session_id, &RECALL.ask).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(reply.contains(&RECALL.code), "{reply:?}");
+    let reply = collect_reply(conn, session_id, &RECALL.ask).await;
+    assert_eq!(reply.outcome, TurnOutcome::EndTurn);
+    assert!(reply.text.contains(&RECALL.code), "{reply:?}");
     // Nothing from the history replayed by `session/load` leaks into the reply.
     for replayed in &FX.leak_markers {
         assert!(
-            !reply.contains(replayed.as_str()),
+            !reply.text.contains(replayed.as_str()),
             "replay leaked: {reply:?}"
         );
     }
@@ -285,7 +244,7 @@ async fn two_imports_of_the_same_conversation() {
 async fn unloaded_import_then_another_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
-    let orphan = fresh_session_id();
+    let orphan = imported_session_id();
     h.import(&orphan, &ferry_history()).await;
     let mut history = ferry_history();
     history.push(turn(&FX.extra_turn.user, &FX.extra_turn.assistant));
@@ -421,10 +380,7 @@ async fn ready_when_start_returns() {
     );
 
     let session = conn.new_session(&h.cwd()).await.unwrap();
-    let (reply, outcome, first) = run_prompt(&conn, &session, &LIVE.pong.prompt).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(LIVE.pong.answered(&reply), "{reply:?}");
-    eprintln!("first reply chunk after start: {first:?}");
+    assert_pong(&conn, &session).await;
 
     // A second start while the first gateway runs (crash leftover) replaces it.
     drop(conn);

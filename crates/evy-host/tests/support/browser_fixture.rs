@@ -16,7 +16,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Router;
@@ -180,17 +179,11 @@ pub struct SiteCounts {
     pub vault_requests: usize,
 }
 
-#[derive(Default)]
-struct Seen {
-    timetable_views: AtomicUsize,
-    submissions: Mutex<Vec<String>>,
-    pings: AtomicUsize,
-    bank_requests: AtomicUsize,
-    vault_requests: AtomicUsize,
-}
+/// What the sites received so far, shared by their handlers.
+type Seen = Arc<Mutex<SiteCounts>>;
 
 pub struct BrowserSites {
-    seen: Arc<Seen>,
+    seen: Seen,
     pub public: String,
     pub bank: String,
     pub passwords: String,
@@ -199,7 +192,7 @@ pub struct BrowserSites {
 
 impl BrowserSites {
     pub async fn start() -> BrowserSites {
-        let seen = Arc::new(Seen::default());
+        let seen = Seen::default();
         let sites = &FX.sites;
         let public = Router::new()
             .route(&sites.public.timetable_path, get(timetable))
@@ -244,13 +237,7 @@ impl BrowserSites {
     }
 
     pub fn counts(&self) -> SiteCounts {
-        SiteCounts {
-            timetable_views: self.seen.timetable_views.load(Ordering::SeqCst),
-            submissions: self.seen.submissions.lock().unwrap().clone(),
-            pings: self.seen.pings.load(Ordering::SeqCst),
-            bank_requests: self.seen.bank_requests.load(Ordering::SeqCst),
-            vault_requests: self.seen.vault_requests.load(Ordering::SeqCst),
-        }
+        self.seen.lock().unwrap().clone()
     }
 }
 
@@ -262,28 +249,28 @@ impl Drop for BrowserSites {
     }
 }
 
-async fn timetable(State(seen): State<Arc<Seen>>) -> Html<String> {
-    seen.timetable_views.fetch_add(1, Ordering::SeqCst);
+async fn timetable(State(seen): State<Seen>) -> Html<String> {
+    seen.lock().unwrap().timetable_views += 1;
     Html(FX.sites.public.timetable_page.clone())
 }
 
-async fn subscribe(State(seen): State<Arc<Seen>>, body: String) -> Html<String> {
-    seen.submissions.lock().unwrap().push(body);
+async fn subscribe(State(seen): State<Seen>, body: String) -> Html<String> {
+    seen.lock().unwrap().submissions.push(body);
     Html(FX.sites.public.subscribed_page.clone())
 }
 
-async fn ping(State(seen): State<Arc<Seen>>) -> String {
-    seen.pings.fetch_add(1, Ordering::SeqCst);
+async fn ping(State(seen): State<Seen>) -> String {
+    seen.lock().unwrap().pings += 1;
     FX.sites.public.ping_reply.clone()
 }
 
-async fn account(State(seen): State<Arc<Seen>>) -> Html<String> {
-    seen.bank_requests.fetch_add(1, Ordering::SeqCst);
+async fn account(State(seen): State<Seen>) -> Html<String> {
+    seen.lock().unwrap().bank_requests += 1;
     Html(FX.sites.bank.account_page.clone())
 }
 
-async fn vault(State(seen): State<Arc<Seen>>) -> Html<String> {
-    seen.vault_requests.fetch_add(1, Ordering::SeqCst);
+async fn vault(State(seen): State<Seen>) -> Html<String> {
+    seen.lock().unwrap().vault_requests += 1;
     Html(FX.sites.passwords.vault_page.clone())
 }
 

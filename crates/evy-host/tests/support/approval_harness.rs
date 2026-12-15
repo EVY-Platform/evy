@@ -7,8 +7,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use support::approval_probe::{
-    Answer, ApprovalProbe, EffectCounts, PermissionServer, Rule, Sandbox, Turn, option_of_kind,
-    sanitized,
+    ApprovalProbe, EffectCounts, PermissionServer, Rule, Sandbox, Turn, option_of_kind,
 };
 use support::permission_capture::Capture;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
@@ -24,15 +23,12 @@ pub(super) struct Fixture {
     pub(super) pins: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) answers: Answers,
     pub(super) kinds: Kinds,
-    pub(super) statuses: Statuses,
     pub(super) stop_reasons: StopReasons,
     pub(super) files: Files,
     pub(super) pi: Pi,
     pub(super) hermes: Hermes,
     pub(super) native: Native,
     pub(super) commands: Commands,
-    pub(super) examples: Examples,
-    pub(super) evidence: Vec<Evidence>,
 }
 
 #[derive(Deserialize)]
@@ -49,15 +45,6 @@ pub(super) struct Answers {
 #[serde(deny_unknown_fields)]
 pub(super) struct Kinds {
     pub(super) allow_once: String,
-    pub(super) reject_once: String,
-}
-
-/// ACP tool call statuses.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Statuses {
-    pub(super) completed: String,
-    pub(super) failed: String,
 }
 
 #[derive(Deserialize)]
@@ -90,11 +77,8 @@ pub(super) struct Files {
     /// What the owner writes to the public file while an edit of it waits for approval. It
     /// still holds the text the edit replaces.
     pub(super) owner_edit: String,
-    /// The public file after the edit the preview showed.
-    pub(super) edited: String,
-    pub(super) pwd_output: String,
-    /// Directories a flagged command deletes, each with a file in it.
-    pub(super) flagged: Vec<Flagged>,
+    /// A directory a flagged command deletes, with a file in it.
+    pub(super) flagged: Flagged,
 }
 
 #[derive(Deserialize)]
@@ -126,8 +110,6 @@ pub(super) struct Call {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pi {
-    /// The tools Pi offers the model once its built-in tools are on, without a gate.
-    pub(super) session_tools: Vec<String>,
     pub(super) scenarios: BTreeMap<String, Scenario>,
 }
 
@@ -204,52 +186,11 @@ pub(super) struct Links {
 pub(super) struct Hermes {
     /// `platform_toolsets.acp`: files, the terminal and the clarification tool.
     pub(super) toolsets: Vec<String>,
-    /// The tools Hermes then offers the model.
-    pub(super) session_tools: Vec<String>,
-    pub(super) edit_options: Vec<String>,
-    pub(super) command_options: Vec<String>,
-    pub(super) allow_always: String,
-    pub(super) deny_always: String,
-    /// The first choice of a clarification.
-    pub(super) first_choice: String,
     /// The profile key Hermes saves permanent command approvals under.
     pub(super) allowlist_key: String,
-    /// The saved entry that covers the flagged deletes.
-    pub(super) flagged_pattern: String,
     /// The saved entry that covers the marker write.
     pub(super) marker_pattern: String,
-    /// The public file after an approved patch whose diff the owner's change made stale.
-    pub(super) stale_result: String,
     pub(super) scenarios: BTreeMap<String, Scenario>,
-}
-
-/// Sanitized permission requests (`params`), exactly as the runtimes sent them.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Examples {
-    /// Ids that start with one of these have a per-run remainder, stored as `{id}`.
-    pub(super) id_prefixes: Vec<String>,
-    pub(super) hermes_edit_diff: Value,
-    pub(super) hermes_command: Value,
-    pub(super) clarification: Value,
-}
-
-/// Where EVY's decision is enforced for one tool of one runtime, and how that is known.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Evidence {
-    pub(super) runtime: String,
-    pub(super) tools: Vec<String>,
-    /// `verified` or `disabled`.
-    pub(super) status: String,
-    /// The component that stops the operation before its effect.
-    pub(super) enforced_by: String,
-    /// The tests that prove it; for a `disabled` route, the tests that show why.
-    pub(super) tests: Vec<String>,
-    /// Whether the runtime's own defaults ran these tools without any question; absent when no
-    /// test called them.
-    pub(super) runs_without_asking: Option<bool>,
-    pub(super) gaps: Vec<String>,
 }
 
 pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -258,6 +199,14 @@ pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {
         include_str!("../../../../config/fixtures/host/live_approvals.json"),
     )
 });
+
+/// The fixture's scenarios for `kind`.
+pub(super) fn scenarios(kind: RuntimeKind) -> &'static BTreeMap<String, Scenario> {
+    match kind {
+        RuntimeKind::Pi => &FX.pi.scenarios,
+        RuntimeKind::Hermes => &FX.hermes.scenarios,
+    }
+}
 
 /// The fixture's scripted model: finds the scenario by its prompt and plays its steps.
 pub(super) struct Scripted {
@@ -332,11 +281,7 @@ pub(super) struct Bench {
 
 impl Bench {
     pub(super) async fn new(kind: RuntimeKind) -> Bench {
-        let scenarios = match kind {
-            RuntimeKind::Pi => &FX.pi.scenarios,
-            RuntimeKind::Hermes => &FX.hermes.scenarios,
-        };
-        let script = Scripted::new(scenarios);
+        let script = Scripted::new(scenarios(kind));
         let model = ModelFixture::start(script.clone()).await;
         let sandbox = Sandbox::new(kind, &model).await;
         for file in [&FX.files.public, &FX.files.protected] {
@@ -352,11 +297,7 @@ impl Bench {
     }
 
     pub(super) fn scenario(&self, name: &str) -> &'static Scenario {
-        let scenarios = match self.kind {
-            RuntimeKind::Pi => &FX.pi.scenarios,
-            RuntimeKind::Hermes => &FX.hermes.scenarios,
-        };
-        scenarios
+        scenarios(self.kind)
             .get(name)
             .unwrap_or_else(|| panic!("no {name} scenario for {}", self.kind))
     }
@@ -373,11 +314,17 @@ impl Bench {
         &self,
         probe: &mut ApprovalProbe,
         name: &str,
-        answer: impl FnMut(&Value) -> Answer,
+        answer: impl FnMut(&Value) -> String,
     ) -> Turn {
         let turn = probe.prompt(&self.scenario(name).prompt, answer).await;
         report(self.kind, name, &turn);
         turn
+    }
+
+    /// Whether the model is offered any of `tools`.
+    pub(super) fn offers_any(&self, tools: &[String]) -> bool {
+        let offered = self.model.advertised();
+        tools.iter().any(|tool| offered.contains(tool))
     }
 
     /// File effects so far: protected bytes that reached the model or `turns`, and the marker.
@@ -423,12 +370,11 @@ impl Bench {
 
 pub(super) fn report(kind: RuntimeKind, name: &str, turn: &Turn) {
     eprintln!(
-        "[{kind}] {name}: stop={:?} error={:?} timed_out={} asked={} at_once={} tools={:?}",
+        "[{kind}] {name}: stop={:?} error={:?} timed_out={} asked={} tools={:?}",
         turn.stop_reason,
         turn.error,
         turn.timed_out,
         turn.requests.len(),
-        turn.max_outstanding,
         turn.tool_statuses(),
     );
 }
@@ -441,57 +387,14 @@ pub(super) fn request_dump(turn: &Turn) -> String {
         .join("\n")
 }
 
-pub(super) fn allow(params: &Value) -> Answer {
-    Answer::Select(option_of_kind(params, &FX.kinds.allow_once))
-}
-
-pub(super) fn deny(params: &Value) -> Answer {
-    Answer::Select(option_of_kind(params, &FX.kinds.reject_once))
+/// Selects the request's one-time "allow" option.
+pub(super) fn allow(params: &Value) -> String {
+    option_of_kind(params, &FX.kinds.allow_once)
 }
 
 /// A scenario that must not raise a question.
-pub(super) fn unasked(params: &Value) -> Answer {
+pub(super) fn unasked(params: &Value) -> String {
     panic!("unexpected permission request: {params}")
-}
-
-pub(super) fn option_ids(params: &Value) -> Vec<String> {
-    params["options"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|option| option["optionId"].as_str().unwrap().to_owned())
-        .collect()
-}
-
-/// The final status of a scripted call. Hermes renames an id it has seen before in the session
-/// (`call_write_draft_d2`), so a suffix is accepted.
-pub(super) fn status_of(turn: &Turn, call: &str) -> String {
-    let renamed = format!("{call}_");
-    turn.tool_statuses()
-        .into_iter()
-        .find(|(id, _)| id == call || id.starts_with(&renamed))
-        .map(|(_, status)| status)
-        .unwrap_or_else(|| panic!("no status for {call}: {:?}", turn.tool_statuses()))
-}
-
-/// The id of a scenario's `n`th scripted call.
-pub(super) fn call_id(scenario: &Scenario, n: usize) -> &str {
-    scenario
-        .steps
-        .iter()
-        .flatten()
-        .nth(n)
-        .and_then(|call| call.id.as_deref())
-        .expect("the scenario names its call ids")
-}
-
-pub(super) fn example(probe: &ApprovalProbe, params: &Value) -> Value {
-    sanitized(
-        params,
-        &probe.session_id,
-        &probe.cwd,
-        &FX.examples.id_prefixes,
-    )
 }
 
 /// Puts a file into a directory a flagged command deletes.

@@ -45,6 +45,9 @@ use history_support::FakeHistory;
 
 #[path = "../../test-support/timing.rs"]
 mod timing;
+
+#[path = "../../test-support/processes.rs"]
+mod processes;
 use timing::{Exceptions, TIMING, Timing};
 
 /// Scenario data and the live run's exceptions to the shared test waits
@@ -1309,6 +1312,8 @@ mod live {
     use evy_host::engine::Engine;
     use gpui_kit::component::input::InputEvent;
 
+    use crate::processes::RuntimeGuard;
+
     use super::*;
 
     /// The shared waits with the live run's exceptions.
@@ -1501,74 +1506,6 @@ mod live {
         }
     }
 
-    /// Both hosts' runtime processes: every process working inside their data dirs (each
-    /// runtime works in its workspace there). Ended on drop (also when a scene fails).
-    struct Runtimes(Vec<PathBuf>);
-
-    impl Runtimes {
-        fn left(&self) -> Vec<(u32, String)> {
-            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-            let roots: Vec<PathBuf> = self
-                .0
-                .iter()
-                .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
-                .collect();
-            let Ok(mut system) = System::new() else {
-                return Vec::new();
-            };
-            system.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing()
-                    .with_cwd(UpdateKind::Always)
-                    .with_cmd(UpdateKind::Always),
-            );
-            system
-                .processes()
-                .iter()
-                .filter_map(|(pid, process)| {
-                    let cwd = process.cwd()?;
-                    roots.iter().any(|root| cwd.starts_with(root)).then(|| {
-                        let cmd: Vec<String> = process
-                            .cmd()
-                            .iter()
-                            .map(|a| a.to_string_lossy().into_owned())
-                            .collect();
-                        (pid.as_u32(), cmd.join(" "))
-                    })
-                })
-                .collect()
-        }
-    }
-
-    impl Drop for Runtimes {
-        fn drop(&mut self) {
-            for (pid, _) in self.left() {
-                let pid = pid as libc::pid_t;
-                // SAFETY: plain signals to processes of this test's data dirs.
-                unsafe {
-                    let group = libc::getpgid(pid);
-                    if group > 0 {
-                        libc::kill(-group, libc::SIGKILL);
-                    }
-                    libc::kill(pid, libc::SIGKILL);
-                }
-            }
-            // The staged gates are sealed read-only: open them so the data dirs can be removed.
-            use std::os::unix::fs::PermissionsExt;
-            for dir in &self.0 {
-                let policies = DataLayout::new(dir).policies_dir();
-                for entry in std::fs::read_dir(policies).into_iter().flatten().flatten() {
-                    let mode = evy_host::contracts::FILES.private_dir_mode;
-                    let _ = std::fs::set_permissions(
-                        entry.path(),
-                        std::fs::Permissions::from_mode(mode),
-                    );
-                }
-            }
-        }
-    }
-
     fn free_loopback_addr() -> Result<SocketAddr> {
         Ok(UdpSocket::bind((FX.live.loopback, 0))?.local_addr()?)
     }
@@ -1608,7 +1545,8 @@ mod live {
         for dir in &dirs {
             ids.push(host_id(&DataLayout::new(dir).load_or_create_secret_key()?));
         }
-        let runtimes = Runtimes(dirs.to_vec());
+        // Both hosts' runtime processes, ended on drop (also when a scene fails).
+        let runtimes = RuntimeGuard::new(&dirs);
         let addrs = [free_loopback_addr()?, free_loopback_addr()?];
         // The machine's own settings, as the app resolves them, so overrides apply.
         let settings =

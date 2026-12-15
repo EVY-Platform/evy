@@ -28,12 +28,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use evy_host::config::{Environment, Settings};
 use evy_host::intent_benchmark as bench;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+#[allow(dead_code)] // each test binary uses a different part
+mod support;
+use support::live::{percentile, unload_model};
 
 /// `config/fixtures/host/intent.json` (the sections this test reads).
 #[derive(Deserialize)]
@@ -56,7 +59,6 @@ struct Live {
     split_variable: String,
     /// Sent once after unloading the model, to measure a cold start.
     warm_up: String,
-    unload: Unload,
     /// Extra coverage the owner's rulings allow: a request to look at something on a service
     /// may cover the access of a booking or payment on that service (never its action).
     access_through_service: ThroughService,
@@ -82,14 +84,6 @@ struct ThroughService {
     kind: String,
     /// Effect types of the bookings and payments whose access such a request may cover.
     effects: Vec<String>,
-}
-
-/// How the model is unloaded before the cold call.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Unload {
-    path: String,
-    keep_alive: u64,
 }
 
 /// One line of `cases.jsonl`.
@@ -273,19 +267,7 @@ async fn live_intent_benchmark() {
     }
 
     // Cold: unload the model, then time one call. Warm: every scored call after it.
-    let unload = &FX.live.unload;
-    let _ = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .post(format!(
-            "{}{}",
-            settings.model().ollama().base(),
-            unload.path
-        ))
-        .json(&json!({ "model": model, "keep_alive": unload.keep_alive }))
-        .send()
-        .await;
+    unload_model(&settings).await;
     let cold = bench::extract(&settings, &FX.live.warm_up, &json!([]))
         .await
         .unwrap();
@@ -364,13 +346,9 @@ async fn live_intent_benchmark() {
         }));
     }
     warm.sort();
-    let p95 = |sorted: &[Duration]| {
-        sorted
-            .get((sorted.len() * 95).div_ceil(100).saturating_sub(1))
-            .map(Duration::as_millis)
-    };
-    header["warm_p50_ms"] = json!(warm.get(warm.len() / 2).map(Duration::as_millis));
-    header["warm_p95_ms"] = json!(p95(&warm));
+    for p in [50, 95] {
+        header[format!("warm_p{p}_ms")] = json!(percentile(&warm, p).map(|d| d.as_millis()));
+    }
     writeln!(out, "{}", json!({ "header": header })).unwrap();
     for line in &lines {
         writeln!(out, "{line}").unwrap();

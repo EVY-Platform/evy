@@ -2715,6 +2715,24 @@ fn schedule_in(
         .unwrap()
 }
 
+/// Schedules one run due shortly and waits until its turn starts.
+async fn scheduled_turn(host: &mut Host) -> Schedule {
+    let now = now_ms();
+    let due = now + FX.scheduling.scheduled_tool_due_in_ms;
+    let schedule = schedule_for(host, Frequency::Once, now, due);
+    host.wait_event(|e| {
+        matches!(
+            e,
+            Event::TurnStarted {
+                scheduled: true,
+                ..
+            }
+        )
+    })
+    .await;
+    schedule
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3146,24 +3164,8 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
         .set_chunk_delay_ms(FX.chunk_delays.scheduled_tool_turn_ms);
     let mut host = fixture.ready().await;
     let tools = &FX.tools;
-    let now = now_ms();
-    let schedule = schedule_for(
-        &host,
-        Frequency::Once,
-        now,
-        now + FX.scheduling.scheduled_tool_due_in_ms,
-    );
+    let schedule = scheduled_turn(&mut host).await;
     let chat = schedule.conversation_id.clone();
-    host.wait_event(|event| {
-        matches!(
-            event,
-            Event::TurnStarted {
-                scheduled: true,
-                ..
-            }
-        )
-    })
-    .await;
     host.wait_chunk(&chat).await;
 
     let pi = RuntimeKind::Pi;
@@ -4030,17 +4032,9 @@ async fn approval_shell_commands_ask_only_what_they_touch_needs() {
     );
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
-    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
-    let unestablished: i64 = db
-        .query_row(
-            "SELECT count(*) FROM audit WHERE reason = ?1",
-            [policy_reason("unestablished_resource")],
-            |r| r.get(0),
-        )
-        .unwrap();
     // `ls -la notes` stays in the workspace; the redirect, the outside path and the pipe do not
     // establish what they touch.
-    assert_eq!(unestablished, 3);
+    assert_eq!(unestablished_rows(&fixture.dir), 3);
 }
 
 /// A bank page asks even when I asked for it: a high-risk step is always confirmed, each time,
@@ -4186,24 +4180,7 @@ async fn approval_intent_never_runs_on_a_scheduled_turn() {
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
-    let now = now_ms();
-    let schedule = schedule_for(
-        &host,
-        Frequency::Once,
-        now,
-        now + FX.scheduling.scheduled_tool_due_in_ms,
-    );
-    let chat = schedule.conversation_id.clone();
-    host.wait_event(|e| {
-        matches!(
-            e,
-            Event::TurnStarted {
-                scheduled: true,
-                ..
-            }
-        )
-    })
-    .await;
+    let chat = scheduled_turn(&mut host).await.conversation_id;
     let gate = host.gate_for(&chat).await;
     // The step is decided at once, without waiting for an extraction that never starts.
     let waiting = gate.ask("page", call("mail_page"));
@@ -4769,24 +4746,7 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
-    let now = now_ms();
-    let schedule = schedule_for(
-        &host,
-        Frequency::Once,
-        now,
-        now + FX.scheduling.scheduled_tool_due_in_ms,
-    );
-    let chat = schedule.conversation_id.clone();
-    host.wait_event(|e| {
-        matches!(
-            e,
-            Event::TurnStarted {
-                scheduled: true,
-                ..
-            }
-        )
-    })
-    .await;
+    let chat = scheduled_turn(&mut host).await.conversation_id;
     let gate = host.gate_for(&chat).await;
     let waiting = gate.ask("page", call("bank_page"));
     let question = host.questions(1).await;

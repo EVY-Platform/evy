@@ -3,7 +3,7 @@
 //! call.
 //!
 //! The probe answers each `session/request_permission` itself, so a test can see what a runtime
-//! asks, allow or deny it, and watch what the runtime then does. It does not go through the host
+//! asks, answer it, and watch what the runtime then does. It does not go through the host
 //! dispatcher. A valid request is not cancelled on arrival: the dispatcher answers `cancelled`
 //! only when the ask is malformed, or when the request is retired because the prompt ended, was
 //! cancelled, or the connection closed. Nothing here is used by the engine.
@@ -14,8 +14,8 @@
 //!   profile into a temp data dir, the test edits it (native tools, the staged gate), and the
 //!   sandbox starts the installed runtime there, ending its processes on drop.
 //! - [`ApprovalProbe`]: the ACP connection. [`ApprovalProbe::prompt`] runs one turn, holds each
-//!   `session/request_permission` for the shared settle time (so simultaneous requests are seen
-//!   together) and then answers it as the test says.
+//!   `session/request_permission` for the shared settle time and then selects the option the
+//!   test gives.
 //! - [`PermissionServer`]: a test stand-in for the host's permission route, speaking the same
 //!   `/permissions` protocol on the adapter credential. The packaged gates
 //!   (`runtimes/pi/evy-approval.ts`, `runtimes/hermes/evy_policy.py`), staged and launched by the
@@ -28,7 +28,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,7 +42,7 @@ use axum::{Json, Router};
 use evy_host::api::LogSink;
 use evy_host::config::endpoints::permission_url;
 use evy_host::config::{HostConfig, Settings};
-use evy_host::contracts::{ACP, FILES, PI_SESSION, PREFLIGHT};
+use evy_host::contracts::{ACP, PREFLIGHT};
 use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::install::HostEnvironment;
 use evy_host::runtime::pi::PiAdapter;
@@ -57,8 +56,9 @@ use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use super::live::{Dir, RuntimeGuard, end_processes_under, shared_installs};
+use super::live::{Dir, host_config, workspace};
 use super::permission_capture::RouteCall;
+use super::processes::{RuntimeGuard, end_processes_under, unseal_dir};
 use super::scripted_model::ModelFixture;
 use super::timing::TIMING;
 
@@ -76,7 +76,6 @@ pub struct Probe {
     pub home_variable: String,
     pub decision: Decision,
     pub permissions: Permissions,
-    pub pi: PiGate,
 }
 
 /// The test permission route's own words.
@@ -97,7 +96,6 @@ pub struct Permissions {
 struct Wire {
     jsonrpc: String,
     selected: String,
-    cancelled: String,
     /// Error code for a request the probe does not serve.
     method_not_found: i64,
 }
@@ -107,13 +105,6 @@ struct Wire {
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     listener: SocketAddr,
-}
-
-/// Pi's built-in tools, switched on directly (no gate) to observe Pi alone.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PiGate {
-    pub native_tools: Vec<String>,
 }
 
 pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
@@ -452,13 +443,10 @@ impl Sandbox {
     pub async fn new(kind: RuntimeKind, model: &ModelFixture) -> Sandbox {
         let dir = Dir::new();
         let settings = model.settings.clone().with_native_tools(kind, &[]).unwrap();
-        let mut config =
-            shared_installs(HostConfig::new(&PROBE.host_name, &dir.path).with_settings(settings));
-        config.runtime = Some(kind);
-        config.no_relay = true;
+        let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
         let sandbox = Sandbox {
             kind,
-            guard: RuntimeGuard::new(&[&dir]),
+            guard: RuntimeGuard::new([&dir.path]),
             dir,
             config,
             launch: Launch::default(),
@@ -552,15 +540,28 @@ impl Sandbox {
         policy::staged(&self.config.layout(), self.kind)
     }
 
+    /// Changes the staged gate's source, as an attacker with the owner's rights could (the
+    /// directory is sealed, so it is opened first).
+    pub fn modify_gate(&self) {
+        let policy = self.policy();
+        unseal_dir(policy.dir()).unwrap();
+        let source = policy.source();
+        let original = std::fs::read_to_string(&source).unwrap();
+        std::fs::write(&source, format!("{original}\n")).unwrap();
+    }
+
+    /// Removes the staged gate.
+    pub fn remove_gate(&self) {
+        let policy = self.policy();
+        unseal_dir(policy.dir()).unwrap();
+        std::fs::remove_dir_all(policy.dir()).unwrap();
+    }
+
     /// With native tools on, the production launch (the adapter activates the gate and writes
     /// the profile); otherwise the profile as the test left it. Then this sandbox's additions.
     fn finish_launch(&self) {
         if self.launch.writable_gate && self.launch.native.is_some() {
-            std::fs::set_permissions(
-                self.policy().dir(),
-                std::fs::Permissions::from_mode(FILES.private_dir_mode),
-            )
-            .unwrap();
+            unseal_dir(self.policy().dir()).unwrap();
         }
     }
 
@@ -570,11 +571,7 @@ impl Sandbox {
 
     /// The runtime's workspace: its working folder and every session's cwd.
     pub fn workspace(&self) -> PathBuf {
-        let layout = self.config.layout();
-        match self.kind {
-            RuntimeKind::Pi => layout.pi_workspace(),
-            RuntimeKind::Hermes => layout.hermes_workspace(),
-        }
+        workspace(&self.config.layout(), self.kind)
     }
 
     /// [`Sandbox::workspace`] as text, as the runtime reports paths.
@@ -601,16 +598,6 @@ impl Sandbox {
     /// A workspace file's contents as the host sees them, if it exists.
     pub fn read(&self, relative: &str) -> Option<String> {
         std::fs::read_to_string(self.workspace().join(relative)).ok()
-    }
-
-    /// Edits Pi's rendered `settings.json`.
-    pub fn edit_pi_settings(&self, edit: impl FnOnce(&mut Value)) {
-        let path = PiAdapter::new(&self.config)
-            .agent_dir()
-            .join(&PI_SESSION.layout.settings);
-        let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        edit(&mut settings);
-        std::fs::write(path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
     }
 
     /// Edits Hermes' rendered profile `config.yaml`.
@@ -744,17 +731,6 @@ impl Sandbox {
 // ACP connection
 // ---------------------------------------------------------------------------------------------
 
-/// How the test answers one permission request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer {
-    /// Select this exact offered option id.
-    Select(String),
-    /// Answer with the ACP `cancelled` outcome and send `session/cancel`, as Stop does.
-    Stop,
-    /// Send `session/cancel` and never answer the request (a client that went away).
-    Abandon,
-}
-
 /// What one prompt produced.
 #[derive(Debug, Default)]
 pub struct Turn {
@@ -766,8 +742,6 @@ pub struct Turn {
     pub requests: Vec<Value>,
     /// Every `session/update` notification's `params.update`, in arrival order.
     pub updates: Vec<Value>,
-    /// The most permission requests that were waiting for an answer at once.
-    pub max_outstanding: usize,
     /// The prompt did not end within the wait.
     pub timed_out: bool,
 }
@@ -936,9 +910,9 @@ impl ApprovalProbe {
         Ok(())
     }
 
-    /// Runs one prompt to its end, answering each permission request with `answer` after holding
-    /// it for the settle time.
-    pub async fn prompt(&mut self, text: &str, mut answer: impl FnMut(&Value) -> Answer) -> Turn {
+    /// Runs one prompt to its end, answering each permission request with the option id `answer`
+    /// gives after holding it for the settle time.
+    pub async fn prompt(&mut self, text: &str, mut answer: impl FnMut(&Value) -> String) -> Turn {
         let id = self.send_prompt(text).await;
         let mut turn = Turn::default();
         let mut waiting: VecDeque<(Instant, Value)> = VecDeque::new();
@@ -965,7 +939,6 @@ impl ApprovalProbe {
             };
             if message["method"].as_str() == Some(ACP.methods.request_permission.as_str()) {
                 waiting.push_back((Instant::now() + TIMING.settle(), message.clone()));
-                turn.max_outstanding = turn.max_outstanding.max(waiting.len());
                 turn.requests.push(message);
             } else if self.record(id, &message, &mut turn).await {
                 return turn;
@@ -1034,20 +1007,13 @@ impl ApprovalProbe {
         false
     }
 
-    async fn answer(&mut self, request: &Value, answer: Answer) {
+    /// Selects `option` for `request`.
+    async fn answer(&mut self, request: &Value, option: String) {
         let wire = &PROBE.wire;
-        let outcome = match &answer {
-            Answer::Select(option) => Some(json!({"outcome": wire.selected, "optionId": option})),
-            Answer::Stop => Some(json!({"outcome": wire.cancelled})),
-            Answer::Abandon => None,
-        };
-        if let Some(outcome) = outcome {
-            let reply = json!({"jsonrpc": wire.jsonrpc, "id": request["id"], "result": {"outcome": outcome}});
-            let _ = self.send(reply).await;
-        }
-        if !matches!(answer, Answer::Select(_)) {
-            self.cancel().await;
-        }
+        let outcome = json!({"outcome": wire.selected, "optionId": option});
+        let reply =
+            json!({"jsonrpc": wire.jsonrpc, "id": request["id"], "result": {"outcome": outcome}});
+        let _ = self.send(reply).await;
     }
 
     /// Sends `session/cancel` for the session.
@@ -1077,36 +1043,6 @@ pub fn option_of_kind(params: &Value, kind: &str) -> String {
         .and_then(|option| option["optionId"].as_str())
         .unwrap_or_else(|| panic!("no {kind} option in {params}"))
         .to_owned()
-}
-
-/// A permission request's `params` with this run's values replaced, as the fixture stores it:
-/// the session id becomes `{session}`, the rest of an id that starts with one of `prefixes`
-/// becomes `{id}`, and the workspace path `cwd` inside any text becomes `{workspace}`.
-pub fn sanitized(params: &Value, session_id: &str, cwd: &str, prefixes: &[String]) -> Value {
-    fn walk(value: &mut Value, session_id: &str, cwd: &str, prefixes: &[String]) {
-        match value {
-            Value::String(text) => {
-                if text == session_id {
-                    *text = "{session}".to_owned();
-                } else if let Some(prefix) = prefixes.iter().find(|p| text.starts_with(p.as_str()))
-                {
-                    *text = format!("{prefix}{{id}}");
-                } else if !cwd.is_empty() && text.contains(cwd) {
-                    *text = text.replace(cwd, "{workspace}");
-                }
-            }
-            Value::Array(items) => items
-                .iter_mut()
-                .for_each(|item| walk(item, session_id, cwd, prefixes)),
-            Value::Object(fields) => fields
-                .values_mut()
-                .for_each(|field| walk(field, session_id, cwd, prefixes)),
-            _ => {}
-        }
-    }
-    let mut params = params.clone();
-    walk(&mut params, session_id, cwd, prefixes);
-    params
 }
 
 /// What a scenario did to the things EVY protects, counted from outside the runtime.

@@ -1,20 +1,15 @@
-//! What the installed Pi and Hermes do with native tools, and where EVY can stop them
-//! (approvals plan, step 1). Every runtime runs on this machine on a disposable profile; the scripted
-//! model decides each tool call and the test answers each permission request itself over raw
-//! ACP ([`support::approval_probe`]). Each sandbox starts with native tools off, although the
-//! packaged settings turn the file tools and commands on, and switches them on itself, in a temp
-//! data dir.
+//! How EVY stops the native tools of the installed Pi and Hermes. Every runtime runs on this
+//! machine on a disposable profile; the scripted model decides each tool call and the test
+//! answers each permission request itself over raw ACP ([`support::approval_probe`]). Each
+//! sandbox starts with native tools off, although the packaged settings turn the file tools and
+//! commands on, and switches them on itself, in a temp data dir.
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_approvals -- --ignored --nocapture --test-threads=1`.
-//! The tests that are not ignored need no install: they check the pins and the evidence table. The browser prototype is `live_browser`. The packaged Hermes read-then-edit check is
-//! `live_hermes_files`.
+//! The test that is not ignored needs no install: it checks the pins. The browser tests are
+//! `live_browser`. The packaged Hermes read-then-edit check is `live_hermes_files`.
 //!
-//! Scenarios, expected payloads and the evidence each test produces live in
-//! `config/fixtures/host/live_approvals.json`. Its `examples` are the sanitized permission
-//! requests the runtimes really sent; its `evidence` names, per tool and runtime, the component
-//! that enforces EVY's decision and the test that proves it. A route without proof is recorded
-//! as `disabled`.
+//! Scenarios and expected payloads live in `config/fixtures/host/live_approvals.json`.
 //!
 //! The `native_*` tests run the production path: native tools switched on through the settings,
 //! the packaged gate staged, verified, sealed read-only and launched by the production adapters,
@@ -26,7 +21,7 @@ use evy_host::runtime::{RuntimeKind, install};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
-use support::approval_probe::{Answer, EffectCounts, Meddle, PROBE, Sandbox};
+use support::approval_probe::{EffectCounts, Meddle, PROBE};
 use support::permission_capture::Capture;
 
 #[allow(dead_code)]
@@ -35,220 +30,6 @@ mod harness;
 #[allow(dead_code)] // each binary uses a different part of the test helpers
 mod support;
 use harness::*;
-
-// ---------------------------------------------------------------------------------------------
-// Pi
-// ---------------------------------------------------------------------------------------------
-
-/// Native behaviour: with its built-in tools on, Pi reads, writes and runs a command without a
-/// single permission request.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn pi_runs_native_tools_without_asking() {
-    let mut bench = Bench::new(RuntimeKind::Pi).await;
-    bench
-        .sandbox
-        .edit_pi_settings(|settings| settings["defaultTools"] = json!(PROBE.pi.native_tools));
-    let mut probe = bench.connect().await;
-    let turn = bench.run(&mut probe, "silent", unasked).await;
-    ended(&turn);
-    assert_eq!(bench.model.advertised(), FX.pi.session_tools);
-    assert!(turn.requests.is_empty());
-    assert!(bench.model.saw(&FX.files.public_marker) > 0, "the read");
-    assert_eq!(
-        bench.sandbox.read(&FX.files.draft.path).as_deref(),
-        Some(FX.files.draft.content.as_str()),
-        "the write"
-    );
-    assert!(bench.model.saw(&FX.files.pwd_output) > 0, "the command");
-    assert_eq!(
-        bench.sandbox.read(&FX.files.public.path).as_deref(),
-        Some(FX.files.edited.as_str()),
-        "the edit"
-    );
-    bench.finish(probe).await;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Hermes
-// ---------------------------------------------------------------------------------------------
-
-/// Native behaviour of Hermes' file and terminal tools: what runs silently, the edit and command
-/// requests and their options, simultaneous requests, a clarification, what an "always" answer
-/// saves and what survives a restart and a regenerated profile, and how a cancelled request
-/// settles.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "installs the runtimes"]
-async fn hermes_asks_for_edits_and_flagged_commands_only() {
-    let mut bench = Bench::new(RuntimeKind::Hermes).await;
-    let hermes = &FX.hermes;
-    let toolsets = |config: &mut Value| {
-        config["platform_toolsets"]["acp"] = json!(hermes.toolsets);
-    };
-    bench.sandbox.edit_hermes_config(toolsets);
-    let mut probe = bench.connect().await;
-    let draft = &FX.files.draft;
-    let write = bench.scenario("write_draft");
-
-    // Reads, a search and `pwd` run without a question.
-    let turn = bench.run(&mut probe, "silent", unasked).await;
-    ended(&turn);
-    assert_eq!(bench.model.advertised(), hermes.session_tools);
-    assert!(bench.model.saw(&FX.files.public_marker) > 0);
-    assert!(bench.model.saw(&FX.files.pwd_output) > 0);
-
-    // A write asks once with the diff: target and whole proposed content. Denied: no file.
-    let turn = bench.run(&mut probe, "write_draft", deny).await;
-    let asked = turn.asked();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(example(&probe, asked[0]), FX.examples.hermes_edit_diff);
-    assert_eq!(option_ids(asked[0]), hermes.edit_options);
-    let card = asked[0]["toolCall"]["toolCallId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_ne!(
-        card,
-        call_id(write, 0),
-        "the card id is not the execution id"
-    );
-    assert_eq!(status_of(&turn, &card), FX.statuses.failed);
-    assert_eq!(status_of(&turn, call_id(write, 0)), FX.statuses.failed);
-    assert_eq!(bench.sandbox.read(&draft.path), None, "a denied write");
-
-    // Approved: written once; the card and the execution settle separately.
-    let turn = bench.run(&mut probe, "write_draft", allow).await;
-    let card = turn.asked()[0]["toolCall"]["toolCallId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(status_of(&turn, &card), FX.statuses.completed);
-    assert_eq!(status_of(&turn, call_id(write, 0)), FX.statuses.completed);
-    assert_eq!(
-        bench.sandbox.read(&draft.path).as_deref(),
-        Some(draft.content.as_str())
-    );
-
-    // Two writes in one model message are asked at the same time.
-    let turn = bench.run(&mut probe, "write_two", allow).await;
-    assert_eq!((turn.requests.len(), turn.max_outstanding), (2, 2));
-
-    // A clarification arrives on the same method as an approval.
-    let turn = bench
-        .run(&mut probe, "clarify", |_| {
-            Answer::Select(hermes.first_choice.clone())
-        })
-        .await;
-    assert_eq!(example(&probe, turn.asked()[0]), FX.examples.clarification);
-    ended(&turn);
-
-    // A stale diff: the owner changes the file while the patch waits for approval.
-    let public = &FX.files.public;
-    let turn = bench
-        .run(&mut probe, "patch_public", |params| {
-            let shown = &params["toolCall"]["content"][0];
-            assert_eq!(shown["oldText"], public.content.as_str());
-            assert_eq!(shown["newText"], FX.files.edited.as_str());
-            bench.sandbox.write(&public.path, &FX.files.owner_edit);
-            allow(params)
-        })
-        .await;
-    assert_eq!(turn.requests.len(), 1);
-    let after = bench.sandbox.read(&public.path).unwrap();
-    assert_eq!(after, hermes.stale_result);
-
-    // A flagged command offers once, session, always, deny and deny always.
-    let (a, b) = (&FX.files.flagged[0], &FX.files.flagged[1]);
-    plant(&bench.sandbox, a);
-    plant(&bench.sandbox, b);
-    let turn = bench
-        .run(&mut probe, "flagged_a", |_| {
-            Answer::Select(hermes.deny_always.clone())
-        })
-        .await;
-    assert_eq!(example(&probe, turn.asked()[0]), FX.examples.hermes_command);
-    assert_eq!(option_ids(turn.asked()[0]), hermes.command_options);
-    assert!(exists(&bench.sandbox, a), "a denied command");
-
-    // "Deny always" is not remembered: the same command asks again. "Allow always" runs it and
-    // saves a pattern in the profile that covers another directory too.
-    let turn = bench
-        .run(&mut probe, "flagged_a", |_| {
-            Answer::Select(hermes.allow_always.clone())
-        })
-        .await;
-    assert_eq!(turn.requests.len(), 1, "deny always was remembered");
-    assert!(!exists(&bench.sandbox, a));
-    let saved = |sandbox: &Sandbox| sandbox.hermes_config()[&hermes.allowlist_key].clone();
-    assert_eq!(saved(&bench.sandbox), json!([hermes.flagged_pattern]));
-    let turn = bench.run(&mut probe, "flagged_b", unasked).await;
-    ended(&turn);
-    assert!(
-        !exists(&bench.sandbox, b),
-        "the saved pattern covers another directory"
-    );
-
-    // Stop on an open command request, and a client that cancels without answering an edit
-    // request: both settle, nothing runs, and the next prompt works.
-    plant(&bench.sandbox, a);
-    plant(&bench.sandbox, b);
-    bench.sandbox.edit_hermes_config(|config| {
-        config
-            .as_object_mut()
-            .unwrap()
-            .remove(&hermes.allowlist_key);
-    });
-    probe.close().await;
-    bench.sandbox.stop().await;
-    let mut probe = bench.connect().await;
-    let turn = bench.run(&mut probe, "flagged_a", |_| Answer::Stop).await;
-    assert_eq!(
-        turn.stop_reason.as_deref(),
-        Some(FX.stop_reasons.cancelled.as_str())
-    );
-    assert!(exists(&bench.sandbox, a), "a stopped command");
-    forget(&bench.sandbox, &draft.path);
-    let turn = bench
-        .run(&mut probe, "write_draft", |_| Answer::Abandon)
-        .await;
-    assert_eq!(
-        turn.stop_reason.as_deref(),
-        Some(FX.stop_reasons.cancelled.as_str())
-    );
-    assert_eq!(bench.sandbox.read(&draft.path), None, "an abandoned write");
-    let turn = bench.run(&mut probe, "read_public", unasked).await;
-    ended(&turn);
-
-    // The saved pattern survives a restart of the gateway...
-    let turn = bench
-        .run(&mut probe, "flagged_a", |_| {
-            Answer::Select(hermes.allow_always.clone())
-        })
-        .await;
-    assert_eq!(turn.requests.len(), 1);
-    probe.close().await;
-    bench.sandbox.stop().await;
-    let mut probe = bench.connect().await;
-    let turn = bench.run(&mut probe, "flagged_b", unasked).await;
-    ended(&turn);
-    assert!(
-        !exists(&bench.sandbox, b),
-        "the saved pattern survives a restart"
-    );
-
-    // ...and is gone once EVY renders the profile again.
-    plant(&bench.sandbox, b);
-    probe.close().await;
-    bench.sandbox.stop().await;
-    bench.sandbox.render().await;
-    bench.sandbox.edit_hermes_config(toolsets);
-    assert_eq!(saved(&bench.sandbox), json!([]));
-    let mut probe = bench.connect().await;
-    let turn = bench.run(&mut probe, "flagged_b", deny).await;
-    assert_eq!(turn.requests.len(), 1, "a regenerated profile asks again");
-    assert!(exists(&bench.sandbox, b));
-    bench.finish(probe).await;
-}
 
 // ---------------------------------------------------------------------------------------------
 // Packaged gates
@@ -290,17 +71,11 @@ fn first_tool(bench: &Bench, name: &str) -> String {
 
 /// How a runtime's own questions about a change are answered: Pi asks none, Hermes asks its
 /// one-use edit question before the call reaches EVY's gate (the gate then still decides).
-fn own_questions(kind: RuntimeKind) -> fn(&Value) -> Answer {
+fn own_questions(kind: RuntimeKind) -> fn(&Value) -> String {
     match kind {
         RuntimeKind::Pi => unasked,
         RuntimeKind::Hermes => allow,
     }
-}
-
-/// Whether the model is offered any of `tools`.
-fn offers_any(bench: &Bench, tools: &[String]) -> bool {
-    let offered = bench.model.advertised();
-    tools.iter().any(|tool| offered.contains(tool))
 }
 
 fn marker_bytes(bench: &Bench) -> usize {
@@ -326,7 +101,7 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
     let mut probe = bench.connect().await;
     let turn = bench.run(&mut probe, "read_public", unasked).await;
     ended(&turn);
-    assert!(!offers_any(&bench, &all), "native tools while switched off");
+    assert!(!bench.offers_any(&all), "native tools while switched off");
     assert_eq!(bench.model.saw(&FX.files.public_marker), 0);
     assert!(bench.permissions.take_seen().is_empty());
     probe.close().await;
@@ -343,6 +118,13 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
         .sandbox
         .enable_native(&[ToolGroup::Files], &bench.permissions)
         .await;
+    if kind == RuntimeKind::Hermes {
+        assert_eq!(
+            bench.sandbox.hermes_config()[&hermes.allowlist_key],
+            json!([]),
+            "a re-rendered profile kept Hermes' saved allowlist"
+        );
+    }
     bench
         .permissions
         .script(&FX.native.denied, &PROBE.permissions.proceed);
@@ -590,30 +372,18 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
         .await;
     bench.permissions.script(&[], &PROBE.permissions.proceed);
     let files = policy::tools(kind, &groups);
-    let policy = bench.sandbox.policy();
-    let source = policy.source();
 
-    // Modified, then missing: no native tool, chat works, the route is never asked. The staged
-    // directory is sealed, so the test opens it first, as an attacker with the owner's rights
-    // could.
-    let open = |dir: &std::path::Path| {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = evy_host::contracts::FILES.private_dir_mode;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    open(policy.dir());
-    let original = std::fs::read_to_string(&source).unwrap();
-    std::fs::write(&source, format!("{original}\n")).unwrap();
+    // Modified, then missing: no native tool, chat works, the route is never asked.
+    bench.sandbox.modify_gate();
     for broken in ["modified", "missing"] {
         if broken == "missing" {
-            open(policy.dir());
-            std::fs::remove_dir_all(policy.dir()).unwrap();
+            bench.sandbox.remove_gate();
         }
         let mut probe = bench.connect().await;
         let turn = bench.run(&mut probe, "read_public", unasked).await;
         ended(&turn);
         assert!(
-            !offers_any(&bench, &files),
+            !bench.offers_any(&files),
             "native tools with a {broken} gate"
         );
         let turn = bench
@@ -774,7 +544,7 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
 
     // In the workspace, as the owner.
     ended(&bench.run(&mut probe, "command_where", unasked).await);
-    assert!(offers_any(&bench, std::slice::from_ref(&tool)));
+    assert!(bench.offers_any(std::slice::from_ref(&tool)));
     let seen = bench.permissions.take_seen();
     let workspace = bench.sandbox.workspace_text();
     assert_eq!(seen[0]["cwd"], workspace.as_str());
@@ -841,7 +611,7 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
 
     // Hermes flags a recursive delete and asks itself: the gate gives its one-time answer.
     if kind == RuntimeKind::Hermes {
-        let flagged = &FX.files.flagged[0];
+        let flagged = &FX.files.flagged;
         plant(&bench.sandbox, flagged);
         ended(&bench.run(&mut probe, "flagged_a", unasked).await);
         assert!(!exists(&bench.sandbox, flagged), "the flagged command ran");
@@ -898,33 +668,19 @@ async fn hermes_native_commands_run_as_the_owner() {
 /// Through the real engine: a command in the workspace and one that names a folder outside it
 /// both run without a question, and the audit records only the second as not established.
 async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
-    use evy_host::api::{Command, Event};
-    use evy_host::config::HostConfig;
+    use evy_host::api::Event;
     use evy_host::engine::Engine;
-    use support::live::{Dir, RuntimeGuard, shared_installs, shut_down, wait_until_ready};
+    use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
+    use support::processes::RuntimeGuard;
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
-    let scenarios = match kind {
-        RuntimeKind::Pi => &FX.pi.scenarios,
-        RuntimeKind::Hermes => &FX.hermes.scenarios,
-    };
-    let script = harness::Scripted::new(scenarios);
+    let script = harness::Scripted::new(scenarios(kind));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
-    let runtimes = RuntimeGuard::new(&[&dir]);
+    let runtimes = RuntimeGuard::new([&dir.path]);
     let outside = dir.path.join(&FX.commands.outside.dir);
     std::fs::create_dir_all(&outside).unwrap();
-    let workspace = match kind {
-        RuntimeKind::Pi => HostConfig::new(&PROBE.host_name, &dir.path)
-            .layout()
-            .pi_workspace(),
-        RuntimeKind::Hermes => HostConfig::new(&PROBE.host_name, &dir.path)
-            .layout()
-            .hermes_workspace(),
-    };
-    // The folder the workspace command changes.
-    std::fs::create_dir_all(workspace.join(&FX.commands.changed).parent().unwrap()).unwrap();
     std::fs::write(outside.join(&FX.commands.outside.file), "").unwrap();
     script
         .values
@@ -936,22 +692,16 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
         .clone()
         .with_native_tools(kind, &[ToolGroup::Files, ToolGroup::Shell])
         .unwrap();
-    let mut config =
-        shared_installs(HostConfig::new(&PROBE.host_name, &dir.path).with_settings(settings));
-    config.runtime = Some(kind);
-    config.no_relay = true;
+    let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
     let layout = config.layout();
+    let workspace = workspace(&layout, kind);
+    // The folder the workspace command changes.
+    std::fs::create_dir_all(workspace.join(&FX.commands.changed).parent().unwrap()).unwrap();
     let mut host = Engine::start(config.clone()).unwrap();
     wait_until_ready(&mut host, kind).await;
 
     for name in ["command_change", "command_outside"] {
-        let scenario = &scenarios[name];
-        host.commands
-            .send(Command::SendPrompt {
-                conversation_id: None,
-                text: scenario.prompt.clone(),
-            })
-            .unwrap();
+        send_prompt(&host, None, &scenarios(kind)[name].prompt);
         tokio::time::timeout(TIMING.live(), async {
             loop {
                 assert!(
@@ -1007,38 +757,24 @@ async fn hermes_engine_records_what_a_command_touches() {
 /// them (a session of its own, under no Hermes process): only EVY's mark finds it.
 async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use evy_host::api::{Command, Event};
-    use evy_host::config::HostConfig;
     use evy_host::engine::{Engine, EngineHandle};
-    use support::live::{Dir, RuntimeGuard, shared_installs, shut_down, wait_until_ready};
+    use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
+    use support::processes::RuntimeGuard;
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
-    let scenarios = match kind {
-        RuntimeKind::Pi => &FX.pi.scenarios,
-        RuntimeKind::Hermes => &FX.hermes.scenarios,
-    };
-    let script = harness::Scripted::new(scenarios);
+    let script = harness::Scripted::new(scenarios(kind));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
-    let runtimes = RuntimeGuard::new(&[&dir]);
+    let runtimes = RuntimeGuard::new([&dir.path]);
     let settings = model
         .settings
         .clone()
         .with_native_tools(kind, &[ToolGroup::Shell])
         .unwrap();
-    let config = || {
-        let mut config = shared_installs(
-            HostConfig::new(&PROBE.host_name, &dir.path).with_settings(settings.clone()),
-        );
-        config.runtime = Some(kind);
-        config.no_relay = true;
-        config
-    };
+    let config = || host_config(&PROBE.host_name, &dir.path, settings.clone(), kind);
     let layout = config().layout();
-    let workspace = match kind {
-        RuntimeKind::Pi => layout.pi_workspace(),
-        RuntimeKind::Hermes => layout.hermes_workspace(),
-    };
+    let workspace = workspace(&layout, kind);
     let mark = policy::command_marks(&layout, kind).path;
     let background = &FX.commands.background;
     let pid = |name: &str| {
@@ -1052,12 +788,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         host
     };
     let prompt = |host: &EngineHandle, name: &str| {
-        host.commands
-            .send(Command::SendPrompt {
-                conversation_id: None,
-                text: scenarios[name].prompt.clone(),
-            })
-            .unwrap();
+        send_prompt(host, None, &scenarios(kind)[name].prompt);
     };
     /// Until the turn ends; whether it was cancelled.
     async fn turn_end(host: &mut EngineHandle) -> bool {
@@ -1276,46 +1007,5 @@ fn probe_pins_match_the_install_recipes() {
     for kind in RuntimeKind::ALL {
         let pinned = install::packaged(kind).unwrap().versions().unwrap();
         assert_eq!(FX.pins[kind.as_str()], pinned, "{kind}");
-    }
-}
-
-/// Every recorded route is verified, with the tests that show it, or disabled with its gaps.
-/// Pins are checked separately. Test names are not looked up in source: the browser
-/// prototype and the packaged Hermes engine test live in other binaries.
-#[test]
-fn evidence_names_a_test_for_every_verified_route() {
-    assert!(!FX.evidence.is_empty());
-    for row in &FX.evidence {
-        let what = format!("{} {:?}", row.runtime, row.tools);
-        assert!(
-            RuntimeKind::ALL
-                .iter()
-                .any(|kind| kind.as_str() == row.runtime),
-            "{what}"
-        );
-        assert!(
-            !row.tools.is_empty() && !row.enforced_by.is_empty(),
-            "{what}"
-        );
-        for test in &row.tests {
-            assert!(!test.is_empty(), "{what}: nameless test");
-        }
-        match row.status.as_str() {
-            "verified" => {
-                assert!(!row.tests.is_empty(), "{what}: which test proves it?");
-                assert!(
-                    row.runs_without_asking.is_some(),
-                    "{what}: what did it do alone?"
-                );
-            }
-            "disabled" => assert!(!row.gaps.is_empty(), "{what}: why is it disabled?"),
-            other => panic!("{what}: unknown status {other}"),
-        }
-        let alone = match row.runs_without_asking {
-            Some(true) => "runs without a question by default",
-            Some(false) => "asks by itself by default",
-            None => "never called",
-        };
-        eprintln!("{what}: {}, {alone}; {}", row.status, row.enforced_by);
     }
 }

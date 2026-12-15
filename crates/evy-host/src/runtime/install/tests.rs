@@ -200,7 +200,7 @@ impl Server {
     }
 }
 
-fn installer(installs: &Path, extra: &[(&str, &str)]) -> Installer {
+fn installer(installs: &Path) -> Installer {
     let mut vars: Vec<(OsString, OsString)> = F
         .environment
         .host
@@ -208,9 +208,6 @@ fn installer(installs: &Path, extra: &[(&str, &str)]) -> Installer {
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
     vars.extend(std::env::var_os("PATH").map(|p| ("PATH".into(), p)));
-    for (k, v) in extra {
-        vars.push((k.into(), v.into()));
-    }
     Installer::new(installs, &Settings::defaults()).with_host(HostEnvironment::from_vars(vars))
 }
 
@@ -227,7 +224,7 @@ fn root_fill(text: &str, installed: &Installed) -> String {
 async fn an_install_is_built_verified_and_reused() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
-    let installer = installer(installs.path(), &[]);
+    let installer = installer(installs.path());
     let plan = server.plan(|_| {});
     assert!(
         installer
@@ -281,7 +278,7 @@ async fn an_install_is_built_verified_and_reused() {
 async fn install_commands_get_only_the_allowed_environment() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
-    let installer = installer(installs.path(), &[]);
+    let installer = installer(installs.path());
     let plan = server.plan(|_| {});
     let installed = installer
         .ensure(&plan, &ProgressSink::discard())
@@ -310,7 +307,7 @@ async fn install_commands_get_only_the_allowed_environment() {
 async fn a_hash_mismatch_installs_nothing() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
-    let installer = installer(installs.path(), &[]);
+    let installer = installer(installs.path());
     let plan = server.plan(|recipe| {
         recipe["archives"]["extra"]["sha256"] = Value::String(F.wrong_sha.clone());
     });
@@ -330,7 +327,7 @@ async fn a_hash_mismatch_installs_nothing() {
 async fn an_interrupted_or_failed_install_is_rebuilt() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
-    let installer = installer(installs.path(), &[]);
+    let installer = installer(installs.path());
 
     // A step fails: its output is in the error and nothing is left.
     let failing = server.plan(|recipe| {
@@ -370,7 +367,7 @@ async fn an_interrupted_or_failed_install_is_rebuilt() {
 async fn a_new_identity_replaces_the_old_install() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
-    let installer = installer(installs.path(), &[]);
+    let installer = installer(installs.path());
     let old = server.plan(|_| {});
     installer
         .ensure(&old, &ProgressSink::discard())
@@ -397,7 +394,7 @@ async fn a_new_identity_replaces_the_old_install() {
 async fn a_changed_install_is_refused_before_activation() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
-    let installer = installer(installs.path(), &[]);
+    let installer = installer(installs.path());
     let plan = server.plan(|_| {});
     let installed = installer
         .ensure(&plan, &ProgressSink::discard())
@@ -446,7 +443,7 @@ async fn a_changed_install_is_refused_before_activation() {
 async fn a_version_below_the_minimum_is_refused() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
-    let installer = installer(installs.path(), &[]);
+    let installer = installer(installs.path());
     let plan = server.plan(|recipe| {
         set_env(recipe, &F.tool_version_variable, &F.low_tool_version);
     });
@@ -465,8 +462,8 @@ async fn a_version_below_the_minimum_is_refused() {
 async fn two_hosts_installing_at_once_build_once() {
     let server = server().await;
     let installs = tempfile::tempdir().unwrap();
-    let first = installer(installs.path(), &[]);
-    let second = installer(installs.path(), &[]);
+    let first = installer(installs.path());
+    let second = installer(installs.path());
     let plan = server.plan(|_| {});
     let progress = ProgressSink::discard();
     let (a, b) = tokio::join!(

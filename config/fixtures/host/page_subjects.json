@@ -7,10 +7,6 @@
     "address": "https://www.weatherdesk.example.test/",
     "title": "WeatherDesk"
   },
-  "unload": {
-    "path": "/api/generate",
-    "keep_alive": 0
-  },
   "sites": [
     {
       "address": "https://online.northbank.example.test/signin",

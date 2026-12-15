@@ -5,5 +5,9 @@
   "pong": {
     "prompt": "Reply with exactly: pong",
     "reply": "pong"
+  },
+  "unload": {
+    "path": "/api/generate",
+    "keep_alive": 0
   }
 }

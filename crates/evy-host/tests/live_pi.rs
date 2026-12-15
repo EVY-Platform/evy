@@ -11,7 +11,7 @@ use std::time::Instant;
 use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
 use evy_host::api::{LogLevel, LogSink};
 use evy_host::config::{Environment, HostConfig, Settings};
-use evy_host::contracts::{ACP, RUNTIMES, fill};
+use evy_host::contracts::{ACP, fill};
 use evy_host::runtime::{HistoryTurn, PiAdapter, ProgressSink, RuntimeAdapter};
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -19,9 +19,10 @@ use tokio::sync::mpsc;
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, RuntimeGuard, fixture, processes_under, refuse_approval,
+    ADAPTERS, LIVE, RECALL, Reply, collect_reply, fixture, imported_session_id, refuse_approval,
     shared_installs,
 };
+use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_pi.json`.
@@ -119,7 +120,7 @@ impl Harness {
         adapter.cleanup(LogSink::discard()).await.unwrap();
         Harness {
             adapter,
-            _guard: RuntimeGuard::over(dir.path()),
+            _guard: RuntimeGuard::new([dir.path()]),
             dir,
             replays: tokio::sync::Mutex::new(mpsc::unbounded_channel().1),
         }
@@ -208,42 +209,10 @@ fn ferry_history() -> Vec<HistoryTurn> {
         .collect()
 }
 
-/// A fresh id as the engine chooses one for an import.
-fn new_session_id() -> String {
-    format!(
-        "{}{}",
-        RUNTIMES.imported_session_prefix,
-        uuid::Uuid::now_v7()
-    )
-}
-
 /// Sends a prompt and collects the reply text and the outcome.
 async fn ask(conn: &AcpConnection, session_id: &str, text: &str) -> (String, TurnOutcome) {
-    let t = Instant::now();
-    let mut rx = conn.prompt(session_id, text);
-    let mut reply = String::new();
-    let outcome = tokio::time::timeout(TIMING.live(), async {
-        while let Some(event) = rx.recv().await {
-            match event {
-                TurnEvent::MessageChunk(s) => reply.push_str(&s),
-                TurnEvent::Done(outcome) => return outcome,
-                TurnEvent::ThoughtChunk(_)
-                | TurnEvent::ToolActivity(_)
-                | TurnEvent::Usage { .. }
-                | TurnEvent::PermissionOverflow => {}
-                approval @ (TurnEvent::PermissionRequested(_)
-                | TurnEvent::PermissionWithdrawn(_)) => refuse_approval(&approval),
-            }
-        }
-        panic!("stream ended without Done");
-    })
-    .await
-    .expect("turn timed out");
-    eprintln!(
-        "  Q: {text:?}\n  A ({:.2?}, {outcome:?}): {reply:?}",
-        t.elapsed()
-    );
-    (reply, outcome)
+    let reply = collect_reply(conn, session_id, text).await;
+    (reply.text, reply.outcome)
 }
 
 async fn import_and_load(h: &Harness, conn: &AcpConnection, session_id: &str) {
@@ -334,7 +303,7 @@ async fn a_start_and_pong() {
 async fn c_reimport_while_open_then_discard() {
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
-    let first = new_session_id();
+    let first = imported_session_id();
     import_and_load(&h, &conn, &first).await;
     assert!(conn.list_sessions().await.unwrap().contains(&first));
     let (reply, outcome) = ask(&conn, &first, &RECALL.ask).await;
@@ -345,7 +314,7 @@ async fn c_reimport_while_open_then_discard() {
     assert!(text.lines().count() > FX.imported_lines, "{text}");
 
     // `first` is still open: import the same conversation again under a new id.
-    let second = new_session_id();
+    let second = imported_session_id();
     import_and_load(&h, &conn, &second).await;
     let (reply, outcome) = ask(&conn, &second, &RECALL.ask).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
@@ -406,7 +375,7 @@ async fn d_cancel_then_fresh_import() {
     assert_eq!(outcome, TurnOutcome::Cancelled);
 
     // The engine re-imports after a cancelled turn; the fresh session works.
-    let fresh = new_session_id();
+    let fresh = imported_session_id();
     import_and_load(&h, &conn, &fresh).await;
     let (reply, outcome) = ask(&conn, &fresh, &RECALL.ask).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
@@ -443,30 +412,12 @@ async fn g_prompt_beyond_the_former_window() {
     let (conn, _) = h.prepare_and_start().await;
     let sid = conn.new_session(&h.cwd()).await.unwrap();
     let prompt = format!("{}\n\n{}\n\n{}", b.plant, b.filler.repeat(b.repeats), b.ask);
-    let t = Instant::now();
-    let mut rx = conn.prompt(&sid, &prompt);
-    let (mut reply, mut usage) = (String::new(), None);
-    let outcome = tokio::time::timeout(TIMING.live(), async {
-        while let Some(event) = rx.recv().await {
-            match event {
-                TurnEvent::MessageChunk(s) => reply.push_str(&s),
-                TurnEvent::Usage { used, size } => usage = Some((used, size)),
-                TurnEvent::Done(outcome) => return outcome,
-                TurnEvent::ThoughtChunk(_)
-                | TurnEvent::ToolActivity(_)
-                | TurnEvent::PermissionOverflow => {}
-                approval @ (TurnEvent::PermissionRequested(_)
-                | TurnEvent::PermissionWithdrawn(_)) => refuse_approval(&approval),
-            }
-        }
-        panic!("stream ended without Done");
-    })
-    .await
-    .expect("turn timed out");
-    eprintln!(
-        "  A ({:.2?}, {outcome:?}, usage {usage:?}): {reply:?}",
-        t.elapsed()
-    );
+    let Reply {
+        text: reply,
+        outcome,
+        usage,
+        ..
+    } = collect_reply(&conn, &sid, &prompt).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     let (used, size) = usage.expect("Pi reports context usage");
     assert!(used > b.former_window_tokens, "only {used} tokens used");

@@ -1,14 +1,14 @@
-//! Data dirs, runtime process cleanup and the shared fixtures of the tests that start the real
+//! Data dirs, engine helpers and the shared fixtures of the tests that start the real
 //! runtimes (`config/fixtures/host/{live,recall,live-adapters}.json`).
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use evy_host::acp::TurnEvent;
+use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::{Command, LogLevel, LogLine, RuntimeState};
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
-use evy_host::contracts::ACP;
+use evy_host::contracts::{ACP, RUNTIMES};
 use evy_host::engine::EngineHandle;
 use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
@@ -58,6 +58,8 @@ pub struct Live {
     /// (`support::permission_capture`).
     pub permission_capture: String,
     pub pong: Pong,
+    /// How the benchmarks unload the model before timing a cold call.
+    pub unload: Unload,
 }
 
 /// A liveness prompt and the word its reply must contain (case-insensitive).
@@ -66,6 +68,14 @@ pub struct Live {
 pub struct Pong {
     pub prompt: String,
     pub reply: String,
+}
+
+/// An Ollama request that unloads a model at once.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unload {
+    pub path: String,
+    pub keep_alive: u64,
 }
 
 impl Pong {
@@ -170,31 +180,54 @@ impl Dir {
     }
 }
 
-impl Drop for Dir {
-    /// The staged gates are sealed read-only: open them so the temporary folder can be removed.
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        let policies = DataLayout::new(&self.path).policies_dir();
-        for entry in std::fs::read_dir(policies).into_iter().flatten().flatten() {
-            let mode = evy_host::contracts::FILES.private_dir_mode;
-            let _ = std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode));
-        }
+/// A host config for `kind` on `settings`, with the shared runtime installs and relays off, so
+/// the test stays on this machine.
+pub fn host_config(name: &str, dir: &Path, settings: Settings, kind: RuntimeKind) -> HostConfig {
+    let mut config = shared_installs(HostConfig::new(name, dir).with_settings(settings));
+    config.runtime = Some(kind);
+    config.no_relay = true;
+    config
+}
+
+/// `kind`'s workspace: its working folder and every session's cwd.
+pub fn workspace(layout: &DataLayout, kind: RuntimeKind) -> PathBuf {
+    match kind {
+        RuntimeKind::Pi => layout.pi_workspace(),
+        RuntimeKind::Hermes => layout.hermes_workspace(),
     }
 }
 
-/// Waits until `host` runs `kind`, ready, with no switch under way.
+/// Waits until `host` runs `kind`, ready, with no switch under way; fails at once when the
+/// runtime fails instead.
 pub async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind) {
-    tokio::time::timeout(
+    let state = tokio::time::timeout(
         TIMING.live(),
         host.snapshot.wait_for(|snapshot| {
             snapshot.runtime.kind == kind
                 && snapshot.switch.is_none()
-                && snapshot.runtime.state == RuntimeState::Ready
+                && matches!(
+                    snapshot.runtime.state,
+                    RuntimeState::Ready | RuntimeState::Failed { .. }
+                )
         }),
     )
     .await
-    .expect("the runtime became ready")
-    .unwrap();
+    .map(|result| result.map(|snapshot| snapshot.runtime.state.clone()));
+    assert!(
+        matches!(state, Ok(Ok(RuntimeState::Ready))),
+        "{kind} did not become ready ({state:?}): {:?}",
+        host.snapshot.borrow()
+    );
+}
+
+/// Sends `text` as the owner's prompt, in `conversation_id` or in a new chat.
+pub fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
+    host.commands
+        .send(Command::SendPrompt {
+            conversation_id,
+            text: text.to_owned(),
+        })
+        .unwrap();
 }
 
 /// Shuts `host`'s engine down gracefully, within the shutdown wait.
@@ -206,112 +239,76 @@ pub async fn shut_down(host: EngineHandle) {
         .expect("engine dropped shutdown notification");
 }
 
-/// Ends every runtime process of the given hosts on drop (also on panic). Every process EVY
-/// starts for a runtime works in that runtime's workspace, inside the host's data folder, so a
-/// process whose working folder is inside one of these folders belongs to the test.
-pub struct RuntimeGuard {
-    roots: Vec<PathBuf>,
+/// A fresh session id, as the engine chooses one for an import.
+pub fn imported_session_id() -> String {
+    format!(
+        "{}{}",
+        RUNTIMES.imported_session_prefix,
+        uuid::Uuid::now_v7()
+    )
 }
 
-impl RuntimeGuard {
-    pub fn new(dirs: &[&Dir]) -> RuntimeGuard {
-        RuntimeGuard {
-            roots: dirs.iter().map(|d| d.path.clone()).collect(),
-        }
-    }
-
-    /// A guard over one data folder that is not a [`Dir`].
-    pub fn over(path: &Path) -> RuntimeGuard {
-        RuntimeGuard {
-            roots: vec![path.to_path_buf()],
-        }
-    }
-
-    /// (g) None of this test's runtime processes is left.
-    pub async fn assert_none_left(&self) {
-        // A stopped runtime's last children may still be exiting for a moment.
-        let deadline = Instant::now() + TIMING.timeout();
-        loop {
-            let left = processes_under(&self.roots);
-            if left.is_empty() {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "runtime processes left: {left:?}"
-            );
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-    }
+/// What a runtime sent back for one prompt.
+#[derive(Debug)]
+pub struct Reply {
+    pub text: String,
+    pub outcome: TurnOutcome,
+    /// From sending the prompt to the first message chunk.
+    pub first_chunk: Option<Duration>,
+    /// The last context usage reported: `(used, size)` tokens.
+    pub usage: Option<(u64, u64)>,
 }
 
-impl Drop for RuntimeGuard {
-    fn drop(&mut self) {
-        for (pid, _) in processes_under(&self.roots) {
-            // The runtimes lead their own process groups: end the whole group.
-            let group = unsafe { libc::getpgid(pid as libc::pid_t) };
-            if group > 0 {
-                evy_host::runtime::process::signal_group(group as u32, libc::SIGKILL);
-            }
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-        }
-    }
-}
-
-/// Ends every process working inside `roots`: SIGTERM to each one's process group, up to
-/// `grace` for them to exit, then SIGKILL to whatever is left.
-pub async fn end_processes_under(roots: &[PathBuf], grace: std::time::Duration) {
-    let signal = |signal: i32| {
-        for (pid, _) in processes_under(roots) {
-            let group = unsafe { libc::getpgid(pid as libc::pid_t) };
-            if group > 0 {
-                evy_host::runtime::process::signal_group(group as u32, signal);
-            }
-            unsafe { libc::kill(pid as libc::pid_t, signal) };
-        }
+/// Sends `text` in `session_id` straight to a runtime and collects its reply until the turn
+/// ends. Fails on any permission request.
+pub async fn collect_reply(conn: &AcpConnection, session_id: &str, text: &str) -> Reply {
+    let started = Instant::now();
+    let mut rx = conn.prompt(session_id, text);
+    let mut reply = Reply {
+        text: String::new(),
+        outcome: TurnOutcome::Failed("stream ended without Done".into()),
+        first_chunk: None,
+        usage: None,
     };
-    signal(libc::SIGTERM);
-    let deadline = Instant::now() + grace;
-    while !processes_under(roots).is_empty() && Instant::now() < deadline {
-        tokio::time::sleep(TIMING.poll()).await;
-    }
-    signal(libc::SIGKILL);
+    tokio::time::timeout(TIMING.live(), async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                TurnEvent::MessageChunk(chunk) => {
+                    reply.first_chunk.get_or_insert_with(|| started.elapsed());
+                    reply.text.push_str(&chunk);
+                }
+                TurnEvent::Usage { used, size } => reply.usage = Some((used, size)),
+                TurnEvent::Done(outcome) => {
+                    reply.outcome = outcome;
+                    return;
+                }
+                other => refuse_approval(&other),
+            }
+        }
+    })
+    .await
+    .expect("the prompt timed out");
+    eprintln!("  reply in {:.2?}: {reply:?}", started.elapsed());
+    reply
 }
 
-/// `(pid, command line)` of every process of this user whose working folder is inside one of
-/// `roots`.
-pub fn processes_under(roots: &[PathBuf]) -> Vec<(u32, String)> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    // The working folders the system reports are canonical (`/private/var/…` on macOS).
-    let roots: Vec<PathBuf> = roots
-        .iter()
-        .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
-        .collect();
-    let Ok(mut system) = System::new() else {
-        return Vec::new();
-    };
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_cwd(UpdateKind::Always)
-            .with_cmd(UpdateKind::Always),
-    );
-    let own = std::process::id();
-    system
-        .processes()
-        .iter()
-        .filter(|(pid, _)| pid.as_u32() != own)
-        .filter_map(|(pid, process)| {
-            let cwd = process.cwd()?;
-            roots.iter().any(|root| cwd.starts_with(root)).then(|| {
-                let cmd: Vec<String> = process
-                    .cmd()
-                    .iter()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect();
-                (pid.as_u32(), cmd.join(" "))
-            })
-        })
-        .collect()
+/// Unloads the agent's model from Ollama, so the next call measures a cold start.
+pub async fn unload_model(settings: &Settings) {
+    let unload = &LIVE.unload;
+    let model = settings.model();
+    let body = serde_json::json!({ "model": model.id(), "keep_alive": unload.keep_alive });
+    let _ = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}{}", model.ollama().base(), unload.path))
+        .json(&body)
+        .send()
+        .await;
+}
+
+/// The `p`th percentile of `sorted`; `None` when it is empty.
+pub fn percentile(sorted: &[Duration], p: usize) -> Option<Duration> {
+    let last = sorted.len().checked_sub(1)?;
+    Some(sorted[(sorted.len() * p / 100).min(last)])
 }

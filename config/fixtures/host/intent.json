@@ -137,10 +137,6 @@
     },
     "split_variable": "EVY_INTENT_SPLIT",
     "warm_up": "Please open my calendar for tomorrow.",
-    "unload": {
-      "path": "/api/generate",
-      "keep_alive": 0
-    },
     "access_through_service": {
       "kind": "access",
       "effects": [

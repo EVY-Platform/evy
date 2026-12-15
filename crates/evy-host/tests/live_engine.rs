@@ -34,9 +34,10 @@ use tokio::time::timeout;
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
-    ADAPTERS, Dir, LIVE, RECALL, RuntimeGuard, fixture, inspect_store, live_config, live_settings,
-    processes_under, refuse_approval_log,
+    ADAPTERS, Dir, LIVE, RECALL, fixture, inspect_store, live_config, live_settings,
+    refuse_approval_log,
 };
+use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_engine.json`. Generic waits are the shared test defaults
@@ -484,7 +485,7 @@ fn contains_code(text: &str) -> bool {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn chat_on_pi() {
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(&FX.hosts.a, &dir, None, Build::App);
     host.wait_ready(RuntimeKind::Pi).await;
     let snap = host.snapshot.borrow().clone();
@@ -523,7 +524,7 @@ async fn chat_on_pi() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn two_hosts_share_the_conversation() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
-    let guard = RuntimeGuard::new(&[&a_dir, &b_dir]);
+    let guard = RuntimeGuard::new([&a_dir.path, &b_dir.path]);
     let (mut a, mut b) = synced_pair(&a_dir, &b_dir).await;
 
     let told = a.prompt(None, &RECALL.plant).await;
@@ -569,7 +570,7 @@ async fn two_hosts_share_the_conversation() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn a_host_quitting_mid_turn_on_the_other_does_not_stop_it() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
-    let guard = RuntimeGuard::new(&[&a_dir, &b_dir]);
+    let guard = RuntimeGuard::new([&a_dir.path, &b_dir.path]);
     let (mut a, mut b) = synced_pair(&a_dir, &b_dir).await;
 
     let began = Instant::now();
@@ -604,7 +605,7 @@ async fn a_host_quitting_mid_turn_on_the_other_does_not_stop_it() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -665,7 +666,7 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
         .get(Os::current().expect("this operating system is supported"))
         .as_str();
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -767,7 +768,7 @@ async fn wait_restarted(host: &mut Host, before: u32) {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -835,7 +836,7 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn a_second_switch_while_one_is_running_is_refused() {
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -881,7 +882,7 @@ async fn a_second_switch_while_one_is_running_is_refused() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn switching_back_and_forth_three_times_keeps_recall() {
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -917,7 +918,7 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
-    let guard = RuntimeGuard::new(&[&a_dir, &b_dir]);
+    let guard = RuntimeGuard::new([&a_dir.path, &b_dir.path]);
     let (a_addr, b_addr) = (free_loopback_addr(), free_loopback_addr());
     let a_sync = peer_sync(&FX.hosts.a, a_addr, &b_dir.host_id, b_addr);
     let b_sync = peer_sync(&FX.hosts.b, b_addr, &a_dir.host_id, a_addr);
@@ -973,7 +974,7 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -1015,7 +1016,7 @@ async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -1075,7 +1076,7 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
     let dir = Dir::new();
-    let guard = RuntimeGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,

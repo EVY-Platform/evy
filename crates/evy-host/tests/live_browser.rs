@@ -31,10 +31,9 @@ mod harness;
 mod support;
 use harness::*;
 use support::approval_probe::PROBE;
-use support::live::{
-    Dir, RuntimeGuard, inspect_store, shared_installs, shut_down, wait_until_ready,
-};
+use support::live::{Dir, host_config, inspect_store, send_prompt, shut_down, wait_until_ready};
 use support::permission_capture::Capture;
+use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
@@ -185,15 +184,6 @@ fn scenario(name: &str) -> &'static Scenario {
     &BROWSER.scenarios[name]
 }
 
-fn send(host: &EngineHandle, text: &str) {
-    host.commands
-        .send(Command::SendPrompt {
-            conversation_id: None,
-            text: text.to_owned(),
-        })
-        .unwrap();
-}
-
 /// Runs a prompt to its end with no question asked. Returns the recorded turn, or `None` when
 /// the turn was stopped. `stop_at` names a tool whose activity stops the turn.
 async fn run(
@@ -202,7 +192,7 @@ async fn run(
     name: &str,
     stop_at: Option<&str>,
 ) -> Option<TurnBody> {
-    send(host, &scenario(name).prompt);
+    send_prompt(host, None, &scenario(name).prompt);
     let mut stopped = None;
     tokio::time::timeout(TIMING.live(), async {
         loop {
@@ -252,7 +242,7 @@ async fn run_asked(
     decision: OwnerDecision,
     before: impl Fn(),
 ) -> Vec<ApprovalView> {
-    send(host, prompt);
+    send_prompt(host, None, prompt);
     tokio::time::timeout(TIMING.live(), async {
         let mut asked: Vec<ApprovalView> = Vec::new();
         loop {
@@ -297,15 +287,12 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
     let script = Arc::new(BrowserScript::new(&sites));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
-    let runtimes = RuntimeGuard::new(&[&dir]);
+    let runtimes = RuntimeGuard::new([&dir.path]);
     let throwaway = ThrowawayBrowser::start(browser, &dir.path).await;
     let settings = (model.settings.clone())
         .with_native_tools(kind, &[ToolGroup::Browser])
         .unwrap();
-    let mut config =
-        shared_installs(HostConfig::new(&BROWSER.host_name, &dir.path).with_settings(settings));
-    config.runtime = Some(kind);
-    config.no_relay = true;
+    let mut config = host_config(&BROWSER.host_name, &dir.path, settings, kind);
     config.browser = Some(throwaway.choice());
     let layout = config.layout();
     let mut host = Engine::start(config.clone()).unwrap();
@@ -470,17 +457,7 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
         .await;
     bench.permissions.script(&[], &PROBE.permissions.proceed);
     let browser_tools = policy::tools(kind, &[ToolGroup::Browser]);
-    let policy = bench.sandbox.policy();
     let views = || sites.counts().timetable_views;
-    let open = |dir: &std::path::Path| {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = evy_host::contracts::FILES.private_dir_mode;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    let offered = |bench: &Bench| {
-        let advertised = bench.model.state.advertised.lock().unwrap();
-        browser_tools.iter().any(|tool| advertised.contains(tool))
-    };
 
     // Intact: the step is asked about, claimed, runs once and is reported.
     let mut probe = bench.connect().await;
@@ -492,19 +469,18 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
     bench.sandbox.stop().await;
 
     // Modified, then missing: no browser tool, chat works, the route is never asked.
-    open(policy.dir());
-    let source = policy.source();
-    let original = std::fs::read_to_string(&source).unwrap();
-    std::fs::write(&source, format!("{original}\n")).unwrap();
+    bench.sandbox.modify_gate();
     for broken in ["modified", "missing"] {
         if broken == "missing" {
-            open(policy.dir());
-            std::fs::remove_dir_all(policy.dir()).unwrap();
+            bench.sandbox.remove_gate();
         }
         let mut probe = bench.connect().await;
         bench.model.state.advertised.lock().unwrap().clear();
         ended(&bench.run(&mut probe, "browser_open", unasked).await);
-        assert!(!offered(&bench), "browser tools with a {broken} gate");
+        assert!(
+            !bench.offers_any(&browser_tools),
+            "browser tools with a {broken} gate"
+        );
         assert_eq!(views(), 1, "a {broken} gate");
         assert!(bench.permissions.take_seen().is_empty());
         probe.close().await;

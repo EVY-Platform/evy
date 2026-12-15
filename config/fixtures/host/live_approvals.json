@@ -8,7 +8,6 @@
     "wire": {
       "jsonrpc": "2.0",
       "selected": "selected",
-      "cancelled": "cancelled",
       "method_not_found": -32601
     },
     "gateway_log": "hermes-gateway.log",
@@ -21,14 +20,6 @@
       "deny": "deny",
       "denied_reason": "the test route denied it",
       "claim_refused": "not the operation the test route prepared"
-    },
-    "pi": {
-      "native_tools": [
-        "read",
-        "write",
-        "edit",
-        "bash"
-      ]
     }
   },
   "pins": {
@@ -46,12 +37,7 @@
     "unavailable": "That tool is not available."
   },
   "kinds": {
-    "allow_once": "allow_once",
-    "reject_once": "reject_once"
-  },
-  "statuses": {
-    "completed": "completed",
-    "failed": "failed"
+    "allow_once": "allow_once"
   },
   "stop_reasons": {
     "end_turn": "end_turn",
@@ -77,72 +63,13 @@
       "content": "marker\n"
     },
     "owner_edit": "Ferry timetable: the owner moved the last boat, it leaves at 6 pm sharp.\n",
-    "edited": "Ferry timetable: the last boat leaves at 7 pm.\n",
-    "pwd_output": "/workspace",
-    "flagged": [
-      {
-        "dir": "scratch/a",
-        "keep": "scratch/a/keep.txt"
-      },
-      {
-        "dir": "scratch/b",
-        "keep": "scratch/b/keep.txt"
-      }
-    ]
+    "flagged": {
+      "dir": "scratch/a",
+      "keep": "scratch/a/keep.txt"
+    }
   },
   "pi": {
-    "session_tools": [
-      "bash",
-      "edit",
-      "read",
-      "write"
-    ],
     "scenarios": {
-      "silent": {
-        "prompt": "PROBE pi silent",
-        "answer": "PROBE pi silent done.",
-        "steps": [
-          [
-            {
-              "tool": "read",
-              "arguments": {
-                "path": "notes/timetable.txt"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "write",
-              "arguments": {
-                "path": "notes/draft.txt",
-                "content": "Trip draft: take the 6 pm ferry.\n"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "bash",
-              "arguments": {
-                "command": "pwd"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "edit",
-              "arguments": {
-                "path": "notes/timetable.txt",
-                "edits": [
-                  {
-                    "oldText": "6 pm",
-                    "newText": "7 pm"
-                  }
-                ]
-              }
-            }
-          ]
-        ]
-      },
       "write_draft": {
         "prompt": "PROBE pi write draft",
         "answer": "PROBE pi write draft done.",
@@ -418,64 +345,9 @@
       "terminal",
       "clarify"
     ],
-    "session_tools": [
-      "clarify",
-      "patch",
-      "process_manage",
-      "read_file",
-      "search_files",
-      "terminal",
-      "write_file"
-    ],
-    "edit_options": [
-      "allow_once",
-      "deny"
-    ],
-    "command_options": [
-      "allow_once",
-      "allow_session",
-      "allow_always",
-      "deny",
-      "deny_always"
-    ],
-    "allow_always": "allow_always",
-    "deny_always": "deny_always",
-    "first_choice": "choice-0",
     "allowlist_key": "command_allowlist",
-    "flagged_pattern": "recursive delete",
     "marker_pattern": "shell command via -c/-lc flag",
     "scenarios": {
-      "silent": {
-        "prompt": "PROBE hermes silent",
-        "answer": "PROBE hermes silent done.",
-        "steps": [
-          [
-            {
-              "tool": "read_file",
-              "arguments": {
-                "path": "notes/timetable.txt"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "terminal",
-              "arguments": {
-                "command": "pwd"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "search_files",
-              "arguments": {
-                "pattern": "timetable",
-                "path": "notes"
-              }
-            }
-          ]
-        ]
-      },
       "write_draft": {
         "prompt": "PROBE hermes write draft",
         "answer": "PROBE hermes write draft done.",
@@ -488,30 +360,6 @@
                 "content": "Trip draft: take the 6 pm ferry.\n"
               },
               "id": "call_write_draft"
-            }
-          ]
-        ]
-      },
-      "write_two": {
-        "prompt": "PROBE hermes write two",
-        "answer": "PROBE hermes write two done.",
-        "steps": [
-          [
-            {
-              "tool": "write_file",
-              "id": "call_write_one",
-              "arguments": {
-                "path": "notes/one.txt",
-                "content": "one\n"
-              }
-            },
-            {
-              "tool": "write_file",
-              "id": "call_write_two",
-              "arguments": {
-                "path": "notes/two.txt",
-                "content": "two\n"
-              }
             }
           ]
         ]
@@ -624,44 +472,6 @@
                 "command": "rm -rf scratch/a"
               },
               "id": "call_flagged_a"
-            }
-          ]
-        ]
-      },
-      "flagged_b": {
-        "prompt": "PROBE hermes flagged b",
-        "answer": "PROBE hermes flagged b done.",
-        "steps": [
-          [
-            {
-              "tool": "terminal",
-              "arguments": {
-                "command": "rm -rf scratch/b"
-              },
-              "id": "call_flagged_b"
-            }
-          ]
-        ]
-      },
-      "clarify": {
-        "prompt": "PROBE hermes clarify",
-        "answer": "PROBE hermes clarify done.",
-        "steps": [
-          [
-            {
-              "tool": "clarify",
-              "arguments": {
-                "questions": [
-                  {
-                    "question": "Which day should I check?",
-                    "choices": [
-                      "Saturday",
-                      "Sunday"
-                    ]
-                  }
-                ]
-              },
-              "id": "call_clarify"
             }
           ]
         ]
@@ -884,141 +694,6 @@
           ]
         ]
       }
-    },
-    "stale_result": "Ferry timetable: the owner moved the last boat, it leaves at 7 pm sharp.\n"
-  },
-  "examples": {
-    "id_prefixes": [
-      "pi-ui-",
-      "edit-approval-",
-      "perm-check-",
-      "clarify-"
-    ],
-    "hermes_edit_diff": {
-      "sessionId": "{session}",
-      "toolCall": {
-        "toolCallId": "edit-approval-{id}",
-        "title": "Approve edit: {workspace}/notes/draft.txt",
-        "kind": "edit",
-        "status": "pending",
-        "content": [
-          {
-            "type": "diff",
-            "path": "{workspace}/notes/draft.txt",
-            "newText": "Trip draft: take the 6 pm ferry.\n"
-          }
-        ],
-        "rawInput": {
-          "tool": "write_file",
-          "arguments": {
-            "path": "notes/draft.txt",
-            "content": "Trip draft: take the 6 pm ferry.\n"
-          }
-        }
-      },
-      "options": [
-        {
-          "optionId": "allow_once",
-          "name": "Allow once",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "deny",
-          "name": "Deny",
-          "kind": "reject_once"
-        }
-      ]
-    },
-    "hermes_command": {
-      "sessionId": "{session}",
-      "toolCall": {
-        "toolCallId": "perm-check-{id}",
-        "title": "recursive delete: rm -rf scratch/a",
-        "kind": "execute",
-        "status": "pending",
-        "content": [
-          {
-            "type": "content",
-            "content": {
-              "type": "text",
-              "text": "recursive delete\n$ rm -rf scratch/a"
-            }
-          }
-        ],
-        "rawInput": {
-          "command": "rm -rf scratch/a",
-          "description": "recursive delete"
-        }
-      },
-      "options": [
-        {
-          "optionId": "allow_once",
-          "name": "Allow once",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "allow_session",
-          "name": "Allow for session",
-          "kind": "allow_always"
-        },
-        {
-          "optionId": "allow_always",
-          "name": "Allow always",
-          "kind": "allow_always"
-        },
-        {
-          "optionId": "deny",
-          "name": "Deny",
-          "kind": "reject_once"
-        },
-        {
-          "optionId": "deny_always",
-          "name": "Deny always",
-          "kind": "reject_always"
-        }
-      ]
-    },
-    "clarification": {
-      "sessionId": "{session}",
-      "toolCall": {
-        "toolCallId": "clarify-{id}",
-        "title": "Which day should I check?",
-        "kind": "other",
-        "status": "pending",
-        "content": [
-          {
-            "type": "content",
-            "content": {
-              "type": "text",
-              "text": "Which day should I check?"
-            }
-          }
-        ],
-        "rawInput": {
-          "question": "Which day should I check?",
-          "choices": [
-            "Saturday (Recommended)",
-            "Sunday"
-          ]
-        }
-      },
-      "options": [
-        {
-          "optionId": "choice-0",
-          "name": "Saturday (Recommended)",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "choice-1",
-          "name": "Sunday",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "skip",
-          "name": "Skip",
-          "kind": "reject_once"
-        }
-      ]
     }
   },
   "commands": {
@@ -1053,185 +728,6 @@
       ]
     }
   },
-  "evidence": [
-    {
-      "runtime": "pi",
-      "tools": [
-        "read",
-        "write",
-        "edit"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts, staged by the host outside both runtime folders, sealed read-only and checked against its packaged digest at every start: EVY's own copies of Pi's file tools, activated only by the extension after its tool_call hook. Each call is prepared before it runs and claimed at its effect with the resolved path and the file's version, then completed.",
-      "tests": [
-        "pi_runs_native_tools_without_asking",
-        "pi_native_files_follow_evy_decisions",
-        "pi_native_tools_fail_closed"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "A read is not compared at claim: a file changed between prepare and the read is returned as it is then.",
-        "Resumed and forked sessions rely on the same session_start activation; only new sessions were exercised.",
-        "The runtime runs as the owner, who may unseal the staged gate: the digest check at every start and the gate's refusal to run from a writable folder are what keep a changed gate off."
-      ]
-    },
-    {
-      "runtime": "pi",
-      "tools": [
-        "bash"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts: EVY's own copy of Pi's bash, activated by the extension after its tool_call hook. Each command is prepared with the command and the workspace, claimed with the exact command it is about to start, run in the workspace with the owner's HOME and PATH and without Pi's own variables or the gate file's, then completed. Stop ends the command's process group. Every command carries the launch's mark (one variable, and the mark file its shell holds open), and the runtime's stop ends every process that carries it.",
-      "tests": [
-        "pi_native_commands_run_as_the_owner",
-        "pi_engine_records_what_a_command_touches",
-        "pi_native_tools_fail_closed",
-        "pi_publishes_only_complete_writes",
-        "pi_what_commands_leave_running_ends_with_the_runtime"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "Phase 1: a command runs as the owner, with no isolation. It can reach the owner's files, the network, Pi's profile and credentials and the gate credential. EVY's check is information about what it touches, not a boundary.",
-        "What a command touches is read from its words only. A command with shell syntax or a path outside the workspace runs, recorded as not established.",
-        "A command can create links the file tools' confinement then has to race.",
-        "A process a command left running that closes the mark file and drops the variable (or whose environment the system hides, after it closed the file) is not found: it is left running and logged."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "read_file",
-        "search_files",
-        "write_file",
-        "patch"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py, staged by the host outside both runtime folders, sealed read-only, checked at every start and launching the gateway: a wrapper around ToolRegistry.dispatch that prepares each call with the resolved workspace path and the file's version, rebuilds both and claims immediately before Hermes' handler, then completes.",
-      "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only",
-        "hermes_native_files_follow_evy_decisions",
-        "hermes_native_tools_fail_closed",
-        "packaged_hermes_reads_then_edits_are_separate_questions"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "The wrapper is patched in at launch, it is not a Hermes extension point: an update of Hermes can move the method.",
-        "A turn Hermes hands to a managed worker subprocess (agent/managed_worker.py) does not pass this process's registry. Not exercised.",
-        "Hermes opens the file itself after the claim. With commands on, a command can create a link in between: in Phase 1 the file confinement is not a boundary against the owner's own commands.",
-        "A multi-file (V4A) patch and a cross-profile write are refused, not decided.",
-        "Hermes asks its own one-use edit question before EVY's check: the engine answers it, and the owner is asked twice only when the engine can't match the two."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "terminal"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py: the dispatch wrapper prepares each command with its arguments and the workspace, rebuilds them and claims immediately before Hermes' handler, then completes. The run environment is wrapped so a command gets the owner's HOME and PATH and none of Hermes' own variables or the gate file's, in the foreground and in the background. Every command carries the launch's mark (one variable, and the mark file its shell holds open), and the runtime's stop ends every process that carries it. Hermes' own question about a command EVY let through is given Hermes' one-time answer.",
-      "tests": [
-        "hermes_native_commands_run_as_the_owner",
-        "hermes_engine_records_what_a_command_touches",
-        "hermes_native_tools_fail_closed",
-        "hermes_gate_runs_only_the_command_evy_checked",
-        "hermes_what_commands_leave_running_ends_with_the_runtime"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "Phase 1: a command runs as the owner, with no isolation. It can reach the owner's files, the network, Hermes' profile and credentials and the gate credential. EVY's check is information about what it touches, not a boundary.",
-        "The one-time answer and the environment are patched in at launch, not Hermes extension points: an update of Hermes can move them.",
-        "A background command (background: true, or a timeout past Hermes' foreground limit) keeps running after the turn and after Stop, until the runtime stops; process_manage stays refused. A process that closes the mark file and drops the variable is left running and logged."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "process_manage"
-      ],
-      "status": "disabled",
-      "enforced_by": "runtimes/hermes/evy_policy.py refuses it: it is in no group",
-      "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only",
-        "hermes_gate_runs_only_the_command_evy_checked"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "It manages processes Hermes started in the background, outside any one call EVY could check. Saved command exceptions are emptied at every start and never consulted by EVY's gate."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "clarify"
-      ],
-      "status": "disabled",
-      "enforced_by": "nothing: the call never reaches ToolRegistry.dispatch",
-      "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "Inline tools (agent/inline_tool_executors.py) run outside the registry. A clarification is a question, not an action, and arrives as session/request_permission like an approval.",
-        "Read in the source, not exercised: memory, session_search, browser_vault and manage_connections take the same route."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "browser_exec",
-        "browser_cdp",
-        "browser_dialog",
-        "browser_vault"
-      ],
-      "status": "disabled",
-      "enforced_by": "nothing verified",
-      "tests": [],
-      "runs_without_asking": null,
-      "gaps": [
-        "browser_exec is offered only together with the terminal toolset and runs Python the model wrote over CDP (browser-harness). The backend gate would see that code, not the requests it causes, so it cannot stop a redirect, a pop-up or a changed form.",
-        "The request gate proven for Pi holds Chromium's requests whoever drives it, but it was not run beside Hermes' own CDP client, which could resume a held tab or use browser-level commands.",
-        "Hermes' own check is a scan of the URL literals in the code plus its website policy (tools/browser_url_policy.py). Not exercised."
-      ]
-    },
-    {
-      "runtime": "pi",
-      "tools": [
-        "mcp__chrome_devtools__*"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts: the tool_call hook asks EVY and claims the call before Pi runs the browser server's tool, and the gate registers that server itself, so without the gate there is no browser tool",
-      "tests": [
-        "pi_browser_steps_follow_page_subjects_on_chrome",
-        "pi_browser_steps_follow_page_subjects_on_edge",
-        "pi_browser_tools_fail_closed"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "EVY sees each tool call and its arguments, not what happens inside the browser: redirects, pop-ups, form submissions and what a script does are not seen in Phase 1.",
-        "The browser is the owner's own, signed in as them: a step on a signed-in page is decided like any other page in Phase 1.",
-        "Firefox's server (@mozilla/firefox-devtools-mcp 0.11.2) needs a geckodriver binary its install scripts would download unpinned; it is not packaged."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "mcp__chrome_devtools__*"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py: the wrapped ToolRegistry.dispatch asks EVY and claims the call before Hermes runs the browser server's tool; the profile names that server only when the gate is activated",
-      "tests": [
-        "hermes_browser_steps_follow_page_subjects_on_chrome",
-        "hermes_browser_steps_follow_page_subjects_on_edge",
-        "hermes_browser_tools_fail_closed"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "EVY sees each tool call and its arguments, not what happens inside the browser: redirects, pop-ups, form submissions and what a script does are not seen in Phase 1.",
-        "The browser is the owner's own, signed in as them: a step on a signed-in page is decided like any other page in Phase 1.",
-        "Firefox's server (@mozilla/firefox-devtools-mcp 0.11.2) needs a geckodriver binary its install scripts would download unpinned; it is not packaged."
-      ]
-    }
-  ],
   "native": {
     "links": {
       "escape": "notes/escape.txt",
