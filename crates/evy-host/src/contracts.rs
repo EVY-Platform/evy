@@ -1310,35 +1310,66 @@ pub(crate) struct IntentUser {
     pub none: String,
 }
 
-impl IntentContract {
-    /// The JSON-schema `enum` at `pointer`, as strings.
-    fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
-        let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
-        let Some(values) = values else {
-            bail!("the intent schema has no enum at {pointer}");
-        };
-        values
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned))
-            .collect::<Option<_>>()
-            .ok_or_else(|| anyhow::anyhow!("the intent schema enum at {pointer} is not strings"))
-    }
+/// What intent extraction and page naming each send the local model: a fresh, tool-free chat
+/// with the contract's system prompt and reply schema. The two contracts stay apart.
+pub(crate) struct Chat<'a> {
+    pub roles: &'a IntentRoles,
+    pub system: &'a [String],
+    pub stream: bool,
+    pub think: bool,
+    pub schema: &'a serde_json::Value,
+    pub options: &'a IntentOptions,
+}
 
-    fn validate(&self) -> Result<()> {
+impl Chat<'_> {
+    /// What both contracts hold to, with their `versions`; `task` names the call in errors.
+    fn validate(&self, task: &str, versions: [&str; 2]) -> Result<()> {
         ensure!(
-            !self.prompt_version.trim().is_empty() && !self.schema_version.trim().is_empty(),
+            versions.iter().all(|version| !version.trim().is_empty()),
             "the prompt and schema need versions"
         );
-        ensure!(!self.stream, "extraction must not stream");
+        ensure!(!self.stream, "{task} must not stream");
         ensure!(
             self.options.temperature == 0.0,
-            "extraction must run at temperature zero"
+            "{task} must run at temperature zero"
         );
         ensure!(
             self.options.num_predict > 0 && self.options.num_predict < self.options.num_ctx,
             "a reply must fit the context"
         );
         ensure!(!self.system.is_empty(), "no system prompt");
+        Ok(())
+    }
+
+    /// The JSON-schema `enum` at `pointer`, as strings.
+    fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
+        let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
+        let Some(values) = values else {
+            bail!("the schema has no enum at {pointer}");
+        };
+        values
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or_else(|| anyhow::anyhow!("the schema enum at {pointer} is not strings"))
+    }
+}
+
+impl IntentContract {
+    pub(crate) fn chat(&self) -> Chat<'_> {
+        Chat {
+            roles: &self.roles,
+            system: &self.system,
+            stream: self.stream,
+            think: self.think,
+            schema: &self.schema,
+            options: &self.options,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        let chat = self.chat();
+        chat.validate("extraction", [&self.prompt_version, &self.schema_version])?;
         ensure!(!self.over_budget.trim().is_empty(), "over_budget is empty");
         let u = &self.user;
         placeholders(&u.message, &["text"])?;
@@ -1348,17 +1379,17 @@ impl IntentContract {
         placeholders(&u.selection, &["label"])?;
         placeholders(&u.selection_terms, &["label"])?;
         let request = "/properties/requests/items/properties";
-        let kinds = self.schema_enum(&format!("{request}/kind/enum"))?;
+        let kinds = chat.schema_enum(&format!("{request}/kind/enum"))?;
         ensure!(
             kinds == Kind::ALL.iter().map(wire_name).collect(),
             "the intent schema must offer exactly the permission kinds"
         );
-        let verbs = self.schema_enum(&format!("{request}/operation/enum"))?;
+        let verbs = chat.schema_enum(&format!("{request}/operation/enum"))?;
         ensure!(
             verbs.iter().eq(PERMISSIONS.intent.operations.keys()),
             "the intent schema must offer exactly the verbs of permissions.json"
         );
-        let terms = self.schema_enum("/properties/constraints/items/properties/term/enum")?;
+        let terms = chat.schema_enum("/properties/constraints/items/properties/term/enum")?;
         ensure!(
             terms == Term::ALL.iter().map(wire_name).collect(),
             "the intent schema must offer exactly the constraint terms"
@@ -1406,6 +1437,17 @@ pub(crate) struct PageSubjectReply {
 }
 
 impl PageSubjectContract {
+    pub(crate) fn chat(&self) -> Chat<'_> {
+        Chat {
+            roles: &self.roles,
+            system: &self.system,
+            stream: self.stream,
+            think: self.think,
+            schema: &self.schema,
+            options: &self.options,
+        }
+    }
+
     /// Every word a reply may name: the categories, then the unknown word.
     pub(crate) fn subjects(&self) -> BTreeSet<String> {
         let vocabulary = &PERMISSIONS.vocabulary;
@@ -1416,36 +1458,16 @@ impl PageSubjectContract {
     }
 
     fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.prompt_version.trim().is_empty() && !self.schema_version.trim().is_empty(),
-            "the prompt and schema need versions"
-        );
-        ensure!(!self.stream, "naming must not stream");
-        ensure!(
-            self.options.temperature == 0.0,
-            "naming must run at temperature zero"
-        );
-        ensure!(
-            self.options.num_predict > 0 && self.options.num_predict < self.options.num_ctx,
-            "a reply must fit the context"
-        );
+        let chat = self.chat();
+        chat.validate("naming", [&self.prompt_version, &self.schema_version])?;
         ensure!(
             self.options.num_ctx == INTENT.options.num_ctx,
             "naming must load the model with the context intent extraction uses"
         );
-        ensure!(!self.system.is_empty(), "no system prompt");
         placeholders(&self.user.address, &["address"])?;
         placeholders(&self.user.title, &["title"])?;
-        let offered = (self.schema.pointer("/properties/subject/enum"))
-            .and_then(|v| v.as_array())
-            .and_then(|values| {
-                values
-                    .iter()
-                    .map(|v| v.as_str().map(str::to_owned))
-                    .collect::<Option<BTreeSet<_>>>()
-            });
         ensure!(
-            offered == Some(self.subjects()),
+            chat.schema_enum("/properties/subject/enum")? == self.subjects(),
             "the page subject schema must offer exactly the categories and the unknown word"
         );
         Ok(())

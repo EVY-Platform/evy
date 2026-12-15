@@ -1,19 +1,11 @@
 {
   "settings": {
     "valid": {
-      "bundle": "bundle",
       "library": "native",
       "timeout_ms": 50,
-      "queue": 1,
-      "max_file_bytes": 65536
+      "queue": 1
     },
     "rejected": [
-      {
-        "why": "an empty bundle path",
-        "set": {
-          "bundle": ""
-        }
-      },
       {
         "why": "an empty library path",
         "set": {
@@ -30,12 +22,6 @@
         "why": "no queue",
         "set": {
           "queue": 0
-        }
-      },
-      {
-        "why": "no file limit",
-        "set": {
-          "max_file_bytes": 0
         }
       }
     ],
@@ -863,6 +849,5 @@
       "evidence": "verified",
       "label": null
     }
-  ],
-  "tiny_file_bytes": 16
+  ]
 }

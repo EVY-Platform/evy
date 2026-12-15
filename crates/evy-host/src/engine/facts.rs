@@ -36,7 +36,8 @@ use crate::tools::permissions::PreflightRequest;
 pub(crate) struct ToolFacts {
     /// The authenticated owner of a local desktop host.
     pub owner: String,
-    /// Each runtime's native tools, by the runtime's own name.
+    /// Each runtime's built-in tools, by the runtime's own name. The browser server's tools are
+    /// the same for every runtime ([`BrowserRules::tools`]).
     pub tools: BTreeMap<RuntimeKind, BTreeMap<String, ToolRule>>,
     pub files: FileRules,
     pub shell: ShellRules,
@@ -118,6 +119,8 @@ pub(crate) struct ShellRules {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BrowserRules {
+    /// The browser server's tools, by name: every runtime names them the same.
+    pub tools: BTreeMap<String, ToolRule>,
     pub schemes: Vec<String>,
     /// What listing or closing the owner's pages touches, as a decision table resource.
     pub nature: String,
@@ -160,6 +163,14 @@ pub(crate) struct Reasons {
     pub wrong_permit: String,
     pub store_unavailable: String,
     pub no_active_turn: String,
+}
+
+impl ToolFacts {
+    /// `runtime`'s rule for `tool`: its own built-in tool, else a browser server's tool.
+    fn rule(&self, runtime: RuntimeKind, tool: &str) -> Option<&ToolRule> {
+        (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
+            .or_else(|| self.browser.tools.get(tool))
+    }
 }
 
 pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
@@ -226,21 +237,7 @@ pub(crate) fn derive(
     pages: &Pages,
     subjects: &Subjects,
 ) -> Derived {
-    derive_with(&TOOL_FACTS, runtime, request, workspace, pages, subjects)
-}
-
-pub(crate) fn derive_with(
-    table: &ToolFacts,
-    runtime: RuntimeKind,
-    request: &PreflightRequest,
-    workspace: &str,
-    pages: &Pages,
-    subjects: &Subjects,
-) -> Derived {
-    let rule = table
-        .tools
-        .get(&runtime)
-        .and_then(|tools| tools.get(&request.tool));
+    let rule = TOOL_FACTS.rule(runtime, &request.tool);
     let text = |name: &str| request.arguments.get(name).and_then(Value::as_str);
     match rule {
         Some(ToolRule::File {
@@ -252,7 +249,6 @@ pub(crate) fn derive_with(
                 return unresolved(Route::File, Shown::Unknown);
             };
             file(
-                table,
                 runtime,
                 *effect,
                 path,
@@ -266,7 +262,7 @@ pub(crate) fn derive_with(
                 return unresolved(Route::Shell, Shown::Unknown);
             };
             let folder = workdir.as_deref().and_then(text).or(request.cwd.as_deref());
-            shell(table, command, folder, workspace)
+            shell(command, folder, workspace)
         }
         Some(ToolRule::Browser {
             step,
@@ -279,20 +275,20 @@ pub(crate) fn derive_with(
                 .as_deref()
                 .and_then(|name| page_id(&request.arguments, name));
             let target = match step {
-                BrowserStep::List | BrowserStep::Close => return listed(table, *effect),
+                BrowserStep::List | BrowserStep::Close => return listed(*effect),
                 // A page a navigation opens shows a new title EVY does not know yet.
                 BrowserStep::Navigate => address.as_deref().and_then(text).map(|a| (a, None)),
                 BrowserStep::Page => pages.page(page_id),
             };
-            page_facts(table, *effect, target, subjects)
+            page_facts(*effect, target, subjects)
         }
         None => unresolved(Route::Api, Shown::Unknown),
     }
 }
 
-/// `runtime`'s browser tools whose reply lists the open pages.
-pub(crate) fn reply_tools(runtime: RuntimeKind) -> Vec<String> {
-    (TOOL_FACTS.tools.get(&runtime).into_iter().flatten())
+/// The browser tools whose reply lists the open pages.
+pub(crate) fn reply_tools() -> Vec<String> {
+    (TOOL_FACTS.browser.tools.iter())
         .filter(|(_, rule)| {
             matches!(
                 rule,
@@ -374,8 +370,8 @@ enum TargetReport {
 
 /// The gate's target version, and only that object. A version named somewhere else in the
 /// arguments is not it.
-fn target_report(table: &ToolFacts, arguments: &Value) -> TargetReport {
-    let files = &table.files;
+fn target_report(arguments: &Value) -> TargetReport {
+    let files = &TOOL_FACTS.files;
     let Some(value) = arguments.get(&files.target) else {
         return TargetReport::Invalid;
     };
@@ -397,7 +393,6 @@ fn target_report(table: &ToolFacts, arguments: &Value) -> TargetReport {
 }
 
 fn file(
-    table: &ToolFacts,
     runtime: RuntimeKind,
     effect: EffectKind,
     path: &str,
@@ -413,9 +408,14 @@ fn file(
         // Outside the workspace nothing is known about it.
         return unresolved(Route::File, shown);
     };
-    let mut facts = local(&table.files.nature, Route::File, Some(resolved), effect);
+    let mut facts = local(
+        &TOOL_FACTS.files.nature,
+        Route::File,
+        Some(resolved),
+        effect,
+    );
     if effect != EffectKind::Read {
-        match target_report(table, arguments) {
+        match target_report(arguments) {
             TargetReport::Existing(version) => {
                 facts.target_version = Some(version);
                 if effect == EffectKind::Create {
@@ -436,8 +436,8 @@ fn file(
     }
 }
 
-fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str) -> Derived {
-    let rules = &table.shell;
+fn shell(command: &str, folder: Option<&str>, workspace: &str) -> Derived {
+    let rules = &TOOL_FACTS.shell;
     let folder = folder
         .and_then(|f| resolve(f, None, workspace))
         .unwrap_or_else(|| normalize(workspace).unwrap_or_else(|| workspace.to_owned()));
@@ -476,9 +476,9 @@ fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str
 }
 
 /// A step that only lists or closes the owner's pages: nothing of a page is read or changed.
-fn listed(table: &ToolFacts, effect: EffectKind) -> Derived {
+fn listed(effect: EffectKind) -> Derived {
     Derived {
-        facts: local(&table.browser.nature, Route::Browser, None, effect),
+        facts: local(&TOOL_FACTS.browser.nature, Route::Browser, None, effect),
         shown: Shown::Unknown,
         query: None,
     }
@@ -489,20 +489,13 @@ fn listed(table: &ToolFacts, effect: EffectKind) -> Derived {
 /// the resource its subject maps to, or, while `subjects` has no answer for the site, nothing
 /// established and a question for the local model.
 fn page_facts(
-    table: &ToolFacts,
     effect: EffectKind,
     target: Option<(&str, Option<&str>)>,
     subjects: &Subjects,
 ) -> Derived {
-    let rules = &table.browser;
+    let rules = &TOOL_FACTS.browser;
     let page = target.and_then(|(address, title)| {
-        let url = url::Url::parse(address.trim()).ok()?;
-        rules
-            .schemes
-            .iter()
-            .any(|s| s == url.scheme())
-            .then_some(())?;
-        let site = site(&url)?;
+        let (url, site) = web_page(address)?;
         Some((url, site, title))
     });
     let Some((page, site, title)) = page else {
@@ -559,6 +552,16 @@ pub(crate) fn named(facts: &Facts, subject: &str) -> Facts {
     facts
 }
 
+/// `address` as a web page (an `http`/`https` address) and its site. `None` for any other address.
+fn web_page(address: &str) -> Option<(url::Url, String)> {
+    let url = url::Url::parse(address.trim()).ok()?;
+    (TOOL_FACTS.browser.schemes.iter())
+        .any(|s| s == url.scheme())
+        .then_some(())?;
+    let site = site(&url)?;
+    Some((url, site))
+}
+
 /// A page's site: its host, lowercased, with the port when the address names one.
 fn site(url: &url::Url) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
@@ -577,14 +580,8 @@ fn asked_address(url: &url::Url) -> String {
 /// The site and the address the local model would be shown for `address`, as the engine asks.
 /// `None` for an address that is not a web page.
 pub(crate) fn page_question(address: &str) -> Option<(String, String)> {
-    let url = url::Url::parse(address.trim()).ok()?;
-    TOOL_FACTS
-        .browser
-        .schemes
-        .iter()
-        .any(|s| s == url.scheme())
-        .then_some(())?;
-    Some((site(&url)?, asked_address(&url)))
+    let (url, site) = web_page(address)?;
+    Some((site, asked_address(&url)))
 }
 
 /// A page id argument: a whole number, as the server takes it.
@@ -635,19 +632,7 @@ impl Pages {
         completed: bool,
         reply: Option<&str>,
     ) {
-        self.learn_with(&TOOL_FACTS, runtime, tool, arguments, completed, reply);
-    }
-
-    fn learn_with(
-        &mut self,
-        table: &ToolFacts,
-        runtime: RuntimeKind,
-        tool: &str,
-        arguments: &Value,
-        completed: bool,
-        reply: Option<&str>,
-    ) {
-        let rule = table.tools.get(&runtime).and_then(|tools| tools.get(tool));
+        let rule = TOOL_FACTS.rule(runtime, tool);
         let Some(ToolRule::Browser {
             step,
             address,
@@ -674,7 +659,7 @@ impl Pages {
             }
         }
         if *lists_pages
-            && let Some(listed) = reply.and_then(|r| page_list(&table.browser.page_list, r))
+            && let Some(listed) = reply.and_then(|r| page_list(&TOOL_FACTS.browser.page_list, r))
         {
             *self = listed;
         }
@@ -867,22 +852,14 @@ mod tests {
         .unwrap()
     });
 
-    fn table() -> ToolFacts {
-        crate::config::defaults::embedded(
-            "config/contracts/tool-facts.json",
-            include_str!("../../../../config/contracts/tool-facts.json"),
-        )
-    }
-
     fn request(value: &Value) -> PreflightRequest {
         serde_json::from_value(value.clone()).unwrap()
     }
 
     fn derived(case: &Case) -> Derived {
-        let table = table();
+        let table = &*TOOL_FACTS;
         let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
-        derive_with(
-            &table,
+        derive(
             case.runtime,
             &request(&case.request),
             &FX.workspace,
@@ -901,9 +878,7 @@ mod tests {
         assert_ne!(table.shell.nature, table.shell.unestablished);
         assert!(known(&table.browser.nature));
         assert!(known(&table.browser.unestablished));
-        for runtime in RuntimeKind::ALL {
-            assert!(!reply_tools(runtime).is_empty(), "{runtime}");
-        }
+        assert!(!reply_tools().is_empty());
         // Every word the local model may answer stands for a resource of its own category; the
         // unknown word stands for nothing established.
         let subjects = &table.browser.subjects;
@@ -985,7 +960,7 @@ mod tests {
     /// server's replies; a step on a page then has that page's facts.
     #[test]
     fn tool_facts_page_addresses_follow_real_chrome_replies() {
-        let table = table();
+        let table = &*TOOL_FACTS;
         let fx = &FX.pages;
         for runtime in RuntimeKind::ALL {
             let mut pages = Pages::default();
@@ -996,8 +971,7 @@ mod tests {
                     "tool": "mcp__chrome_devtools__click",
                     "arguments": {"pageId": page, "uid": "1_4"},
                 });
-                derive_with(
-                    &table,
+                derive(
                     runtime,
                     &request(&call),
                     &FX.workspace,
@@ -1008,14 +982,7 @@ mod tests {
             for step in &fx.steps {
                 let tool = format!("mcp__chrome_devtools__{}", step.tool);
                 let arguments = &step.arguments;
-                pages.learn_with(
-                    &table,
-                    runtime,
-                    &tool,
-                    arguments,
-                    step.completed,
-                    Some(&step.reply),
-                );
+                pages.learn(runtime, &tool, arguments, step.completed, Some(&step.reply));
                 assert_eq!(known(&pages), step.expect, "{runtime} {tool}");
             }
             assert_eq!(
@@ -1048,20 +1015,18 @@ mod tests {
     /// page's new address.
     #[test]
     fn tool_facts_a_navigation_learns_its_address_once_completed() {
-        let table = table();
         let tool = "mcp__chrome_devtools__navigate_page";
         let navigation = &FX.pages.navigation;
         let (arguments, page) = (&navigation.arguments, Some(navigation.page));
         let address = arguments["url"].as_str().unwrap();
         let mut pages = Pages::default();
-        pages.learn_with(&table, RuntimeKind::Pi, tool, arguments, false, None);
+        pages.learn(RuntimeKind::Pi, tool, arguments, false, None);
         assert_eq!(pages.address(page), None);
-        pages.learn_with(&table, RuntimeKind::Pi, tool, arguments, true, None);
+        pages.learn(RuntimeKind::Pi, tool, arguments, true, None);
         assert_eq!(pages.address(page), Some(address));
         // A tool that is not the browser's teaches nothing.
         let other = navigation.page + 1;
-        pages.learn_with(
-            &table,
+        pages.learn(
             RuntimeKind::Pi,
             "bash",
             arguments,
@@ -1074,7 +1039,7 @@ mod tests {
 
     #[test]
     fn tool_facts_a_tab_list_reads_past_titles_and_labels() {
-        let table = table();
+        let table = &*TOOL_FACTS;
         let fx = &FX.pages;
         let listed = page_list(&table.browser.page_list, &fx.labelled).unwrap();
         assert_eq!(known(&listed), fx.labelled_expect);
@@ -1091,8 +1056,7 @@ mod tests {
             "arguments": {},
         });
         let step = |subjects: &Subjects| {
-            derive_with(
-                &table,
+            derive(
                 RuntimeKind::Pi,
                 &request(&call),
                 &FX.workspace,
@@ -1128,8 +1092,7 @@ mod tests {
 
         // A navigation gives a page a new address: its old title is not kept.
         let mut moved = listed.clone();
-        moved.learn_with(
-            &table,
+        moved.learn(
             RuntimeKind::Pi,
             "mcp__chrome_devtools__navigate_page",
             &serde_json::json!({"pageId": 4, "type": "url", "url": fx.navigation.arguments["url"]}),
@@ -1165,7 +1128,7 @@ mod tests {
     #[test]
     fn tool_facts_page_subjects_rule_as_the_decision_table_says() {
         use crate::engine::policy::{Coverage, Decision, Grant, Joined, Selector, decide_gate};
-        let table = table();
+        let table = &*TOOL_FACTS;
         let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
         assert!(!FX.page_rulings.is_empty());
         for runtime in RuntimeKind::ALL {
@@ -1178,8 +1141,7 @@ mod tests {
                         "tool": ruling.tool,
                         "arguments": arguments,
                     });
-                    let derived = derive_with(
-                        &table,
+                    let derived = derive(
                         runtime,
                         &request(&call),
                         &FX.workspace,
@@ -1247,14 +1209,8 @@ mod tests {
                         "tool": ruling.tool,
                         "arguments": moved,
                     });
-                    let derived = derive_with(
-                        &table,
-                        runtime,
-                        &request(&call),
-                        &FX.workspace,
-                        &pages,
-                        &subjects,
-                    );
+                    let derived =
+                        derive(runtime, &request(&call), &FX.workspace, &pages, &subjects);
                     Operation::new(name.as_str(), op.context().clone(), derived.facts, moved)
                         .unwrap()
                 };

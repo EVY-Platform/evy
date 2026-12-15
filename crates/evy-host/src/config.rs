@@ -163,9 +163,6 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClassifierSettings {
-    /// Where the packaged bundle (`manifest.json` and one model per head) is staged, as this
-    /// path with its digest appended.
-    pub bundle: PathBuf,
     /// The folder holding the pinned CatBoost model library for this platform, loaded at
     /// runtime ([`HostConfig::classifier_library`] can name another).
     pub library: PathBuf,
@@ -174,34 +171,24 @@ pub(crate) struct ClassifierSettings {
     pub timeout: Duration,
     /// Predictions that may wait for the worker; one more is refused, never queued.
     pub queue: usize,
-    /// Largest manifest or model file read.
-    pub max_file_bytes: u64,
 }
 
 impl ClassifierSettings {
-    /// The bundle staging path for a host whose data directory is `data_dir`.
-    pub(crate) fn bundle_dir(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join(&self.bundle)
-    }
-
     /// The library folder for a host whose data directory is `data_dir`.
     pub(crate) fn library_dir(&self, data_dir: &Path) -> PathBuf {
         data_dir.join(&self.library)
     }
 
-    /// Nonempty paths and a nonzero timeout, queue and file bound.
+    /// A nonempty library path and a nonzero timeout and queue.
     pub fn validate(&self) -> Result<()> {
-        if self.bundle.as_os_str().is_empty() || self.library.as_os_str().is_empty() {
-            bail!("the classifier bundle and library paths must not be empty");
+        if self.library.as_os_str().is_empty() {
+            bail!("the classifier library path must not be empty");
         }
         if self.timeout.is_zero() {
             bail!("the classifier timeout must be above zero");
         }
         if self.queue == 0 {
             bail!("the classifier queue must hold at least one prediction");
-        }
-        if self.max_file_bytes == 0 {
-            bail!("the classifier file limit must be above zero");
         }
         Ok(())
     }
@@ -428,14 +415,10 @@ impl Settings {
         let mut binary_candidates: Vec<PathBuf> =
             env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
         binary_candidates.extend(
-            search_path
-                .iter()
+            (search_path.iter())
+                .chain(&MODEL.binary.install_dirs)
                 .map(|dir| dir.join(&MODEL.binary.executable)),
         );
-        binary_candidates.extend(installed(
-            &MODEL.binary.install_dirs,
-            &MODEL.binary.executable,
-        ));
         let model = ModelSettings {
             id,
             reasoning_effort: MODEL.model.reasoning_effort.clone(),
@@ -636,15 +619,6 @@ fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<Path
         None => PathBuf::from(&HOST.data_dir.home_fallback),
     };
     Ok(base.join(HOST.data_dir.relative_to_home.get(os)))
-}
-
-/// `executable` in each install directory, in order.
-fn installed<'a>(
-    dirs: &'a [defaults::InstallDir],
-    executable: &'a str,
-) -> impl Iterator<Item = PathBuf> + 'a {
-    dirs.iter()
-        .map(move |dir| Path::new(HOST.install_dirs.path(*dir)).join(executable))
 }
 
 /// The model manager's timings.
@@ -1076,7 +1050,6 @@ mod tests {
         accepted.validate().unwrap();
         assert_eq!(accepted.classifier(), &valid);
         let data_dir = Path::new(&FX.layout.data_dir);
-        assert_eq!(valid.bundle_dir(data_dir), data_dir.join(&valid.bundle));
         assert_eq!(valid.library_dir(data_dir), data_dir.join(&valid.library));
 
         for case in &cases.rejected {

@@ -325,58 +325,30 @@ impl Scorer for Models {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use serde_json::Value;
 
-    use super::super::bundle::{self, model_path, sha256};
-    use super::super::tests::{FX, copy_bundle, real_library, settings};
+    use super::super::bundle::tests::{edit_manifest, synthetic};
+    use super::super::bundle::{self, Files, model_file, sha256};
+    use super::super::tests::{FX, read_bundle, real_bundle, real_library, settings};
     use super::super::*;
 
-    /// The bundle under test and the real library, copied into a fresh folder, after `edit`
-    /// changes the bundle. Returns the folder, the settings, the bundle and the library.
-    fn host(edit: impl FnOnce(&Path)) -> (tempfile::TempDir, ClassifierSettings, PathBuf, PathBuf) {
-        let library = real_library();
-        let settings = ClassifierSettings {
-            max_file_bytes: crate::config::Settings::defaults()
-                .classifier()
-                .max_file_bytes,
-            ..settings()
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = settings.bundle_dir(tmp.path());
-        copy_bundle(&dir);
-        let target = settings
-            .library_dir(tmp.path())
-            .join(library.file_name().unwrap());
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::copy(library, &target).unwrap();
-        edit(&dir);
-        (tmp, settings, dir, target)
-    }
-
-    fn edit_manifest(dir: &Path, edit: impl FnOnce(&mut Value)) {
-        let path = dir.join(&CONTRACT.manifest);
-        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        edit(&mut manifest);
-        std::fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
-    }
-
     /// Swap two heads' model files and their recorded digests (so checksums still pass).
-    fn swap_models(dir: &Path, a: Head, b: Head) {
-        let (pa, pb) = (model_path(dir, a), model_path(dir, b));
-        let (ba, bb) = (std::fs::read(&pa).unwrap(), std::fs::read(&pb).unwrap());
-        std::fs::write(&pa, &bb).unwrap();
-        std::fs::write(&pb, &ba).unwrap();
-        edit_manifest(dir, |m| {
+    fn swap_models(files: &mut Files<Vec<u8>>, a: Head, b: Head) {
+        let (fa, fb) = (model_file(a), model_file(b));
+        let (ba, bb) = (files[&fa].clone(), files[&fb].clone());
+        *files = edit_manifest(files, |m| {
             m["heads"][a.index()]["model_sha256"] = Value::String(sha256(&bb));
             m["heads"][b.index()]["model_sha256"] = Value::String(sha256(&ba));
         });
+        files.insert(fa, bb);
+        files.insert(fb, ba);
     }
 
-    fn load(edit: impl FnOnce(&Path)) -> Result<Classifier, LoadError> {
-        let (_tmp, settings, bundle, library) = host(edit);
-        Classifier::load(&settings, &bundle, &library)
+    /// The bundle under test, after `edit` changes its files, on the real library.
+    fn load(edit: impl FnOnce(&mut Files<Vec<u8>>)) -> Result<Classifier, LoadError> {
+        let mut files = read_bundle(&real_bundle());
+        edit(&mut files);
+        Classifier::load(&settings(), bundle::verify(&files)?, &real_library())
     }
 
     /// Scores every golden vector and prints per-head probability drift from the exported
@@ -384,9 +356,8 @@ mod tests {
     /// decision stayed stable and a mistake shared by both calls stays hidden.
     #[tokio::test]
     async fn classifier_golden_vectors_match_python() {
-        let (_tmp, settings, bundle, library) = host(|_| {});
-        let classifier = Classifier::load(&settings, &bundle, &library).unwrap();
-        let verified = bundle::verify(&bundle, settings.max_file_bytes).unwrap();
+        let classifier = load(|_| {}).unwrap();
+        let verified = bundle::verify(&read_bundle(&real_bundle())).unwrap();
         let mut drift = [0.0_f64; 4];
         for golden in &verified.golden {
             let got = classifier
@@ -422,13 +393,13 @@ mod tests {
 
     #[test]
     fn classifier_refuses_swapped_model_files() {
-        let result = load(|dir| swap_models(dir, Head::Access, Head::Action));
+        let result = load(|files| swap_models(files, Head::Access, Head::Action));
         assert!(matches!(result, Err(LoadError::SwappedHeads)), "{result:?}");
     }
 
     #[test]
     fn classifier_refuses_a_model_of_another_dimension() {
-        let result = load(|dir| swap_models(dir, Head::Action, Head::Category));
+        let result = load(|files| swap_models(files, Head::Action, Head::Category));
         assert!(
             matches!(result, Err(LoadError::ModelDimension { .. })),
             "{result:?}"
@@ -440,22 +411,20 @@ mod tests {
     fn classifier_reports_a_missing_or_unpinned_library() {
         let settings = settings();
         let tmp = tempfile::tempdir().unwrap();
-        let bundle = settings.bundle_dir(tmp.path());
-        bundle::tests::write_synthetic(&bundle, |_| {});
-        let library = settings
-            .library_dir(tmp.path())
-            .join(&CONTRACT.this_library().unwrap().file);
+        let bundle = || bundle::verify(&synthetic(|_| {})).unwrap();
+        let library =
+            (settings.library_dir(tmp.path())).join(&CONTRACT.this_library().unwrap().file);
         std::fs::create_dir_all(library.parent().unwrap()).unwrap();
         std::fs::write(&library, b"not the pinned library").unwrap();
-        let result = Classifier::load(&settings, &bundle, &library);
+        let result = Classifier::load(&settings, bundle(), &library);
         assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
         std::fs::remove_file(&library).unwrap();
-        let result = Classifier::load(&settings, &bundle, &library);
+        let result = Classifier::load(&settings, bundle(), &library);
         assert!(matches!(result, Err(LoadError::Library(_))), "{result:?}");
     }
 
-    /// Startup reads only the data directory and the library folder: the packaged bundle is
-    /// staged there, no network and no training checkout.
+    /// Startup reads only the library folder: the packaged bundle is compiled in. No network and
+    /// no training checkout.
     #[tokio::test]
     async fn classifier_starts_offline_from_the_data_directory() {
         let library = real_library();
@@ -464,13 +433,11 @@ mod tests {
         let libraries = tmp.path().join("libraries");
         std::fs::create_dir_all(&libraries).unwrap();
         std::fs::copy(&library, libraries.join(library.file_name().unwrap())).unwrap();
-        let classifier = tokio::task::spawn_blocking({
-            let dir = tmp.path().to_owned();
-            move || super::super::start(&settings, &dir, &libraries)
-        })
-        .await
-        .unwrap()
-        .unwrap_or_else(|e| panic!("{e}"));
+        let classifier =
+            tokio::task::spawn_blocking(move || super::super::start(&settings, &libraries))
+                .await
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{e}"));
         let vector = FX.predictions[0].vector.clone();
         let got = classifier.predict_vector(vector).await.unwrap();
         for head in Head::ALL {

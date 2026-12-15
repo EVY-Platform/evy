@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::bundle::{self, CONTRACT};
-use super::tests::{real_bundle, real_library};
+use super::tests::{read_bundle, real_bundle, real_library};
 use super::*;
 use crate::engine::policy::tests::{category_grant, merge, spelled};
 use crate::engine::policy::{
@@ -309,7 +309,8 @@ fn key(route: &str, runtime: RuntimeKind) -> String {
 fn load() -> Classifier {
     let library = real_library();
     let settings = crate::config::Settings::defaults().classifier().clone();
-    Classifier::load(&settings, &real_bundle(), &library).unwrap_or_else(|e| panic!("{e}"))
+    let bundle = bundle::verify(&read_bundle(&real_bundle())).unwrap_or_else(|e| panic!("{e}"));
+    Classifier::load(&settings, bundle, &library).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn manifest_digest() -> String {
@@ -800,7 +801,7 @@ fn percentile(sorted: &[Duration], p: usize) -> Duration {
 }
 
 /// The cost of scoring through the host's worker on this machine, against the budgets in
-/// `training/permissions/experiment.json`: cold start (stage, verify, load and parity, as the
+/// `training/permissions/experiment.json`: cold start (verify, load and parity, as the
 /// engine starts it), warm time added per operation (one `Score::score` call, queue and reply
 /// included) over every operation the replay scores, and the growth of the peak resident set.
 /// Run alone, in its own process, so the peak is this test's.
@@ -850,9 +851,8 @@ async fn classifier_cost() {
     let before = (resident_kib(), peak_kib());
     let started = Instant::now();
     let classifier = tokio::task::spawn_blocking({
-        let dir = tmp.path().to_owned();
         let settings = settings.clone();
-        move || super::start(&settings, &dir, &libraries)
+        move || super::start(&settings, &libraries)
     })
     .await
     .unwrap()
@@ -872,14 +872,12 @@ async fn classifier_cost() {
         }
     }
     let scored = (resident_kib(), peak_kib());
-    // A second start on the same data directory: the bundle is already staged and the
-    // library already mapped into this process.
+    // A second start: the library is already mapped into this process.
     let started = Instant::now();
     let again = tokio::task::spawn_blocking({
-        let dir = tmp.path().to_owned();
         let settings = settings.clone();
         let libraries = tmp.path().join("libraries");
-        move || super::start(&settings, &dir, &libraries)
+        move || super::start(&settings, &libraries)
     })
     .await
     .unwrap()

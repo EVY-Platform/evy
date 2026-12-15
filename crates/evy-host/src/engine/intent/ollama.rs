@@ -52,7 +52,7 @@ use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
 use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::contracts::{
-    INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PageSubjectReply, fill, wire_name,
+    Chat, INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PageSubjectReply, fill, wire_name,
 };
 use crate::model::TagsResponse;
 
@@ -88,8 +88,6 @@ impl std::fmt::Display for Failure {
         f.write_str(&wire_name(self))
     }
 }
-
-impl std::error::Error for Failure {}
 
 /// Whether the model can run here, without loading or pulling it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,45 +301,20 @@ impl OllamaExtractor {
         input: &OwnerInput,
         kept: &mut Option<String>,
     ) -> Result<Candidates, Failure> {
-        if !self.verified_loopback() {
-            return Err(Failure::NotLoopback);
-        }
-        let contract = &*INTENT;
-        let request = ChatRequest {
-            model: &self.model,
-            messages: [
-                ChatMessage {
-                    role: &contract.roles.system,
-                    content: contract.system.join("\n"),
-                },
-                ChatMessage {
-                    role: &contract.roles.user,
-                    content: user_turn(input),
-                },
-            ],
-            stream: contract.stream,
-            think: contract.think,
-            format: &contract.schema,
-            options: &contract.options,
-        };
-        // The exact bytes `json` sends.
-        let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
-        let options = &contract.options;
-        let context = options.num_ctx.saturating_sub(options.num_predict);
-        let fits = bytes <= self.limits.max_request_bytes
-            && u64::try_from(bytes).is_ok_and(|bytes| bytes <= context);
-        if !fits {
+        let chat = INTENT.chat();
+        let Some(request) = self.request(&chat, user_turn(input), self.limits.max_request_bytes)?
+        else {
             return Ok(Candidates {
-                unresolved: vec![contract.over_budget.clone()],
+                unresolved: vec![INTENT.over_budget.clone()],
                 ..Candidates::default()
             });
-        }
+        };
         let reply = self
             .chat(&request, self.timeout, self.limits.max_response_bytes)
             .await?;
         let used = reply.used();
         let content = &*kept.insert(reply.message.content);
-        if used >= options.num_ctx {
+        if used >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
         let candidates = Candidates::parse(content).map_err(|_| Failure::InvalidReply)?;
@@ -354,42 +327,58 @@ impl OllamaExtractor {
     /// Name what the page is about: one word of `config/contracts/page-subject.json`'s schema
     /// (a permission category, or the unknown word).
     pub(crate) async fn name_page(&self, page: &PageQuestion) -> Result<String, Failure> {
-        if !self.verified_loopback() {
-            return Err(Failure::NotLoopback);
-        }
-        let contract = &*PAGE_SUBJECT;
-        let request = ChatRequest {
-            model: &self.model,
-            messages: [
-                ChatMessage {
-                    role: &contract.roles.system,
-                    content: contract.system.join("\n"),
-                },
-                ChatMessage {
-                    role: &contract.roles.user,
-                    content: page_turn(page, self.page.limits.max_field_bytes),
-                },
-            ],
-            stream: contract.stream,
-            think: contract.think,
-            format: &contract.schema,
-            options: &contract.options,
-        };
-        let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
-        if bytes > self.page.limits.max_request_bytes {
-            return Err(Failure::OversizedRequest);
-        }
-        let limit = self.page.limits.max_response_bytes;
-        let reply = self.chat(&request, self.page.timeout, limit).await?;
-        if reply.used() >= contract.options.num_ctx {
+        let chat = PAGE_SUBJECT.chat();
+        let limits = &self.page.limits;
+        let user = page_turn(page, limits.max_field_bytes);
+        let request = (self.request(&chat, user, limits.max_request_bytes)?)
+            .ok_or(Failure::OversizedRequest)?;
+        let reply = (self.chat(&request, self.page.timeout, limits.max_response_bytes)).await?;
+        if reply.used() >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
         let named: PageSubjectReply =
             serde_json::from_str(&reply.message.content).map_err(|_| Failure::InvalidReply)?;
-        if !contract.subjects().contains(&named.subject) {
+        if !PAGE_SUBJECT.subjects().contains(&named.subject) {
             return Err(Failure::InvalidReply);
         }
         Ok(named.subject)
+    }
+
+    /// A fresh, tool-free chat: `chat`'s system prompt, then `user`. `None` when the request is
+    /// over `max_bytes` or, with room for the reply, the model's context (a token is never
+    /// shorter than a byte): nothing is sent. Nothing is built for an origin that is not EVY's
+    /// own loopback.
+    fn request<'a>(
+        &'a self,
+        chat: &Chat<'a>,
+        user: String,
+        max_bytes: usize,
+    ) -> Result<Option<ChatRequest<'a>>, Failure> {
+        if !self.verified_loopback() {
+            return Err(Failure::NotLoopback);
+        }
+        let request = ChatRequest {
+            model: &self.model,
+            messages: [
+                ChatMessage {
+                    role: &chat.roles.system,
+                    content: chat.system.join("\n"),
+                },
+                ChatMessage {
+                    role: &chat.roles.user,
+                    content: user,
+                },
+            ],
+            stream: chat.stream,
+            think: chat.think,
+            format: chat.schema,
+            options: chat.options,
+        };
+        // The exact bytes `json` sends.
+        let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
+        let context = (chat.options.num_ctx).saturating_sub(chat.options.num_predict);
+        let fits = bytes <= max_bytes && u64::try_from(bytes).is_ok_and(|bytes| bytes <= context);
+        Ok(fits.then_some(request))
     }
 
     /// POST the chat request and decode its reply, waiting at most `timeout` and reading at most
@@ -451,15 +440,15 @@ impl OllamaExtractor {
 
 #[async_trait]
 impl IntentExtractor for OllamaExtractor {
-    async fn extract(&self, input: OwnerInput) -> Result<Candidates> {
-        Ok(self.run(&input).await?)
+    async fn extract(&self, input: OwnerInput) -> Result<Candidates, Failure> {
+        self.run(&input).await
     }
 }
 
 #[async_trait]
 impl PageNamer for OllamaExtractor {
-    async fn name(&self, page: PageQuestion) -> Result<String> {
-        Ok(self.name_page(&page).await?)
+    async fn name(&self, page: PageQuestion) -> Result<String, Failure> {
+        self.name_page(&page).await
     }
 }
 

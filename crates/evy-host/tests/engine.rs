@@ -4287,7 +4287,7 @@ async fn approval_stop_cancels_an_unfinished_extraction() {
         .await
         .unwrap()
         .unwrap();
-    host.wait_logged("asks to use").await;
+    host.wait_logged("classifier inputs").await;
     // The turn's first step waits for the extraction.
     assert!(host.snap().pending_approvals.is_empty());
     host.send(Command::CancelTurn);
@@ -4424,7 +4424,7 @@ async fn classifier_stop_while_scoring_denies_the_step() {
         .await
         .unwrap()
         .unwrap();
-    host.wait_logged("asks to use").await;
+    host.wait_logged("classifier inputs").await;
     assert!(host.snap().pending_approvals.is_empty());
     host.send(Command::CancelTurn);
     timeout(TIMING.timeout(), scoring.closed())

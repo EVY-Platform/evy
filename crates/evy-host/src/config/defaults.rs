@@ -42,8 +42,6 @@ pub(crate) struct HostResource {
         std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime::policy::ToolGroup>>,
     /// The loopback address the MCP tool server binds and development hosts sync over.
     pub loopback: std::net::IpAddr,
-    /// Install locations shared by the executables EVY looks for.
-    pub install_dirs: InstallDirs,
     pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
     /// How host rank measures this host's power, memory and connectivity, one probe set per OS.
@@ -115,32 +113,6 @@ pub(crate) struct ToolServerResource {
     pub port: u16,
 }
 
-/// Directories executables are installed in, named so each executable lists them in its own
-/// order.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct InstallDirs {
-    pub homebrew: String,
-    pub local: String,
-}
-
-/// A named entry of [`InstallDirs`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum InstallDir {
-    Homebrew,
-    Local,
-}
-
-impl InstallDirs {
-    pub(crate) fn path(&self, dir: InstallDir) -> &str {
-        match dir {
-            InstallDir::Homebrew => &self.homebrew,
-            InstallDir::Local => &self.local,
-        }
-    }
-}
-
 /// `config/model.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,8 +148,8 @@ pub(crate) struct ContextResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OllamaBinaryResource {
     pub executable: String,
-    /// Searched after `EVY_OLLAMA` and `PATH`, in order.
-    pub install_dirs: Vec<InstallDir>,
+    /// Directories searched after `EVY_OLLAMA` and `PATH`, in order.
+    pub install_dirs: Vec<std::path::PathBuf>,
     pub serve_args: Vec<String>,
     pub context_variable: String,
     pub host_variable: String,

@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::features;
@@ -275,37 +275,6 @@ impl Projection {
     }
 }
 
-/// The classifier inputs, by their contract names. `None` is a fact the host did not establish:
-/// the contract's missing value.
-#[derive(Default, Serialize)]
-struct Inputs<'a> {
-    route: Option<&'a str>,
-    operation: Option<&'a str>,
-    resource_kind: Option<&'a str>,
-    document_category: Option<&'a str>,
-    workspace_relation: Option<&'a str>,
-    authentication: Option<&'a str>,
-    destination: Option<&'a str>,
-    audience_change: Option<&'a str>,
-    outbound_data: Option<&'a str>,
-    effect: Option<&'a str>,
-    reversibility: Option<&'a str>,
-    scope_size: Option<&'a str>,
-    payment: Option<&'a str>,
-    evidence: Option<&'a str>,
-}
-
-impl Inputs<'_> {
-    /// The established inputs, by name.
-    fn established(&self) -> Result<Map<String, Value>> {
-        let Value::Object(mut map) = serde_json::to_value(self)? else {
-            unreachable!("a struct serializes to an object");
-        };
-        map.retain(|_, value| !value.is_null());
-        Ok(map)
-    }
-}
-
 /// What the host established about the resource itself.
 struct Described<'a> {
     kind: &'a str,
@@ -401,10 +370,7 @@ fn evidence<'a>(rule: &'a Evidence, inputs: &Map<String, Value>, kind: Option<&s
 
 /// The classifier inputs for `facts`, in contract order.
 pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
-    project_with(&PROJECTION, facts)
-}
-
-fn project_with(rules: &Projection, facts: &Facts) -> Result<Vec<String>> {
+    let rules = &*PROJECTION;
     let named = |what: &str, key: &str| anyhow!("no projection for the {what} {key}");
     let route_key = wire_name(&facts.route);
     let route = (rules.routes.get(&route_key)).ok_or_else(|| named("route", &route_key))?;
@@ -443,24 +409,35 @@ fn project_with(rules: &Projection, facts: &Facts) -> Result<Vec<String>> {
         None => None,
     };
 
-    let mut inputs = Inputs {
-        route: Some(&route.route),
-        operation: Some(&effect.operation),
-        resource_kind: kind,
-        document_category: resource.as_ref().and_then(|r| r.category),
-        workspace_relation: resource.as_ref().and_then(|r| r.relation),
-        authentication: Some(authentication),
-        destination: Some(&place.destination),
-        audience_change: Some(audience),
-        outbound_data: Some(&place.outbound_data),
-        effect: Some(&effect.effect),
-        reversibility: Some(&effect.reversibility),
-        scope_size: scope.map(String::as_str),
-        payment: Some(payment),
-        evidence: None,
-    };
-    inputs.evidence = Some(evidence(&rules.evidence, &inputs.established()?, kind));
-    features::encode(&inputs.established()?)
+    // The classifier inputs, by their contract names. A fact the host did not establish is left
+    // out: it takes the contract's missing value.
+    let mut inputs: Map<String, Value> = [
+        ("route", Some(route.route.as_str())),
+        ("operation", Some(effect.operation.as_str())),
+        ("resource_kind", kind),
+        (
+            "document_category",
+            resource.as_ref().and_then(|r| r.category),
+        ),
+        (
+            "workspace_relation",
+            resource.as_ref().and_then(|r| r.relation),
+        ),
+        ("authentication", Some(authentication.as_str())),
+        ("destination", Some(place.destination.as_str())),
+        ("audience_change", Some(audience.as_str())),
+        ("outbound_data", Some(place.outbound_data.as_str())),
+        ("effect", Some(effect.effect.as_str())),
+        ("reversibility", Some(effect.reversibility.as_str())),
+        ("scope_size", scope.map(String::as_str)),
+        ("payment", Some(payment.as_str())),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name.to_owned(), Value::from(value?))))
+    .collect();
+    let evidence = evidence(&rules.evidence, &inputs, kind);
+    inputs.insert("evidence".to_owned(), evidence.into());
+    features::encode(&inputs)
 }
 
 /// The live tests' view of the projection, re-exported as `evy_host::engine::permission_capture`.

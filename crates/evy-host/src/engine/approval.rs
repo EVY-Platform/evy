@@ -49,8 +49,8 @@ use super::operations::{
     AuditReason, Authority, Code, Event as Audit, Outcome as Observed, Refusal, Source, Verdict,
 };
 use super::policy::{
-    self, Basis, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason, Recurrence,
-    Ruling, TaskSource, TurnContext,
+    self, Basis, Category, Check, CheckSource, Coverage, Decision, Kind, Operation, Reason,
+    Recurrence, Ruling, TaskSource, TurnContext,
 };
 use super::turn::TurnPhase;
 use super::{Core, Runtime};
@@ -293,6 +293,32 @@ enum Refuse {
     Pause(String),
 }
 
+impl Audit {
+    /// A decision about the whole operation, from `source` without asking the owner.
+    fn decided(category: Category, source: Source, verdict: Verdict, reason: AuditReason) -> Audit {
+        Audit {
+            kind: None,
+            category,
+            source,
+            verdict,
+            reason: Some(reason),
+            check: None,
+        }
+    }
+
+    /// A question about `check`, or the owner's answer to it.
+    fn prompted(check: &Check, verdict: Verdict) -> Audit {
+        Audit {
+            kind: Some(check.kind),
+            category: check.category.clone(),
+            source: Source::Prompt,
+            verdict,
+            reason: Some(AuditReason::Policy(check.reason)),
+            check: Some(check.source),
+        }
+    }
+}
+
 impl Refuse {
     fn reply(self) -> PrepareReply {
         match self {
@@ -307,9 +333,9 @@ pub(super) struct Scripted(pub super::IntentScript);
 
 #[async_trait]
 impl IntentExtractor for Scripted {
-    async fn extract(&self, input: OwnerInput) -> anyhow::Result<Candidates> {
+    async fn extract(&self, input: OwnerInput) -> Result<Candidates, Failure> {
         let json = (self.0)(&input.text).await.ok_or(Failure::Unreachable)?;
-        Ok(Candidates::parse(&json).map_err(|_| Failure::InvalidReply)?)
+        Candidates::parse(&json).map_err(|_| Failure::InvalidReply)
     }
 }
 
@@ -318,10 +344,10 @@ pub(super) struct ScriptedPages(pub super::PageScript);
 
 #[async_trait]
 impl PageNamer for ScriptedPages {
-    async fn name(&self, page: PageQuestion) -> anyhow::Result<String> {
-        Ok((self.0)(&page.address, page.title.as_deref())
+    async fn name(&self, page: PageQuestion) -> Result<String, Failure> {
+        (self.0)(&page.address, page.title.as_deref())
             .await
-            .ok_or(Failure::Unreachable)?)
+            .ok_or(Failure::Unreachable)
     }
 }
 
@@ -344,15 +370,6 @@ impl super::classifier::Score for ScriptedClassifier {
             ..prediction
         })
     }
-}
-
-/// The reason code of an extraction error: all that is logged about it.
-fn failure_code(error: &anyhow::Error) -> String {
-    wire_name(
-        error
-            .downcast_ref::<Failure>()
-            .unwrap_or(&Failure::InvalidReply),
-    )
 }
 
 /// Recover before publishing the store to the engine or its history reader.
@@ -587,10 +604,6 @@ impl Core {
 
         let assessment = policy::assess(&op);
         let id = op.id().to_owned();
-        self.log.info(
-            Component::Engine,
-            format!("{runtime} asks to use {} (operation {id})", request.tool),
-        );
         let scoring = self.start_scoring(&op, runtime, &request.tool, generation);
         let Some(turn) = self.turn.as_mut() else {
             return;
@@ -651,7 +664,7 @@ impl Core {
                 async move {
                     let result = match tokio::time::timeout(timeout, namer.name(question)).await {
                         Ok(Ok(subject)) => Ok(subject),
-                        Ok(Err(error)) => Err(failure_code(&error)),
+                        Ok(Err(failure)) => Err(wire_name(&failure)),
                         Err(_) => Err(wire_name(&Failure::Timeout)),
                     };
                     super::TaskMsg::PageSubject {
@@ -813,27 +826,23 @@ impl Core {
                 self.close_operation(
                     id,
                     Refuse::Deny(wire_name(&reason)),
-                    Some(Audit {
-                        kind: None,
+                    Some(Audit::decided(
                         category,
                         source,
-                        verdict: Verdict::Denied,
-                        reason: Some(AuditReason::Policy(reason)),
-                        check: None,
-                    }),
+                        Verdict::Denied,
+                        AuditReason::Policy(reason),
+                    )),
                 );
             }
             Decision::Pause(reason) => self.close_operation(
                 id,
                 Refuse::Pause(wire_name(&reason)),
-                Some(Audit {
-                    kind: None,
+                Some(Audit::decided(
                     category,
-                    source: Source::Policy,
-                    verdict: Verdict::Denied,
-                    reason: Some(AuditReason::Policy(reason)),
-                    check: None,
-                }),
+                    Source::Policy,
+                    Verdict::Denied,
+                    AuditReason::Policy(reason),
+                )),
             ),
             Decision::Proceed => {
                 if unestablished
@@ -841,14 +850,12 @@ impl Core {
                 {
                     self.audit(
                         &gate.op,
-                        Audit {
-                            kind: None,
+                        Audit::decided(
                             category,
-                            source: Source::Policy,
-                            verdict: Verdict::Allowed,
-                            reason: Some(AuditReason::Policy(Reason::UnestablishedResource)),
-                            check: None,
-                        },
+                            Source::Policy,
+                            Verdict::Allowed,
+                            AuditReason::Policy(Reason::UnestablishedResource),
+                        ),
                     );
                 }
                 self.begin_operation(id, authority, store_ok)
@@ -1046,17 +1053,7 @@ impl Core {
         }
         let deadline = gate.deadline;
         let view = self.gate_view(turn, gate, &check, ApprovalKey(new_id()));
-        self.audit(
-            &gate.op,
-            Audit {
-                kind: Some(check.kind),
-                category: check.category.clone(),
-                source: Source::Prompt,
-                verdict: Verdict::Requested,
-                reason: Some(AuditReason::Policy(check.reason)),
-                check: Some(check.source),
-            },
-        );
+        self.audit(&gate.op, Audit::prompted(&check, Verdict::Requested));
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1355,14 +1352,7 @@ impl Core {
             self.close_operation(
                 id,
                 Refuse::Deny(reasons.declined.clone()),
-                Some(Audit {
-                    kind: Some(check.kind),
-                    category: check.category.clone(),
-                    source: Source::Prompt,
-                    verdict: Verdict::Denied,
-                    reason: Some(AuditReason::Policy(check.reason)),
-                    check: Some(check.source),
-                }),
+                Some(Audit::prompted(&check, Verdict::Denied)),
             );
             return;
         }
@@ -1467,14 +1457,13 @@ impl Core {
             }
             Some(ClassifierSource::Packaged) => {
                 let settings = self.config.settings.classifier().clone();
-                let data_dir = self.config.data_dir.clone();
                 let library_dir = (self.config.classifier_library.clone())
-                    .unwrap_or_else(|| settings.library_dir(&data_dir));
+                    .unwrap_or_else(|| settings.library_dir(&self.config.data_dir));
                 self.snap.classifier = ClassifierStatus::Starting;
                 self.spawn_task(
                     async move {
                         let loaded = tokio::task::spawn_blocking(move || {
-                            super::classifier::start(&settings, &data_dir, &library_dir)
+                            super::classifier::start(&settings, &library_dir)
                         })
                         .await;
                         let result = match loaded {
@@ -1609,13 +1598,7 @@ impl Core {
             return;
         }
         match result {
-            Ok(prediction) => {
-                self.log.debug(
-                    Component::Engine,
-                    format!("operation {id}: the local permission model says {prediction:?}"),
-                );
-                gate.prediction = Some(prediction);
-            }
+            Ok(prediction) => gate.prediction = Some(prediction),
             Err(reason) => self.log.info(
                 Component::Engine,
                 format!(
@@ -1688,7 +1671,7 @@ impl Core {
                 let result =
                     match tokio::time::timeout(timeout, extractor.extract(input.clone())).await {
                         Ok(Ok(candidates)) => Ok((input, candidates)),
-                        Ok(Err(error)) => Err(failure_code(&error)),
+                        Ok(Err(failure)) => Err(wire_name(&failure)),
                         Err(_) => Err(wire_name(&Failure::Timeout)),
                     };
                 message(result)
@@ -1755,18 +1738,15 @@ impl Core {
 
     /// Too many questions at once: stop the turn and deny everything still waiting.
     pub(super) fn overflow(&mut self) {
-        if let Some(turn) = self.turn.as_mut() {
-            turn.approvals.interrupted = true;
-            turn.approvals
-                .end_error
-                .get_or_insert_with(|| TEXT.turn_errors.too_many_questions.clone());
-        }
         self.log.warn(
             Component::Engine,
             "too many permission questions at once; stopping the turn",
         );
-        self.retire_approvals(&TOOL_FACTS.reasons.too_many_questions, Code::Cancelled);
-        self.cancel_turn();
+        self.stop_over_questions(
+            &TEXT.turn_errors.too_many_questions,
+            &TOOL_FACTS.reasons.too_many_questions,
+            Code::Cancelled,
+        );
     }
 
     /// Expire every question whose deadline passed, which stops the turn.
@@ -1780,17 +1760,27 @@ impl Core {
         if !expired {
             return;
         }
-        if let Some(turn) = self.turn.as_mut() {
-            turn.approvals.interrupted = true;
-            turn.approvals
-                .end_error
-                .get_or_insert_with(|| TEXT.turn_errors.expired.clone());
-        }
         self.log.info(
             Component::Engine,
             "a permission question was not answered in time; stopping the turn",
         );
-        self.retire_approvals(&TOOL_FACTS.reasons.expired, Code::AuthorityExpired);
+        self.stop_over_questions(
+            &TEXT.turn_errors.expired,
+            &TOOL_FACTS.reasons.expired,
+            Code::AuthorityExpired,
+        );
+    }
+
+    /// Stop the turn over its questions: it ends with `error` (unless it already has one),
+    /// everything still waiting is denied with `reason`, and the turn is cancelled.
+    fn stop_over_questions(&mut self, error: &str, reason: &str, code: Code) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.interrupted = true;
+            turn.approvals
+                .end_error
+                .get_or_insert_with(|| error.to_owned());
+        }
+        self.retire_approvals(reason, code);
         self.cancel_turn();
     }
 
@@ -1828,13 +1818,13 @@ impl Core {
             self.close_operation(
                 &id,
                 Refuse::Deny(TOOL_FACTS.reasons.withdrawn.clone()),
-                category.map(|category| Audit {
-                    kind: None,
-                    category,
-                    source: Source::Policy,
-                    verdict: Verdict::Denied,
-                    reason: Some(AuditReason::Store(Code::Cancelled)),
-                    check: None,
+                category.map(|category| {
+                    Audit::decided(
+                        category,
+                        Source::Policy,
+                        Verdict::Denied,
+                        AuditReason::Store(Code::Cancelled),
+                    )
                 }),
             );
         }
@@ -1884,14 +1874,12 @@ impl Core {
                 .and_then(|t| t.approvals.op(&id))
                 .and_then(|g| {
                     matches!(g.state, OpState::Held { .. } | OpState::Asking { .. }).then(|| {
-                        Audit {
-                            kind: None,
-                            category: g.assessment.category.clone(),
-                            source: Source::Policy,
-                            verdict: Verdict::Denied,
-                            reason: Some(AuditReason::Store(code)),
-                            check: None,
-                        }
+                        Audit::decided(
+                            g.assessment.category.clone(),
+                            Source::Policy,
+                            Verdict::Denied,
+                            AuditReason::Store(code),
+                        )
                     })
                 });
             self.close_operation(&id, Refuse::Deny(reason.to_owned()), audit);

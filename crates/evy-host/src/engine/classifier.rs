@@ -1,9 +1,9 @@
 //! Four CatBoost heads for access, action, risk and category, scoring every native operation.
 //!
 //! [`projection`] turns the facts the host verified into the inputs, in the order shared with
-//! Python. [`bundle`] checks the packaged export, which the host embeds and stages under the data
-//! directory by digest, before a worker loads the model bytes with the pinned native library
-//! ([`native`]). The worker owns all native handles.
+//! Python. [`bundle`] checks the packaged export, which the host embeds, before a worker loads
+//! the model bytes with the pinned native library ([`native`]). The worker owns all native
+//! handles.
 //!
 //! The worker checks probability drift against the export, then applies the same Rust
 //! decision function to both sets of scores. Even drift within tolerance can change a
@@ -86,9 +86,8 @@ pub(crate) enum Contract {
 /// Why the classifier is not active. Every variant blocks activation; none affects the rules.
 #[derive(Debug)]
 pub(crate) enum LoadError {
-    Missing(PathBuf),
-    Unreadable(PathBuf, String),
-    TooLarge(PathBuf),
+    /// The bundle has no file of this name.
+    Missing(String),
     Malformed(String),
     /// Heads, their classes or their model files belong to another head.
     SwappedHeads,
@@ -133,9 +132,7 @@ pub(crate) enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LoadError::Missing(path) => write!(f, "{} is missing", path.display()),
-            LoadError::Unreadable(path, e) => write!(f, "cannot read {}: {e}", path.display()),
-            LoadError::TooLarge(path) => write!(f, "{} exceeds the file limit", path.display()),
+            LoadError::Missing(name) => write!(f, "the bundle has no {name}"),
             LoadError::Malformed(e) => write!(f, "malformed bundle manifest: {e}"),
             LoadError::SwappedHeads => f.write_str("the bundle's heads are swapped"),
             LoadError::StaleContract(Contract::Features) => {
@@ -495,14 +492,13 @@ pub(crate) struct Classifier {
 }
 
 impl Classifier {
-    /// Verify the bundle in `bundle_dir`, load the native `library` and the models on a new
-    /// worker and check parity. Blocking: call it from `spawn_blocking` or a startup thread.
+    /// Load the native `library` and the verified `bundle`'s models on a new worker and check
+    /// parity. Blocking: call it from `spawn_blocking` or a startup thread.
     fn load(
         settings: &ClassifierSettings,
-        bundle_dir: &Path,
+        bundle: VerifiedBundle,
         library: &Path,
     ) -> Result<Self, LoadError> {
-        let bundle = bundle::verify(bundle_dir, settings.max_file_bytes)?;
         let library = library.to_owned();
         Self::spawn(bundle, settings, move |bundle| {
             native::Models::load(&library, bundle)
@@ -613,18 +609,16 @@ impl Classifier {
     }
 }
 
-/// Stage the packaged bundle under `data_dir` by digest and verify it, load the pinned library
-/// for this platform from `library_dir` and check parity with the golden vectors. Blocking: the
-/// engine calls it on a blocking thread at every start. An error leaves the decision table alone
-/// in charge.
+/// Verify the packaged bundle, load the pinned library for this platform from `library_dir` and
+/// check parity with the golden vectors. Blocking: the engine calls it on a blocking thread at
+/// every start. An error leaves the decision table alone in charge.
 pub(crate) fn start(
     settings: &ClassifierSettings,
-    data_dir: &Path,
     library_dir: &Path,
 ) -> Result<Classifier, LoadError> {
-    let staged = bundle::stage(&settings.bundle_dir(data_dir))?;
+    let bundle = bundle::embedded()?;
     let library = library_dir.join(&CONTRACT.this_library()?.file);
-    Classifier::load(settings, &staged, &library).map_err(|e| match e {
+    Classifier::load(settings, bundle, &library).map_err(|e| match e {
         LoadError::Library(reason) if !library.exists() => {
             LoadError::Library(format!("{reason}; {} downloads it", CONTRACT.fetch.script))
         }
@@ -671,7 +665,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, LazyLock};
 
-    use super::bundle::tests::{Kind, write_synthetic};
+    use super::bundle::Files;
+    use super::bundle::tests::{Kind, synthetic};
     use super::*;
 
     /// `config/fixtures/host/classifier.json`: a synthetic bundle, the mismatches it must
@@ -689,8 +684,6 @@ mod tests {
         pub scores: std::collections::BTreeMap<String, Vec<f64>>,
         pub predictions: Vec<Expected>,
         pub decisions: Vec<DecisionCase>,
-        /// A file limit below every bundle file.
-        pub tiny_file_bytes: u64,
     }
 
     #[derive(Deserialize)]
@@ -800,20 +793,20 @@ mod tests {
         dir
     }
 
-    /// Work on a copy so a mutation test cannot change the bundle under test.
-    pub(super) fn copy_bundle(dir: &Path) {
-        std::fs::create_dir_all(dir).unwrap();
-        for entry in std::fs::read_dir(real_bundle()).unwrap() {
-            let entry = entry.unwrap();
-            std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
-        }
+    /// The files of the bundle folder `dir`, by name.
+    pub(super) fn read_bundle(dir: &Path) -> Files<Vec<u8>> {
+        (std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name() != ".DS_Store")
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (name, std::fs::read(entry.path()).unwrap())
+            })
+            .collect()
     }
 
-    fn synthetic() -> (tempfile::TempDir, VerifiedBundle) {
-        let tmp = tempfile::tempdir().unwrap();
-        write_synthetic(tmp.path(), |_| {});
-        let bundle = bundle::verify(tmp.path(), settings().max_file_bytes).unwrap();
-        (tmp, bundle)
+    fn verified_synthetic() -> VerifiedBundle {
+        bundle::verify(&synthetic(|_| {})).unwrap()
     }
 
     fn policy(bundle: &VerifiedBundle, head: Head) -> &HeadPolicy {
@@ -849,13 +842,12 @@ mod tests {
     }
 
     fn start(scorer: FakeScorer) -> Result<Classifier, LoadError> {
-        let (_tmp, bundle) = synthetic();
-        Classifier::spawn(bundle, &settings(), move |_| Ok(scorer))
+        Classifier::spawn(verified_synthetic(), &settings(), move |_| Ok(scorer))
     }
 
     #[test]
     fn boundary_labels_match_python_and_shadow_only_heads_abstain() {
-        let (_tmp, bundle) = synthetic();
+        let bundle = verified_synthetic();
         for case in &FX.decisions {
             let policy = policy(&bundle, case.head);
             let verified = case.evidence == CONTRACT.evidence.verified;
@@ -890,7 +882,7 @@ mod tests {
 
     #[test]
     fn non_finite_scores_abstain() {
-        let (_tmp, bundle) = synthetic();
+        let bundle = verified_synthetic();
         let policy = policy(&bundle, Head::Access);
         let mut nan = vec![0.0; policy.classes.len()];
         nan[0] = f64::NAN;
@@ -983,7 +975,7 @@ mod tests {
     async fn a_slow_worker_times_out_and_a_full_queue_is_refused() {
         let (open, gate) = mpsc::channel();
         let mut scorer = FakeScorer::new();
-        let (_tmp, bundle) = synthetic();
+        let bundle = verified_synthetic();
         // Let the golden check through, then hold every prediction at the gate.
         for _ in 0..Head::ALL.len() {
             open.send(()).unwrap();
@@ -1018,19 +1010,19 @@ mod tests {
             row.reverse();
         }
         assert!(matches!(start(scorer), Err(LoadError::Parity { .. })));
-        let refused = Classifier::spawn(synthetic().1, &settings(), |_| {
+        let refused = Classifier::spawn(verified_synthetic(), &settings(), |_| {
             Err::<FakeScorer, _>(LoadError::Library(String::from("absent")))
         });
         assert!(matches!(refused, Err(LoadError::Library(_))));
     }
 
     /// Without the library the classifier is unavailable, naming the script that downloads
-    /// it; the bundle is still staged and verified.
+    /// it; the bundle still verifies, and nothing is written.
     #[test]
     fn a_start_without_the_library_is_unavailable_and_names_the_fetch_script() {
         let tmp = tempfile::tempdir().unwrap();
         let settings = crate::config::Settings::defaults().classifier().clone();
-        let result = super::start(&settings, tmp.path(), &tmp.path().join("absent"));
+        let result = super::start(&settings, &tmp.path().join("absent"));
         let Err(error @ LoadError::Library(_)) = result else {
             panic!("{result:?}");
         };
@@ -1038,8 +1030,7 @@ mod tests {
             error.to_string().contains(&CONTRACT.fetch.script),
             "{error}"
         );
-        let staged = bundle::staged_dir(&settings.bundle_dir(tmp.path()));
-        bundle::verify(&staged, settings.max_file_bytes).unwrap();
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     /// Flags, clears and abstentions reach the decision table's terms; a label counts only

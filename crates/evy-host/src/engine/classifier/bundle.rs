@@ -5,13 +5,12 @@
 //! feature and policy contract versions and digests, the feature names and order, each head's
 //! classes (the recorded order is the order the model scores in), its calibrated policy and the
 //! digest of that policy, and each model file's digest. Any disagreement is a specific
-//! [`LoadError`] and blocks activation. Model bytes are read once, bounded, and handed to the
+//! [`LoadError`] and blocks activation. The host verifies the bundle compiled into it
+//! ([`embedded`]), whose manifest must also be the pinned one, and hands the model bytes to the
 //! worker that owns the native handles.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
@@ -64,8 +63,6 @@ pub(super) struct ClassifierContract {
     /// SHA-256 of the manifest of the approved bundle in `config/classifier/bundle/`, which the
     /// host embeds. The manifest pins every model, threshold and margin in it.
     pub manifest_sha256: String,
-    /// How the embedded bundle is staged under the data directory.
-    pub staging: Staging,
     /// Extension of each head's model file (`<head>.<extension>`).
     pub model_extension: String,
     /// Heads in bundle order, each with the class that flags a check (none for category).
@@ -115,15 +112,6 @@ pub(super) struct Fetch {
     pub script: String,
     pub target: String,
     pub dir: String,
-}
-
-/// The staged bundle is `<bundle>-<first digest_chars of the manifest digest>`; a copy being
-/// written starts with `temporary_prefix`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Staging {
-    pub digest_chars: usize,
-    pub temporary_prefix: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,11 +209,8 @@ impl ClassifierContract {
             "the classifier library needs its fetch script and folder"
         );
         ensure!(
-            self.manifest_sha256.len() == Sha256::output_size() * 2
-                && self.staging.digest_chars > 0
-                && self.staging.digest_chars <= self.manifest_sha256.len()
-                && !self.staging.temporary_prefix.is_empty(),
-            "the bundle needs a digest and a staging name"
+            self.manifest_sha256.len() == Sha256::output_size() * 2,
+            "the bundle needs a digest"
         );
         for tolerance in [
             self.parity_tolerance,
@@ -382,23 +367,12 @@ pub(super) struct VerifiedBundle {
 
 pub(super) use crate::runtime::install::sha256_hex as sha256;
 
-/// Read a whole file of at most `limit` bytes.
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(LoadError::Missing(path.to_owned()));
-        }
-        Err(e) => return Err(LoadError::Unreadable(path.to_owned(), e.to_string())),
-    };
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| LoadError::Unreadable(path.to_owned(), e.to_string()))?;
-    if bytes.len() as u64 > limit {
-        return Err(LoadError::TooLarge(path.to_owned()));
-    }
-    Ok(bytes)
+/// A bundle's files by name: the manifest and one model per head.
+pub(super) type Files<B> = BTreeMap<String, B>;
+
+/// The file `name` of `files`.
+fn file<'a, B: AsRef<[u8]>>(files: &'a Files<B>, name: &str) -> Result<&'a [u8], LoadError> {
+    (files.get(name).map(AsRef::as_ref)).ok_or_else(|| LoadError::Missing(name.to_owned()))
 }
 
 /// A projected vector of the right width whose every value is in its field's vocabulary.
@@ -418,12 +392,11 @@ pub(super) fn check_vector(vector: &[String]) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// Verify the bundle in `dir`, reading no file larger than `max_file_bytes`.
-pub(super) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, LoadError> {
-    let contract = &*CONTRACT;
-    let text = read_bounded(&dir.join(&contract.manifest), max_file_bytes)?;
+/// Verify the bundle of `files`.
+pub(super) fn verify<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle, LoadError> {
+    let text = file(files, &CONTRACT.manifest)?;
     let manifest: Manifest =
-        serde_json::from_slice(&text).map_err(|e| LoadError::Malformed(e.to_string()))?;
+        serde_json::from_slice(text).map_err(|e| LoadError::Malformed(e.to_string()))?;
 
     let names: Vec<&str> = manifest.heads.iter().map(|h| h.name.as_str()).collect();
     let expected: Vec<&str> = Head::ALL.iter().map(|h| h.as_str()).collect();
@@ -475,12 +448,11 @@ pub(super) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, 
 
     let mut models = Vec::with_capacity(Head::ALL.len());
     for (head, entry) in Head::ALL.into_iter().zip(&manifest.heads) {
-        let path = model_path(dir, head);
-        let bytes = read_bounded(&path, max_file_bytes)?;
-        if sha256(&bytes) != entry.model_sha256 {
+        let bytes = file(files, &model_file(head))?;
+        if sha256(bytes) != entry.model_sha256 {
             return Err(LoadError::Checksum(head));
         }
-        models.push(bytes);
+        models.push(bytes.to_vec());
     }
 
     if manifest.golden.is_empty() {
@@ -505,136 +477,51 @@ pub(super) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, 
     })
 }
 
-/// The approved bundle of `config/classifier/bundle/`, compiled in: each file's name and bytes.
-fn packaged() -> [(String, &'static [u8]); 5] {
-    let model = |head: Head| {
-        model_path(Path::new(""), head)
-            .to_string_lossy()
-            .into_owned()
-    };
-    [
+/// The approved bundle of `config/classifier/bundle/`, compiled in.
+fn packaged() -> Files<&'static [u8]> {
+    Files::from([
         (
             CONTRACT.manifest.clone(),
-            include_bytes!("../../../../../config/classifier/bundle/manifest.json"),
+            &include_bytes!("../../../../../config/classifier/bundle/manifest.json")[..],
         ),
         (
-            model(Head::Access),
+            model_file(Head::Access),
             include_bytes!("../../../../../config/classifier/bundle/access.cbm"),
         ),
         (
-            model(Head::Action),
+            model_file(Head::Action),
             include_bytes!("../../../../../config/classifier/bundle/action.cbm"),
         ),
         (
-            model(Head::Risk),
+            model_file(Head::Risk),
             include_bytes!("../../../../../config/classifier/bundle/risk.cbm"),
         ),
         (
-            model(Head::Category),
+            model_file(Head::Category),
             include_bytes!("../../../../../config/classifier/bundle/category.cbm"),
         ),
-    ]
+    ])
 }
 
-/// Where the packaged bundle is staged for `bundle` (the configured path in the data
-/// directory): that path with the start of the pinned manifest digest appended.
-pub(super) fn staged_dir(bundle: &Path) -> PathBuf {
-    let short = &CONTRACT.manifest_sha256[..CONTRACT.staging.digest_chars];
-    let name = bundle
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    bundle.with_file_name(format!("{name}-{short}"))
+/// The compiled-in bundle, verified: its manifest must be the pinned one.
+pub(super) fn embedded() -> Result<VerifiedBundle, LoadError> {
+    verify_pinned(&packaged())
 }
 
-/// Write the packaged bundle beside `bundle`, by digest, unless an intact copy is already
-/// there, and remove older copies. Like a runtime's gate, the folder appears whole or not at
-/// all, and the owner may read it but not change it. Returns the staged folder.
-///
-/// The packaged manifest must be the pinned one; the staged copy must hold exactly the packaged
-/// files, byte for byte, or it is written again.
-pub(super) fn stage(bundle: &Path) -> Result<PathBuf, LoadError> {
-    let files = packaged();
-    if sha256(files[0].1) != CONTRACT.manifest_sha256 {
+/// Verify `files`, whose manifest must have the pinned digest: the manifest pins every model,
+/// threshold and margin in it.
+fn verify_pinned<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle, LoadError> {
+    if sha256(file(files, &CONTRACT.manifest)?) != CONTRACT.manifest_sha256 {
         return Err(LoadError::Malformed(
             "the packaged bundle is not the pinned one".into(),
         ));
     }
-    let staged = staged_dir(bundle);
-    let fail =
-        |path: &Path, e: anyhow::Error| LoadError::Unreadable(path.to_owned(), format!("{e:#}"));
-    let parent = staged.parent().map(Path::to_owned).unwrap_or_default();
-    crate::config::create_private_dir(&parent).map_err(|e| fail(&parent, e))?;
-    if staged.symlink_metadata().is_ok() && !intact(&staged, &files) {
-        crate::runtime::install::remove_path(&staged).map_err(|e| fail(&staged, e))?;
-    }
-    let name = bundle
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let temporary_name = format!("{}{name}-", CONTRACT.staging.temporary_prefix);
-    if staged.symlink_metadata().is_err() {
-        let temporary = parent.join(format!("{temporary_name}{}", uuid::Uuid::new_v4().simple()));
-        let written = write_all(&temporary, &files).and_then(|()| {
-            std::fs::rename(&temporary, &staged)
-                .map_err(|e| anyhow::anyhow!("staging {}: {e}", staged.display()))
-        });
-        if let Err(e) = written {
-            let _ = crate::runtime::install::remove_path(&temporary);
-            return Err(fail(&staged, e));
-        }
-    }
-    if !intact(&staged, &files) {
-        return Err(LoadError::Malformed(format!(
-            "{} does not hold the packaged bundle",
-            staged.display()
-        )));
-    }
-    // Older bundles, and copies an interrupted start left behind.
-    let own = format!("{name}-");
-    let entries = std::fs::read_dir(&parent).map_err(|e| fail(&parent, e.into()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let file = entry.file_name().to_string_lossy().into_owned();
-        if path != staged && (file.starts_with(&own) || file.starts_with(&temporary_name)) {
-            crate::runtime::install::remove_path(&path).map_err(|e| fail(&path, e))?;
-        }
-    }
-    Ok(staged)
+    verify(files)
 }
 
-fn write_all(dir: &Path, files: &[(String, &[u8])]) -> anyhow::Result<()> {
-    crate::config::create_private_dir(dir)?;
-    for (name, bytes) in files {
-        crate::runtime::write_atomic(&dir.join(name), bytes)?;
-    }
-    crate::runtime::install::set_mode(dir, crate::contracts::FILES.sealed_dir_mode)
-}
-
-/// A real folder holding exactly the packaged files, as regular files with the packaged bytes.
-fn intact(dir: &Path, files: &[(String, &[u8])]) -> bool {
-    let is_dir = dir.symlink_metadata().is_ok_and(|m| m.is_dir());
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    let names: BTreeSet<String> = entries
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    let wanted: BTreeSet<String> = files.iter().map(|(name, _)| name.clone()).collect();
-    is_dir
-        && names == wanted
-        && files.iter().all(|(name, bytes)| {
-            let path = dir.join(name);
-            path.symlink_metadata().is_ok_and(|m| m.is_file())
-                && std::fs::read(&path).is_ok_and(|found| found == *bytes)
-        })
-}
-
-/// `<dir>/<head>.<extension>`.
-pub(super) fn model_path(dir: &Path, head: Head) -> PathBuf {
-    dir.join(head.as_str())
-        .with_extension(&CONTRACT.model_extension)
+/// `<head>.<extension>`.
+pub(super) fn model_file(head: Head) -> String {
+    format!("{head}.{}", CONTRACT.model_extension)
 }
 
 /// The recorded classes of `head` are its contract classes, each once, in any order. Another
@@ -805,10 +692,10 @@ pub(super) mod tests {
 
     use super::super::{Abstention, Decision, decide};
     use super::*;
-    use crate::engine::classifier::tests::{FX, copy_bundle, real_bundle};
+    use crate::engine::classifier::tests::{FX, read_bundle, real_bundle, repo};
 
-    /// Write the synthetic bundle of the fixture into `dir`, after `edit` changes its manifest.
-    pub(in super::super) fn write_synthetic(dir: &Path, edit: impl FnOnce(&mut Value)) {
+    /// The synthetic bundle of the fixture, after `edit` changes its manifest.
+    pub(in super::super) fn synthetic(edit: impl FnOnce(&mut Value)) -> Files<Vec<u8>> {
         let mut manifest = FX.manifest.clone();
         manifest["contracts"] = serde_json::json!({
             "features": {"version": PERMISSION_FEATURES.version, "sha256": *FEATURES_SHA256},
@@ -829,15 +716,29 @@ pub(super) mod tests {
         };
         manifest["features"] = fields.map(keep).collect();
         edit(&mut manifest);
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(
-            dir.join(&CONTRACT.manifest),
+        let mut files = Files::from([(
+            CONTRACT.manifest.clone(),
             serde_json::to_vec_pretty(&manifest).unwrap(),
-        )
-        .unwrap();
+        )]);
         for head in Head::ALL {
-            std::fs::write(model_path(dir, head), &FX.models[head.as_str()]).unwrap();
+            files.insert(model_file(head), FX.models[head.as_str()].clone().into());
         }
+        files
+    }
+
+    /// `files` with the manifest changed by `edit`.
+    pub(in super::super) fn edit_manifest<B: AsRef<[u8]>>(
+        files: &Files<B>,
+        edit: impl FnOnce(&mut Value),
+    ) -> Files<Vec<u8>> {
+        let mut files: Files<Vec<u8>> = (files.iter())
+            .map(|(name, bytes)| (name.clone(), bytes.as_ref().to_vec()))
+            .collect();
+        let manifest = files.get_mut(&CONTRACT.manifest).unwrap();
+        let mut value: Value = serde_json::from_slice(manifest).unwrap();
+        edit(&mut value);
+        *manifest = serde_json::to_vec_pretty(&value).unwrap();
+        files
     }
 
     /// The error a fixture mutation expects.
@@ -874,12 +775,6 @@ pub(super) mod tests {
         })
     }
 
-    fn limit() -> u64 {
-        crate::config::Settings::defaults()
-            .classifier()
-            .max_file_bytes
-    }
-
     #[test]
     fn classifier_contract_is_valid_and_matches_training() {
         LazyLock::force(&CONTRACT);
@@ -895,9 +790,7 @@ pub(super) mod tests {
 
     #[test]
     fn synthetic_bundle_verifies_with_pythons_policy_digest() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_synthetic(tmp.path(), |_| {});
-        let bundle = verify(tmp.path(), limit()).unwrap();
+        let bundle = verify(&synthetic(|_| {})).unwrap();
         assert_eq!(bundle.models.len(), Head::ALL.len());
         assert_eq!(
             bundle.golden.len(),
@@ -915,13 +808,12 @@ pub(super) mod tests {
     #[test]
     fn every_mismatch_blocks_activation_with_its_own_error() {
         for mutation in &FX.mutations {
-            let tmp = tempfile::tempdir().unwrap();
-            write_synthetic(tmp.path(), |manifest| {
+            let files = synthetic(|manifest| {
                 for edit in &mutation.edits {
                     edit.apply(manifest);
                 }
             });
-            let error = verify(tmp.path(), limit()).expect_err(&mutation.why);
+            let error = verify(&files).expect_err(&mutation.why);
             assert_eq!(
                 kind(&error),
                 Some(mutation.error),
@@ -936,28 +828,23 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn missing_or_oversized_files_are_refused() {
-        let tmp = tempfile::tempdir().unwrap();
+    fn missing_files_are_refused() {
         assert!(matches!(
-            verify(tmp.path(), limit()),
-            Err(LoadError::Missing(_))
+            verify(&Files::<Vec<u8>>::new()),
+            Err(LoadError::Missing(name)) if name == CONTRACT.manifest
         ));
-        write_synthetic(tmp.path(), |_| {});
+        let mut files = synthetic(|_| {});
+        files.remove(&model_file(Head::Risk));
         assert!(matches!(
-            verify(tmp.path(), FX.tiny_file_bytes),
-            Err(LoadError::TooLarge(_))
-        ));
-        std::fs::remove_file(model_path(tmp.path(), Head::Risk)).unwrap();
-        assert!(matches!(
-            verify(tmp.path(), limit()),
-            Err(LoadError::Missing(path)) if path == model_path(tmp.path(), Head::Risk)
+            verify(&files),
+            Err(LoadError::Missing(name)) if name == model_file(Head::Risk)
         ));
     }
 
     /// The tracked bundle is the approved one: it verifies, and its manifest has the pinned digest.
     #[test]
     fn tracked_bundle_verifies_and_matches_the_pinned_digest() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = repo();
         let dir = root.join("config/classifier/bundle");
         let tracked = [
             "config/classifier/bundle/access.cbm",
@@ -977,10 +864,10 @@ pub(super) mod tests {
             found, expected,
             "the bundle holds the four heads and their manifest"
         );
-        let verified = verify(&dir, limit()).unwrap();
+        let files = read_bundle(&dir);
+        let verified = verify(&files).unwrap();
         assert_eq!(verified.models.len(), Head::ALL.len());
-        let manifest = std::fs::read(dir.join(&CONTRACT.manifest)).unwrap();
-        assert_eq!(sha256(&manifest), CONTRACT.manifest_sha256);
+        assert_eq!(sha256(&files[&CONTRACT.manifest]), CONTRACT.manifest_sha256);
         for policy in &verified.policies {
             assert_eq!(
                 policy.mode,
@@ -991,53 +878,54 @@ pub(super) mod tests {
         }
     }
 
-    /// The packaged bundle is the tracked one, staged by digest: a second start keeps the
-    /// intact copy, a changed copy is written again, and older copies are removed.
+    /// The compiled-in bundle is the tracked one and verifies against the pin. A changed model,
+    /// a changed manifest and a model whose recorded digest is wrong are each refused.
     #[test]
-    fn the_packaged_bundle_is_staged_by_digest_and_rewritten_when_changed() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for (name, bytes) in packaged() {
-            let tracked = std::fs::read(root.join("config/classifier/bundle").join(&name)).unwrap();
-            assert!(tracked == bytes, "{name} is the tracked file");
+    fn the_embedded_bundle_is_the_tracked_one_and_any_change_is_refused() {
+        let packaged = packaged();
+        let tracked = read_bundle(&repo().join("config/classifier/bundle"));
+        assert!(packaged.keys().eq(tracked.keys()));
+        for (name, bytes) in &packaged {
+            assert!(tracked[name] == *bytes, "{name} is the tracked file");
         }
-        let tmp = tempfile::tempdir().unwrap();
-        let bundle = tmp.path().join("classifier/bundle");
-        let older = bundle.with_file_name("bundle-older");
-        std::fs::create_dir_all(&older).unwrap();
-        let staged = stage(&bundle).unwrap();
-        assert_eq!(staged, staged_dir(&bundle));
-        assert!(!older.exists(), "older copies are removed");
-        assert!(
-            staged
-                .to_string_lossy()
-                .ends_with(&CONTRACT.manifest_sha256[..CONTRACT.staging.digest_chars])
-        );
-        verify(&staged, limit()).unwrap();
-        let mode = {
-            use std::os::unix::fs::PermissionsExt as _;
-            staged.metadata().unwrap().permissions().mode() & 0o777
-        };
-        assert_eq!(mode, crate::contracts::FILES.sealed_dir_mode);
-        assert_eq!(stage(&bundle).unwrap(), staged, "an intact copy is kept");
+        embedded().unwrap();
 
-        // A changed model is noticed at the next start and written again.
-        crate::runtime::install::set_mode(&staged, crate::contracts::FILES.private_dir_mode)
-            .unwrap();
-        let model = model_path(&staged, Head::Risk);
-        let mut bytes = std::fs::read(&model).unwrap();
-        bytes[0] ^= 1;
-        std::fs::write(&model, bytes).unwrap();
-        assert!(verify(&staged, limit()).is_err());
-        assert_eq!(stage(&bundle).unwrap(), staged);
-        verify(&staged, limit()).unwrap();
+        let mut changed: Files<Vec<u8>> = (packaged.iter())
+            .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
+            .collect();
+        changed.get_mut(&model_file(Head::Risk)).unwrap()[0] ^= 1;
+        assert!(matches!(
+            verify_pinned(&changed),
+            Err(LoadError::Checksum(Head::Risk))
+        ));
+
+        let manifest = edit_manifest(&packaged, |m| {
+            m["golden"].as_array_mut().unwrap().pop();
+        });
+        assert!(matches!(
+            verify_pinned(&manifest),
+            Err(LoadError::Malformed(_))
+        ));
+
+        let wrong = sha256(b"another model");
+        let digest = edit_manifest(&packaged, |m| {
+            m["heads"][Head::Risk.index()]["model_sha256"] = Value::String(wrong);
+        });
+        assert!(matches!(
+            verify_pinned(&digest),
+            Err(LoadError::Malformed(_))
+        ));
+        assert!(matches!(
+            verify(&digest),
+            Err(LoadError::Checksum(Head::Risk))
+        ));
     }
 
     /// Just below, at and just above each calibrated threshold, with the positive class not on
     /// top (so only the threshold can flag it) and on top (where it flags as the winner).
     #[test]
     fn exported_bundle_verifies_and_thresholds_hold_at_the_boundary() {
-        let dir = real_bundle();
-        let verified = verify(&dir, limit()).unwrap();
+        let verified = verify(&read_bundle(&real_bundle())).unwrap();
         assert!(!verified.golden.is_empty());
         for policy in &verified.policies {
             let (Some(threshold), Some(positive)) = (policy.threshold, policy.positive) else {
@@ -1072,14 +960,11 @@ pub(super) mod tests {
     /// A flipped model byte fails its digest check. The native library is not opened.
     #[test]
     fn classifier_refuses_a_bad_checksum() {
-        let tmp = tempfile::tempdir().unwrap();
-        copy_bundle(tmp.path());
-        let path = model_path(tmp.path(), Head::Risk);
-        let mut bytes = std::fs::read(&path).unwrap();
-        let last = bytes.len() - 1;
-        bytes[last] ^= 1;
-        std::fs::write(&path, bytes).unwrap();
-        let result = verify(tmp.path(), limit());
+        let mut files = read_bundle(&real_bundle());
+        let model = files.get_mut(&model_file(Head::Risk)).unwrap();
+        let last = model.len() - 1;
+        model[last] ^= 1;
+        let result = verify(&files);
         assert!(
             matches!(result, Err(LoadError::Checksum(Head::Risk))),
             "{result:?}"

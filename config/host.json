@@ -14,10 +14,6 @@
     "hermes": ["files", "shell"]
   },
   "loopback": "127.0.0.1",
-  "install_dirs": {
-    "homebrew": "/opt/homebrew/bin",
-    "local": "/usr/local/bin"
-  },
   "layout": {
     "lock": "host.lock",
     "secret_key": "secret.key",
@@ -88,10 +84,8 @@
     "mdns_service": "evy-host"
   },
   "classifier": {
-    "bundle": "classifier/bundle",
     "library": "classifier",
     "timeout_ms": 1000,
-    "queue": 4,
-    "max_file_bytes": 16777216
+    "queue": 4
   }
 }

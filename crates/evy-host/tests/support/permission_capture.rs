@@ -88,6 +88,14 @@ fn here() -> (String, String) {
 /// which answer required each check the audit recorded. Read from the host's own log and audit.
 fn summarize(test: &str, log: &str, db: Option<&rusqlite::Connection>) {
     let count = |needle: &str| log.lines().filter(|line| line.contains(needle)).count();
+    // A ready classifier scores every operation whose inputs were logged; each one it did not
+    // answer is logged as such.
+    let ready = count("the local permission model is ready");
+    let predictions = match ready {
+        0 => 0,
+        _ => count("classifier inputs")
+            .saturating_sub(count("no answer from the local permission model")),
+    };
     let sources: Vec<(String, i64)> = db
         .and_then(|db| {
             let mut query = db
@@ -106,9 +114,9 @@ fn summarize(test: &str, log: &str, db: Option<&rusqlite::Connection>) {
         "[parts {:?}] {test}: classifier ready {}, unavailable {}; predictions {}, no answer {}, \
          added checks {}; pages the local model could not name {}; questions by source {sources:?}",
         super::live::parts(),
-        count("the local permission model is ready"),
+        ready,
         count("the local permission model is unavailable"),
-        count("the local permission model says"),
+        predictions,
         count("no answer from the local permission model"),
         count("the local permission model adds a check"),
         count("could not tell what a web page is about"),

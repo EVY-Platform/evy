@@ -186,7 +186,7 @@ fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
 /// the engine loop; neither runtime can supply or change its result.
 #[async_trait]
 pub(crate) trait IntentExtractor: Send + Sync {
-    async fn extract(&self, input: OwnerInput) -> Result<Candidates>;
+    async fn extract(&self, input: OwnerInput) -> Result<Candidates, ollama::Failure>;
 }
 
 /// No local extractor: every turn gets no candidates, so nothing is covered by inference.
@@ -195,7 +195,7 @@ pub(crate) struct Unavailable;
 
 #[async_trait]
 impl IntentExtractor for Unavailable {
-    async fn extract(&self, _input: OwnerInput) -> Result<Candidates> {
+    async fn extract(&self, _input: OwnerInput) -> Result<Candidates, ollama::Failure> {
         Ok(Candidates::default())
     }
 }
@@ -220,13 +220,13 @@ impl std::fmt::Debug for PageQuestion {
 /// what that means. Never an input to the classifier.
 #[async_trait]
 pub(crate) trait PageNamer: Send + Sync {
-    async fn name(&self, page: PageQuestion) -> Result<String>;
+    async fn name(&self, page: PageQuestion) -> Result<String, ollama::Failure>;
 }
 
 #[async_trait]
 impl PageNamer for Unavailable {
-    async fn name(&self, _page: PageQuestion) -> Result<String> {
-        Err(ollama::Failure::Unreachable.into())
+    async fn name(&self, _page: PageQuestion) -> Result<String, ollama::Failure> {
+        Err(ollama::Failure::Unreachable)
     }
 }
 

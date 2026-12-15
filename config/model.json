@@ -15,8 +15,8 @@
   "binary": {
     "executable": "ollama",
     "install_dirs": [
-      "homebrew",
-      "local"
+      "/opt/homebrew/bin",
+      "/usr/local/bin"
     ],
     "serve_args": [
       "serve"

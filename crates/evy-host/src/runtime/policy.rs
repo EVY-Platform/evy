@@ -79,7 +79,7 @@ pub enum ToolGroup {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
-    /// Each group's tools, by runtime.
+    /// Each group's built-in tools, by runtime. The browser group is [`BrowserRules::tools`].
     groups: BTreeMap<ToolGroup, BTreeMap<RuntimeKind, Vec<String>>>,
     /// How the shell group's commands run.
     commands: CommandRules,
@@ -112,6 +112,8 @@ struct HermesRules {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserRules {
+    /// The browser group's tools: the browser server's, named the same in every runtime.
+    tools: Vec<String>,
     /// The most characters of a browser tool's reply the gate sends with `complete`.
     reply_chars: usize,
 }
@@ -191,10 +193,13 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 
 impl Catalog {
     fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.groups.contains_key(&ToolGroup::Browser),
+            "the browser group's tools belong in browser.tools"
+        );
         for (group, runtimes) in &self.groups {
-            let browser = *group == ToolGroup::Browser;
             ensure!(
-                browser || self.hermes_toolsets.contains_key(group),
+                self.hermes_toolsets.contains_key(group),
                 "{group:?} has no Hermes toolset"
             );
             for kind in RuntimeKind::ALL {
@@ -203,24 +208,20 @@ impl Catalog {
                     .with_context(|| format!("{group:?} lists no {kind:?} tools"))?;
                 ensure!(!tools.is_empty(), "{group:?} lists no {kind:?} tools");
                 for tool in tools {
-                    if browser {
-                        ensure!(
-                            is_browser_tool(tool),
-                            "{tool} is not a browser server's tool"
-                        );
-                    } else {
-                        ensure!(
-                            self.builtin_tools[&kind].contains(tool),
-                            "{tool} is not a {kind:?} built-in tool"
-                        );
-                    }
+                    ensure!(
+                        self.builtin_tools[&kind].contains(tool),
+                        "{tool} is not a {kind:?} built-in tool"
+                    );
                 }
             }
         }
-        ensure!(
-            self.groups.contains_key(&ToolGroup::Browser),
-            "no browser tools"
-        );
+        ensure!(!self.browser.tools.is_empty(), "no browser tools");
+        for tool in &self.browser.tools {
+            ensure!(
+                is_browser_tool(tool),
+                "{tool} is not a browser server's tool"
+            );
+        }
         ensure!(self.browser.reply_chars > 0, "browser.reply_chars is zero");
         for tools in self.builtin_tools.values() {
             ensure!(
@@ -276,7 +277,11 @@ pub(crate) fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()
 pub fn tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
     let mut out = Vec::new();
     for group in groups {
-        for tool in &CATALOG.groups[group][&kind] {
+        let group_tools = match group {
+            ToolGroup::Browser => &CATALOG.browser.tools,
+            _ => &CATALOG.groups[group][&kind],
+        };
+        for tool in group_tools {
             if !out.contains(tool) {
                 out.push(tool.clone());
             }
@@ -606,7 +611,7 @@ impl GateConfig {
             .map(|server| BrowserGate {
                 server,
                 tools: tools(kind, &[ToolGroup::Browser]),
-                reply_tools: crate::engine::facts::reply_tools(kind),
+                reply_tools: crate::engine::facts::reply_tools(),
                 reply_chars: CATALOG.browser.reply_chars,
             });
         GateConfig {
@@ -1151,9 +1156,9 @@ mod tests {
         };
         load(&catalog).unwrap();
         let builtin = catalog["builtin_tools"]["pi"][0].clone();
-        let browser = catalog["groups"]["browser"]["pi"][0].clone();
+        let browser = catalog["browser"]["tools"][0].clone();
         let mut renamed = catalog.clone();
-        renamed["groups"]["browser"]["pi"][0] = builtin;
+        renamed["browser"]["tools"][0] = builtin;
         assert!(load(&renamed).is_err());
         catalog["builtin_tools"]["pi"]
             .as_array_mut()
