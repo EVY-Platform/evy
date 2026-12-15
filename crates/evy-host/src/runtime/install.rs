@@ -37,7 +37,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 
-use super::{ProgressSink, RuntimeKind, write_atomic};
+use super::{ProgressSink, RuntimeKind, path_text, write_atomic};
 use crate::config::{InstallSettings, Os, Settings};
 
 const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain.json");
@@ -45,7 +45,7 @@ const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.jso
 const HERMES_RECIPE: &str = include_str!("../../../../config/runtimes/hermes/install.json");
 
 /// `kind`'s packaged install recipe.
-fn recipe(kind: RuntimeKind) -> &'static str {
+pub(crate) fn recipe(kind: RuntimeKind) -> &'static str {
     match kind {
         RuntimeKind::Pi => PI_RECIPE,
         RuntimeKind::Hermes => HERMES_RECIPE,
@@ -82,12 +82,10 @@ pub(crate) fn other_plan(name: &str, label: &str, recipe: &str) -> Result<Plan> 
     Plan::new(name, label, recipe, &TOOLCHAIN, &platform()?)
 }
 
-/// The `launch` section of `kind`'s packaged recipe (the same on every platform).
-pub(crate) fn launch_section<L: DeserializeOwned>(kind: RuntimeKind) -> Result<L> {
-    let recipe: Value = serde_json::from_str(recipe(kind))
-        .with_context(|| format!("{}'s install recipe", kind.as_str()))?;
-    serde_json::from_value(recipe["launch"].clone())
-        .with_context(|| format!("{}'s launch section", kind.as_str()))
+/// The `launch` section of an install recipe (the same on every platform).
+pub(crate) fn launch_section<L: DeserializeOwned>(recipe: &str) -> Result<L> {
+    let recipe: Value = serde_json::from_str(recipe).context("the install recipe")?;
+    serde_json::from_value(recipe["launch"].clone()).context("the install recipe's launch section")
 }
 
 /// The packaged toolchain.
@@ -213,8 +211,9 @@ struct Recipe {
     install_checks: Vec<MinimumCheck>,
     checks: Vec<Check>,
     versions: BTreeMap<String, String>,
-    /// Read by the adapter ([`Plan::launch`]).
-    launch: Value,
+    /// Read by the adapter ([`launch_section`]).
+    #[serde(rename = "launch")]
+    _launch: serde::de::IgnoredAny,
 }
 
 #[derive(Debug, Deserialize)]
@@ -255,27 +254,16 @@ enum Step {
 
 /// A file check, made before every activation and after an install.
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum Check {
-    Json(JsonCheck),
-    Text(TextCheck),
-}
-
-/// A JSON file's top-level `field` is the string `equals`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsonCheck {
-    json: String,
-    field: String,
-    equals: String,
-}
-
-/// A text file, trimmed, is `equals`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TextCheck {
-    text: String,
-    equals: String,
+    /// A JSON file's top-level `field` is the string `equals`.
+    Json {
+        json: String,
+        field: String,
+        equals: String,
+    },
+    /// A text file, trimmed, is `equals`.
+    Text { text: String, equals: String },
 }
 
 /// A command prints a dotted version of at least `at_least`.
@@ -393,12 +381,6 @@ impl Plan {
         })
     }
 
-    /// The recipe's `launch` section.
-    pub(crate) fn launch<L: DeserializeOwned>(&self) -> Result<L> {
-        serde_json::from_value(self.recipe.launch.clone())
-            .with_context(|| format!("{}'s launch section", self.name))
-    }
-
     /// The pinned versions, for display.
     pub fn versions(&self) -> Result<BTreeMap<String, String>> {
         versions(self, &self.values(Path::new(""))?)
@@ -426,12 +408,7 @@ impl Plan {
     /// Every value a template may name for the install in `root`.
     fn values(&self, root: &Path) -> Result<Values> {
         let mut known: BTreeMap<String, String> = self.toolchain_values.clone();
-        known.insert(
-            "root".to_owned(),
-            root.to_str()
-                .with_context(|| format!("{} is not valid UTF-8", root.display()))?
-                .to_owned(),
-        );
+        known.insert("root".to_owned(), path_text(root)?.to_owned());
         known.extend(self.recipe.inputs.clone());
         // Inputs may name each other; each pass resolves one more level.
         for _ in 0..=self.recipe.inputs.len() {
@@ -552,24 +529,24 @@ impl Installed {
         self.fill(template, extra).map(PathBuf::from)
     }
 
-    /// Each of `templates` as a path, filled as [`fill`](Self::fill) does.
-    pub(crate) fn paths(
+    /// A launch's environment ([`HostEnvironment::child`]): the host's allow-listed variables
+    /// plus `pass`, the `path` templates in front of the search path, then the `set` templates,
+    /// each filled as [`fill`](Self::fill) does.
+    pub(crate) fn environment(
         &self,
-        templates: &[String],
-        extra: &[(&str, &str)],
-    ) -> Result<Vec<PathBuf>> {
-        templates.iter().map(|t| self.path(t, extra)).collect()
-    }
-
-    /// Each variable of `set`, its value filled as [`fill`](Self::fill) does.
-    pub(crate) fn variables(
-        &self,
+        host: &HostEnvironment,
+        pass: &[String],
+        path: &[String],
         set: &BTreeMap<String, String>,
         extra: &[(&str, &str)],
-    ) -> Result<Vec<(String, String)>> {
-        (set.iter())
+    ) -> Result<Vec<(OsString, OsString)>> {
+        let path: Vec<PathBuf> = (path.iter())
+            .map(|t| self.path(t, extra))
+            .collect::<Result<_>>()?;
+        let set: Vec<(String, String)> = (set.iter())
             .map(|(name, value)| Ok((name.clone(), self.fill(value, extra)?)))
-            .collect()
+            .collect::<Result<_>>()?;
+        host.child(pass, &path, &set)
     }
 }
 
@@ -683,15 +660,17 @@ impl Installer {
         let values = plan.values(&dir).unwrap();
         for check in &plan.recipe.checks {
             let (path, text) = match check {
-                Check::Json(c) => (
-                    values.fill(&c.json).unwrap(),
-                    serde_json::json!({ c.field.clone(): values.fill(&c.equals).unwrap() })
-                        .to_string(),
+                Check::Json {
+                    json,
+                    field,
+                    equals,
+                } => (
+                    values.fill(json).unwrap(),
+                    serde_json::json!({ field.clone(): values.fill(equals).unwrap() }).to_string(),
                 ),
-                Check::Text(c) => (
-                    values.fill(&c.text).unwrap(),
-                    values.fill(&c.equals).unwrap(),
-                ),
+                Check::Text { text, equals } => {
+                    (values.fill(text).unwrap(), values.fill(equals).unwrap())
+                }
             };
             write_atomic(Path::new(&path), text.as_bytes()).unwrap();
         }
@@ -1016,25 +995,28 @@ fn versions(plan: &Plan, values: &Values) -> Result<BTreeMap<String, String>> {
 fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
     let label = &plan.label;
     match check {
-        Check::Json(check) => {
-            let path = values.fill(&check.json)?;
+        Check::Json {
+            json,
+            field,
+            equals,
+        } => {
+            let path = values.fill(json)?;
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("{label}: reading {path}"))?;
             let value: Value =
                 serde_json::from_str(&text).with_context(|| format!("{label}: parsing {path}"))?;
-            let expected = values.fill(&check.equals)?;
-            let found = value.get(&check.field).and_then(Value::as_str);
+            let expected = values.fill(equals)?;
+            let found = value.get(field).and_then(Value::as_str);
             ensure!(
                 found == Some(expected.as_str()),
-                "{label}: {path} has {} {found:?}, EVY pins {expected:?}",
-                check.field
+                "{label}: {path} has {field} {found:?}, EVY pins {expected:?}"
             );
         }
-        Check::Text(check) => {
-            let path = values.fill(&check.text)?;
+        Check::Text { text, equals } => {
+            let path = values.fill(text)?;
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("{label}: reading {path}"))?;
-            let expected = values.fill(&check.equals)?;
+            let expected = values.fill(equals)?;
             ensure!(
                 text.trim() == expected,
                 "{label}: {path} has {:?}, EVY pins {expected:?}",

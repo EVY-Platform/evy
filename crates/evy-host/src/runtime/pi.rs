@@ -54,7 +54,7 @@ use crate::runtime::policy::{Activation, CommandEnvironment, GateEndpoint, GateL
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    pi_session, policy, profiles, valid_session_id, write_atomic, write_atomic_private,
+    path_text, pi_session, policy, profiles, valid_session_id, write_atomic, write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
@@ -75,7 +75,8 @@ struct PiLaunch {
 }
 
 static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
-    install::launch_section(RuntimeKind::Pi).expect("packaged Pi launch section is valid")
+    install::launch_section(install::recipe(RuntimeKind::Pi))
+        .expect("packaged Pi launch section is valid")
 });
 
 pub struct PiAdapter {
@@ -149,8 +150,12 @@ impl PiAdapter {
     /// in the profile and the environment; otherwise Pi starts with EVY's tools alone and `log`
     /// says why.
     pub fn launch(&self, log: &LogSink) -> Result<LaunchSpec> {
-        let installed = self.installer.locate(install::packaged(RuntimeKind::Pi)?)?;
-        self.launch_from(&installed, log)
+        self.launch_from(&self.installed()?, log)
+    }
+
+    /// The verified install.
+    fn installed(&self) -> Result<Installed> {
+        self.installer.locate(install::packaged(RuntimeKind::Pi)?)
     }
 
     fn launch_from(&self, installed: &Installed, log: &LogSink) -> Result<LaunchSpec> {
@@ -188,19 +193,24 @@ impl PiAdapter {
     /// How pi-acp runs the profile as it is on disk, with no gate named: no profile write and no
     /// staging (tests that edit the profile before a start).
     pub fn run_spec(&self) -> Result<LaunchSpec> {
-        let installed = self.installer.locate(install::packaged(RuntimeKind::Pi)?)?;
-        self.spec(&installed, None)
+        self.spec(&self.installed()?, None)
     }
 
     fn spec(&self, installed: &Installed, activation: Option<&Activation>) -> Result<LaunchSpec> {
-        let workspace = self.workspace();
         let home = self.layout.pi_home();
         let agent = self.agent_dir();
         let extra = [("home", path_text(&home)?), ("agent", path_text(&agent)?)];
-        let extra: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (*k, *v)).collect();
-        let path = installed.paths(&LAUNCH.path, &extra)?;
-        let mut set = installed.variables(&LAUNCH.env, &extra)?;
-        set.extend(activation.map(Activation::env));
+        let mut env = installed.environment(
+            self.installer.host(),
+            &[],
+            &LAUNCH.path,
+            &LAUNCH.env,
+            &extra,
+        )?;
+        env.extend(activation.map(|a| {
+            let (name, value) = a.env();
+            (name.into(), value.into())
+        }));
         Ok(LaunchSpec {
             program: installed.path(&LAUNCH.program, &extra)?,
             args: LAUNCH
@@ -208,8 +218,8 @@ impl PiAdapter {
                 .iter()
                 .map(|a| installed.fill(a, &extra))
                 .collect::<Result<_>>()?,
-            cwd: workspace,
-            env: self.installer.host().child(&[], &path, &set)?,
+            cwd: self.workspace(),
+            env,
         })
     }
 
@@ -319,27 +329,6 @@ impl PiAdapter {
         )
     }
 
-    /// The command line the next start runs, for display (nothing is written).
-    fn launch_preview(&self, plan: &install::Plan) -> Option<String> {
-        let dir = plan.dir(self.installer.installs());
-        let installed = Installed::unchecked(plan, &dir)?;
-        let home = self.layout.pi_home();
-        let agent = self.agent_dir();
-        let extra = [("home", home.to_str()?), ("agent", agent.to_str()?)];
-        let program = installed.fill(&LAUNCH.program, &extra).ok()?;
-        let args = LAUNCH
-            .args
-            .iter()
-            .map(|a| installed.fill(a, &extra).ok())
-            .collect::<Option<Vec<_>>>()?;
-        Some(
-            std::iter::once(program)
-                .chain(args)
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    }
-
     /// Ends the running pi-acp's process group: SIGTERM, the stop wait, then SIGKILL.
     async fn end_group(&self) {
         let group = self.group.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -355,12 +344,6 @@ impl PiAdapter {
             );
         }
     }
-}
-
-/// A path as the UTF-8 text a template takes.
-pub(crate) fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("{} is not valid UTF-8", path.display()))
 }
 
 /// Every `*.jsonl` under `dir` whose header `id` is `session_id`.
@@ -405,14 +388,16 @@ impl RuntimeAdapter for PiAdapter {
 
     fn describe(&self) -> RuntimeDescription {
         let plan = install::packaged(RuntimeKind::Pi).ok();
+        let dir = plan.map(|plan| plan.dir(self.installer.installs()));
+        // What the next start runs, from the install as it would be (nothing is checked or written).
+        let command = plan
+            .zip(dir.as_ref())
+            .and_then(|(plan, dir)| Installed::unchecked(plan, dir))
+            .and_then(|installed| self.spec(&installed, None).ok());
         RuntimeDescription {
             kind: RuntimeKind::Pi,
-            install: plan
-                .map(|plan| plan.dir(self.installer.installs()).display().to_string())
-                .unwrap_or_default(),
-            command: plan
-                .and_then(|plan| self.launch_preview(plan))
-                .unwrap_or_default(),
+            install: dir.map(|d| d.display().to_string()).unwrap_or_default(),
+            command: command.map(|spec| spec.describe()).unwrap_or_default(),
             session_cwd: self.workspace().display().to_string(),
             versions: plan
                 .and_then(|plan| plan.versions().ok())
@@ -440,7 +425,7 @@ impl RuntimeAdapter for PiAdapter {
         // A pi-acp an earlier start (or a crashed host) left running.
         self.stop().await?;
         // Verified before anything runs from it.
-        let installed = self.installer.locate(install::packaged(RuntimeKind::Pi)?)?;
+        let installed = self.installed()?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
         let spec = self.launch_from(&installed, &log)?;
         log.info(

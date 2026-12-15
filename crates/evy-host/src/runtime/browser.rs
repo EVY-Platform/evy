@@ -163,9 +163,8 @@ static PLAN: LazyLock<std::result::Result<Plan, String>> = LazyLock::new(|| {
 
 impl Catalog {
     fn validate(&self) -> Result<()> {
-        let launch: Value = serde_json::from_str(INSTALL_JSON)?;
-        let launch: InstallLaunch = serde_json::from_value(launch["launch"].clone())
-            .context("config/runtimes/browser/install.json: launch")?;
+        let launch: InstallLaunch = install::launch_section(INSTALL_JSON)
+            .context("config/runtimes/browser/install.json")?;
         let placeholder = |name: &str| format!("{{{name}}}");
         for (browser, entry) in &self.browsers {
             ensure!(
@@ -375,7 +374,7 @@ pub(crate) struct BrowserServer {
 pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
     let entry = &CATALOG.browsers[&choice.browser];
     let rules = &CATALOG.servers[&entry.server];
-    let launch: InstallLaunch = servers_plan()?.launch()?;
+    let launch: InstallLaunch = install::launch_section(INSTALL_JSON)?;
     let own = launch
         .servers
         .get(&entry.server)
@@ -589,7 +588,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plan = servers_plan().unwrap();
         let installed = Installed::unchecked(plan, dir.path()).unwrap();
-        let launch: InstallLaunch = plan.launch().unwrap();
+        let launch: InstallLaunch = install::launch_section(INSTALL_JSON).unwrap();
         let mut args = f.server.leading_args.clone();
         for case in &f.servers {
             args.truncate(f.server.leading_args.len());

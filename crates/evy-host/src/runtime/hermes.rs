@@ -59,12 +59,11 @@ use crate::config::{
 use crate::contracts::{HERMES_SESSION, SESSIONS, fill};
 use crate::runtime::browser::{self, BrowserChoice};
 use crate::runtime::install::{self, Installed, Installer};
-use crate::runtime::pi::path_text;
 use crate::runtime::policy::{Activation, CommandEnvironment, GateEndpoint, GateLaunch, ToolGroup};
 use crate::runtime::process::{self, LaunchSpec, ProcessRecord};
 use crate::runtime::{
     HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeDescription, RuntimeKind, StartedRuntime,
-    policy, profiles, valid_session_id, write_atomic, write_atomic_private,
+    path_text, policy, profiles, valid_session_id, write_atomic, write_atomic_private,
 };
 use crate::tools::ToolEndpoint;
 
@@ -123,7 +122,8 @@ struct ControlSocket {
 }
 
 static LAUNCH: LazyLock<HermesLaunch> = LazyLock::new(|| {
-    install::launch_section(RuntimeKind::Hermes).expect("packaged Hermes launch section is valid")
+    install::launch_section(install::recipe(RuntimeKind::Hermes))
+        .expect("packaged Hermes launch section is valid")
 });
 
 /// How a start runs Hermes: its gateway, and one ACP process.
@@ -209,15 +209,16 @@ impl HermesAdapter {
     /// only an intact gate is named, adds its toolsets and launches the gateway; otherwise the
     /// plain gateway runs with EVY's tools alone and `log` says why.
     pub fn launch(&self, log: &LogSink) -> Result<HermesLaunchSpecs> {
-        let installed = self
-            .installer
-            .locate(install::packaged(RuntimeKind::Hermes)?)?;
-        self.launch_from(&installed, log)
+        self.launch_from(&self.installed()?, log)
+    }
+
+    /// The verified install.
+    fn installed(&self) -> Result<Installed> {
+        self.installer
+            .locate(install::packaged(RuntimeKind::Hermes)?)
     }
 
     fn launch_from(&self, installed: &Installed, log: &LogSink) -> Result<HermesLaunchSpecs> {
-        let bin = installed.path(&LAUNCH.bin, &[])?;
-        let hermes = bin.join(&LAUNCH.executable);
         let (groups, browser) = browser::launch_groups(
             RuntimeKind::Hermes,
             &self.groups,
@@ -233,7 +234,7 @@ impl HermesAdapter {
             self.timing,
             &GateLaunch {
                 workspace: self.workspace(),
-                program: Some(path_text(&hermes)?.to_owned()),
+                program: Some(path_text(&hermes_program(installed)?)?.to_owned()),
                 commands: CommandEnvironment::owner(
                     RuntimeKind::Hermes,
                     self.installer.host(),
@@ -245,29 +246,25 @@ impl HermesAdapter {
             log,
         );
         self.write_files(activation.as_ref())?;
-        self.specs(installed, &hermes, activation.as_ref())
+        self.specs(installed, activation.as_ref())
     }
 
     /// How the gateway and an ACP process run the profile as it is on disk, with no gate: no
     /// profile write and no staging (tests that edit the profile before a start).
     pub fn run_specs(&self) -> Result<HermesLaunchSpecs> {
-        let installed = self
-            .installer
-            .locate(install::packaged(RuntimeKind::Hermes)?)?;
-        let hermes = installed.path(&LAUNCH.bin, &[])?.join(&LAUNCH.executable);
-        self.specs(&installed, &hermes, None)
+        self.specs(&self.installed()?, None)
     }
 
     fn specs(
         &self,
         installed: &Installed,
-        hermes: &Path,
         activation: Option<&Activation>,
     ) -> Result<HermesLaunchSpecs> {
         let bin = installed.path(&LAUNCH.bin, &[])?;
+        let hermes = bin.join(&LAUNCH.executable);
         let mut env = self.environment(installed)?;
         let acp = LaunchSpec {
-            program: hermes.to_path_buf(),
+            program: hermes.clone(),
             args: acp_args(),
             cwd: self.workspace(),
             env: env.clone(),
@@ -288,7 +285,7 @@ impl HermesAdapter {
                 }
             }
             None => LaunchSpec {
-                program: hermes.to_path_buf(),
+                program: hermes,
                 args: LAUNCH.gateway.clone(),
                 cwd: self.workspace(),
                 env,
@@ -305,9 +302,13 @@ impl HermesAdapter {
         let data = self.layout.hermes_data();
         let locks = self.locks_dir();
         let extra = [("data", path_text(&data)?), ("locks", path_text(&locks)?)];
-        let path = installed.paths(&LAUNCH.path, &extra)?;
-        let set = installed.variables(&LAUNCH.env, &extra)?;
-        self.installer.host().child(&LAUNCH.pass, &path, &set)
+        installed.environment(
+            self.installer.host(),
+            &LAUNCH.pass,
+            &LAUNCH.path,
+            &LAUNCH.env,
+            &extra,
+        )
     }
 
     /// `<hermes-data>/profiles/evy/config.yaml`.
@@ -515,6 +516,11 @@ fn owned_by_us(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid)
 }
 
+/// Hermes' command in `installed`.
+fn hermes_program(installed: &Installed) -> Result<PathBuf> {
+    Ok(installed.path(&LAUNCH.bin, &[])?.join(&LAUNCH.executable))
+}
+
 /// `hermes -p evy acp` after the program.
 fn acp_args() -> Vec<String> {
     HERMES_SESSION
@@ -532,30 +538,21 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     fn describe(&self) -> RuntimeDescription {
-        let plan = install::packaged(RuntimeKind::Hermes);
-        let install = plan
-            .as_ref()
-            .ok()
-            .map(|plan| plan.dir(self.installer.installs()));
+        let plan = install::packaged(RuntimeKind::Hermes).ok();
+        let dir = plan.map(|plan| plan.dir(self.installer.installs()));
+        // What the next start runs, from the install as it would be (nothing is checked or written).
         let command = plan
-            .as_ref()
-            .ok()
-            .zip(install.as_ref())
+            .zip(dir.as_ref())
             .and_then(|(plan, dir)| Installed::unchecked(plan, dir))
-            .and_then(|installed| installed.path(&LAUNCH.bin, &[]).ok())
-            .map(|bin| {
-                std::iter::once(bin.join(&LAUNCH.executable).display().to_string())
-                    .chain(LAUNCH.gateway.iter().cloned())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            });
+            .and_then(|installed| self.specs(&installed, None).ok());
         RuntimeDescription {
             kind: RuntimeKind::Hermes,
-            install: install.map(|d| d.display().to_string()).unwrap_or_default(),
-            command: command.unwrap_or_default(),
+            install: dir.map(|d| d.display().to_string()).unwrap_or_default(),
+            command: command
+                .map(|specs| specs.gateway.describe())
+                .unwrap_or_default(),
             session_cwd: self.workspace().display().to_string(),
             versions: plan
-                .ok()
                 .and_then(|plan| plan.versions().ok())
                 .unwrap_or_default(),
         }
@@ -582,9 +579,7 @@ impl RuntimeAdapter for HermesAdapter {
         // died): stop it gracefully so it releases its session locks.
         self.stop_gateway().await?;
         // Verified before anything runs from it.
-        let installed = self
-            .installer
-            .locate(install::packaged(RuntimeKind::Hermes)?)?;
+        let installed = self.installed()?;
         // `prepare` normally wrote these already; rewriting drops anything the last run saved
         // (such as a command exception) and checks the gate again.
         let specs = self.launch_from(&installed, &log)?;
@@ -649,10 +644,8 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
-        let installed = self
-            .installer
-            .locate(install::packaged(RuntimeKind::Hermes)?)?;
-        self.import_with(&installed, session_id, turns).await
+        self.import_with(&self.installed()?, session_id, turns)
+            .await
     }
 
     async fn discard_session(&self, _conn: &AcpConnection, _session_id: &str) {

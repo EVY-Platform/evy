@@ -272,33 +272,28 @@ def browser_tools(config):
     return set((config.get("browser") or {}).get("tools") or [])
 
 
-def browser_reply(result):
-    """The text of a browser tool's result as Hermes returns it (``{"result": ...}`` or
-    ``{"error": ...}``), and whether it failed."""
+def browser_reply(config, result):
+    """What a browser tool's result as Hermes returns it (``{"result": ...}`` or ``{"error": ...}``)
+    says: its text, whether it failed, and the result to return, with the owner's one step added
+    when the server could not reach the browser."""
     try:
         parsed = json.loads(result) if isinstance(result, str) else result
     except ValueError:
-        return str(result), False
-    if not isinstance(parsed, dict):
-        return str(result), False
-    failed = "error" in parsed
-    text = parsed.get("error" if failed else "result")
-    return (text if isinstance(text, str) else json.dumps(text, default=str)), failed
-
-
-def with_first_step(config, result, text, failed):
-    """The result, with the owner's one step added when the server could not reach the browser.
-    ``text`` and ``failed`` are what :func:`browser_reply` read from it."""
+        parsed = None
+    failed = isinstance(parsed, dict) and "error" in parsed
+    key = "error" if failed else "result"
+    if isinstance(parsed, dict):
+        value = parsed.get(key)
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+    else:
+        text = str(result)
     server = config["browser"]["server"]
     if not any(marker in text for marker in server["unreachable"]):
-        return result
-    try:
-        parsed = json.loads(result)
-        key = "error" if failed else "result"
+        return text, failed, result
+    if isinstance(result, str) and isinstance(parsed, dict) and key in parsed:
         parsed[key] = f"{parsed[key]}\n\n{server['first_step']}"
-        return json.dumps(parsed, ensure_ascii=False)
-    except (TypeError, ValueError, KeyError):
-        return f"{result}\n\n{server['first_step']}"
+        return text, failed, json.dumps(parsed, ensure_ascii=False)
+    return text, failed, f"{result}\n\n{server['first_step']}"
 
 
 def preview_matches(config, proposal, baseline):
@@ -392,82 +387,78 @@ def install_commands(config, permitted):
     approvals._ask_human = answered
 
 
-def install(config):
-    """Put EVY's check in front of every registry handler."""
-    from tools.mcp.schema import mcp_prefixed_tool_name
-    from tools.registry import ToolRegistry, tool_error
+class Gate:
+    """EVY's check in front of Hermes' registry handlers, for one launch."""
 
-    execute = ToolRegistry.dispatch
-    gate = config["gate"]
-    messages = gate["messages"]
-    keys = gate["argument_keys"]
-    protocol = config["protocol"]
-    enabled = set(config["tools"]) - set(config["blocked"])
-    changes = set(config["changes"])
-    commands = set(config["command_tools"]) & enabled
-    browsing = browser_tools(config)
-    enabled |= browsing
-    replies = set((config.get("browser") or {}).get("reply_tools") or []) & browsing
-    permitted = Permitted()
-    if commands:
-        install_commands(config, permitted)
-    probe = config["gate"]["argument_keys"]["path"]
-    sample = mcp_prefixed_tool_name(config["mcp_server"], probe)
-    evy_tools = sample[: len(sample) - len(probe)]  # Hermes' prefix of every tool of EVY's server
+    def __init__(self, config, execute, tool_error, evy_tools):
+        self.config = config
+        self.execute = execute  # Hermes' own dispatch
+        self.tool_error = tool_error
+        self.evy_tools = evy_tools  # Hermes' prefix of every tool of EVY's server
+        self.messages = config["gate"]["messages"]
+        self.keys = config["gate"]["argument_keys"]
+        enabled = set(config["tools"]) - set(config["blocked"])
+        self.changes = set(config["changes"])
+        self.commands = set(config["command_tools"]) & enabled
+        self.browsing = browser_tools(config)
+        self.enabled = enabled | self.browsing
+        self.replies = set((config.get("browser") or {}).get("reply_tools") or []) & self.browsing
+        self.permitted = Permitted()
+        # The edit Hermes' own review approved in this call, as ``(name, canonical arguments)``.
+        self.reviewed = ContextVar("evy_reviewed_edit", default=None)
 
-    # The pinned tools.calls imports this guard inside each call. Keep the native
-    # approval local to that call, separate from EVY's prepare and claim.
-    from acp_adapter import edit_approval
-    from gateway.session_local_editor import request_editor_edit
+    def guard_edits(self, edit_approval, request_editor_edit):
+        """Hermes' edit approval guard, with EVY's check in front."""
+        self.edit_approval = edit_approval
+        self.request_editor_edit = request_editor_edit
+        self.require = edit_approval.maybe_require_edit_approval
+        return self.review
 
-    require = edit_approval.maybe_require_edit_approval
-    reviewed = ContextVar("evy_reviewed_edit", default=None)
-
-    def review(name, args):
-        reviewed.set(None)
-        if name not in changes:
-            return require(name, args)
-        if name not in enabled:
-            return tool_error(messages["not_enabled"])
-        if edit_approval._EDIT_APPROVAL_REQUESTER.get() is not request_editor_edit:
-            return tool_error(messages["permissive_editor"])
+    def review(self, name, args):
+        self.reviewed.set(None)
+        if name not in self.changes:
+            return self.require(name, args)
+        if name not in self.enabled:
+            return self.tool_error(self.messages["not_enabled"])
+        if self.edit_approval._EDIT_APPROVAL_REQUESTER.get() is not self.request_editor_edit:
+            return self.tool_error(self.messages["permissive_editor"])
         try:
             # Resolve and confine the path before Hermes reads a preview. Build
             # the proposal from exactly the arguments the handler would receive.
-            checked = decided(config, name, args)
+            checked = decided(self.config, name, args)
             snapshot = canonical(checked)
-            baseline = checked.pop(keys["target"])
+            baseline = checked.pop(self.keys["target"])
 
             def ask_once(proposal):
-                if proposal.path != checked[keys["path"]] or proposal.paths:
+                if proposal.path != checked[self.keys["path"]] or proposal.paths:
                     return False
-                if not preview_matches(config, proposal, baseline):
+                if not preview_matches(self.config, proposal, baseline):
                     return False
-                if not request_editor_edit(proposal):
+                if not self.request_editor_edit(proposal):
                     return False
-                reviewed.set((name, snapshot))
+                self.reviewed.set((name, snapshot))
                 return True
 
             # Leave proposal construction, denial text and guard errors to the pinned
             # adapter. A guard returning without a real approval leaves no binding.
-            token = edit_approval.set_edit_approval_requester(ask_once)
+            token = self.edit_approval.set_edit_approval_requester(ask_once)
             try:
-                return require(name, checked)
+                return self.require(name, checked)
             finally:
-                edit_approval.reset_edit_approval_requester(token)
+                self.edit_approval.reset_edit_approval_requester(token)
         except Refused as refused:
-            return tool_error(str(refused))
+            return self.tool_error(str(refused))
         except Exception:
-            return tool_error(messages["unavailable"])
+            return self.tool_error(self.messages["unavailable"])
 
-    edit_approval.maybe_require_edit_approval = review
-
-    def gated(self, name, args, kwargs):
+    def gated(self, registry, name, args, kwargs):
+        config, gate, keys, messages = self.config, self.config["gate"], self.keys, self.messages
+        protocol = config["protocol"]
         args = args if isinstance(args, dict) else {}
-        approval = reviewed.get()
-        reviewed.set(None)
+        approval = self.reviewed.get()
+        self.reviewed.set(None)
         arguments = decided(config, name, args)
-        if name in changes and approval != (name, canonical(arguments)):
+        if name in self.changes and approval != (name, canonical(arguments)):
             raise Refused(messages["changed"])
         try:
             answer = ask(config, protocol["verbs"]["prepare"], {
@@ -503,25 +494,24 @@ def install(config):
         reply = None
         try:
             # A file can change while EVY commits the claim.
-            if name in changes and version(config, run[keys["path"]]) != final[keys["target"]]:
+            if name in self.changes and version(config, run[keys["path"]]) != final[keys["target"]]:
                 raise Refused(messages["changed"])
-            command = run.get(keys["command"]) if name in commands else None
+            command = run.get(keys["command"]) if name in self.commands else None
             if isinstance(command, str):
-                permitted.add(command)
+                self.permitted.add(command)
             try:
-                result = execute(self, name, run, **kwargs)
+                result = self.execute(registry, name, run, **kwargs)
             finally:
                 if isinstance(command, str):
-                    permitted.remove(command)
+                    self.permitted.remove(command)
             outcome = protocol["outcomes"]["completed"]
-            if name in browsing:
-                text, failed = browser_reply(result)
+            if name in self.browsing:
+                text, failed, result = browser_reply(config, result)
                 if failed:
                     # An error may still have done something in the page.
                     outcome = protocol["outcomes"]["unknown"]
-                if name in replies:
+                if name in self.replies:
                     reply = text[: config["browser"]["reply_chars"]]
-                return with_first_step(config, result, text, failed)
             return result
         finally:
             fields = {"operation": operation, "outcome": outcome}
@@ -532,19 +522,38 @@ def install(config):
             except Exception:
                 pass
 
-    def dispatch(self, name, args, **kwargs):
-        if name.startswith(evy_tools):
-            return execute(self, name, args, **kwargs)
-        if name not in enabled:
-            return tool_error(messages["not_enabled"])
+    def dispatch(self, registry, name, args, **kwargs):
+        if name.startswith(self.evy_tools):
+            return self.execute(registry, name, args, **kwargs)
+        if name not in self.enabled:
+            return self.tool_error(self.messages["not_enabled"])
         try:
-            return gated(self, name, args, kwargs)
+            return self.gated(registry, name, args, kwargs)
         except Refused as refused:
-            return tool_error(str(refused))
+            return self.tool_error(str(refused))
         except Exception:  # a gate that cannot decide denies, never passes
-            return tool_error(messages["unavailable"])
+            return self.tool_error(self.messages["unavailable"])
 
-    ToolRegistry.dispatch = dispatch
+
+def install(config):
+    """Put EVY's check in front of every registry handler."""
+    from tools.mcp.schema import mcp_prefixed_tool_name
+    from tools.registry import ToolRegistry, tool_error
+
+    probe = config["gate"]["argument_keys"]["path"]
+    sample = mcp_prefixed_tool_name(config["mcp_server"], probe)
+    gate = Gate(config, ToolRegistry.dispatch, tool_error, sample[: len(sample) - len(probe)])
+    if gate.commands:
+        install_commands(config, gate.permitted)
+
+    # The pinned tools.calls imports this guard inside each call. Keep the native
+    # approval local to that call, separate from EVY's prepare and claim.
+    from acp_adapter import edit_approval
+    from gateway.session_local_editor import request_editor_edit
+
+    edit_approval.maybe_require_edit_approval = gate.guard_edits(edit_approval, request_editor_edit)
+    # A plain function, so the registry passes itself.
+    ToolRegistry.dispatch = lambda registry, name, args, **kwargs: gate.dispatch(registry, name, args, **kwargs)
 
 
 if __name__ == "__main__":

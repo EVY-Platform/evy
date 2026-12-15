@@ -553,11 +553,12 @@ struct GateConfig {
     tools: Vec<String>,
     /// How a command runs.
     commands: CommandEnvironment,
-    /// The tools that run a command (the `shell` group's).
-    command_tools: Vec<String>,
     /// The built-in tools refused without asking.
     blocked: Vec<String>,
     gate: &'static GateNames,
+    /// Hermes: the tools that run a command (the `shell` group's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_tools: Option<Vec<String>>,
     /// Hermes: tools that change a file.
     #[serde(skip_serializing_if = "Option::is_none")]
     changes: Option<&'static [String]>,
@@ -637,9 +638,9 @@ impl GateConfig {
             policy_dir: policy_dir.to_string_lossy().into_owned(),
             tools: tools(kind, &builtin),
             commands: launch.commands.clone(),
-            command_tools: tools(kind, &[ToolGroup::Shell]),
             blocked: blocked(kind, groups),
             gate: &CATALOG.gate,
+            command_tools: hermes.then(|| tools(kind, &[ToolGroup::Shell])),
             changes: hermes.then_some(rules.changes.as_slice()),
             path_defaults: hermes.then_some(&rules.path_defaults),
             refused_arguments: hermes.then_some(&rules.refused_arguments),

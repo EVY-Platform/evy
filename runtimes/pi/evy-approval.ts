@@ -521,14 +521,16 @@ export default function (pi: ExtensionAPI) {
 		id: string,
 		tool: string,
 		args: Record<string, unknown>,
-		effect: () => T,
+		effect: () => T | Promise<T>,
+		signal?: AbortSignal,
 	): Promise<T> {
-		const entry = await claim(id, tool, args);
+		const entry = await claim(id, tool, args, signal);
 		const o = config.protocol.outcomes;
 		let result: T;
 		try {
-			result = effect();
+			result = await effect();
 		} catch (error) {
+			// Failed, stopped or timed out: it may still have done something.
 			await complete(entry, o.unknown);
 			throw error;
 		}
@@ -540,14 +542,16 @@ export default function (pi: ExtensionAPI) {
 	function operations(id: string, tool: string, input: Record<string, unknown>) {
 		const args = (path: string, overrides: Record<string, unknown> = {}) =>
 			argumentsFor(tool, input, path, overrides);
-		const access = async (path: string) => {
+		const openExisting = (path: string) => {
 			const fd = openFile(config, path, C.O_RDONLY);
 			if (fd === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
-			fs.closeSync(fd);
+			return fd;
+		};
+		const access = async (path: string) => {
+			fs.closeSync(openExisting(path));
 		};
 		const readExisting = (path: string) => {
-			const fd = openFile(config, path, C.O_RDONLY);
-			if (fd === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+			const fd = openExisting(path);
 			try {
 				return readAll(fd);
 			} finally {
@@ -595,19 +599,14 @@ export default function (pi: ExtensionAPI) {
 	function shell(id: string, input: Record<string, unknown>): BashOperations {
 		const local = createLocalBashOperations();
 		return {
-			exec: async (command, cwd, options) => {
-				const entry = await claim(id, "bash", { ...input, [keys.command]: command }, options.signal);
-				const o = config.protocol.outcomes;
-				try {
-					const result = await local.exec(markedCommand(config, command), cwd, options);
-					await complete(entry, o.completed);
-					return result;
-				} catch (error) {
-					// Stopped, timed out or never started: it may have done something.
-					await complete(entry, o.unknown);
-					throw error;
-				}
-			},
+			exec: (command, cwd, options) =>
+				claimed(
+					id,
+					"bash",
+					{ ...input, [keys.command]: command },
+					() => local.exec(markedCommand(config, command), cwd, options),
+					options.signal,
+				),
 		};
 	}
 
@@ -685,20 +684,21 @@ export default function (pi: ExtensionAPI) {
 		return undefined;
 	}
 
-	/** Asks EVY before a browser tool runs, and claims the call's own arguments. Returns why not. */
+	/** Asks EVY before a browser tool runs, and claims the call's own arguments. Returns the block,
+	 * with why, unless it may. */
 	async function gateBrowser(
 		tool: string,
 		id: string,
 		input: Record<string, unknown>,
 		ctx: { cwd: string; signal?: AbortSignal; sessionManager: { getSessionId(): string } },
-	): Promise<string | undefined> {
-		if (!browserTools.has(tool)) return messages.not_enabled;
+	): Promise<{ block: true; reason: string } | undefined> {
+		if (!browserTools.has(tool)) return { block: true, reason: messages.not_enabled };
 		const refused = await prepare(id, tool, { ...input }, ctx.cwd, ctx);
-		if (refused) return refused.reason;
+		if (refused) return refused;
 		try {
 			browsing.set(id, await claim(id, tool, { ...input }, ctx.signal));
 		} catch (error) {
-			return error instanceof Refused ? error.message : messages.unavailable;
+			return { block: true, reason: error instanceof Refused ? error.message : messages.unavailable };
 		}
 		return undefined;
 	}
@@ -721,8 +721,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		const tool = event.toolName;
 		if (isBrowserTool(tool)) {
-			const reason = await gateBrowser(tool, event.toolCallId, event.input as Record<string, unknown>, ctx);
-			return reason === undefined ? undefined : { block: true, reason };
+			return await gateBrowser(tool, event.toolCallId, event.input as Record<string, unknown>, ctx);
 		}
 		if (!enabled.has(tool) || !(tool in definitions)) {
 			return blocked.has(tool) || enabled.has(tool) ? { block: true, reason: messages.not_enabled } : undefined;

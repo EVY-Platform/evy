@@ -32,7 +32,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use super::write_atomic;
+use super::{path_text, write_atomic};
 use crate::api::LogSink;
 
 /// How a runtime child is started: exactly this program, arguments, folder and environment.
@@ -297,10 +297,7 @@ impl MarkPlace {
     /// applies it. The value is unique to this data folder and this launch.
     pub(crate) fn create(&self) -> Result<CommandMark> {
         let value = uuid::Uuid::new_v4().simple().to_string();
-        let path = self
-            .path
-            .to_str()
-            .with_context(|| format!("{} is not valid UTF-8", self.path.display()))?;
+        let path = path_text(&self.path)?;
         write_atomic(&self.path, value.as_bytes())?;
         Ok(CommandMark {
             variable: self.variable.clone(),

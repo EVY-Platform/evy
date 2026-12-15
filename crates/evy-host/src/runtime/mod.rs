@@ -92,6 +92,12 @@ impl std::str::FromStr for RuntimeKind {
     }
 }
 
+/// A path as the UTF-8 text a template takes.
+pub(crate) fn path_text(path: &Path) -> Result<&str> {
+    path.to_str()
+        .with_context(|| format!("{} is not valid UTF-8", path.display()))
+}
+
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
 fn valid_session_id(session_id: &str, max_bytes: usize) -> bool {
     !session_id.is_empty()
