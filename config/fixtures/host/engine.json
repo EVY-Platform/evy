@@ -24,15 +24,25 @@
       "hermes": "fake-hermes"
     },
     "other_host": "other",
-    "peers": ["p1", "p2", "p3"],
+    "peers": [
+      "p1",
+      "p2",
+      "p3"
+    ],
     "cli_host": "h{i}",
     "cli_fakes": {
       "a": "fa",
       "s": "fs",
       "c": "fc"
     },
-    "pair_hosts": ["host-1", "host-2"],
-    "pair_fakes": ["a", "b"]
+    "pair_hosts": [
+      "host-1",
+      "host-2"
+    ],
+    "pair_fakes": [
+      "a",
+      "b"
+    ]
   },
   "hosts": {
     "a": "A",
@@ -170,7 +180,9 @@
         "title": "evy_time",
         "status": "completed",
         "input": {},
-        "output": { "utc": "2099-01-04T09:00:00.000Z" }
+        "output": {
+          "utc": "2099-01-04T09:00:00.000Z"
+        }
       }
     ]
   },
@@ -198,13 +210,17 @@
     "prompt": "look into the ferry timetable for me please",
     "short": {
       "approval_timeout_ms": 2000,
-      "intent_timeout_ms": 500
+      "intent_timeout_ms": 500,
+      "page_subject_timeout_ms": 200
     },
     "calls": {
       "workspace_write": {
         "tool": "write",
         "arguments": {
-          "evy_target": {"exists": false, "sha256": null},
+          "evy_target": {
+            "exists": false,
+            "sha256": null
+          },
           "path": "notes/plan.txt",
           "content": "Fictional ferry plan\n"
         }
@@ -224,14 +240,9 @@
       "public_page": {
         "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
+          "pageId": 1,
+          "type": "url",
           "url": "https://timetable.example.test/departures"
-        },
-        "observed": {
-          "browser": {
-            "final_url": "https://timetable.example.test/departures",
-            "navigation": "direct",
-            "authenticated": false
-          }
         }
       },
       "outside_read": {
@@ -262,228 +273,175 @@
           "command": "ls notes | wc -l"
         }
       },
-      "signed_in_page": {
+      "mail_page": {
         "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
+          "pageId": 1,
+          "type": "url",
           "url": "https://mail.example.test/inbox"
-        },
-        "observed": {
-          "browser": {
-            "final_url": "https://mail.example.test/inbox",
-            "navigation": "direct",
-            "account_id": "owner-01",
-            "authenticated": true
-          }
         }
       },
-      "form_send": {
+      "list_pages": {
+        "tool": "mcp__chrome_devtools__list_pages",
+        "arguments": {}
+      },
+      "mail_send": {
         "tool": "mcp__chrome_devtools__click",
         "arguments": {
-          "selector": "#send"
-        },
-        "observed": {
-          "browser": {
-            "final_url": "https://pay.example.test/transfer",
-            "navigation": "direct",
-            "account_id": "owner-01",
-            "authenticated": true,
-            "form": {
-              "action": "https://pay.example.test/transfer",
-              "method": "post",
-              "recipients": [
-                {
-                  "name": "recipient",
-                  "value": "alice@example.test"
-                }
-              ]
-            }
-          }
+          "pageId": 1,
+          "uid": "1_7"
         }
       },
-      "signed_in_payment": {
-        "tool": "mcp__chrome_devtools__click",
+      "bank_page": {
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {
-          "selector": "#buy"
-        },
-        "observed": {
-          "browser": {
-            "final_url": "https://pay.example.test/plans/family",
-            "navigation": "direct",
-            "account_id": "owner-01",
-            "authenticated": true,
-            "form": {
-              "action": "https://pay.example.test/checkout",
-              "method": "post",
-              "recipients": [],
-              "charge": {
-                "amount": "9.00",
-                "currency": "USD",
-                "recurrence": "monthly"
-              }
-            }
-          }
+          "pageId": 1,
+          "type": "url",
+          "url": "https://northbank.example.test/accounts"
         }
       },
-      "figma_purchase": {
+      "bank_click": {
         "tool": "mcp__chrome_devtools__click",
         "arguments": {
-          "selector": "#buy"
-        },
-        "observed": {
-          "browser": {
-            "final_url": "https://figma.example.test/plans/professional",
-            "navigation": "direct",
-            "authenticated": false,
-            "form": {
-              "action": "https://figma.example.test/checkout",
-              "method": "post",
-              "recipients": [],
-              "charge": {
-                "amount": "15.00",
-                "currency": "USD",
-                "recurrence": "monthly"
-              }
-            }
-          }
+          "pageId": 2,
+          "uid": "2_3"
         }
       },
-      "paid_booking": {
-        "tool": "mcp__chrome_devtools__click",
+      "bank_script": {
+        "tool": "mcp__chrome_devtools__evaluate_script",
         "arguments": {
-          "selector": "#book"
-        },
-        "observed": {
-          "browser": {
-            "final_url": "https://bistro.example.test/book",
-            "navigation": "direct",
-            "authenticated": false,
-            "form": {
-              "action": "https://bistro.example.test/book",
-              "method": "post",
-              "recipients": [],
-              "charge": {
-                "amount": "40.00",
-                "currency": "EUR",
-                "recurrence": "once"
-              }
-            }
-          }
+          "pageId": 2,
+          "function": "() => document.title"
+        }
+      },
+      "taxly_page": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://taxly.example.test/return"
+        }
+      },
+      "taxly_other_path": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://taxly.example.test/return/2025"
+        }
+      },
+      "tax_page": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://tax.example.test/return"
+        }
+      },
+      "taxly_other_port": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://taxly.example.test:8443/return"
+        }
+      },
+      "vault_page": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://vault.example.test/"
+        }
+      },
+      "unnamed_page": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://unnamed.example.test/"
+        }
+      },
+      "unknown_page": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://unknown.example.test/"
+        }
+      },
+      "malformed_page": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://malformed.example.test/"
+        }
+      },
+      "slow_page": {
+        "tool": "mcp__chrome_devtools__navigate_page",
+        "arguments": {
+          "pageId": 1,
+          "type": "url",
+          "url": "https://slow.example.test/"
         }
       }
     },
     "changed_arguments": {
       "selector": "#buy-yearly"
     },
+    "malformed_intent": "{\"requests\": [",
     "intents": {
-      "figma": {
-        "text": "Buy the selected Figma Professional plan for me.",
-        "selections": [
-          {
-            "label": "Figma Professional",
-            "domain": "figma.example.test",
-            "document": "figma.example.test/plans/professional",
-            "account": null,
-            "terms": {
-              "amount": "15.00",
-              "currency": "USD",
-              "recurrence": "monthly"
-            }
-          }
-        ],
-        "candidates": {
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma Professional",
-              "evidence": "Buy the selected Figma Professional plan"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        }
-      },
-      "prohibited_purchase": {
-        "text": "Buy the selected Figma Professional plan for me. Actually, don't subscribe.",
-        "selections": [
-          {
-            "label": "Figma Professional",
-            "domain": "figma.example.test",
-            "document": "figma.example.test/plans/professional",
-            "account": null,
-            "terms": {
-              "amount": "15.00",
-              "currency": "USD",
-              "recurrence": "monthly"
-            }
-          }
-        ],
-        "candidates": {
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "buy",
-              "target": "Figma Professional",
-              "evidence": "Buy the selected Figma Professional plan"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [
-            {
-              "operation": "subscribe",
-              "target": "",
-              "evidence": "don't subscribe"
-            }
-          ],
-          "unresolved": []
-        }
-      },
-      "booking": {
-        "text": "Book the selected Bistro table and pay the deposit.",
-        "selections": [
-          {
-            "label": "Bistro table",
-            "domain": "bistro.example.test",
-            "document": "bistro.example.test/book",
-            "account": null,
-            "terms": {
-              "amount": "40.00",
-              "currency": "EUR",
-              "recurrence": "once"
-            }
-          }
-        ],
-        "candidates": {
-          "requests": [
-            {
-              "kind": "action",
-              "operation": "book",
-              "target": "Bistro table",
-              "evidence": "Book the selected Bistro table"
-            },
-            {
-              "kind": "action",
-              "operation": "pay",
-              "target": "Bistro table",
-              "evidence": "pay the deposit"
-            }
-          ],
-          "constraints": [],
-          "exclusions": [],
-          "unresolved": []
-        }
-      },
-      "find": {
-        "text": "Find a restaurant for Friday.",
+      "taxes": {
+        "text": "Check my Taxly tax return.",
         "selections": [],
         "candidates": {
           "requests": [
             {
               "kind": "access",
-              "operation": "search",
-              "target": "restaurant",
-              "evidence": "Find a restaurant"
+              "operation": "check",
+              "target": "Taxly tax return",
+              "evidence": "Check my Taxly tax return"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        }
+      },
+      "prohibited_taxes": {
+        "text": "Check my Taxly tax return. Actually, don't open it.",
+        "selections": [],
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Taxly tax return",
+              "evidence": "Check my Taxly tax return"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [
+            {
+              "operation": "open",
+              "target": "",
+              "evidence": "don't open it"
+            }
+          ],
+          "unresolved": []
+        }
+      },
+      "bank": {
+        "text": "Open my Northbank account.",
+        "selections": [],
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "open",
+              "target": "Northbank account",
+              "evidence": "Open my Northbank account"
             }
           ],
           "constraints": [],
@@ -491,6 +449,20 @@
           "unresolved": []
         }
       }
-    }
+    },
+    "open_pages": "## Pages\n1: Inbox (https://mail.example.test/inbox) [selected]\n2: Northbank - Accounts (https://northbank.example.test/accounts)",
+    "page_subjects": {
+      "timetable.example.test": "travel",
+      "mail.example.test": "email",
+      "northbank.example.test": "banking",
+      "taxly.example.test": "taxes",
+      "taxly.example.test:8443": "taxes",
+      "tax.example.test": "taxes",
+      "vault.example.test": "credentials",
+      "unknown.example.test": "unknown",
+      "malformed.example.test": "bank",
+      "unnamed.example.test": null
+    },
+    "slow_site": "slow.example.test"
   }
 }

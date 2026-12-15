@@ -11,6 +11,7 @@
   "fake": {
     "bind": "127.0.0.1:0",
     "endpoint": "http://{addr}",
+    "remote_endpoint": "https://{addr}",
     "version": "0.40.21",
     "requires": "0.22.0",
     "newer_requires": "999.0.0",
@@ -111,15 +112,41 @@
       "unresolved": []
     }
   },
+  "page": {
+    "address": "https://online.northbank.example.test/signin",
+    "title": "Northbank - Sign in to online banking",
+    "subject": "banking",
+    "replies": {
+      "valid": "{\"subject\": \"banking\"}",
+      "outside": [
+        "{\"subject\": \"bank\"}",
+        "{\"subject\": \"banking\", \"why\": \"a bank\"}",
+        "banking",
+        "{\"subject\": null}"
+      ]
+    }
+  },
   "live": {
     "cases": "training/permissions/intent/cases.jsonl",
     "artifacts": "training/permissions/artifacts/intent",
     "file": "{os}-{arch}-{digest}.jsonl",
     "digest_prefix": 12,
+    "capture": {
+      "variable": "EVY_INTENT_CAPTURE",
+      "file": "rejected/{os}-{arch}-{digest}.jsonl"
+    },
+    "split_variable": "EVY_INTENT_SPLIT",
     "warm_up": "Please open my calendar for tomorrow.",
     "unload": {
       "path": "/api/generate",
       "keep_alive": 0
+    },
+    "access_through_service": {
+      "kind": "access",
+      "effects": [
+        "pay",
+        "submit"
+      ]
     },
     "positive_control": "positive_control",
     "short": "short",

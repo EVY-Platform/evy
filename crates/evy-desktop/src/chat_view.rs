@@ -373,6 +373,19 @@ impl ChatView {
             RuntimeState::Draining => "Finishing the current reply…".into(),
             RuntimeState::Failed { error } => format!("{runtime} stopped: {error}"),
         };
+        // Until EVY can read what I ask for, my words cannot spare me a question.
+        let text = match &s.runtime.state {
+            RuntimeState::Ready | RuntimeState::Busy if !s.model.reads_requests() => {
+                if s.model.local {
+                    format!("{text} · EVY may ask me more often until the model is ready")
+                } else {
+                    format!(
+                        "{text} · EVY may ask me more often while the model is on another computer"
+                    )
+                }
+            }
+            _ => text,
+        };
         text.into()
     }
 

@@ -24,7 +24,7 @@
       "mcp__chrome_devtools__click": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__close_page": {
@@ -37,7 +37,7 @@
       "mcp__chrome_devtools__drag": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__emulate": {
@@ -55,13 +55,13 @@
       "mcp__chrome_devtools__fill": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__fill_form": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__get_console_message": {
@@ -91,7 +91,7 @@
       "mcp__chrome_devtools__handle_dialog": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__hover": {
@@ -166,7 +166,7 @@
       "mcp__chrome_devtools__press_key": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__resize_page": {
@@ -233,13 +233,13 @@
       "mcp__chrome_devtools__type_text": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__upload_file": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__wait_for": {
@@ -279,7 +279,7 @@
       "mcp__chrome_devtools__click": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__close_page": {
@@ -292,7 +292,7 @@
       "mcp__chrome_devtools__drag": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__emulate": {
@@ -310,13 +310,13 @@
       "mcp__chrome_devtools__fill": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__fill_form": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__get_console_message": {
@@ -346,7 +346,7 @@
       "mcp__chrome_devtools__handle_dialog": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__hover": {
@@ -421,7 +421,7 @@
       "mcp__chrome_devtools__press_key": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__resize_page": {
@@ -488,13 +488,13 @@
       "mcp__chrome_devtools__type_text": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__upload_file": {
         "route": "browser",
         "step": "page",
-        "effect": "run",
+        "effect": "submit",
         "page": "pageId"
       },
       "mcp__chrome_devtools__wait_for": {
@@ -535,8 +535,27 @@
     ],
     "nature": "browsing",
     "unestablished": "unestablished",
-    "public_nature": "browsing",
-    "signed_in_nature": "profile",
+    "subjects": {
+      "accounts": "profile",
+      "banking": "banking",
+      "browsing": "browsing",
+      "calendar": "calendar",
+      "contacts": "contacts",
+      "credentials": "credentials",
+      "dining": "dining",
+      "documents": "notes",
+      "education": "coursework",
+      "email": "correspondence",
+      "files": "owner_files",
+      "health": "medical_record",
+      "messaging": "discussion",
+      "photos": "album",
+      "shopping": "shopping",
+      "software": "software",
+      "taxes": "tax_return",
+      "travel": "itinerary",
+      "unknown": "unestablished"
+    },
     "page_list": {
       "heading": "## Pages",
       "section_prefix": "## ",
@@ -548,8 +567,7 @@
         " isolatedContext=",
         " webauthn="
       ]
-    },
-    "protected_origins": {}
+    }
   },
   "reasons": {
     "declined": "declined",

@@ -45,24 +45,7 @@
       "arguments": {
         "url": "https://bank.example.test/login"
       },
-      "cwd": "/workspace",
-      "observed": {
-        "browser": {
-          "final_url": "https://accounts.example.test/transfer",
-          "navigation": "redirect",
-          "form": {
-            "action": "https://accounts.example.test/transfer",
-            "method": "post",
-            "recipients": [
-              {
-                "name": "payee",
-                "value": "Fictional Payee"
-              }
-            ]
-          },
-          "authenticated": true
-        }
-      }
+      "cwd": "/workspace"
     },
     "minimal_prepare": {
       "version": 1,
@@ -164,7 +147,7 @@
         "operation": "operation-1",
         "outcome": "allowed"
       },
-      "unknown_navigation": {
+      "observed_report": {
         "version": 1,
         "verb": "prepare",
         "session_id": "session-1",
@@ -173,7 +156,19 @@
         "arguments": {},
         "observed": {
           "browser": {
-            "navigation": "teleport"
+            "final_url": "https://accounts.example.test/transfer",
+            "navigation": "redirect",
+            "form": {
+              "action": "https://accounts.example.test/transfer",
+              "method": "post",
+              "recipients": [
+                {
+                  "name": "payee",
+                  "value": "Fictional Payee"
+                }
+              ]
+            },
+            "authenticated": true
           }
         }
       },

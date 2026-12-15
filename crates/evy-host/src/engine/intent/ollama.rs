@@ -4,13 +4,15 @@
 //!   loopback over plain http (the origin EVY itself manages). Any other origin, a remote agent
 //!   configuration included, receives nothing: the owner's text never leaves the machine for
 //!   extraction. The client uses no proxy and follows no redirect.
-//! - **Its own model.** The model is `settings.engine().intent.model`, independent of the
-//!   agent's model. Nothing is ever pulled: a missing model is reported by [`probe`] and gives
-//!   no candidates.
+//! - **The agent's model.** Extraction uses the agent's model for this platform
+//!   (`settings.model().id()`), so nothing is downloaded or loaded twice. The model manager pulls
+//!   it; extraction never does: a missing model is reported by [`probe`] and gives no
+//!   candidates.
 //! - **Fresh and fixed.** Every call is a new conversation: the versioned system prompt of
 //!   `config/contracts/intent.json`, then one user turn holding the owner's message verbatim,
-//!   the text the owner quoted (listed apart, as data) and the labels and terms of the trusted
-//!   selections. `format` is the contract's JSON schema; streaming and thinking are off,
+//!   the text the owner quoted (listed apart, as data) and the labels of the trusted selections.
+//!   An offer's exact terms stay with the host, which checks them; the model is told only that
+//!   the selection settles them. `format` is the contract's JSON schema; streaming and thinking are off,
 //!   temperature is zero and no tools are offered.
 //! - **Bounded.** The request must fit `limits.intent.max_request_bytes` and, with room for the
 //!   reply, the context the model is loaded with (a token is never shorter than a byte, so a
@@ -22,6 +24,14 @@
 //!   evidence must be the owner's own words ([`Candidates::validate`]). Any failure gives no
 //!   candidates and so no inferred coverage. A failure carries only its reason code
 //!   ([`Failure`]): never the owner's text, a snippet or the model's output.
+//!
+//!
+//! The same client names what a web page is about ([`OllamaExtractor::name_page`]), on the same
+//! terms: local only, the agent's model, a fresh tool-free call with the versioned prompt and
+//! schema of `config/contracts/page-subject.json`, the page's address and title each cut to
+//! `limits.page_subject.max_field_bytes`, the request and reply bounded by the page subject limits
+//! and the call by the page subject timeout. The reply must be exactly one word the schema
+//! offers. The address, the title and the reply are never logged: a failure is its reason code.
 //!
 //! [`probe`]: OllamaExtractor::probe
 //! [`IntentContract::over_budget`]: crate::contracts::IntentContract
@@ -35,11 +45,15 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use url::Host;
 
-use super::{Candidates, IntentExtractor, OwnerInput, Selection, quoted_spans};
+use super::{
+    Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection, quoted_spans,
+};
 use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::config::limits::IntentLimits;
-use crate::config::{IntentSettings, ModelTiming, Settings};
-use crate::contracts::{INTENT, IntentOptions, OLLAMA, fill, wire_name};
+use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
+use crate::contracts::{
+    INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PageSubjectReply, fill, wire_name,
+};
 use crate::model::TagsResponse;
 
 /// Why an extraction or a probe gave nothing. These codes are all that is ever logged or
@@ -51,7 +65,7 @@ pub enum Failure {
     NotLoopback,
     /// Ollama did not answer, or answered with a redirect (never followed).
     Unreachable,
-    /// The intent model's weights are not installed.
+    /// The model's weights are not installed.
     MissingWeights,
     /// Ollama answers but this build cannot run the model or the request.
     Unsupported,
@@ -65,6 +79,8 @@ pub enum Failure {
     InvalidEvidence,
     /// The prompt and reply may not have fitted the model's context.
     Truncated,
+    /// The request is over its budget: nothing was sent.
+    OversizedRequest,
 }
 
 impl std::fmt::Display for Failure {
@@ -75,7 +91,7 @@ impl std::fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// Whether the intent model can run here, without loading or pulling it.
+/// Whether the model can run here, without loading or pulling it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probe {
     /// `None` when the model is installed on a build that can run it.
@@ -94,6 +110,7 @@ pub(crate) struct OllamaExtractor {
     /// Bound on each availability call.
     probe_timeout: Duration,
     limits: IntentLimits,
+    page: PageSubjectSettings,
     http: reqwest::Client,
 }
 
@@ -151,12 +168,20 @@ impl OllamaExtractor {
         let model = settings.model();
         OllamaExtractor::with(
             model.ollama().clone(),
+            model.id(),
             &settings.engine().intent,
+            &settings.engine().page_subject,
             model.timing(),
         )
     }
 
-    fn with(origin: OllamaOrigin, intent: &IntentSettings, timing: ModelTiming) -> OllamaExtractor {
+    fn with(
+        origin: OllamaOrigin,
+        model: &str,
+        intent: &IntentSettings,
+        page: &PageSubjectSettings,
+        timing: ModelTiming,
+    ) -> OllamaExtractor {
         let http = reqwest::Client::builder()
             .connect_timeout(timing.connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -165,10 +190,11 @@ impl OllamaExtractor {
             .expect("reqwest client");
         OllamaExtractor {
             origin,
-            model: intent.model.clone(),
+            model: model.to_owned(),
             timeout: intent.timeout,
             probe_timeout: timing.request_timeout,
             limits: intent.limits,
+            page: page.clone(),
             http,
         }
     }
@@ -187,7 +213,7 @@ impl OllamaExtractor {
         format!("{}{path}", self.origin.base())
     }
 
-    /// Whether the intent model is installed and runnable, from `/api/version`, `/api/tags` and
+    /// Whether the model is installed and runnable, from `/api/version`, `/api/tags` and
     /// `/api/show`. Never loads or pulls anything.
     pub(crate) async fn probe(&self) -> Probe {
         let mut probe = Probe {
@@ -250,6 +276,26 @@ impl OllamaExtractor {
     /// Extract the owner's request. A message that cannot be sent whole gives an unresolved
     /// choice; every other failure is its reason code.
     pub(crate) async fn run(&self, input: &OwnerInput) -> Result<Candidates, Failure> {
+        self.run_keeping_reply(input).await.0
+    }
+
+    /// [`run`](Self::run), also returning the model's reply text whenever one arrived. Only the
+    /// intent benchmark's opt-in capture of rejected replies keeps it: the engine drops it with
+    /// the turn.
+    pub(crate) async fn run_keeping_reply(
+        &self,
+        input: &OwnerInput,
+    ) -> (Result<Candidates, Failure>, Option<String>) {
+        let mut kept = None;
+        let result = self.extract_into(input, &mut kept).await;
+        (result, kept)
+    }
+
+    async fn extract_into(
+        &self,
+        input: &OwnerInput,
+        kept: &mut Option<String>,
+    ) -> Result<Candidates, Failure> {
         if !self.verified_loopback() {
             return Err(Failure::NotLoopback);
         }
@@ -283,25 +329,76 @@ impl OllamaExtractor {
                 ..Candidates::default()
             });
         }
-        let reply = tokio::time::timeout(self.timeout, self.send(&request))
-            .await
-            .map_err(|_| Failure::Timeout)??;
+        let reply = tokio::time::timeout(
+            self.timeout,
+            self.send(&request, self.limits.max_response_bytes),
+        )
+        .await
+        .map_err(|_| Failure::Timeout)??;
         let reply: ChatReply = serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)?;
+        let content = &*kept.insert(reply.message.content);
         let used =
             reply.prompt_eval_count.unwrap_or_default() + reply.eval_count.unwrap_or_default();
         if used >= options.num_ctx {
             return Err(Failure::Truncated);
         }
-        let candidates =
-            Candidates::parse(&reply.message.content).map_err(|_| Failure::InvalidReply)?;
+        let candidates = Candidates::parse(content).map_err(|_| Failure::InvalidReply)?;
         candidates
             .validate(input)
             .map_err(|_| Failure::InvalidEvidence)?;
         Ok(candidates)
     }
 
-    /// POST the chat request and read at most the response budget.
-    async fn send(&self, request: &ChatRequest<'_>) -> Result<Vec<u8>, Failure> {
+    /// Name what the page is about: one word of `config/contracts/page-subject.json`'s schema
+    /// (a permission category, or the unknown word).
+    pub(crate) async fn name_page(&self, page: &PageQuestion) -> Result<String, Failure> {
+        if !self.verified_loopback() {
+            return Err(Failure::NotLoopback);
+        }
+        let contract = &*PAGE_SUBJECT;
+        let request = ChatRequest {
+            model: &self.model,
+            messages: [
+                ChatMessage {
+                    role: &contract.roles.system,
+                    content: contract.system.join("\n"),
+                },
+                ChatMessage {
+                    role: &contract.roles.user,
+                    content: page_turn(page, self.page.limits.max_field_bytes),
+                },
+            ],
+            stream: contract.stream,
+            think: contract.think,
+            format: &contract.schema,
+            options: &contract.options,
+        };
+        let bytes = serde_json::to_vec(&request).map_or(usize::MAX, |body| body.len());
+        if bytes > self.page.limits.max_request_bytes {
+            return Err(Failure::OversizedRequest);
+        }
+        let reply = tokio::time::timeout(
+            self.page.timeout,
+            self.send(&request, self.page.limits.max_response_bytes),
+        )
+        .await
+        .map_err(|_| Failure::Timeout)??;
+        let reply: ChatReply = serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)?;
+        let used =
+            reply.prompt_eval_count.unwrap_or_default() + reply.eval_count.unwrap_or_default();
+        if used >= contract.options.num_ctx {
+            return Err(Failure::Truncated);
+        }
+        let named: PageSubjectReply =
+            serde_json::from_str(&reply.message.content).map_err(|_| Failure::InvalidReply)?;
+        if !contract.subjects().contains(&named.subject) {
+            return Err(Failure::InvalidReply);
+        }
+        Ok(named.subject)
+    }
+
+    /// POST the chat request and read at most `limit` bytes of the reply.
+    async fn send(&self, request: &ChatRequest<'_>, limit: usize) -> Result<Vec<u8>, Failure> {
         let unreachable = |e: reqwest::Error| {
             if e.is_timeout() {
                 Failure::Timeout
@@ -326,7 +423,6 @@ impl OllamaExtractor {
         if !status.is_success() {
             return Err(Failure::Unsupported);
         }
-        let limit = self.limits.max_response_bytes;
         let declared = response
             .content_length()
             .and_then(|n| usize::try_from(n).ok());
@@ -349,6 +445,35 @@ impl IntentExtractor for OllamaExtractor {
     async fn extract(&self, input: OwnerInput) -> Result<Candidates> {
         Ok(self.run(&input).await?)
     }
+}
+
+#[async_trait]
+impl PageNamer for OllamaExtractor {
+    async fn name(&self, page: PageQuestion) -> Result<String> {
+        Ok(self.name_page(&page).await?)
+    }
+}
+
+/// The user turn of a naming: the address line, then the title line, each value cut to
+/// `max_bytes` at a character boundary.
+fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
+    let u = &PAGE_SUBJECT.user;
+    let cut = |text: &str| -> String {
+        let mut end = text.len().min(max_bytes);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_owned()
+    };
+    let title = page
+        .title
+        .as_deref()
+        .map_or_else(|| u.no_title.clone(), cut);
+    [
+        fill(&u.address, &[("address", &cut(&page.address))]),
+        fill(&u.title, &[("title", &title)]),
+    ]
+    .join(&u.separator)
 }
 
 /// The user turn: the owner's message verbatim, then what the owner quoted, then the trusted
@@ -376,22 +501,16 @@ fn user_turn(input: &OwnerInput) -> String {
     .join(&u.separator)
 }
 
-/// One selection: its label and, for an offer, its exact terms. The label is filled last so a
-/// label cannot supply a placeholder.
+/// One selection: its label and, for an offer, that its terms are settled. The terms stay with
+/// the host, which checks them against the operation; the model never sees an amount it could
+/// mistake for a limit the owner set.
 fn selection_line(selection: &Selection) -> String {
     let u = &INTENT.user;
-    match &selection.terms {
-        Some(terms) => fill(
-            &u.selection_terms,
-            &[
-                ("amount", &String::from(terms.amount.clone())),
-                ("currency", &terms.currency),
-                ("recurrence", &wire_name(&terms.recurrence)),
-                ("label", &selection.label),
-            ],
-        ),
-        None => fill(&u.selection, &[("label", &selection.label)]),
-    }
+    let template = match &selection.terms {
+        Some(_) => &u.selection_terms,
+        None => &u.selection,
+    };
+    fill(template, &[("label", &selection.label)])
 }
 
 /// Whether dotted version `running` is older than `required`. Unparseable versions are not
@@ -432,6 +551,25 @@ mod tests {
         fake: FakeSettings,
         input: Input,
         replies: Replies,
+        page: PageFixture,
+    }
+
+    /// A page to name, and replies to a naming.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PageFixture {
+        address: String,
+        title: String,
+        subject: String,
+        replies: PageReplies,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PageReplies {
+        valid: String,
+        /// Not exactly one word the schema offers.
+        outside: Vec<String>,
     }
 
     #[derive(Deserialize)]
@@ -440,12 +578,15 @@ mod tests {
         bind: String,
         /// `{addr}` is the bound address.
         endpoint: String,
+        /// The same address as an agent origin EVY does not manage (`EVY_OLLAMA_URL` over
+        /// https), as a remote one is.
+        remote_endpoint: String,
         version: String,
         requires: String,
         /// A least version no Ollama has yet.
         newer_requires: String,
         digest: String,
-        /// The agent's model in these tests: never the intent model.
+        /// The agent's model in these tests, which extraction shares.
         agent_model: String,
         /// A `/api/chat` reply whose `message.content` each test fills.
         envelope: Value,
@@ -549,7 +690,7 @@ mod tests {
 
     async fn tags(State(f): State<Arc<Fake>>) -> Response {
         f.hits.fetch_add(1, Ordering::SeqCst);
-        let model = Settings::defaults().engine().intent.model.clone();
+        let model = FX.fake.agent_model.clone();
         let models: Vec<Value> = (f.installed.then_some(model).into_iter())
             .map(|m| json!({ "name": m, "model": m, "digest": FX.fake.digest }))
             .collect();
@@ -585,7 +726,7 @@ mod tests {
         fill(&FX.fake.endpoint, &[("addr", &addr.to_string())])
     }
 
-    /// Settings pointing at `endpoint`, with the agent on a model other than the intent model.
+    /// Settings pointing at `endpoint`, with the agent on the fixture's model.
     fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
         let env = Environment::empty()
             .with(name(EnvTarget::OllamaUrl), endpoint)
@@ -593,6 +734,7 @@ mod tests {
         Settings::resolve_with(crate::config::Os::current().unwrap(), &env, |o| {
             if let Some(timeout) = timeout {
                 o.timing.intent_timeout = timeout;
+                o.timing.page_subject_timeout = timeout;
             }
         })
         .unwrap()
@@ -615,6 +757,111 @@ mod tests {
         (result, fake)
     }
 
+    fn page() -> PageQuestion {
+        PageQuestion {
+            address: FX.page.address.clone(),
+            title: Some(FX.page.title.clone()),
+        }
+    }
+
+    /// Name the fixture page against a fixture Ollama answering `reply`.
+    async fn name_with(
+        reply: Reply,
+        page: &PageQuestion,
+        timeout: Option<Duration>,
+    ) -> (Result<String, Failure>, Arc<Fake>) {
+        let fake = Fake::new(reply);
+        let endpoint = serve(fake.clone()).await;
+        let result = OllamaExtractor::new(&settings(&endpoint, timeout))
+            .name_page(page)
+            .await;
+        (result, fake)
+    }
+
+    /// One fresh, tool-free, deterministic call with the page-subject prompt and schema, the
+    /// address and the title: the answer is the subject word.
+    #[tokio::test]
+    async fn page_subject_is_one_tool_free_call_answered_by_one_word() {
+        let reply = Reply::Content(FX.page.replies.valid.clone());
+        let (result, fake) = name_with(reply, &page(), None).await;
+        assert_eq!(result.unwrap(), FX.page.subject);
+        let chats = fake.chats.lock().unwrap();
+        let [body] = chats.as_slice() else {
+            panic!("one call: {chats:?}");
+        };
+        let contract = &*PAGE_SUBJECT;
+        assert_eq!(body["model"], FX.fake.agent_model.as_str());
+        assert_eq!(body["format"], contract.schema);
+        assert_eq!(body["stream"], json!(false));
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["options"], json!(contract.options));
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["content"], contract.system.join("\n"));
+        let user = messages[1]["content"].as_str().unwrap();
+        assert!(user.contains(&FX.page.address) && user.contains(&FX.page.title));
+    }
+
+    #[tokio::test]
+    async fn page_subject_a_word_outside_the_schema_gives_nothing() {
+        for reply in &FX.page.replies.outside {
+            let (result, _) = name_with(Reply::Content(reply.clone()), &page(), None).await;
+            assert_eq!(result, Err(Failure::InvalidReply), "{reply}");
+        }
+        let (result, _) = name_with(Reply::Status(StatusCode::NOT_FOUND), &page(), None).await;
+        assert_eq!(result, Err(Failure::MissingWeights));
+    }
+
+    /// The address and the title are each cut to the field budget; a reply over its budget or
+    /// past the timeout gives nothing.
+    #[tokio::test]
+    async fn page_subject_is_bounded_in_size_and_time() {
+        let limits = Settings::defaults().engine().page_subject.limits;
+        let long = PageQuestion {
+            address: format!(
+                "{}{}",
+                FX.page.address,
+                FX.fake.filler.repeat(limits.max_field_bytes)
+            ),
+            title: Some(FX.fake.filler.repeat(limits.max_field_bytes)),
+        };
+        let reply = Reply::Content(FX.page.replies.valid.clone());
+        let (result, fake) = name_with(reply, &long, None).await;
+        assert!(result.is_ok());
+        let sent = fake.chats.lock().unwrap()[0].to_string();
+        assert!(sent.len() <= limits.max_request_bytes);
+        assert!(!sent.contains(long.title.as_deref().unwrap()));
+
+        let mut body = envelope(&FX.page.replies.valid);
+        body["padding"] = FX.fake.filler.repeat(limits.max_response_bytes).into();
+        let (result, _) = name_with(Reply::Body(body), &page(), None).await;
+        assert_eq!(result, Err(Failure::OversizedReply));
+
+        let late = Reply::Late(FX.fake.delay, FX.page.replies.valid.clone());
+        let (result, _) = name_with(late, &page(), Some(FX.fake.timeout)).await;
+        assert_eq!(result, Err(Failure::Timeout));
+    }
+
+    #[tokio::test]
+    async fn page_subject_a_remote_origin_receives_nothing() {
+        let fake = Fake::new(Reply::Content(FX.page.replies.valid.clone()));
+        let endpoint = serve(fake.clone()).await;
+        let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
+        let settings = settings(&endpoint, None);
+        let extractor = OllamaExtractor::with(
+            remote,
+            settings.model().id(),
+            &settings.engine().intent,
+            &settings.engine().page_subject,
+            settings.model().timing(),
+        );
+        assert_eq!(
+            extractor.name_page(&page()).await,
+            Err(Failure::NotLoopback)
+        );
+        assert_eq!(fake.hits(), 0);
+    }
+
     #[tokio::test]
     async fn intent_valid_reply_gives_validated_candidates() {
         let reply = FX.replies.valid.to_string();
@@ -629,13 +876,9 @@ mod tests {
         let settings = settings(&serve(fake.clone()).await, None);
         OllamaExtractor::new(&settings).run(&input()).await.unwrap();
         let body = fake.chats.lock().unwrap()[0].clone();
-        let intent_model = &settings.engine().intent.model;
-        assert_ne!(
-            intent_model,
-            settings.model().id(),
-            "the agent model differs"
-        );
-        assert_eq!(body["model"], json!(intent_model));
+        // Extraction shares the agent's model, whatever it is.
+        assert_eq!(settings.model().id(), FX.fake.agent_model);
+        assert_eq!(body["model"], json!(settings.model().id()));
         assert_eq!(body["stream"], json!(false));
         assert_eq!(body["think"], json!(INTENT.think));
         assert_eq!(body["format"], INTENT.schema);
@@ -666,7 +909,16 @@ mod tests {
             "the quoted text, apart"
         );
         assert!(!sections[1].contains(&FX.input.text));
-        assert!(sections[2].contains(&FX.input.selections[0].label));
+        let selected = &FX.input.selections[0];
+        assert!(sections[2].contains(&selected.label));
+        let terms = selected
+            .terms
+            .as_ref()
+            .expect("the fixture selects an offer");
+        assert!(
+            !sections[2].contains(&String::from(terms.amount.clone())),
+            "an offer's price is never shown to the model"
+        );
     }
 
     #[tokio::test]
@@ -741,12 +993,38 @@ mod tests {
         // The same fixture, treated as a remote, externally managed origin.
         let remote = OllamaOrigin::external_for_tests(url::Url::parse(&endpoint).unwrap());
         let settings = settings(&endpoint, None);
-        let extractor =
-            OllamaExtractor::with(remote, &settings.engine().intent, settings.model().timing());
+        let extractor = OllamaExtractor::with(
+            remote,
+            settings.model().id(),
+            &settings.engine().intent,
+            &settings.engine().page_subject,
+            settings.model().timing(),
+        );
         assert_eq!(extractor.run(&input()).await, Err(Failure::NotLoopback));
         let probe = extractor.probe().await;
         assert_eq!(probe.failure, Some(Failure::NotLoopback));
         assert_eq!(fake.hits(), 0);
+    }
+
+    /// With the agent pointed at an origin EVY does not manage, extraction sends nothing to it:
+    /// not a request, not even a connection.
+    #[tokio::test]
+    async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
+        let listener = tokio::net::TcpListener::bind(&FX.fake.bind).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let remote = fill(&FX.fake.remote_endpoint, &[("addr", &addr)]);
+        let settings = settings(&remote, None);
+        assert_eq!(
+            settings.model().ollama().management(),
+            OllamaManagement::External
+        );
+        let extractor = OllamaExtractor::new(&settings);
+        assert_eq!(extractor.run(&input()).await, Err(Failure::NotLoopback));
+        assert_eq!(extractor.probe().await.failure, Some(Failure::NotLoopback));
+        assert!(
+            futures::FutureExt::now_or_never(listener.accept()).is_none(),
+            "nothing connected to the agent's origin"
+        );
     }
 
     #[tokio::test]

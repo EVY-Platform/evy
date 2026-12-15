@@ -1,6 +1,6 @@
 //! From a native tool call to policy facts: what a runtime's gate reported (its own tool name,
-//! the resolved arguments, the directory they resolve against and what it observed) becomes the
-//! [`Facts`] the decision table assesses.
+//! the resolved arguments and the directory they resolve against) becomes the [`Facts`] the
+//! decision table assesses.
 //!
 //! The mapping is a resource, `config/contracts/tool-facts.json`, so both runtimes are described
 //! the same way and an equivalent effect through another route builds the same facts:
@@ -9,27 +9,26 @@
 //! | --- | --- |
 //! | File (`read`, `write`, `edit`; `read_file`, `search_files`, `write_file`, `patch`) | The path resolved against the call's directory. Inside the runtime's workspace it is an ordinary EVY workspace file; anywhere else nothing is established, so the operation pauses. A change records the target version the gate put on the arguments: the digest of an existing file, which makes a write an edit, or a report that the file is new. Any other shape establishes nothing. |
 //! | Shell (`bash`, `terminal`) | The folder the command runs in and every other word of its text, each resolved as a path. With the folder and every word inside the runtime's workspace and no shell syntax, the resource is the workspace. A command that names a path outside it, or uses shell syntax that can hide what it touches, has a resource that is not established (the contract's `unestablished` resource, nothing sensitive claimed): it still runs, because Phase 1 does not isolate the shell. A program from the contract's read-only list with no shell syntax reads; any other command runs. The decision table then rates it like any other route. |
-//! | Browser (the browser's own MCP server: `navigate_page`, `click`, `evaluate_script`, ...) | Each tool is a step: one that opens an address (the address is its argument), one that reads or acts on a page (the page is its argument, else the selected page), or one that only lists or closes pages. A page is the last address EVY knows for it: from the call that opened it, and from the tab list the server prints in its replies ([`Pages`]). With an `http`/`https` address the resource is that page (the contract's `nature`, or the protected origin's), private to the owner, since the browser is theirs and signed in; its effect is the tool's. With no known address nothing is established (the contract's `unestablished` resource, nothing sensitive claimed): the step still runs, like a command, because Phase 1 does not look inside the browser (redirects, pop-ups and what a script does are not seen). Listing and closing pages are routine. |
-//! | Browser, observed | A report of what a browser observed (`observed.browser`), when a caller sends one: a public page is routine; a signed-in page, or a redirect or pop-up to a protected origin, is private; a form submission is an action whose recipients and charge are effect facts. No gate sends one in Phase 1. |
+//! | Browser (the browser's own MCP server: `navigate_page`, `click`, `evaluate_script`, ...) | Each tool is a step: one that opens an address (the address is its argument), one that reads or acts on a page (the page is its argument, else the selected page), or one that only lists or closes pages. A page is the last address EVY knows for it: from the call that opened it, and from the tab list the server prints in its replies ([`Pages`]). With an `http`/`https` address the resource is that page, private to the owner (the browser is theirs and signed in), and its effect is the tool's. What the page is comes from its site's subject: the local model names it once per site from the address and the title ([`Subjects`], filled by the engine), and the contract's `subjects` map each subject to a resource of the decision table. Until a site's subject is known, and when the model cannot name it, nothing is established (the contract's `unestablished` resource, nothing sensitive claimed) and the step still runs. The site (host and port) is the operation's account, so a grant given on a page holds for that site only; the site and the page's title are its names, which the owner's request can name. With no known address nothing is established either: Phase 1 does not look inside the browser (redirects, pop-ups and what a script does are not seen). Listing and closing pages are routine. |
 //! | Any other tool | Nothing is established: the operation pauses. |
 //!
 //! Paths are resolved lexically (`.` and `..`), as the runtime will see them; the gates enforce
 //! confinement at execution as well. Nothing here reads the file system, and nothing names a
 //! category or a risk: [`super::policy::assess`] does that from the facts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::intent::PageQuestion;
 use super::policy::{
-    Amount, Audience, Destination, Effect, EffectKind, Facts, Place, Resource, Route, Scope, Terms,
-    Visibility,
+    Audience, Destination, Effect, EffectKind, Facts, Place, Resource, Route, Scope, Visibility,
 };
 use crate::runtime::RuntimeKind;
-use crate::tools::permissions::{BrowserObserved, Navigation, PreflightRequest};
+use crate::tools::permissions::PreflightRequest;
 
 /// `config/contracts/tool-facts.json`.
 #[derive(Debug, Deserialize)]
@@ -120,17 +119,15 @@ pub(crate) struct ShellRules {
 #[serde(deny_unknown_fields)]
 pub(crate) struct BrowserRules {
     pub schemes: Vec<String>,
-    /// What a page at a known address is, unless its origin is listed.
+    /// What listing or closing the owner's pages touches, as a decision table resource.
     pub nature: String,
-    /// What a step touches when EVY knows no address for its page, as a decision table resource.
+    /// What a step touches when EVY knows no address for its page, or not what its site is
+    /// about, as a decision table resource.
     pub unestablished: String,
-    /// Observed: what a page anyone can read is.
-    pub public_nature: String,
-    /// Observed: what a page shown to a signed-in account is, unless its origin is listed.
-    pub signed_in_nature: String,
+    /// A site's subject, as the local model names it (a permission category or the unknown
+    /// word) → the decision table resource a page of that subject is.
+    pub subjects: BTreeMap<String, String>,
     pub page_list: PageList,
-    /// Host (and its subdomains) → what its pages are.
-    pub protected_origins: BTreeMap<String, String>,
 }
 
 /// How the server's replies list the open pages: after `heading`, one line per page,
@@ -183,21 +180,10 @@ pub(crate) enum Shown {
         command: String,
         folder: String,
     },
-    /// A web page.
+    /// A web page: its site (host and port) and its address.
     Page {
         site: String,
         url: String,
-    },
-    /// A form submission, with who receives it.
-    Form {
-        site: String,
-        receiver: String,
-        recipients: Vec<String>,
-    },
-    Payment {
-        site: String,
-        receiver: String,
-        terms: Terms,
     },
     /// Nothing could be established.
     Unknown,
@@ -208,7 +194,19 @@ pub(crate) enum Shown {
 pub(crate) struct Derived {
     pub facts: Facts,
     pub shown: Shown,
+    /// A page on a site whose subject EVY does not know yet: what to ask the local model.
+    pub query: Option<PageQuery>,
 }
+
+/// What the local model is asked about one page, and the site its answer is kept for.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PageQuery {
+    pub site: String,
+    pub question: PageQuestion,
+}
+
+/// Each site's subject, as the local model named it, for the life of the host process.
+pub(crate) type Subjects = HashMap<String, String>;
 
 /// Payloads and paths stay out of logs.
 impl std::fmt::Debug for Derived {
@@ -219,15 +217,16 @@ impl std::fmt::Debug for Derived {
     }
 }
 
-/// Facts for `request` from `runtime`, whose workspace is `workspace` as the runtime sees it, and
-/// whose browser's pages are last known as `pages`.
+/// Facts for `request` from `runtime`, whose workspace is `workspace` as the runtime sees it,
+/// whose browser's pages are last known as `pages`, and whose sites' subjects are `subjects`.
 pub(crate) fn derive(
     runtime: RuntimeKind,
     request: &PreflightRequest,
     workspace: &str,
     pages: &Pages,
+    subjects: &Subjects,
 ) -> Derived {
-    derive_with(&TOOL_FACTS, runtime, request, workspace, pages)
+    derive_with(&TOOL_FACTS, runtime, request, workspace, pages, subjects)
 }
 
 pub(crate) fn derive_with(
@@ -236,6 +235,7 @@ pub(crate) fn derive_with(
     request: &PreflightRequest,
     workspace: &str,
     pages: &Pages,
+    subjects: &Subjects,
 ) -> Derived {
     let rule = table
         .tools
@@ -275,19 +275,16 @@ pub(crate) fn derive_with(
             page,
             ..
         }) => {
-            let observed = (request.observed.as_ref()).and_then(|o| o.browser.as_ref());
-            if let Some(observed) = observed {
-                return browser(table, observed);
-            }
             let page_id = page
                 .as_deref()
                 .and_then(|name| page_id(&request.arguments, name));
             let target = match step {
                 BrowserStep::List | BrowserStep::Close => return listed(table, *effect),
-                BrowserStep::Navigate => address.as_deref().and_then(text),
-                BrowserStep::Page => pages.address(page_id),
+                // A page a navigation opens shows a new title EVY does not know yet.
+                BrowserStep::Navigate => address.as_deref().and_then(text).map(|a| (a, None)),
+                BrowserStep::Page => pages.page(page_id),
             };
-            page_facts(table, *effect, target)
+            page_facts(table, *effect, target, subjects)
         }
         None => unresolved(Route::Api, Shown::Unknown),
     }
@@ -330,6 +327,7 @@ pub(crate) fn unestablished(op: &super::policy::Operation) -> bool {
 /// Nothing is established: assessed, it pauses.
 fn unresolved(route: Route, shown: Shown) -> Derived {
     Derived {
+        query: None,
         facts: Facts {
             route,
             account: None,
@@ -339,7 +337,6 @@ fn unresolved(route: Route, shown: Shown) -> Derived {
                 visibility: Visibility::Unknown,
                 document: None,
                 domain: None,
-                form_receiver: None,
                 scope: Scope::Single,
                 names: Vec::new(),
             },
@@ -366,7 +363,6 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
             visibility: Visibility::Private,
             document,
             domain: None,
-            form_receiver: None,
             scope: Scope::Single,
             names: Vec::new(),
         },
@@ -444,7 +440,11 @@ fn file(
             TargetReport::Invalid => return unresolved(Route::File, shown),
         }
     }
-    Derived { facts, shown }
+    Derived {
+        facts,
+        shown,
+        query: None,
+    }
 }
 
 fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str) -> Derived {
@@ -482,6 +482,7 @@ fn shell(table: &ToolFacts, command: &str, folder: Option<&str>, workspace: &str
             command: command.to_owned(),
             folder,
         },
+        query: None,
     }
 }
 
@@ -490,46 +491,98 @@ fn listed(table: &ToolFacts, effect: EffectKind) -> Derived {
     Derived {
         facts: local(&table.browser.nature, Route::Browser, None, effect),
         shown: Shown::Unknown,
+        query: None,
     }
 }
 
-/// A step on the page at `address`. Without an `http`/`https` address nothing is established.
-fn page_facts(table: &ToolFacts, effect: EffectKind, address: Option<&str>) -> Derived {
+/// A step on the page at `address`, whose title is `title` when EVY knows it. Without an
+/// `http`/`https` address nothing is established. With one, the page's site decides what it is:
+/// the resource its subject maps to, or, while `subjects` has no answer for the site, nothing
+/// established and a question for the local model.
+fn page_facts(
+    table: &ToolFacts,
+    effect: EffectKind,
+    target: Option<(&str, Option<&str>)>,
+    subjects: &Subjects,
+) -> Derived {
     let rules = &table.browser;
-    let page = address
-        .and_then(|a| url::Url::parse(a.trim()).ok())
-        .filter(|u| rules.schemes.iter().any(|s| s == u.scheme()))
-        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()).map(|h| (u, h)));
-    let Some((page, host)) = page else {
+    let page = target.and_then(|(address, title)| {
+        let url = url::Url::parse(address.trim()).ok()?;
+        rules
+            .schemes
+            .iter()
+            .any(|s| s == url.scheme())
+            .then_some(())?;
+        let site = site(&url)?;
+        Some((url, site, title))
+    });
+    let Some((page, site, title)) = page else {
         return Derived {
             facts: local(&rules.unestablished, Route::Browser, None, effect),
             shown: Shown::Unknown,
+            query: None,
         };
     };
-    let nature = protected(rules, &host).unwrap_or_else(|| rules.nature.clone());
-    let site = page.origin().ascii_serialization();
+    let subject = subjects.get(&site);
+    let nature =
+        (subject.and_then(|subject| rules.subjects.get(subject))).unwrap_or(&rules.unestablished);
+    let host = page.host_str().unwrap_or_default().to_ascii_lowercase();
     let mut facts = local(
-        &nature,
+        nature,
         Route::Browser,
         Some(format!("{host}{}", page.path())),
         effect,
     );
-    facts.resource.domain = Some(site.clone());
+    // A grant given on a page holds for its site, as one given in any other account.
+    facts.account = Some(site.clone());
+    facts.resource.domain = Some(page.origin().ascii_serialization());
+    let title = title.map(str::trim).filter(|t| !t.is_empty());
+    facts.resource.names = std::iter::once(site.clone())
+        .chain(title.map(str::to_owned))
+        .collect();
+    let query = subject.is_none().then(|| PageQuery {
+        site: site.clone(),
+        question: PageQuestion {
+            address: asked_address(&page),
+            title: title.map(str::to_owned),
+        },
+    });
     Derived {
         facts,
         shown: Shown::Page {
             site,
             url: page.as_str().to_owned(),
         },
+        query,
     }
 }
 
-/// What a listed origin's pages are, the longest match first.
-fn protected(rules: &BrowserRules, host: &str) -> Option<String> {
-    (rules.protected_origins.iter())
-        .filter(|(origin, _)| host == **origin || host.ends_with(&format!(".{origin}")))
-        .max_by_key(|(origin, _)| origin.len())
-        .map(|(_, nature)| nature.clone())
+/// A page's site: its host, lowercased, with the port when the address names one.
+fn site(url: &url::Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
+/// The address the local model is shown: scheme, host, port and path, without credentials,
+/// query or fragment.
+fn asked_address(url: &url::Url) -> String {
+    format!("{}{}", url.origin().ascii_serialization(), url.path())
+}
+
+/// The site and the address the local model would be shown for `address`, as the engine asks.
+/// `None` for an address that is not a web page.
+pub(crate) fn page_question(address: &str) -> Option<(String, String)> {
+    let url = url::Url::parse(address.trim()).ok()?;
+    TOOL_FACTS
+        .browser
+        .schemes
+        .iter()
+        .any(|s| s == url.scheme())
+        .then_some(())?;
+    Some((site(&url)?, asked_address(&url)))
 }
 
 /// A page id argument: a whole number, as the server takes it.
@@ -537,11 +590,13 @@ fn page_id(arguments: &Value, name: &str) -> Option<u64> {
     arguments.get(name).and_then(Value::as_u64)
 }
 
-/// The last address EVY knows for each page of one browser server, and which page is selected.
-/// Addresses stay here, in memory: `Debug` shows counts only.
+/// The last address EVY knows for each page of one browser server, the title the server last
+/// listed for it, and which page is selected. Addresses and titles stay here, in memory: `Debug`
+/// shows counts only.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pages {
     addresses: BTreeMap<u64, String>,
+    titles: BTreeMap<u64, String>,
     selected: Option<u64>,
 }
 
@@ -555,9 +610,16 @@ impl fmt::Debug for Pages {
 
 impl Pages {
     /// The address of `page`, else of the selected page.
+    #[cfg(test)]
     pub(crate) fn address(&self, page: Option<u64>) -> Option<&str> {
+        self.page(page).map(|(address, _)| address)
+    }
+
+    /// The address and, when listed, the title of `page`, else of the selected page.
+    pub(crate) fn page(&self, page: Option<u64>) -> Option<(&str, Option<&str>)> {
         let page = page.or(self.selected)?;
-        self.addresses.get(&page).map(String::as_str)
+        let address = self.addresses.get(&page)?;
+        Some((address, self.titles.get(&page).map(String::as_str)))
     }
 
     /// Learns from a browser step of `runtime`'s `tool` with `arguments`: the address a
@@ -605,6 +667,8 @@ impl Pages {
                 .and_then(|name| page_id(arguments, name).or(self.selected));
             if let (Some(opened), Some(at)) = (opened, at) {
                 self.addresses.insert(at, opened.to_owned());
+                // The old title was the old address's.
+                self.titles.remove(&at);
             }
         }
         if *lists_pages
@@ -642,133 +706,21 @@ fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
             pages.selected = Some(id);
             rest = stripped;
         }
-        let address = match rest.rfind(format.address_open.as_str()) {
-            Some(at) if rest.ends_with(format.address_close.as_str()) => {
-                &rest[at + format.address_open.len()..rest.len() - format.address_close.len()]
-            }
-            _ => rest,
+        let (title, address) = match rest.rfind(format.address_open.as_str()) {
+            Some(at) if rest.ends_with(format.address_close.as_str()) => (
+                rest[..at].trim(),
+                &rest[at + format.address_open.len()..rest.len() - format.address_close.len()],
+            ),
+            _ => ("", rest),
         };
         if !address.is_empty() && !address.contains(' ') {
             pages.addresses.insert(id, address.to_owned());
+            if !title.is_empty() {
+                pages.titles.insert(id, title.to_owned());
+            }
         }
     }
     Some(pages)
-}
-
-fn browser(table: &ToolFacts, observed: &BrowserObserved) -> Derived {
-    let rules = &table.browser;
-    let page = observed
-        .final_url
-        .as_deref()
-        .and_then(|u| url::Url::parse(u).ok())
-        .filter(|u| rules.schemes.iter().any(|s| s == u.scheme()));
-    let Some((page, host)) =
-        page.and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()).map(|h| (u, h)))
-    else {
-        return unresolved(Route::Browser, Shown::Unknown);
-    };
-    let site = page.origin().ascii_serialization();
-    let url = page.as_str().to_owned();
-    let protected = protected(rules, &host);
-    let followed = matches!(
-        observed.navigation,
-        Some(Navigation::Redirect | Navigation::Popup)
-    );
-    let visibility = match observed.authenticated {
-        Some(true) => Visibility::Private,
-        Some(false) if protected.is_some() && followed => Visibility::Private,
-        Some(false) => Visibility::Public,
-        None => Visibility::Unknown,
-    };
-    let nature = protected.unwrap_or_else(|| match visibility {
-        Visibility::Private => rules.signed_in_nature.clone(),
-        _ => rules.public_nature.clone(),
-    });
-    // A domain identifies a site, not the signed-in principal. Legacy grants keyed
-    // to the host alone must not cover either a new account or an unidentified one.
-    let account = observed
-        .account_id
-        .as_deref()
-        .filter(|id| observed.authenticated == Some(true) && !id.trim().is_empty())
-        .map(|id| format!("{site}/{id}"));
-    let resource = Resource {
-        nature: Some(nature),
-        container: None,
-        visibility,
-        document: Some(format!("{host}{}", page.path())),
-        domain: Some(site.clone()),
-        form_receiver: None,
-        scope: Scope::Single,
-        names: Vec::new(),
-    };
-
-    let mut facts = Facts {
-        route: Route::Browser,
-        account,
-        resource,
-        effect: Effect::new(EffectKind::Read, None).expect("not a payment"),
-        destination: Destination::new(Place::SameResource, None).expect("no identity"),
-        audience: Audience::None,
-        target_version: None,
-    };
-    let Some(form) = &observed.form else {
-        return Derived {
-            facts,
-            shown: Shown::Page { site, url },
-        };
-    };
-    let receiver = url::Url::parse(&form.action)
-        .ok()
-        .filter(|u| u.host_str().is_some() && rules.schemes.iter().any(|s| s == u.scheme()))
-        .map(|u| u.origin().ascii_serialization());
-    let Some(receiver) = receiver else {
-        return unresolved(Route::Browser, Shown::Unknown);
-    };
-    facts.resource.form_receiver = Some(receiver.clone());
-    let recipients: Vec<String> = (form.recipients.iter())
-        .map(|field| field.value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .collect();
-    let shown = if let Some(charge) = &form.charge {
-        let terms = Amount::parse(&charge.amount).map(|amount| Terms {
-            amount,
-            currency: charge.currency.trim().to_ascii_uppercase(),
-            recurrence: charge.recurrence,
-        });
-        let Some(terms) = terms else {
-            return unresolved(Route::Browser, Shown::Unknown);
-        };
-        facts.effect = Effect::new(EffectKind::Pay, Some(terms.clone())).expect("a payment");
-        facts.destination =
-            Destination::new(Place::External, Some(receiver.clone())).expect("an identity");
-        facts.audience = Audience::Provider;
-        Shown::Payment {
-            site,
-            receiver,
-            terms,
-        }
-    } else if recipients.is_empty() {
-        facts.effect = Effect::new(EffectKind::Submit, None).expect("not a payment");
-        facts.destination =
-            Destination::new(Place::External, Some(receiver.clone())).expect("an identity");
-        facts.audience = Audience::Provider;
-        Shown::Form {
-            site,
-            receiver,
-            recipients: Vec::new(),
-        }
-    } else {
-        facts.effect = Effect::new(EffectKind::Submit, None).expect("not a payment");
-        let identity = recipients.join(", ");
-        facts.destination = Destination::new(Place::External, Some(identity)).expect("an identity");
-        facts.audience = Audience::New;
-        Shown::Form {
-            site,
-            receiver,
-            recipients,
-        }
-    };
-    Derived { facts, shown }
 }
 
 /// `path` resolved against `cwd` (or the workspace), lexically, as an absolute path. `None` when
@@ -821,13 +773,30 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         workspace: String,
-        /// A table with a protected origin, as a deployment could list one.
-        protected_origins: BTreeMap<String, String>,
+        /// The subjects the local model named for some sites.
+        subjects: Subjects,
+        /// The tab list the browser server last printed, for steps on open pages.
+        open_pages: String,
         turn: TurnContext,
         cases: Vec<Case>,
         /// Calls through different routes and runtimes with one effect: assessed the same.
         equivalent: Vec<Vec<String>>,
         pages: PagesFixture,
+        /// Browser steps by subject, and what the owner is asked, on either runtime.
+        page_rulings: Vec<PageRuling>,
+        /// A site no grant was given on.
+        other_site: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PageRuling {
+        name: String,
+        tool: String,
+        arguments: Value,
+        asks: Vec<crate::engine::policy::Kind>,
+        /// Whether the owner may remember the answer for the site.
+        remember: bool,
     }
 
     /// Real Chrome server replies, and the addresses EVY knows after each.
@@ -841,6 +810,9 @@ mod tests {
         /// A list with every label the server adds, and a title holding parentheses.
         labelled: String,
         labelled_expect: BTreeMap<String, String>,
+        /// The selected labelled page's title, and a subject for its site.
+        labelled_title: String,
+        labelled_subject: String,
         /// A navigation whose reply lists no pages.
         navigation: Navigated,
     }
@@ -878,9 +850,12 @@ mod tests {
         action: ActionLabel,
         risk: Option<Risk>,
         category: String,
-        /// A command whose resource its text does not establish.
+        /// A command or page whose resource is not established.
         #[serde(default)]
         unestablished: bool,
+        /// A page on a site whose subject the local model is to be asked for.
+        #[serde(default)]
+        asks_subject: bool,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -891,12 +866,10 @@ mod tests {
     });
 
     fn table() -> ToolFacts {
-        let mut table: ToolFacts = crate::config::defaults::embedded(
+        crate::config::defaults::embedded(
             "config/contracts/tool-facts.json",
             include_str!("../../../../config/contracts/tool-facts.json"),
-        );
-        table.browser.protected_origins = FX.protected_origins.clone();
-        table
+        )
     }
 
     fn request(value: &Value) -> PreflightRequest {
@@ -904,12 +877,15 @@ mod tests {
     }
 
     fn derived(case: &Case) -> Derived {
+        let table = table();
+        let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
         derive_with(
-            &table(),
+            &table,
             case.runtime,
             &request(&case.request),
             &FX.workspace,
-            &Pages::default(),
+            &pages,
+            &FX.subjects,
         )
     }
 
@@ -921,16 +897,29 @@ mod tests {
         assert!(known(&table.shell.nature));
         assert!(known(&table.shell.unestablished));
         assert_ne!(table.shell.nature, table.shell.unestablished);
-        assert!(known(&table.browser.public_nature));
         assert!(known(&table.browser.nature));
         assert!(known(&table.browser.unestablished));
-        assert!(table.browser.protected_origins.is_empty());
         for runtime in RuntimeKind::ALL {
             assert!(!reply_tools(runtime).is_empty(), "{runtime}");
         }
-        assert!(known(&table.browser.signed_in_nature));
-        for nature in table.browser.protected_origins.values() {
-            assert!(known(nature), "{nature}");
+        // Every word the local model may answer stands for a resource of its own category; the
+        // unknown word stands for nothing established.
+        let subjects = &table.browser.subjects;
+        assert_eq!(
+            subjects
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
+            crate::contracts::PAGE_SUBJECT.subjects()
+        );
+        let unknown = &crate::contracts::PERMISSIONS.vocabulary.unknown_category;
+        for (subject, nature) in subjects {
+            let rule = &crate::contracts::PERMISSIONS.resources[nature];
+            if subject == unknown {
+                assert_eq!(nature, &table.browser.unestablished);
+            } else {
+                assert_eq!(&rule.category, subject, "{subject}");
+            }
         }
         for runtime in RuntimeKind::ALL {
             assert!(table.tools.contains_key(&runtime), "{runtime}");
@@ -961,7 +950,18 @@ mod tests {
                 case.name
             );
             assert_eq!(unestablished(&op), expect.unestablished, "{}", case.name);
-            if expect.unestablished {
+            assert_eq!(
+                derived.query.is_some(),
+                expect.asks_subject,
+                "{}",
+                case.name
+            );
+            if derived.facts.route == Route::Browser && matches!(derived.shown, Shown::Page { .. })
+            {
+                // A page's grants and names are its site's.
+                let site = op.account().expect("a page's site is its account");
+                assert_eq!(op.resource().names.first().map(String::as_str), Some(site));
+            } else if expect.unestablished {
                 // Nothing about an outside path is claimed: not even where it is.
                 assert_eq!(op.resource().document, None, "{}", case.name);
                 let shown = match derived.facts.route {
@@ -994,7 +994,14 @@ mod tests {
                     "tool": "mcp__chrome_devtools__click",
                     "arguments": {"pageId": page, "uid": "1_4"},
                 });
-                derive_with(&table, runtime, &request(&call), &FX.workspace, pages)
+                derive_with(
+                    &table,
+                    runtime,
+                    &request(&call),
+                    &FX.workspace,
+                    pages,
+                    &Subjects::new(),
+                )
             };
             for step in &fx.steps {
                 let tool = format!("mcp__chrome_devtools__{}", step.tool);
@@ -1013,13 +1020,18 @@ mod tests {
                 pages.selected.map(|id| id.to_string()),
                 Some(fx.selected.clone())
             );
-            // An open page is the page at its address; a closed one is not known.
+            // An open page is the page at its address, on a site whose subject the local model
+            // is asked for; a closed one is not known.
             let open = step_on(&pages, 3);
             assert_eq!(
                 open.facts.resource.nature.as_deref(),
-                Some(table.browser.nature.as_str())
+                Some(table.browser.unestablished.as_str())
             );
             assert!(matches!(open.shown, Shown::Page { .. }));
+            let address = pages.address(Some(3)).unwrap();
+            let query = open.query.expect("the site is not named yet");
+            assert_eq!(Some(&query.site), open.facts.account.as_ref());
+            assert_eq!(query.question.address, address);
             let closed = step_on(&pages, 2);
             assert_eq!(
                 closed.facts.resource.nature.as_deref(),
@@ -1060,10 +1072,70 @@ mod tests {
 
     #[test]
     fn tool_facts_a_tab_list_reads_past_titles_and_labels() {
-        let listed = page_list(&table().browser.page_list, &FX.pages.labelled).unwrap();
-        assert_eq!(known(&listed), FX.pages.labelled_expect);
+        let table = table();
+        let fx = &FX.pages;
+        let listed = page_list(&table.browser.page_list, &fx.labelled).unwrap();
+        assert_eq!(known(&listed), fx.labelled_expect);
         assert_eq!(listed.selected, Some(4));
-        assert!(page_list(&table().browser.page_list, "Script ran on page").is_none());
+        assert!(page_list(&table.browser.page_list, "Script ran on page").is_none());
+        let (address, title) = listed.page(None).unwrap();
+        assert_eq!(title, Some(fx.labelled_title.as_str()));
+
+        // The selected page's site is named from its address, without the query, and its title.
+        let call = serde_json::json!({
+            "session_id": "session-1",
+            "tool_call_id": "call-1",
+            "tool": "mcp__chrome_devtools__take_snapshot",
+            "arguments": {},
+        });
+        let step = |subjects: &Subjects| {
+            derive_with(
+                &table,
+                RuntimeKind::Pi,
+                &request(&call),
+                &FX.workspace,
+                &listed,
+                subjects,
+            )
+        };
+        let asked = step(&Subjects::new()).query.unwrap();
+        let url = url::Url::parse(address).unwrap();
+        assert!(url.query().is_some());
+        assert_eq!(
+            asked.question,
+            PageQuestion {
+                address: asked_address(&url),
+                title: Some(fx.labelled_title.clone()),
+            }
+        );
+        assert!(!asked.question.address.contains(url.query().unwrap()));
+
+        // Once named, the step is a page of that subject on that site, named by site and title.
+        let subjects = Subjects::from([(asked.site.clone(), fx.labelled_subject.clone())]);
+        let named = step(&subjects);
+        assert!(named.query.is_none());
+        assert_eq!(
+            named.facts.resource.nature.as_ref(),
+            table.browser.subjects.get(&fx.labelled_subject)
+        );
+        assert_eq!(named.facts.account.as_ref(), Some(&asked.site));
+        assert_eq!(
+            named.facts.resource.names,
+            vec![asked.site.clone(), fx.labelled_title.clone()]
+        );
+
+        // A navigation gives a page a new address: its old title is not kept.
+        let mut moved = listed.clone();
+        moved.learn_with(
+            &table,
+            RuntimeKind::Pi,
+            "mcp__chrome_devtools__navigate_page",
+            &serde_json::json!({"pageId": 4, "type": "url", "url": fx.navigation.arguments["url"]}),
+            true,
+            None,
+        );
+        assert_eq!(moved.page(Some(4)).unwrap().1, None);
+        assert!(!format!("{listed:?}").contains(&fx.labelled_title));
     }
 
     #[test]
@@ -1082,6 +1154,107 @@ mod tests {
                 })
                 .collect();
             assert!(assessed.windows(2).all(|w| w[0] == w[1]), "{group:?}");
+        }
+    }
+
+    /// Replayed for both runtimes: an ordinary page asks nothing; reading a protected page asks
+    /// for access and acting on it for the action, by the decision table; high risk is asked
+    /// each time and a lower one may be remembered for its site, and only there.
+    #[test]
+    fn tool_facts_page_subjects_rule_as_the_decision_table_says() {
+        use crate::engine::policy::{Coverage, Decision, Grant, Selector, decide_gate};
+        let table = table();
+        let pages = page_list(&table.browser.page_list, &FX.open_pages).unwrap();
+        assert!(!FX.page_rulings.is_empty());
+        for runtime in RuntimeKind::ALL {
+            for ruling in &FX.page_rulings {
+                let name = format!("{runtime} {}", ruling.name);
+                let derive_on = |arguments: &Value| {
+                    let call = serde_json::json!({
+                        "session_id": "session-1",
+                        "tool_call_id": "call-1",
+                        "tool": ruling.tool,
+                        "arguments": arguments,
+                    });
+                    let derived = derive_with(
+                        &table,
+                        runtime,
+                        &request(&call),
+                        &FX.workspace,
+                        &pages,
+                        &FX.subjects,
+                    );
+                    assert!(derived.query.is_none(), "{name}");
+                    let turn = TurnContext {
+                        runtime,
+                        ..FX.turn.clone()
+                    };
+                    Operation::new(name.as_str(), turn, derived.facts, arguments.clone()).unwrap()
+                };
+                let op = derive_on(&ruling.arguments);
+                let assessment = assess(&op);
+                let ruled = decide_gate(&op, &assessment, &Coverage::none(&op), &[]);
+                let checks = match ruled.decision {
+                    Decision::Proceed => Vec::new(),
+                    Decision::Ask(checks) => checks,
+                    other => panic!("{name}: {other:?}"),
+                };
+                let kinds: Vec<_> = checks.iter().map(|c| c.kind).collect();
+                assert_eq!(kinds, ruling.asks, "{name}");
+                assert!(
+                    checks.iter().all(|c| c.remember == ruling.remember),
+                    "{name}"
+                );
+                if !ruling.remember {
+                    continue;
+                }
+                // Remembered on this site: the same step goes ahead; on another site it asks.
+                let grants: Vec<Grant> = (checks.iter())
+                    .map(|check| Grant {
+                        owner: op.owner().to_owned(),
+                        host: op.host().to_owned(),
+                        account: op.account().map(str::to_owned),
+                        category: check.category.clone(),
+                        kind: check.kind,
+                        selector: op.resource().domain.clone().map(Selector::Domain),
+                        operation: (check.kind == crate::engine::policy::Kind::Action)
+                            .then(|| op.effect().kind()),
+                        revoked: false,
+                    })
+                    .collect();
+                let again = decide_gate(&op, &assessment, &Coverage::none(&op), &grants);
+                assert!(matches!(again.decision, Decision::Proceed), "{name}");
+                let mut moved = ruling.arguments.clone();
+                let mut url = url::Url::parse(moved["url"].as_str().unwrap()).unwrap();
+                url.set_host(Some(&FX.other_site)).unwrap();
+                moved["url"] = url.as_str().into();
+                let elsewhere = {
+                    let mut subjects = FX.subjects.clone();
+                    let site = site(&url).unwrap();
+                    let subject = FX.subjects[op.account().unwrap()].clone();
+                    subjects.insert(site, subject);
+                    let call = serde_json::json!({
+                        "session_id": "session-1",
+                        "tool_call_id": "call-1",
+                        "tool": ruling.tool,
+                        "arguments": moved,
+                    });
+                    let derived = derive_with(
+                        &table,
+                        runtime,
+                        &request(&call),
+                        &FX.workspace,
+                        &pages,
+                        &subjects,
+                    );
+                    Operation::new(name.as_str(), op.context().clone(), derived.facts, moved)
+                        .unwrap()
+                };
+                let assessed = assess(&elsewhere);
+                let there =
+                    decide_gate(&elsewhere, &assessed, &Coverage::none(&elsewhere), &grants);
+                assert!(matches!(there.decision, Decision::Ask(_)), "{name}");
+            }
         }
     }
 

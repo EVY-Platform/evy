@@ -502,12 +502,11 @@ pub(crate) struct Resource {
     pub document: Option<String>,
     /// The final verified host of a web or provider resource.
     pub domain: Option<String>,
-    /// A form can post to another domain even when the recipient text is unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub form_receiver: Option<String>,
     pub scope: Scope,
-    /// Names the integration itself vouches for (the service, the account's label). A page
-    /// title or a model's description is never one.
+    /// Names the owner's request can call it by: those the integration itself vouches for (the
+    /// service, the account's label) and, for a web page, its site and its title. A name only
+    /// says which thing a request means, never what the thing is, so a model's description is
+    /// never one.
     pub names: Vec<String>,
 }
 
@@ -582,6 +581,11 @@ impl Operation {
             parameters,
             digest,
         })
+    }
+
+    /// The live turn it was captured in.
+    pub(crate) fn context(&self) -> &TurnContext {
+        &self.turn
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -795,8 +799,6 @@ impl Grant {
             && self.owner == op.owner()
             && self.host == op.host()
             && self.account.as_deref() == op.account()
-            && (op.resource().form_receiver.is_none()
-                || matches!(self.selector, Some(Selector::Domain(_))))
             && (self.operation).is_none_or(|permitted| permitted == op.effect().kind())
             && (self.selector.as_ref()).is_none_or(|selector| selector.matches(op, category))
     }
@@ -1002,20 +1004,6 @@ pub(crate) fn decide_gate(
     coverage: &Coverage,
     grants: &[Grant],
 ) -> Ruling {
-    // A signed-in page whose principal is unknown has no reusable scope.
-    // Never consult even a domain-wide grant or offer to save a new one.
-    if op.facts.route == Route::Browser
-        && op.resource().visibility != Visibility::Public
-        && op.account().is_none()
-    {
-        let mut ruling = decide(op, assessment, coverage, &[]);
-        if let Decision::Ask(checks) = &mut ruling.decision {
-            for check in checks {
-                check.remember = false;
-            }
-        }
-        return ruling;
-    }
     if op.facts.route == Route::Shell && op.source() == TaskSource::Scheduled {
         return Decision::Deny(Reason::ScheduledMutation).into();
     }
@@ -1122,14 +1110,7 @@ pub(crate) fn decide(
         };
     }
 
-    // Saved browser permissions have one domain selector. They cannot represent
-    // both sides of a cross-domain post, so those require a fresh decision.
-    let same_site = op
-        .resource()
-        .form_receiver
-        .as_ref()
-        .is_none_or(|receiver| op.resource().domain.as_ref() == Some(receiver));
-    let remember = risk < Risk::High && same_site;
+    let remember = risk < Risk::High;
     if remember {
         if !assessment.category.is_known() {
             return Decision::Pause(Reason::UncertainCategory).into();
@@ -1174,6 +1155,22 @@ fn words(text: &str) -> BTreeSet<String> {
 fn refers_to(target: &BTreeSet<String>, name: &str) -> bool {
     let name = words(name);
     !target.is_empty() && !name.is_empty() && (target.is_subset(&name) || name.is_subset(target))
+}
+
+/// [`refers_to`], or: once the words that only say what kind of thing the resource is (`kind`,
+/// the words of its verified nature: "email" and "draft" for an `email_draft`) are set aside on
+/// both sides, every remaining word of the target is in the name. "Email to Alice" then names
+/// the draft "Draft to Alice: Flight", while "email" alone still names nothing, "email to Bob"
+/// still names another draft, and a target that says more than the name ("Alice's reply about
+/// the flight" against "flight draft") is not that draft.
+fn refers_to_kind(target: &BTreeSet<String>, name: &str, kind: &BTreeSet<String>) -> bool {
+    let specific =
+        |set: &BTreeSet<String>| -> BTreeSet<String> { set.difference(kind).cloned().collect() };
+    let (target_words, name_words) = (specific(target), specific(&words(name)));
+    refers_to(target, name)
+        || (!target_words.is_empty()
+            && !name_words.is_empty()
+            && target_words.is_subset(&name_words))
 }
 
 /// Only exclusions may match an adapter-verified path. Never turn a fuzzy filename into
@@ -1278,6 +1275,8 @@ fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
 /// target must name the operation's verified resource (by a name the integration vouches for or
 /// by a matching trusted selection), and the account and payment terms must be the ones the
 /// owner selected. A payment is covered only when a trusted selection pins its exact terms.
+/// A request to amend, edit or file a document also covers reading it, and an access request
+/// never covers an action.
 /// Open choices cover nothing unless a selection resolves them. An exclusion or correction
 /// prohibits. A workspace file from the gate has a resolved path and no vouched name, so an
 /// exclusion prohibits it when the target is that exact relative path, absolute path or
@@ -1301,14 +1300,19 @@ pub(crate) fn match_intent(
     let related: Vec<(&Selection, Relation)> = (input.selections.iter())
         .map(|selection| (selection, relation(selection, op)))
         .collect();
+    // Words naming the verified kind of resource, which say nothing about which one it is.
+    let kind = (op.resource().nature.as_deref())
+        .filter(|nature| PERMISSIONS.resources.contains_key(*nature))
+        .map(words)
+        .unwrap_or_default();
     let labelled = |target: &BTreeSet<String>, wanted: fn(Relation) -> bool| {
         related
             .iter()
-            .any(|(s, relation)| wanted(*relation) && refers_to(target, &s.label))
+            .any(|(s, relation)| wanted(*relation) && refers_to_kind(target, &s.label, &kind))
     };
     // Vouched names and selections only. A path is not a name: fuzzy path words must not grant.
     let this = |target: &BTreeSet<String>| {
-        (op.resource().names.iter()).any(|name| refers_to(target, name))
+        (op.resource().names.iter()).any(|name| refers_to_kind(target, name, &kind))
             || labelled(target, |r| r == Relation::Same)
     };
 
@@ -1352,12 +1356,23 @@ pub(crate) fn match_intent(
         };
         let fits = effects.contains(&effect)
             || (request.kind == Kind::Access && effects.contains(&rules.access_effect));
+        // Amending, editing or filing the owner's document reads it: that covers access to the
+        // document, never another action on it.
+        let verb = request.operation.trim().to_lowercase();
+        let reads = request.kind == Kind::Action && rules.reading_verbs.contains(&verb);
         let target = words(&request.target);
-        if !fits || !this(&target) {
+        if !(fits || reads) || !this(&target) {
             continue;
         }
         if conflict {
             coverage.mismatch = true;
+            continue;
+        }
+        if reads {
+            coverage.kinds.insert(Kind::Access);
+            coverage.requests.push((Kind::Access, at));
+        }
+        if !fits {
             continue;
         }
         if request.kind == Kind::Action && effect == EffectKind::Pay {
@@ -2204,18 +2219,7 @@ mod tests {
         }
         for case in &intent.cases {
             let name = &case.name;
-            let input = OwnerInput {
-                text: case.text.clone(),
-                selections: (case.selections.iter())
-                    .map(|s| {
-                        intent
-                            .selections
-                            .get(s)
-                            .unwrap_or_else(|| panic!("{name}: no fixture selection {s}"))
-                            .clone()
-                    })
-                    .collect(),
-            };
+            let input = intent_input(case);
             let decisions = RuntimeKind::ALL.map(|runtime| {
                 let op = operation(name, &case.operation, &case.vary, runtime);
                 let coverage = match_intent(&case.candidates, &input, &op, &BTreeSet::new());
@@ -2231,6 +2235,41 @@ mod tests {
             });
             assert_eq!(decisions[0], decisions[1], "{name}");
         }
+    }
+
+    /// The owner's message and trusted selections of a fixture intent case.
+    fn intent_input(case: &IntentCase) -> OwnerInput {
+        let name = &case.name;
+        OwnerInput {
+            text: case.text.clone(),
+            selections: (case.selections.iter())
+                .map(|s| {
+                    (FX.intent.selections.get(s))
+                        .unwrap_or_else(|| panic!("{name}: no fixture selection {s}"))
+                        .clone()
+                })
+                .collect(),
+        }
+    }
+
+    /// A request to look at something, even on the very service an operation books or pays
+    /// with, can cover that operation's access and never its action.
+    #[test]
+    fn policy_an_access_request_never_covers_an_action() {
+        let mut covered_access = false;
+        for case in &FX.intent.cases {
+            let mut candidates = case.candidates.clone();
+            candidates.requests.retain(|r| r.kind == Kind::Access);
+            for runtime in RuntimeKind::ALL {
+                let op = operation(&case.name, &case.operation, &case.vary, runtime);
+                let coverage =
+                    match_intent(&candidates, &intent_input(case), &op, &BTreeSet::new());
+                assert!(!coverage.kinds.contains(&Kind::Action), "{}", case.name);
+                let pays = matches!(op.effect().kind(), EffectKind::Pay | EffectKind::Submit);
+                covered_access |= pays && coverage.kinds.contains(&Kind::Access);
+            }
+        }
+        assert!(covered_access, "some case covers the access of a payment");
     }
 
     /// `config/fixtures/host/tool-facts.json`: one real gate call, with the path replaced.
@@ -2261,7 +2300,13 @@ mod tests {
             request["arguments"]["path"] = path.into();
         }
         let request: PreflightRequest = serde_json::from_value(request).unwrap();
-        let derived = derive(case.runtime, &request, &gate.workspace, &Default::default());
+        let derived = derive(
+            case.runtime,
+            &request,
+            &gate.workspace,
+            &Default::default(),
+            &Default::default(),
+        );
         Operation::new(
             case.name.as_str(),
             TurnContext {

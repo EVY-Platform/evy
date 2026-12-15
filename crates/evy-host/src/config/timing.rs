@@ -85,6 +85,11 @@ pub struct Timing {
     /// timeout, so a question never expires while the request is still being read.
     #[serde(rename = "intent_timeout_ms", deserialize_with = "millis")]
     pub intent_timeout: Duration,
+    /// How long the local model may take to name one site's subject, during which the browser
+    /// step waits. Short: only the first step on a site waits, and a late answer leaves the page
+    /// not established. Shorter than the approval timeout.
+    #[serde(rename = "page_subject_timeout_ms", deserialize_with = "millis")]
+    pub page_subject_timeout: Duration,
     /// How long a saved grant stays in force, from `issued_at_ms`. The permission store uses it
     /// for the owner's list, for treating a repeat save as the grant already in force, and for
     /// the checks when an operation is begun and claimed.
@@ -131,6 +136,7 @@ impl Timing {
             ("rank refresh", self.rank_refresh),
             ("approval timeout", self.approval_timeout),
             ("intent timeout", self.intent_timeout),
+            ("page subject timeout", self.page_subject_timeout),
             ("grant lifetime", self.grant_lifetime),
         ];
         for (what, value) in durations {
@@ -164,6 +170,9 @@ impl Timing {
         }
         if self.intent_timeout >= self.approval_timeout {
             bail!("the intent timeout must be shorter than the approval timeout");
+        }
+        if self.page_subject_timeout >= self.approval_timeout {
+            bail!("the page subject timeout must be shorter than the approval timeout");
         }
         Ok(())
     }

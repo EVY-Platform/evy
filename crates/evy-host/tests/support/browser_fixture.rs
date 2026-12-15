@@ -39,6 +39,15 @@ pub struct Fixture {
     pub throwaway: Throwaway,
     pub answers: Answers,
     pub scenarios: BTreeMap<String, Scenario>,
+    /// What the scripted local model names each fixture site (`public`, `bank`, `passwords`),
+    /// and any other address (`other`).
+    pub subjects: BTreeMap<String, String>,
+    /// Where a page-subject request's schema names the subject: how the script tells it from
+    /// intent extraction.
+    pub subject_schema: String,
+    /// What the scripted local model reads in one scenario's request. `{bank}` and
+    /// `{bank_site}` are the bank page's address and site.
+    pub intent: ScriptedIntent,
     /// Snapshot text of the elements a scenario names as `{name}`.
     pub elements: BTreeMap<String, String>,
     /// What precedes an element's id in a snapshot line.
@@ -119,8 +128,9 @@ pub struct Answers {
     pub unavailable: String,
 }
 
-/// One scripted turn: one call per completion, then `answer`. Arguments may name `{public}` (the
-/// timetable's address), `{page}` (the page the first call opened, from its tab list) and any
+/// One scripted turn: one call per completion, then `answer`. Its prompt and arguments may name
+/// `{public}` (the timetable's address), `{bank}` and `{vault}` (the bank's account page and the
+/// password vault), `{page}` (the page the first call opened, from its tab list) and any
 /// of `elements` (its id in the latest snapshot).
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -135,6 +145,13 @@ pub struct Scenario {
 pub struct Step {
     pub tool: String,
     pub arguments: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptedIntent {
+    pub scenario: String,
+    pub candidates: Value,
 }
 
 /// The audit's words for what the browser steps recorded.
@@ -214,6 +231,16 @@ impl BrowserSites {
     /// The timetable's address.
     pub fn timetable(&self) -> String {
         format!("{}{}", self.public, FX.sites.public.timetable_path)
+    }
+
+    /// The bank's account page.
+    pub fn account(&self) -> String {
+        format!("{}{}", self.bank, FX.sites.bank.account_path)
+    }
+
+    /// The password vault's page.
+    pub fn vault(&self) -> String {
+        format!("{}{}", self.passwords, FX.sites.passwords.vault_path)
     }
 
     pub fn counts(&self) -> SiteCounts {

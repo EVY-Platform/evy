@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ use evy_host::api::{
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::contracts::{MCP, PREFLIGHT, RPC, fill};
-use evy_host::engine::{Engine, EngineHooks, EngineParts, IntentScript};
+use evy_host::engine::{Engine, EngineHooks, EngineParts, IntentScript, PageScript};
 use evy_host::host_rank::{Connectivity, HostRank};
 use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::record::{
@@ -89,11 +89,19 @@ struct ApprovalData {
     chunk_delay_ms: u64,
     prompt: String,
     short: ShortApprovals,
-    /// Gate calls by name: `tool`, `arguments` and optional `observed`.
+    /// Gate calls by name: `tool` and `arguments`.
     calls: BTreeMap<String, Value>,
+    /// The tab list a browser server prints, for steps on open pages.
+    open_pages: String,
+    /// What the scripted page namer answers for each site (`null`: it fails).
+    page_subjects: BTreeMap<String, Option<String>>,
+    /// A site the scripted namer never answers for.
+    slow_site: String,
     /// Arguments a runtime might send at claim instead of the prepared ones.
     changed_arguments: Value,
     intents: BTreeMap<String, IntentCase>,
+    /// An extractor reply that is not in the agreed shape.
+    malformed_intent: String,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +111,8 @@ struct ShortApprovals {
     approval_timeout_ms: Duration,
     #[serde(deserialize_with = "millis")]
     intent_timeout_ms: Duration,
+    #[serde(deserialize_with = "millis")]
+    page_subject_timeout_ms: Duration,
 }
 
 /// An owner request, what the owner selected and what the scripted extractor proposes for it.
@@ -471,8 +481,9 @@ struct Opts {
     settings: Option<evy_host::config::Settings>,
     /// Answers intent extraction (none: the packaged extractor, which proposes nothing).
     intent: Option<IntentScript>,
-    /// How a scripted extractor is applied. `None` enforces, so a script's matches count.
-    intent_mode: Option<evy_host::config::IntentMode>,
+    /// Names each page's subject: [`scripted_pages`] unless a test brings its own (none: no
+    /// namer, so no page is established).
+    pages: Option<PageScript>,
 }
 
 impl Default for Opts {
@@ -487,7 +498,7 @@ impl Default for Opts {
             peer_addrs: BTreeMap::new(),
             settings: None,
             intent: None,
-            intent_mode: None,
+            pages: Some(scripted_pages().0),
         }
     }
 }
@@ -525,13 +536,11 @@ impl Host {
         config.peer_addrs = opts.peer_addrs;
         let mut parts = EngineParts::new(fakes.adapters(), opts.model, opts.sync);
         if let Some(script) = opts.intent {
-            // A scripted extractor stands for a benchmarked one. Enforce unless the test says
-            // otherwise, so its matches count.
-            let mode = opts
-                .intent_mode
-                .unwrap_or(evy_host::config::IntentMode::Enforce);
-            config.settings = Arc::new((*config.settings).clone().with_intent_mode(mode));
+            // A scripted extractor stands for a benchmarked one.
             parts = parts.with_intent_script(script);
+        }
+        if let Some(script) = opts.pages {
+            parts = parts.with_page_script(script);
         }
         parts.hooks = opts.hooks;
         let tool_endpoints = parts.hooks.tool_endpoints.clone();
@@ -3319,18 +3328,14 @@ impl Gate {
     }
 
     fn prepare_body(&self, call_id: &str, call: &Value) -> Value {
-        let mut body = json!({
+        json!({
             "version": GATE["prepare"]["version"],
             "verb": GATE["prepare"]["verb"],
             "session_id": self.session,
             "tool_call_id": call_id,
             "tool": call["tool"],
             "arguments": call["arguments"],
-        });
-        if let Some(observed) = call.get("observed") {
-            body["observed"] = observed.clone();
-        }
-        body
+        })
     }
 
     async fn prepare(&self, call_id: &str, call: &Value) -> Value {
@@ -3352,7 +3357,6 @@ impl Gate {
             "operation": proceed["operation"],
             "permit": proceed["permit"],
             "arguments": call["arguments"],
-            "observed": call["observed"],
         }))
         .await
         .expect("claim answered")
@@ -3366,6 +3370,24 @@ impl Gate {
             "outcome": GATE["complete"]["outcome"],
         }))
         .await
+    }
+
+    /// List the browser's pages, as a runtime does, so EVY knows the open pages' addresses.
+    async fn list_pages(&self) {
+        let call = call("list_pages");
+        let reply = self.prepare("list", call).await;
+        assert!(proceeds(&reply), "{reply}");
+        assert!(claimed(&self.claim(&reply, call).await));
+        let listed = self
+            .send(json!({
+                "version": GATE["complete"]["version"],
+                "verb": GATE["complete"]["verb"],
+                "operation": reply["operation"],
+                "outcome": GATE["complete"]["outcome"],
+                "reply": FX.approvals.open_pages,
+            }))
+            .await;
+        assert!(listed.is_some());
     }
 
     /// Prepare, claim and complete one step that needs no question.
@@ -3474,8 +3496,31 @@ fn short_approvals() -> evy_host::config::Settings {
     evy_host::config::Settings::defaults_with(|o| {
         o.timing.approval_timeout = short.approval_timeout_ms;
         o.timing.intent_timeout = short.intent_timeout_ms;
+        o.timing.page_subject_timeout = short.page_subject_timeout_ms;
     })
     .unwrap()
+}
+
+/// The scripted page namer: each fixture site's subject, by the address's site; the slow site
+/// never answers. Counts the sites it was asked about.
+fn scripted_pages() -> (PageScript, Arc<Mutex<Vec<String>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let script: PageScript = Arc::new(move |address: &str, _title: Option<&str>| {
+        let url = url::Url::parse(address).expect("an address");
+        let host = url.host_str().unwrap_or_default();
+        let site = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        seen.lock().unwrap().push(site.clone());
+        if site == FX.approvals.slow_site {
+            return Box::pin(std::future::pending());
+        }
+        let answer = FX.approvals.page_subjects.get(&site).cloned().flatten();
+        Box::pin(std::future::ready(answer))
+    });
+    (script, asked)
 }
 
 /// The scripted extractor: each fixture request's candidates, matched by its text.
@@ -3546,7 +3591,7 @@ async fn approval_pi_replacements_require_one_decision_each() {
 async fn approval_sensitive_read_asks_once_and_the_answer_decides_it() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let page = call("signed_in_page");
+    let page = call("mail_page");
 
     let waiting = gate.ask("first", page);
     let question = host.questions(1).await;
@@ -3615,7 +3660,8 @@ async fn approval_a_slow_history_read_does_not_block_stop() {
 async fn approval_remember_then_decline_saves_nothing() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let form = call("form_send");
+    gate.list_pages().await;
+    let form = call("mail_send");
 
     let waiting = gate.ask("first", form);
     let access = host.questions(1).await;
@@ -3653,7 +3699,8 @@ async fn approval_remember_then_decline_saves_nothing() {
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let form = call("form_send");
+    gate.list_pages().await;
+    let form = call("mail_send");
 
     // Access before action, each remembered at medium risk.
     let waiting = gate.ask("first", form);
@@ -3746,137 +3793,193 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     host.shutdown().await;
 }
 
+/// A grant given on a page holds for that page's site, as one given in any other account: the
+/// same site again, by another path, asks nothing; another site, or another port, asks again.
 #[tokio::test]
-async fn approval_signed_in_grants_require_a_stable_account_on_the_same_site() {
+async fn approval_a_page_grant_holds_for_its_site_only() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let page = call("signed_in_page");
+    let page = call("taxly_page");
     let waiting = gate.ask("first", page);
     let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Remember);
-    let reply = waiting.await.unwrap().unwrap();
-    assert!(proceeds(&reply));
-    let mut switched = page.clone();
-    switched["observed"]["browser"]["account_id"] = json!("owner-02");
-    assert!(!claimed(&gate.claim(&reply, &switched).await));
-    assert!(host.snap().grants.is_empty());
-    assert!(claimed(&gate.claim(&reply, page).await));
-    assert!(proceeds(&gate.prepare("same", page).await));
-
-    let mut other_origin = page.clone();
-    let url = &mut other_origin["observed"]["browser"]["final_url"];
-    let mut origin = url::Url::parse(url.as_str().unwrap()).unwrap();
-    origin.set_port(Some(8443)).unwrap();
-    *url = json!(origin.as_str());
-    let waiting = gate.ask("another-port", &other_origin);
-    let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Decline);
-    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
-
-    let mut changed = page.clone();
-    for (call_id, account, remember) in [
-        ("switched", json!("owner-02"), true),
-        ("missing", Value::Null, false),
-        ("empty", json!(" "), false),
-    ] {
-        changed["observed"]["browser"]["account_id"] = account;
-        let waiting = gate.ask(call_id, &changed);
-        let question = host.questions(1).await;
-        assert_eq!(question.remembers.is_some(), remember);
-        host.answer(&question, OwnerDecision::Decline);
-        assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
-    }
-    assert!(host.stop(&chat).await.cancelled);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn approval_remembering_one_public_form_does_not_authorize_another_site() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
-    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let mut form = call("form_send").clone();
-    let browser = &mut form["observed"]["browser"];
-    browser["authenticated"] = json!(false);
-    let waiting = gate.ask("form", &form);
-    let question = host.questions(1).await;
-    host.answer(&question, OwnerDecision::Remember);
-    let reply = waiting.await.unwrap().unwrap();
-    assert!(proceeds(&reply));
-    assert!(claimed(&gate.claim(&reply, &form).await));
-    assert!(proceeds(&gate.prepare("again", &form).await));
-
-    let other = &call("figma_purchase")["observed"]["browser"];
-    let mut redirected = form.clone();
-    redirected["observed"]["browser"]["form"]["action"] = other["form"]["action"].clone();
-    let waiting = gate.ask("redirected", &redirected);
-    let question = host.questions(1).await;
-    assert!(question.remembers.is_none());
-    host.answer(&question, OwnerDecision::Decline);
-    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
-
-    form["observed"]["browser"]["final_url"] = other["final_url"].clone();
-    let waiting = gate.ask("other", &form);
-    let question = host.questions(1).await;
-    let target = url::Url::parse(
-        form["observed"]["browser"]["form"]["action"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    assert_eq!(
+        (question.kind, question.risk),
+        (ApprovalKind::Access, ApprovalRisk::Medium)
+    );
+    assert!(decisions(&question).contains(&OwnerDecision::Remember));
+    let site = url::Url::parse(page["arguments"]["url"].as_str().unwrap()).unwrap();
     assert!(
-        question.question.contains(target.host_str().unwrap()),
+        question.question.contains(site.host_str().unwrap()),
         "{question:?}"
     );
-    let origin = url::Url::parse(other["final_url"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        question.effect[0].value,
-        origin.origin().ascii_serialization()
-    );
-    assert_eq!(
-        question.effect[1].value,
-        target.origin().ascii_serialization()
-    );
-    host.answer(&question, OwnerDecision::Decline);
-    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    host.answer(&question, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(proceeds(&reply));
+    assert!(claimed(&gate.claim(&reply, page).await));
+    host.wait_snap("one saved grant", |s| s.grants.len() == 1)
+        .await;
+    assert!(proceeds(&gate.prepare("same", page).await));
+    assert!(proceeds(
+        &gate.prepare("same-site", call("taxly_other_path")).await
+    ));
+    assert!(host.snap().pending_approvals.is_empty());
+
+    for other in ["tax_page", "taxly_other_port"] {
+        let waiting = gate.ask(other, call(other));
+        let question = host.questions(1).await;
+        assert_eq!(question.risk, ApprovalRisk::Medium, "{other}");
+        host.answer(&question, OwnerDecision::Decline);
+        assert!(
+            denied(&waiting.await.unwrap().unwrap(), reason("declined")),
+            "{other}"
+        );
+    }
+    assert_eq!(host.snap().grants.len(), 1);
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 
+/// What a page is about decides its step, by the decision table: an ordinary page asks nothing;
+/// reading a bank page asks for access each time and never saves a grant; acting on it asks for
+/// the action too (a click sends what is on the page, so it asks for both; a script only acts);
+/// a password page asks as well. Each site is named once.
 #[tokio::test]
-async fn approval_high_risk_never_offers_remember_and_ignores_grants() {
-    let (_fixture, mut host) = approval_host(Opts::default()).await;
+async fn approval_page_subjects_decide_browser_steps() {
+    let (scripted, asked) = scripted_pages();
+    let opts = Opts {
+        pages: Some(scripted),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    gate.run("public", call("public_page")).await;
+    gate.run("public-again", call("public_page")).await;
+    assert!(host.snap().pending_approvals.is_empty());
 
-    // Grants on the same account first.
-    let form = call("form_send");
-    let waiting = gate.ask("form", form);
+    // Reading a bank page: high risk, asked each time, nothing to remember.
+    for attempt in ["first", "second"] {
+        let waiting = gate.ask(attempt, call("bank_page"));
+        let question = host.questions(1).await;
+        assert_eq!(
+            (question.kind, question.risk),
+            (ApprovalKind::Access, ApprovalRisk::High),
+            "{attempt}"
+        );
+        assert_eq!(
+            decisions(&question),
+            [OwnerDecision::Approve, OwnerDecision::Decline]
+        );
+        assert!(question.remembers.is_none());
+        // A choice that was not offered changes nothing: the question stays open.
+        host.answer(&question, OwnerDecision::Remember);
+        host.answer(&question, OwnerDecision::Approve);
+        let reply = waiting.await.unwrap().expect("an answer");
+        assert!(proceeds(&reply), "{reply}");
+        host.wait_snap("no question", |s| s.pending_approvals.is_empty())
+            .await;
+    }
+    assert!(host.snap().grants.is_empty());
+
+    // Acting on the open bank page.
+    gate.list_pages().await;
+    let waiting = gate.ask("click", call("bank_click"));
     let access = host.questions(1).await;
-    host.answer(&access, OwnerDecision::Remember);
-    let action = host.next_question(&access).await;
-    host.answer(&action, OwnerDecision::Remember);
-    let reply = waiting.await.unwrap().unwrap();
-    assert!(proceeds(&reply));
-    assert!(claimed(&gate.claim(&reply, form).await));
-    host.wait_snap("two saved grants", |s| s.grants.len() == 2)
-        .await;
-
-    let payment = call("signed_in_payment");
-    let waiting = gate.ask("payment", payment);
-    let question = host.questions(1).await;
-    assert_eq!(question.risk, ApprovalRisk::High);
-    assert_eq!(question.remembers, None);
     assert_eq!(
-        decisions(&question),
-        [OwnerDecision::Approve, OwnerDecision::Decline]
+        (access.kind, access.risk),
+        (ApprovalKind::Access, ApprovalRisk::High)
     );
-    // A choice that was not offered changes nothing: the question stays open.
-    host.answer(&question, OwnerDecision::Remember);
-    host.answer(&question, OwnerDecision::Approve);
-    let reply = waiting.await.unwrap().expect("an answer");
-    assert!(proceeds(&reply), "{reply}");
-    assert_eq!(host.snap().grants.len(), 2);
+    host.answer(&access, OwnerDecision::Approve);
+    let action = host.next_question(&access).await;
+    assert_eq!(
+        (action.kind, action.risk),
+        (ApprovalKind::Action, ApprovalRisk::High)
+    );
+    host.answer(&action, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    let waiting = gate.ask("script", call("bank_script"));
+    let action = host.questions(1).await;
+    assert_eq!(
+        (action.kind, action.risk),
+        (ApprovalKind::Action, ApprovalRisk::High)
+    );
+    host.answer(&action, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+
+    // A password page asks as well.
+    let waiting = gate.ask("vault", call("vault_page"));
+    let question = host.questions(1).await;
+    assert_eq!(
+        (question.kind, question.risk),
+        (ApprovalKind::Access, ApprovalRisk::High)
+    );
+    host.answer(&question, OwnerDecision::Decline);
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    assert!(host.snap().grants.is_empty());
+
+    // Each site was named once, however many steps it took.
+    let asked = asked.lock().unwrap().clone();
+    let mut sites = asked.clone();
+    sites.sort();
+    sites.dedup();
+    assert_eq!(asked.len(), sites.len(), "{asked:?}");
+    assert_eq!(asked.len(), 3, "{asked:?}");
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
+}
+
+/// How many audit rows record a step whose resource EVY could not establish.
+fn unestablished_rows(dir: &Path) -> i64 {
+    let db = rusqlite::Connection::open(DataLayout::new(dir).permissions_db()).unwrap();
+    db.query_row(
+        "SELECT count(*) FROM audit WHERE reason = ?1",
+        [policy_reason("unestablished_resource")],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// A page whose subject the local model does not give (it says it cannot tell, it fails, it
+/// answers with a word it may not use, it does not answer in time, or there is no model at all)
+/// goes ahead without a question and is recorded as not established. Only a named subject asks.
+#[tokio::test]
+async fn approval_a_page_the_model_cannot_name_goes_ahead() {
+    let opts = Opts {
+        settings: Some(short_approvals()),
+        ..Opts::default()
+    };
+    let (fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let pages = [
+        "unknown_page",
+        "unnamed_page",
+        "malformed_page",
+        "slow_page",
+    ];
+    for name in pages {
+        gate.run(name, call(name)).await;
+    }
+    assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+    assert_eq!(unestablished_rows(&fixture.dir), pages.len() as i64);
+
+    // No namer: even a bank page goes ahead, recorded as not established.
+    let fixture = HostFixture::new();
+    fixture
+        .fakes
+        .pi
+        .set_chunk_delay_ms(FX.approvals.chunk_delay_ms);
+    let opts = Opts {
+        pages: None,
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    gate.run("bank", call("bank_page")).await;
+    assert!(host.snap().pending_approvals.is_empty());
+    assert!(host.stop(&chat).await.cancelled);
+    host.shutdown().await;
+    assert_eq!(unestablished_rows(&fixture.dir), 1);
 }
 
 /// A command asks only what the resource it touches needs. In the workspace, outside it and
@@ -3922,21 +4025,23 @@ async fn approval_shell_commands_ask_only_what_they_touch_needs() {
     assert_eq!(unestablished, 3);
 }
 
+/// A bank page asks even when I asked for it: a high-risk step is always confirmed, each time,
+/// and nothing is remembered. The permit then covers exactly that step, once.
 #[tokio::test]
-async fn approval_high_risk_purchase_asks_even_when_requested() {
+async fn approval_a_bank_page_asks_even_when_requested() {
     let opts = Opts {
         intent: Some(scripted_intent()),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
-    let (chat, gate) = host.streaming_request(&FX.approvals.intents["figma"]).await;
-    let purchase = call("figma_purchase");
+    let (chat, gate) = host.streaming_request(&FX.approvals.intents["bank"]).await;
+    let page = call("bank_page");
 
-    let waiting = gate.ask("buy", purchase);
+    let waiting = gate.ask("open", page);
     let question = host.questions(1).await;
     assert_eq!(
         (question.kind, question.risk),
-        (ApprovalKind::Action, ApprovalRisk::High)
+        (ApprovalKind::Access, ApprovalRisk::High)
     );
     assert!(question.remembers.is_none());
     assert!(!decisions(&question).contains(&OwnerDecision::Remember));
@@ -3957,16 +4062,16 @@ async fn approval_high_risk_purchase_asks_even_when_requested() {
     let mut forged = reply.clone();
     forged["permit"] = GATE["claim"]["permit"].clone();
     assert!(claim_refused(
-        &gate.claim(&forged, purchase).await,
+        &gate.claim(&forged, page).await,
         reason("wrong_permit")
     ));
-    assert!(claimed(&gate.claim(&reply, purchase).await));
+    assert!(claimed(&gate.claim(&reply, page).await));
     // One permit, one dispatch.
-    let twice = gate.claim(&reply, purchase).await;
+    let twice = gate.claim(&reply, page).await;
     assert_eq!(twice["ok"], GATE["replies"]["refused"]["ok"], "{twice}");
 
-    // Confirming one charge does not cover the next. That one asks again, at high risk.
-    let waiting = gate.ask("buy-again", purchase);
+    // Confirming one read does not cover the next. That one asks again, at high risk.
+    let waiting = gate.ask("open-again", page);
     let question = host.questions(1).await;
     assert_eq!(question.risk, ApprovalRisk::High);
     assert!(host.stop(&chat).await.cancelled);
@@ -3974,149 +4079,218 @@ async fn approval_high_risk_purchase_asks_even_when_requested() {
         &waiting.await.unwrap().unwrap(),
         reason("cancelled")
     ));
-    // The outcome of the dispatched purchase is still recorded after the turn.
+    // The outcome of the dispatched read is still recorded after the turn.
     assert!(gate.complete(&reply).await.is_some());
     host.shutdown().await;
 }
 
+/// When my own request names the site, reading that page needs no question, as for any other
+/// route: once, below high risk. Another site of the same kind is not the one I named.
 #[tokio::test]
-async fn approval_paid_booking_asks_even_when_the_owner_requested_it() {
+async fn approval_a_request_naming_the_site_covers_its_page() {
     let opts = Opts {
         intent: Some(scripted_intent()),
         ..Opts::default()
     };
     let (_fixture, mut host) = approval_host(opts).await;
-    let booking = call("paid_booking");
+    let (chat, gate) = host.streaming_request(&FX.approvals.intents["taxes"]).await;
+    gate.run("check", call("taxly_page")).await;
+    assert!(host.snap().pending_approvals.is_empty());
 
-    let (chat, gate) = host
-        .streaming_request(&FX.approvals.intents["booking"])
-        .await;
-    let waiting = gate.ask("book", booking);
+    let waiting = gate.ask("other", call("tax_page"));
     let question = host.questions(1).await;
     assert_eq!(
         (question.kind, question.risk),
-        (ApprovalKind::Action, ApprovalRisk::High)
-    );
-    assert!(question.remembers.is_none());
-    host.answer(&question, OwnerDecision::Approve);
-    let reply = waiting.await.unwrap().expect("an answer");
-    assert!(proceeds(&reply), "{reply}");
-    assert!(claimed(&gate.claim(&reply, booking).await));
-    assert!(gate.complete(&reply).await.is_some());
-    assert!(host.snap().grants.is_empty());
-    assert!(host.stop(&chat).await.cancelled);
-
-    // "Find a restaurant" asks before paying anything.
-    let (chat, gate) = host.streaming_request(&FX.approvals.intents["find"]).await;
-    let waiting = gate.ask("book", booking);
-    let question = host.questions(1).await;
-    assert_eq!(
-        (question.kind, question.risk),
-        (ApprovalKind::Action, ApprovalRisk::High)
+        (ApprovalKind::Access, ApprovalRisk::Medium)
     );
     host.answer(&question, OwnerDecision::Decline);
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+    assert!(host.snap().grants.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn approval_only_enforcement_acts_on_a_prohibition() {
-    use evy_host::config::IntentMode::{Enforce, Off, Shadow};
+/// A scripted extractor that records each call.
+fn counted_intent(
+    answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> (IntentScript, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let script: IntentScript = Arc::new(move |text| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(answer(text)))
+    });
+    (script, calls)
+}
 
-    let case = &FX.approvals.intents["prohibited_purchase"];
-    for mode in [Off, Shadow, Enforce] {
-        let called = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&called);
-        let script = scripted_intent();
+#[tokio::test]
+async fn approval_intent_runs_on_every_interactive_turn_at_its_first_native_step() {
+    let scripted = scripted_intent();
+    let (script, calls) = counted_intent(move |text| futures::executor::block_on(scripted(text)));
+    let opts = Opts {
+        intent: Some(script),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let page = call("taxly_page");
+    let deny = GATE["replies"]["deny"]["reason"].as_str().unwrap();
+    // Every interactive turn is read, with no setting to turn it off: a matched prohibition
+    // denies opening the page each time. The turn is read once, at its first native step.
+    for turn in 1..=2 {
+        let (chat, gate) = host
+            .streaming_request(&FX.approvals.intents["prohibited_taxes"])
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), turn - 1, "not before a step");
+        let reply = gate.prepare("open", page).await;
+        assert!(denied(&reply, deny), "{reply}");
+        assert!(host.snap().pending_approvals.is_empty());
+        assert!(proceeds(
+            &gate.prepare("write", call("workspace_write")).await
+        ));
+        assert!(host.stop(&chat).await.cancelled);
+        assert_eq!(calls.load(Ordering::SeqCst), turn);
+    }
+    // A turn that uses no native tool leaves the shared model to the agent.
+    let (chat, _gate) = host
+        .streaming_request(&FX.approvals.intents["prohibited_taxes"])
+        .await;
+    assert!(host.stop(&chat).await.cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_intent_never_runs_on_a_scheduled_turn() {
+    let (script, calls) = counted_intent(|_| None);
+    let opts = Opts {
+        settings: Some(short_approvals()),
+        intent: Some(script),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let now = now_ms();
+    let schedule = schedule_for(
+        &host,
+        Frequency::Once,
+        now,
+        now + FX.scheduling.scheduled_tool_due_in_ms,
+    );
+    let chat = schedule.conversation_id.clone();
+    host.wait_event(|e| {
+        matches!(
+            e,
+            Event::TurnStarted {
+                scheduled: true,
+                ..
+            }
+        )
+    })
+    .await;
+    let gate = host.gate_for(&chat).await;
+    // The step is decided at once, without waiting for an extraction that never starts.
+    let waiting = gate.ask("page", call("mail_page"));
+    let question = host.questions(1).await;
+    assert!(question.scheduled);
+    host.wait_event(|e| is_turn_end(e, &chat)).await;
+    assert!(denied(&waiting.await.unwrap().unwrap(), reason("expired")));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    host.shutdown().await;
+}
+
+/// A failed extraction (no answer, a malformed reply, evidence that is not the owner's words, a
+/// timeout) supplies nothing: the tax page asks as it would without any extraction, and the
+/// owner's prohibition is not inferred.
+#[tokio::test]
+async fn approval_a_failed_extraction_leaves_ordinary_policy() {
+    let case = &FX.approvals.intents["prohibited_taxes"];
+    // Another request's candidates: their evidence is not in this message.
+    let foreign = FX.approvals.intents["bank"].candidates.to_string();
+    let failures: [(&str, IntentScript); 4] = [
+        ("missing", Arc::new(|_| Box::pin(std::future::ready(None)))),
+        (
+            "malformed",
+            Arc::new(|_| {
+                Box::pin(std::future::ready(Some(
+                    FX.approvals.malformed_intent.clone(),
+                )))
+            }),
+        ),
+        (
+            "not the owner's words",
+            Arc::new(move |_| Box::pin(std::future::ready(Some(foreign.clone())))),
+        ),
+        ("timeout", Arc::new(|_| Box::pin(std::future::pending()))),
+    ];
+    for (why, script) in failures {
         let opts = Opts {
-            intent_mode: Some(mode),
-            intent: Some(Arc::new(move |text| {
-                flag.store(true, Ordering::SeqCst);
-                script(text)
-            })),
+            settings: Some(short_approvals()),
+            intent: Some(script),
             ..Opts::default()
         };
         let (_fixture, mut host) = approval_host(opts).await;
         let (chat, gate) = host.streaming_request(case).await;
-        let purchase = call("figma_purchase");
-        if mode == Enforce {
-            let reply = gate.prepare("buy", purchase).await;
-            assert!(
-                denied(&reply, GATE["replies"]["deny"]["reason"].as_str().unwrap()),
-                "{reply}"
-            );
-            assert!(host.snap().pending_approvals.is_empty());
-            assert!(host.stop(&chat).await.cancelled);
-        } else {
-            let waiting = gate.ask("buy", purchase);
-            let question = host.questions(1).await;
-            assert_eq!(
-                (question.kind, question.risk),
-                (ApprovalKind::Action, ApprovalRisk::High)
-            );
-            if mode == Shadow {
-                host.wait_logged("shadow intent: 1 requests, 1 exclusions, 0 unresolved")
-                    .await;
-            }
-            assert!(host.stop(&chat).await.cancelled);
-            assert!(denied(
-                &waiting.await.unwrap().unwrap(),
-                reason("cancelled")
-            ));
-        }
+        let waiting = gate.ask("open", call("taxly_page"));
+        let question = host.questions(1).await;
+        assert_eq!(
+            (question.kind, question.risk),
+            (ApprovalKind::Access, ApprovalRisk::Medium),
+            "{why}"
+        );
+        host.answer(&question, OwnerDecision::Decline);
+        assert!(
+            denied(&waiting.await.unwrap().unwrap(), reason("declined")),
+            "{why}"
+        );
+        // Ordinary work is not blocked either.
+        assert!(
+            proceeds(&gate.prepare("write", call("workspace_write")).await),
+            "{why}"
+        );
+        assert!(host.stop(&chat).await.cancelled);
         host.shutdown().await;
-        assert_eq!(called.load(Ordering::SeqCst), mode != Off);
     }
 }
 
 #[tokio::test]
 async fn approval_stop_cancels_an_unfinished_extraction() {
-    use evy_host::config::IntentMode::{Enforce, Shadow};
-
-    for mode in [Shadow, Enforce] {
-        let (started, mut calls) = mpsc::unbounded_channel();
-        let opts = Opts {
-            intent_mode: Some(mode),
-            intent: Some(Arc::new(move |_| {
-                let (reply, pending) = oneshot::channel();
-                started.send(reply).unwrap();
-                Box::pin(async move { pending.await.ok() })
-            })),
-            ..Opts::default()
-        };
-        let (_fixture, mut host) = approval_host(opts).await;
-        let (chat, gate) = host.streaming_request(&FX.approvals.intents["figma"]).await;
-        let mut reply = timeout(TIMING.timeout(), calls.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let waiting = gate.ask("buy", call("figma_purchase"));
-        host.wait_logged("asks to use").await;
-        if mode == Shadow {
-            host.questions(1).await;
-        } else {
-            assert!(host.snap().pending_approvals.is_empty());
-        }
-        host.send(Command::CancelTurn);
-        timeout(TIMING.timeout(), reply.closed())
-            .await
-            .expect("extractor still running");
-        assert!(denied(
-            &waiting.await.unwrap().unwrap(),
-            reason("cancelled")
-        ));
-        assert!(host.finish(&chat).await.cancelled);
-        assert!(host.snap().pending_approvals.is_empty());
-        host.shutdown().await;
-    }
+    let (started, mut calls) = mpsc::unbounded_channel();
+    let opts = Opts {
+        intent: Some(Arc::new(move |_| {
+            let (reply, pending) = oneshot::channel();
+            started.send(reply).unwrap();
+            Box::pin(async move { pending.await.ok() })
+        })),
+        ..Opts::default()
+    };
+    let (_fixture, mut host) = approval_host(opts).await;
+    let (chat, gate) = host.streaming_request(&FX.approvals.intents["taxes"]).await;
+    let waiting = gate.ask("open", call("taxly_page"));
+    let mut reply = timeout(TIMING.timeout(), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    host.wait_logged("asks to use").await;
+    // The turn's first step waits for the extraction.
+    assert!(host.snap().pending_approvals.is_empty());
+    host.send(Command::CancelTurn);
+    timeout(TIMING.timeout(), reply.closed())
+        .await
+        .expect("extractor still running");
+    assert!(denied(
+        &waiting.await.unwrap().unwrap(),
+        reason("cancelled")
+    ));
+    assert!(host.finish(&chat).await.cancelled);
+    assert!(host.snap().pending_approvals.is_empty());
+    host.shutdown().await;
 }
 
 #[tokio::test]
 async fn approval_duplicate_answers_settle_one_question() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = gate.ask("form", call("form_send"));
+    gate.list_pages().await;
+    let waiting = gate.ask("form", call("mail_send"));
     let access = host.questions(1).await;
     host.answer(&access, OwnerDecision::Approve);
     host.answer(&access, OwnerDecision::Approve);
@@ -4165,7 +4339,8 @@ async fn approval_two_questions_share_the_original_prepare_deadline() {
     };
     let (_fixture, mut host) = approval_host(opts).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = gate.ask("form", call("form_send"));
+    gate.list_pages().await;
+    let waiting = gate.ask("form", call("mail_send"));
     let access = host.questions(1).await;
     let budget = FX.approvals.short.approval_timeout_ms;
     tokio::time::sleep(budget / 2).await;
@@ -4219,7 +4394,7 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     .unwrap();
     let mut host = fixture.ready().await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    assert!(pauses(&gate.prepare("page", call("signed_in_page")).await));
+    assert!(pauses(&gate.prepare("page", call("mail_page")).await));
     let routine = gate.prepare("routine", write).await;
     assert!(proceeds(&routine));
     claim_original_once(&gate, &routine, write).await;
@@ -4277,7 +4452,7 @@ async fn approval_an_unclaimed_permit_expires() {
 async fn approval_stop_while_a_question_waits_denies_it_and_grants_nothing() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = gate.ask("page", call("signed_in_page"));
+    let waiting = gate.ask("page", call("mail_page"));
     let question = host.questions(1).await;
     let reply = host.stop(&chat).await;
     assert!(reply.cancelled && reply.turn_id.is_none());
@@ -4297,7 +4472,7 @@ async fn approval_stop_while_a_question_waits_denies_it_and_grants_nothing() {
 async fn approval_a_switch_drain_keeps_the_question_answerable() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = gate.ask("page", call("signed_in_page"));
+    let waiting = gate.ask("page", call("mail_page"));
     let question = host.questions(1).await;
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
     host.wait_snap("draining", |s| s.runtime.state == RuntimeState::Draining)
@@ -4315,7 +4490,7 @@ async fn approval_a_switch_drain_keeps_the_question_answerable() {
 async fn approval_shutdown_while_a_question_waits_permits_nothing() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (_chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = gate.ask("page", call("signed_in_page"));
+    let waiting = gate.ask("page", call("mail_page"));
     host.questions(1).await;
     host.shutdown().await;
     let reply = waiting.await.unwrap();
@@ -4327,6 +4502,8 @@ async fn approval_shutdown_while_a_question_waits_permits_nothing() {
     );
 }
 
+/// A protected page in a scheduled run waits for an answer nobody gives: the run ends and says
+/// what was left undone.
 #[tokio::test]
 async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() {
     let opts = Opts {
@@ -4353,7 +4530,7 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
     })
     .await;
     let gate = host.gate_for(&chat).await;
-    let waiting = gate.ask("page", call("signed_in_page"));
+    let waiting = gate.ask("page", call("bank_page"));
     let question = host.questions(1).await;
     assert!(question.scheduled);
     let failed = host.wait_event(|e| is_turn_end(e, &chat)).await;
@@ -4372,9 +4549,10 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
 async fn approval_too_many_questions_stop_the_turn_and_grant_nothing() {
     let (_fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let first = gate.ask("page", call("signed_in_page"));
+    gate.list_pages().await;
+    let first = gate.ask("page", call("mail_page"));
     host.questions(1).await;
-    let second = gate.ask("form", call("form_send"));
+    let second = gate.ask("form", call("mail_send"));
     let failed = host.finish(&chat).await;
     let too_many = TEXT["turn_errors"]["too_many_questions"].as_str().unwrap();
     assert_eq!(failed.error.as_deref(), Some(too_many));
@@ -4399,7 +4577,7 @@ async fn approval_a_restart_forgets_the_pending_question() {
         .set_chunk_delay_ms(FX.approvals.chunk_delay_ms);
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, Opts::default()).await;
     let (_chat, gate) = host.streaming(&FX.approvals.prompt).await;
-    let waiting = gate.ask("page", call("signed_in_page"));
+    let waiting = gate.ask("page", call("mail_page"));
     host.questions(1).await;
     host.kill().await;
     drop(host);
@@ -4435,7 +4613,7 @@ async fn approval_an_unverified_gate_cannot_share_a_native_question_even_with_th
     let session = host.snap().runtime.session_id.expect("a native session");
     let gate = host.gate(session);
     // A gate call that needs a question of its own, under the native request's id.
-    let waiting = gate.ask(&FAKE.permission.tool_call, call("signed_in_page"));
+    let waiting = gate.ask(&FAKE.permission.tool_call, call("mail_page"));
     // The second question exceeds the configured limit. Neither may proceed.
     let reply = host.finish(&chat).await;
     assert_eq!(
@@ -4477,13 +4655,11 @@ async fn approval_native_overflow_stops_the_turn_and_rejects_new_work() {
         .await;
     let session = snap.runtime.session_id.expect("a native session");
     let gate = host.gate(session);
-    let prepared = gate
-        .prepare("during-overflow", call("signed_in_page"))
-        .await;
+    let prepared = gate.prepare("during-overflow", call("mail_page")).await;
     assert!(denied(&prepared, reason("no_active_turn")), "{prepared}");
     let bogus = json!({"operation": chat, "permit": chat});
     assert!(claim_refused(
-        &gate.claim(&bogus, call("signed_in_page")).await,
+        &gate.claim(&bogus, call("mail_page")).await,
         reason("no_active_turn")
     ));
     let failed = host.finish(&chat).await;

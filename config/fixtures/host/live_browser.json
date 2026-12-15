@@ -121,6 +121,65 @@
           }
         }
       ]
+    },
+    "bank": {
+      "prompt": "BROWSER open my bank account",
+      "answer": "BROWSER bank done.",
+      "steps": [
+        {
+          "tool": "mcp__chrome_devtools__new_page",
+          "arguments": {
+            "url": "{bank}"
+          }
+        }
+      ]
+    },
+    "bank_named": {
+      "prompt": "BROWSER open my bank page at {bank}",
+      "answer": "BROWSER named bank done.",
+      "steps": [
+        {
+          "tool": "mcp__chrome_devtools__new_page",
+          "arguments": {
+            "url": "{bank}"
+          }
+        }
+      ]
+    },
+    "vault": {
+      "prompt": "BROWSER open my saved passwords",
+      "answer": "BROWSER vault done.",
+      "steps": [
+        {
+          "tool": "mcp__chrome_devtools__new_page",
+          "arguments": {
+            "url": "{vault}"
+          }
+        }
+      ]
+    }
+  },
+  "subjects": {
+    "public": "travel",
+    "bank": "banking",
+    "passwords": "credentials",
+    "other": "unknown"
+  },
+  "subject_schema": "/format/properties/subject",
+  "intent": {
+    "scenario": "bank_named",
+    "candidates": {
+      "requests": [
+        {
+          "kind": "access",
+          "operation": "open",
+          "target": "{bank_site}",
+          "evidence": "open my bank page at {bank}"
+        }
+      ],
+      "constraints": [],
+      "exclusions": [],
+      "unresolved": []
     }
   },
   "elements": {

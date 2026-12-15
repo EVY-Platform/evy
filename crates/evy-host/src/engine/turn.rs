@@ -394,7 +394,7 @@ impl Core {
         });
         // Scheduled turns carry no owner instruction, so nothing is extracted for them.
         if !is_scheduled {
-            self.start_intent(op, text, selections);
+            self.defer_intent(text, selections);
             let event = self
                 .turn
                 .as_ref()

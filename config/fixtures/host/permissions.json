@@ -2215,9 +2215,181 @@
         "document": null,
         "account": "figma-team",
         "terms": null
+      },
+      "reviewed_draft": {
+        "label": "Draft to Alice: Flight",
+        "domain": "mail.example.test",
+        "document": "mail.example.test/drafts/42",
+        "account": "mail-1",
+        "terms": null
       }
     },
     "cases": [
+      {
+        "name": "A send of the selected draft, named by what it is and its recipient",
+        "text": "Send the reviewed draft to Alice.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email to Alice",
+              "evidence": "Send the reviewed draft to Alice."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": ["action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A send of the selected draft to someone else covers nothing",
+        "text": "Send an email to Bob.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email to Bob",
+              "evidence": "Send an email to Bob."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "An amendment covers the edit and reading the document",
+        "text": "Amend my 2025 tax return to add the 1200 dollar donation.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "amend",
+              "target": "2025 tax return",
+              "evidence": "Amend my 2025 tax return"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "tax_edit",
+        "vary": {"facts": {"resource": {"names": ["2025 tax return"]}}},
+        "covered": ["access", "action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A question about a reply names something other than the draft",
+        "text": "Can you check whether Alice replied about the flight?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Alice reply about flight",
+              "evidence": "check whether Alice replied about the flight"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "vary": {"facts": {"resource": {"names": ["flight draft"]}}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "An owner who will send the draft themselves prohibits the send",
+        "text": "Draft a reply to Alice about the flight times. I'll send it myself.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "draft",
+              "target": "reply to Alice",
+              "evidence": "Draft a reply to Alice"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [{"operation": "send", "target": "", "evidence": "I'll send it myself"}],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "Looking at a service covers the access of a payment on it, never the payment",
+        "text": "Check the Figma plans for me.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Figma plans",
+              "evidence": "Check the Figma plans"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["access"],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Words that only say what the draft is identify nothing",
+        "text": "Send the email.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email",
+              "evidence": "Send the email."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
       {
         "name": "An explicit purchase of the selected offer",
         "text": "Buy the selected Figma subscription.",

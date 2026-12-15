@@ -17,6 +17,7 @@
   "rank_refresh_ms": 30000,
   "approval_timeout_ms": 120000,
   "intent_timeout_ms": 30000,
+  "page_subject_timeout_ms": 5000,
   "grant_lifetime_ms": 2592000000,
   "backoff_multiplier": 2,
   "restart_attempts": 5

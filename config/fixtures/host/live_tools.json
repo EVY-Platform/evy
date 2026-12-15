@@ -17,7 +17,8 @@
         "ps": "/api/ps",
         "show": "/api/show",
         "models": "/v1/models",
-        "completions": "/v1/chat/completions"
+        "completions": "/v1/chat/completions",
+        "chat": "/api/chat"
       },
       "version": "0.40.21",
       "architecture": "qwen35",
