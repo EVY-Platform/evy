@@ -1675,7 +1675,6 @@ mod live {
         if !left.is_empty() {
             bail!("runtime processes left after shutdown: {left:?}");
         }
-        println!("screenshots: no runtime process left");
         result
     }
 

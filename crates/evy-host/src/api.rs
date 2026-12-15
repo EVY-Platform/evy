@@ -714,7 +714,7 @@ impl Default for RuntimeStatus {
 pub enum RuntimeState {
     #[default]
     Stopped,
-    /// `step` is the latest `ProgressSink` report, e.g. "building image…".
+    /// `step` is the latest `ProgressSink` report, e.g. "checking the Pi install…".
     Preparing {
         step: String,
     },

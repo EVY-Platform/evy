@@ -1189,7 +1189,6 @@ impl HermesSessionContract {
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionFeaturesContract {
     /// Must equal the version recorded in an exported model bundle.
-    #[allow(dead_code)] // read when a bundle is loaded
     pub version: u32,
     pub fields: Vec<FeatureField>,
     pub targets: Vec<FeatureTarget>,
@@ -1201,7 +1200,6 @@ pub(crate) struct FeatureField {
     pub name: String,
     /// Only categorical inputs exist today; deserialising rejects any other type.
     #[serde(rename = "type")]
-    #[allow(dead_code)]
     pub kind: FeatureKind,
     /// Which trusted component supplies the fact.
     #[allow(dead_code)] // provenance, audited by the training pipeline

@@ -154,23 +154,7 @@
         "tool_call_id": "call-1",
         "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {},
-        "observed": {
-          "browser": {
-            "final_url": "https://accounts.example.test/transfer",
-            "navigation": "redirect",
-            "form": {
-              "action": "https://accounts.example.test/transfer",
-              "method": "post",
-              "recipients": [
-                {
-                  "name": "payee",
-                  "value": "Fictional Payee"
-                }
-              ]
-            },
-            "authenticated": true
-          }
-        }
+        "observed": {}
       },
       "mcp_request": {
         "jsonrpc": "2.0",

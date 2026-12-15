@@ -22,7 +22,9 @@
 //! variable, or EVY cannot inspect it) is left running and logged once, without its command line.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+#[cfg(test)]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -57,7 +59,8 @@ impl LaunchSpec {
     }
 
     /// The value the child gets for `name`.
-    pub fn env_value(&self, name: &str) -> Option<&OsStr> {
+    #[cfg(test)]
+    pub(crate) fn env_value(&self, name: &str) -> Option<&OsStr> {
         self.env
             .iter()
             .find(|(k, _)| k == name)
@@ -65,7 +68,7 @@ impl LaunchSpec {
     }
 
     /// The command line, for logs and the debug panel.
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         std::iter::once(self.program.to_string_lossy().into_owned())
             .chain(self.args.iter().cloned())
             .collect::<Vec<_>>()
@@ -86,7 +89,7 @@ pub fn signal_group(group: u32, signal: i32) -> bool {
 }
 
 /// Some process of group `group` still exists.
-pub fn group_alive(group: u32) -> bool {
+pub(crate) fn group_alive(group: u32) -> bool {
     let Ok(group) = libc::pid_t::try_from(group) else {
         return false;
     };
@@ -113,7 +116,7 @@ pub async fn stop_group(group: u32, grace: Duration, poll: Duration) -> bool {
 }
 
 /// Waits up to `limit` for group `group` to be gone.
-pub async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
+async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         if !group_alive(group) {
@@ -131,7 +134,7 @@ pub async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
 /// script makes; the start time does not change with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProcessRecord {
+pub(crate) struct ProcessRecord {
     pub pid: u32,
     /// As the system reports it (seconds since the epoch).
     pub start_time: u64,
@@ -193,7 +196,7 @@ impl ProcessRecord {
 
     /// The recorded process still runs: the pid started at the recorded time, its command line
     /// contains the marker, and it still leads its process group.
-    pub fn is_running(&self) -> bool {
+    fn is_running(&self) -> bool {
         inspect(self.pid).is_some_and(|(start_time, command)| {
             start_time == self.start_time && command.iter().any(|arg| arg.contains(&self.marker))
         }) && leads_group(self.pid)
@@ -202,7 +205,7 @@ impl ProcessRecord {
 
 /// Ends the process group recorded at `path` if its leader is still the recorded process, and
 /// removes the record. True if something was ended.
-pub async fn end_recorded(path: &Path, grace: Duration, poll: Duration) -> Result<bool> {
+pub(crate) async fn end_recorded(path: &Path, grace: Duration, poll: Duration) -> Result<bool> {
     let Some(record) = ProcessRecord::read(path) else {
         return remove_record(path).map(|()| false);
     };
@@ -244,7 +247,7 @@ pub struct MarkPlace {
 
 /// One launch's mark, as the gate applies it to every command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct CommandMark {
+pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
     pub variable: String,
     pub value: String,
@@ -276,7 +279,7 @@ struct Scan {
 
 /// What [`MarkPlace::end`] did.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Ending {
+pub(crate) struct Ending {
     /// How many marked processes it ended.
     pub ended: usize,
     /// Processes started from a marked one that carry no sign of the mark (or cannot be
@@ -292,7 +295,7 @@ fn shell_word(text: &str) -> String {
 impl MarkPlace {
     /// Writes a fresh mark for a new launch (a new file, so a new inode) and returns how the gate
     /// applies it. The value is unique to this data folder and this launch.
-    pub fn create(&self) -> Result<CommandMark> {
+    pub(crate) fn create(&self) -> Result<CommandMark> {
         let value = uuid::Uuid::new_v4().simple().to_string();
         let path = self
             .path
@@ -331,7 +334,7 @@ impl MarkPlace {
 
     /// Ends every process of this user that carries the recorded mark: SIGTERM, up to `grace` to
     /// go (one started meanwhile gets it too), then SIGKILL. Removes the mark file afterwards.
-    pub async fn end(&self, grace: Duration, poll: Duration) -> Result<Ending> {
+    pub(crate) async fn end(&self, grace: Duration, poll: Duration) -> Result<Ending> {
         let Some(mark) = self.recorded() else {
             return remove_record(&self.path).map(|()| Ending::default());
         };
@@ -369,7 +372,7 @@ impl MarkPlace {
 
     /// [`MarkPlace::end`], with what it did on `log`: the processes left running are named by
     /// their pid alone, in one warning.
-    pub async fn end_logged(
+    pub(crate) async fn end_logged(
         &self,
         grace: Duration,
         poll: Duration,

@@ -205,7 +205,7 @@ pub struct RuntimeDescription {
     pub versions: BTreeMap<String, String>,
 }
 
-/// Reports human-readable progress steps while an adapter prepares ("building image…").
+/// Reports human-readable progress steps while an adapter prepares ("checking the Pi install…").
 /// The engine turns each step into `RuntimeState::Preparing { step }`. Cheap to clone.
 #[derive(Clone)]
 pub struct ProgressSink {

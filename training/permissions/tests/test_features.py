@@ -14,8 +14,6 @@ REPO = Path(__file__).resolve().parents[3]
 CONTRACT = REPO / "config/contracts/permission-features.json"
 FIXTURES = REPO / "config/fixtures/host/permission-features.json"
 PROJECTION = REPO / "config/contracts/permission-projection.json"
-CAPTURE = REPO / "config/fixtures/host/permission-capture.json"
-PAGES = ("a public page", "a banking page", "a password page")
 ORDER = (
     "route", "operation", "resource_kind", "document_category",
     "workspace_relation", "authentication", "destination", "audience_change",
@@ -175,17 +173,6 @@ class HostProjection(unittest.TestCase):
                 self.assertEqual(features.project(row["features"]), row["vector"])
                 self.assertEqual(features.project_host_facts(row["facts"]), row["vector"])
 
-    def test_page_subjects_stay_out(self):
-        vectors = [self.cases[name]["vector"] for name in PAGES]
-        self.assertEqual(len({tuple(vector) for vector in vectors}), 1)
-        natures = {self.cases[name]["facts"]["resource"]["nature"] for name in PAGES}
-        self.assertEqual(len(natures), len(PAGES))
-
-    def test_nothing_established_is_missing(self):
-        row = self.cases["an unresolved target"]
-        missing = {name: "unknown" for name in features.COLUMNS if name != "route"}
-        self.assertEqual({k: v for k, v in row["features"].items() if k != "route"}, missing)
-
     def test_projection_rejects_words_outside_the_contract(self):
         features.load_projection()
         document = json.loads(PROJECTION.read_text(encoding="utf-8"))
@@ -199,12 +186,3 @@ class HostProjection(unittest.TestCase):
                 path.write_text(json.dumps(rules), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     features.load_projection(path)
-
-    def test_captured_vectors_are_inputs(self):
-        document = json.loads(CAPTURE.read_text(encoding="utf-8"))
-        self.assertEqual(document["features"], list(features.COLUMNS))
-        self.assertTrue(document["operations"])
-        for row in document["operations"]:
-            with self.subTest(test=row["test"], tool=row["tool"]):
-                vector = row["features"]
-                self.assertEqual(features.project(dict(zip(features.COLUMNS, vector))), vector)

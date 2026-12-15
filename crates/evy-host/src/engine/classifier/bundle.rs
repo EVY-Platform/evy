@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
-use data_encoding::HEXLOWER;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -381,9 +380,7 @@ pub(super) struct VerifiedBundle {
     pub models: Vec<Vec<u8>>,
 }
 
-pub(super) fn sha256(bytes: &[u8]) -> String {
-    HEXLOWER.encode(&Sha256::digest(bytes))
-}
+pub(super) use crate::runtime::install::sha256_hex as sha256;
 
 /// Read a whole file of at most `limit` bytes.
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
@@ -569,7 +566,7 @@ pub(super) fn stage(bundle: &Path) -> Result<PathBuf, LoadError> {
     let parent = staged.parent().map(Path::to_owned).unwrap_or_default();
     crate::config::create_private_dir(&parent).map_err(|e| fail(&parent, e))?;
     if staged.symlink_metadata().is_ok() && !intact(&staged, &files) {
-        remove(&staged).map_err(|e| fail(&staged, e))?;
+        crate::runtime::install::remove_path(&staged).map_err(|e| fail(&staged, e))?;
     }
     let name = bundle
         .file_name()
@@ -583,7 +580,7 @@ pub(super) fn stage(bundle: &Path) -> Result<PathBuf, LoadError> {
                 .map_err(|e| anyhow::anyhow!("staging {}: {e}", staged.display()))
         });
         if let Err(e) = written {
-            let _ = remove(&temporary);
+            let _ = crate::runtime::install::remove_path(&temporary);
             return Err(fail(&staged, e));
         }
     }
@@ -600,7 +597,7 @@ pub(super) fn stage(bundle: &Path) -> Result<PathBuf, LoadError> {
         let path = entry.path();
         let file = entry.file_name().to_string_lossy().into_owned();
         if path != staged && (file.starts_with(&own) || file.starts_with(&temporary_name)) {
-            remove(&path).map_err(|e| fail(&path, e))?;
+            crate::runtime::install::remove_path(&path).map_err(|e| fail(&path, e))?;
         }
     }
     Ok(staged)
@@ -611,7 +608,7 @@ fn write_all(dir: &Path, files: &[(String, &[u8])]) -> anyhow::Result<()> {
     for (name, bytes) in files {
         crate::runtime::write_atomic(&dir.join(name), bytes)?;
     }
-    set_mode(dir, crate::contracts::FILES.sealed_dir_mode)
+    crate::runtime::install::set_mode(dir, crate::contracts::FILES.sealed_dir_mode)
 }
 
 /// A real folder holding exactly the packaged files, as regular files with the packaged bytes.
@@ -632,19 +629,6 @@ fn intact(dir: &Path, files: &[(String, &[u8])]) -> bool {
             path.symlink_metadata().is_ok_and(|m| m.is_file())
                 && std::fs::read(&path).is_ok_and(|found| found == *bytes)
         })
-}
-
-fn remove(path: &Path) -> anyhow::Result<()> {
-    if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        set_mode(path, crate::contracts::FILES.private_dir_mode)?;
-    }
-    crate::runtime::install::remove_path(path)
-}
-
-fn set_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .map_err(|e| anyhow::anyhow!("setting the mode of {}: {e}", path.display()))
 }
 
 /// `<dir>/<head>.<extension>`.
@@ -1037,7 +1021,8 @@ pub(super) mod tests {
         assert_eq!(stage(&bundle).unwrap(), staged, "an intact copy is kept");
 
         // A changed model is noticed at the next start and written again.
-        set_mode(&staged, crate::contracts::FILES.private_dir_mode).unwrap();
+        crate::runtime::install::set_mode(&staged, crate::contracts::FILES.private_dir_mode)
+            .unwrap();
         let model = model_path(&staged, Head::Risk);
         let mut bytes = std::fs::read(&model).unwrap();
         bytes[0] ^= 1;

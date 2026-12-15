@@ -380,10 +380,6 @@ impl ThrowawayBrowser {
             tokio::time::sleep(TIMING.poll()).await;
         }
         assert!(!self.profile.exists());
-        eprintln!(
-            "{:?}: no process left and the profile is gone",
-            self.browser
-        );
     }
 
     fn end(&mut self) {

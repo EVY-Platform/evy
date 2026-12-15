@@ -1012,7 +1012,7 @@ fn clicking_hermes_sends_switch_runtime(cx: &mut TestAppContext) {
 fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut TestAppContext) {
     let mut preparing = ready_snapshot();
     preparing.runtime.state = RuntimeState::Preparing {
-        step: "building image…".into(),
+        step: "checking the Pi install…".into(),
     };
     let (app, cx, mut fx) = open_app(cx, preparing);
     let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
@@ -1021,7 +1021,7 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     let r = reason(&app, cx).expect("disabled while preparing");
     assert!(r.contains("getting Pi ready"), "{r}");
     let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
-    assert_eq!(status.as_ref(), "Preparing Pi: building image…");
+    assert_eq!(status.as_ref(), "Preparing Pi: checking the Pi install…");
 
     // Typing still works (a draft), but Enter does not send it.
     cx.simulate_input("draft");
@@ -1046,7 +1046,7 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
 
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Failed {
-            error: "container exited".into(),
+            error: "Pi did not start".into(),
         };
         s.switch = None;
     });
@@ -1127,7 +1127,7 @@ fn new_chat_clears_the_selection(cx: &mut TestAppContext) {
 fn the_window_asks_for_the_chat_list_before_the_runtime_is_ready(cx: &mut TestAppContext) {
     let mut preparing = ready_snapshot();
     preparing.runtime.state = RuntimeState::Preparing {
-        step: "building image…".into(),
+        step: "checking the Pi install…".into(),
     };
     let (app, cx, fx) = open_app_holding_history(cx, preparing);
     // Asked at once; New chat stays empty and nothing else is read.
@@ -1509,7 +1509,7 @@ fn a_rollback_highlights_the_runtime_evy_is_going_back_to(cx: &mut TestAppContex
 fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     let mut preparing = ready_snapshot();
     preparing.runtime.state = RuntimeState::Preparing {
-        step: "building image…".into(),
+        step: "checking the Pi install…".into(),
     };
     let (app, cx, mut fx) = open_app(cx, preparing);
     let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {

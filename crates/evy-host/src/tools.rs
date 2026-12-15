@@ -2,9 +2,6 @@
 //! permission route beside it ([`permissions`]). The two share one loopback listener and the
 //! active turn, and nothing else: each has its own route and its own credentials.
 
-// The route is complete on its own. The engine refuses every call until the approval state
-// decides them, so what only a decision uses is not read yet.
-#[allow(dead_code)]
 pub(crate) mod permissions;
 
 use std::net::{SocketAddr, TcpListener};

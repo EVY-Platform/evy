@@ -279,7 +279,6 @@ impl RuntimeGuard {
         loop {
             let left = processes_under(&self.roots);
             if left.is_empty() {
-                eprintln!("no runtime process left under {:?}", self.roots);
                 return;
             }
             assert!(

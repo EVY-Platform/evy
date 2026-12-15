@@ -13,7 +13,7 @@
 //! scored and classified by whether it could change any table answer: a flag, or a resolved
 //! rating above low. A prediction that cannot leaves every table answer exactly as it was.
 //!
-//! Run with `cargo test -p evy-host --lib classifier::replay -- --nocapture` after
+//! Run with `cargo test -p evy-host --lib classifier::replay` after
 //! `scripts/fetch-classifier.sh`. `EVY_TEST_PERMISSION_BUNDLE` replays a candidate bundle.
 //! The measurement of time and memory is ignored by default, and wants a process of its own:
 //! `cargo test -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture`.
@@ -424,7 +424,12 @@ async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> 
 }
 
 async fn replay_capture(classifier: &Classifier) -> BTreeMap<String, Scored> {
-    assert_eq!(CAPTURE.features, projection::capture::columns());
+    assert_eq!(
+        CAPTURE.features,
+        super::features::columns()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    );
     let mut out: BTreeMap<String, Scored> = BTreeMap::new();
     for captured in &CAPTURE.operations {
         let route = captured.features[0].clone();
@@ -445,84 +450,6 @@ async fn replay_capture(classifier: &Classifier) -> BTreeMap<String, Scored> {
     out
 }
 
-fn total<'a, T: 'a>(rows: impl Iterator<Item = &'a T>, field: impl Fn(&T) -> usize) -> usize {
-    rows.map(field).sum()
-}
-
-fn print(replayed: &Replayed) {
-    println!(
-        "permissions.json: route/runtime, operations, table (proceed ask pause deny) -> joined, added checks, added prompts, pauses to questions, abstentions (access action risk category), timeouts"
-    );
-    let outcomes = |m: &BTreeMap<Outcome, usize>| {
-        [
-            Outcome::Proceed,
-            Outcome::Ask,
-            Outcome::Pause,
-            Outcome::Deny,
-        ]
-        .map(|o| m.get(&o).copied().unwrap_or_default().to_string())
-        .join(" ")
-    };
-    for (key, j) in &replayed.permissions {
-        let a = &j.scored.abstained;
-        println!(
-            "  {key}: {} ops, {} -> {}, +{} checks, +{} prompts on {} ops, {} pauses to questions, {} other changes, abstained {} {} {} {}, flagged {} {} {}, timeouts {}, failures {}",
-            j.scored.operations,
-            outcomes(&j.scored.table),
-            outcomes(&j.joined),
-            j.added_checks,
-            j.added_prompts,
-            j.operations_with_added_prompts,
-            j.pauses_to_questions,
-            j.other_changes,
-            a.access,
-            a.action,
-            a.risk,
-            a.category,
-            j.scored.flagged.access,
-            j.scored.flagged.action,
-            j.scored.flagged.risk,
-            j.scored.timeouts,
-            j.scored.failures,
-        );
-    }
-    let p = || replayed.permissions.values();
-    println!(
-        "  all: {} ops, +{} checks, +{} prompts, {} pauses to questions, {} timeouts",
-        total(p(), |j| j.scored.operations),
-        total(p(), |j| j.added_checks),
-        total(p(), |j| j.added_prompts),
-        total(p(), |j| j.pauses_to_questions),
-        total(p(), |j| j.scored.timeouts),
-    );
-    println!("permission_replays.json, by which parts ran:");
-    for (label, r) in &replayed.replays {
-        println!("  {label}: {r:?}");
-    }
-    println!(
-        "permission-capture.json: route/runtime, operations, recorded table outcome, abstentions, flags, resolved risk, could change"
-    );
-    for (key, s) in &replayed.capture {
-        let a = &s.abstained;
-        println!(
-            "  {key}: {} ops, table {}, abstained {} {} {} {}, flagged {} {} {}, risk {:?}, could change {}, timeouts {}, failures {}",
-            s.operations,
-            outcomes(&s.table),
-            a.access,
-            a.action,
-            a.risk,
-            a.category,
-            s.flagged.access,
-            s.flagged.action,
-            s.flagged.risk,
-            s.risk,
-            s.could_change,
-            s.timeouts,
-            s.failures,
-        );
-    }
-}
-
 /// Every fixture operation and every captured one, through the table and through the join.
 #[tokio::test]
 async fn host_replay_matches_the_recorded_counts() {
@@ -532,7 +459,6 @@ async fn host_replay_matches_the_recorded_counts() {
         capture: replay_capture(&classifier).await,
         replays: replay_sequences(&classifier).await,
     };
-    print(&replayed);
     // The join never removes a check, so nothing but a pause or a proceed may change.
     for (key, j) in &replayed.permissions {
         assert_eq!(

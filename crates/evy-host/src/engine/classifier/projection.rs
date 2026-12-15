@@ -523,9 +523,7 @@ pub mod capture {
         /// A `complete` call: a browser step's reply tells which pages are open.
         pub fn complete(&mut self, call: &Value) -> Result<()> {
             let request: CompleteRequest = fields(call)?;
-            if let Some((tool, arguments)) = self.prepared.get(&request.operation)
-                && facts::is_browser_tool(self.runtime, tool)
-            {
+            if let Some((tool, arguments)) = self.prepared.get(&request.operation) {
                 self.pages.learn(
                     self.runtime,
                     tool,
@@ -536,11 +534,6 @@ pub mod capture {
             }
             Ok(())
         }
-    }
-
-    /// The classifier input names, in model order.
-    pub fn columns() -> Vec<String> {
-        super::features::columns().map(str::to_owned).collect()
     }
 
     /// Whether `vector` is one whole classifier input, each value one of its field's.
@@ -923,7 +916,7 @@ mod tests {
             case("a form submission").vector
         );
         assert_eq!(
-            capture::columns().len(),
+            super::super::features::columns().count(),
             case("a form submission").vector.len()
         );
         assert!(capture::check(&["file".to_owned()]).is_err());
@@ -950,24 +943,16 @@ mod tests {
             "../../../../../config/fixtures/host/permission-capture.json"
         ))
         .unwrap();
-        assert_eq!(captured.features, capture::columns());
+        assert_eq!(
+            captured.features,
+            super::super::features::columns()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        );
         assert!(!captured.operations.is_empty());
         for operation in &captured.operations {
             capture::check(&operation.features)
                 .unwrap_or_else(|e| panic!("{}: {e:#}", operation.test));
-        }
-    }
-
-    #[test]
-    fn projection_vectors_are_classifier_inputs() {
-        for case in &FX.projections {
-            let features: Map<String, Value> = case.features.clone();
-            assert_eq!(
-                super::super::features::encode(&features).unwrap(),
-                case.vector,
-                "{}",
-                case.name
-            );
         }
     }
 }

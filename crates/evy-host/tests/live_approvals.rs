@@ -799,7 +799,6 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
                 || own.iter().any(|prefix| line.starts_with(prefix.as_str()))
         })
         .collect();
-    eprintln!("[{kind}] runtime variables a command sees: {leaked:?}");
     assert!(
         !env.contains(bench.permissions.token()),
         "the gate credential"

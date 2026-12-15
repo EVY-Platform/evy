@@ -76,29 +76,15 @@ pub(crate) enum ExecutorRequest {
     /// After the attempt. Answer once the outcome is recorded; dropping the reply tells the gate
     /// it was not.
     Complete {
+        // The route tests assert these. Production records the request and answers the reply.
+        #[cfg_attr(not(test), allow(dead_code))]
         runtime: RuntimeKind,
         /// `None` when no turn was active any more: the outcome is recorded all the same.
+        #[cfg_attr(not(test), allow(dead_code))]
         generation: Option<u64>,
         request: CompleteRequest,
         reply: oneshot::Sender<()>,
     },
-}
-
-impl ExecutorRequest {
-    /// Answer without allowing anything, when the engine cannot decide this call.
-    pub(crate) fn refuse(self) {
-        let reason = || PREFLIGHT.reasons.unavailable.clone();
-        match self {
-            ExecutorRequest::Prepare { reply, .. } => {
-                let _ = reply.send(PrepareReply::Deny { reason: reason() });
-            }
-            ExecutorRequest::Claim { reply, .. } => {
-                let _ = reply.send(ClaimReply::Refused { reason: reason() });
-            }
-            // Dropping the reply says the outcome was not recorded.
-            ExecutorRequest::Complete { .. } => {}
-        }
-    }
 }
 
 /// What a gate may ask.
@@ -1091,46 +1077,6 @@ mod tests {
             }),
             replies.refused
         );
-    }
-
-    #[tokio::test]
-    async fn a_refused_call_allows_nothing() {
-        let (prepare, prepared) = oneshot::channel();
-        let (claim, claimed) = oneshot::channel();
-        let (complete, completed) = oneshot::channel();
-        let runtime = RuntimeKind::Pi;
-        let generation = fx().generation;
-        ExecutorRequest::Prepare {
-            runtime,
-            generation,
-            request: parsed(&fx().prepare),
-            reply: prepare,
-            deadline: tokio::time::Instant::now(),
-        }
-        .refuse();
-        ExecutorRequest::Claim {
-            runtime,
-            generation,
-            request: parsed(&fx().claim),
-            reply: claim,
-        }
-        .refuse();
-        ExecutorRequest::Complete {
-            runtime,
-            generation: Some(generation),
-            request: parsed(&fx().complete),
-            reply: complete,
-        }
-        .refuse();
-        let reason = PREFLIGHT.reasons.unavailable.clone();
-        assert_eq!(
-            prepared.await.unwrap(),
-            PrepareReply::Deny {
-                reason: reason.clone()
-            }
-        );
-        assert_eq!(claimed.await.unwrap(), ClaimReply::Refused { reason });
-        assert!(completed.await.is_err());
     }
 
     #[test]

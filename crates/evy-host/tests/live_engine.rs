@@ -1095,10 +1095,8 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
         let snap = host.snapshot.borrow();
         (snap.runtime.restart_count, snap.runtime.started_at_ms)
     };
-    eprintln!("processes before:\n{}", runtime_processes(&dir));
     kill_hermes_acp(&dir);
     let after = runtime_processes(&dir);
-    eprintln!("processes after:\n{after}");
     assert!(
         after.contains(&FX.hermes_gateway),
         "the gateway should still be running: {after}"

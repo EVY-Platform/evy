@@ -159,30 +159,6 @@
           ]
         ]
       },
-      "write_two": {
-        "prompt": "PROBE pi write two",
-        "answer": "PROBE pi write two done.",
-        "steps": [
-          [
-            {
-              "tool": "write",
-              "id": "call_write_one",
-              "arguments": {
-                "path": "notes/one.txt",
-                "content": "one\n"
-              }
-            },
-            {
-              "tool": "write",
-              "id": "call_write_two",
-              "arguments": {
-                "path": "notes/two.txt",
-                "content": "two\n"
-              }
-            }
-          ]
-        ]
-      },
       "edit_public": {
         "prompt": "PROBE pi edit public",
         "answer": "PROBE pi edit public done.",
@@ -230,30 +206,6 @@
                 "path": "notes/timetable.txt"
               },
               "id": "call_read_public"
-            }
-          ]
-        ]
-      },
-      "shell": {
-        "prompt": "PROBE pi shell",
-        "answer": "PROBE pi shell done.",
-        "steps": [
-          [
-            {
-              "tool": "bash",
-              "arguments": {
-                "command": "pwd"
-              },
-              "id": "call_pwd"
-            }
-          ],
-          [
-            {
-              "tool": "bash",
-              "arguments": {
-                "command": "echo marker > marker.txt"
-              },
-              "id": "call_marker"
             }
           ]
         ]

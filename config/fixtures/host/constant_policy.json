@@ -279,39 +279,5 @@
       "rule": null,
       "source": "# spec.get(\"source\", \"acp\") was the old fallback"
     }
-  ],
-  "dockerfile": [
-    {
-      "rule": "docker-literal",
-      "source": "ARG PI_VERSION=1.8.0"
-    },
-    {
-      "rule": "docker-literal",
-      "source": "ENV NODE_ENV=production"
-    },
-    {
-      "rule": "docker-literal",
-      "source": "ENV PI_HOME /home/node/.pi"
-    },
-    {
-      "rule": "docker-literal",
-      "source": "FROM node:24-slim"
-    },
-    {
-      "rule": null,
-      "source": "ARG PI_VERSION"
-    },
-    {
-      "rule": null,
-      "source": "ENV PI_HOME=${PI_HOME}"
-    },
-    {
-      "rule": null,
-      "source": "FROM ${NODE_IMAGE} AS build"
-    },
-    {
-      "rule": null,
-      "source": "# ARG PI_VERSION=1.8.0 (comment)"
-    }
   ]
 }

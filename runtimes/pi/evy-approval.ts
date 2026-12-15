@@ -508,9 +508,8 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/** Reports the outcome; EVY records it even when the turn has ended. Never throws. */
-	async function complete(entry: Prepared, outcome: string, noEffect?: boolean, reply?: string): Promise<void> {
+	async function complete(entry: Prepared, outcome: string, reply?: string): Promise<void> {
 		const fields: Record<string, unknown> = { operation: entry.operation, outcome };
-		if (noEffect !== undefined) fields.no_effect = noEffect;
 		if (reply !== undefined) fields.reply = reply;
 		try {
 			await ask(config, config.protocol.verbs.complete, fields, config.timeouts_ms.call);
@@ -714,7 +713,7 @@ export default function (pi: ExtensionAPI) {
 		const o = config.protocol.outcomes;
 		const reply = browser.reply_tools.includes(entry.tool) ? text.slice(0, browser.reply_chars) : undefined;
 		// An error may still have done something in the page.
-		await complete(entry, event.isError ? o.unknown : o.completed, undefined, reply);
+		await complete(entry, event.isError ? o.unknown : o.completed, reply);
 		if (!browser.server.unreachable.some((marker) => text.includes(marker))) return undefined;
 		return { content: [...event.content, { type: "text" as const, text: browser.server.first_step }] };
 	});

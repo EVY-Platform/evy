@@ -48,15 +48,13 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
-use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
 use crate::api::LogSink;
 use crate::config::{DataLayout, ToolSettings};
 use crate::contracts::{MCP, PREFLIGHT};
 use crate::runtime::browser::BrowserServer;
-use crate::runtime::install::HostEnvironment;
+use crate::runtime::install::{self, HostEnvironment};
 use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
 use crate::tools::permissions::{Outcome, PermissionEndpoint, Verb};
@@ -263,7 +261,7 @@ fn is_browser_tool(tool: &str) -> bool {
 }
 
 /// Refuses duplicate groups.
-pub fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
+pub(crate) fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for group in groups {
         ensure!(
@@ -298,7 +296,7 @@ pub fn blocked(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
 }
 
 /// Hermes' toolsets for `groups` of built-in tools (the browser server is named on its own).
-pub fn hermes_toolsets(groups: &[ToolGroup]) -> Vec<String> {
+pub(crate) fn hermes_toolsets(groups: &[ToolGroup]) -> Vec<String> {
     groups
         .iter()
         .filter_map(|group| CATALOG.hermes_toolsets.get(group).cloned())
@@ -323,13 +321,9 @@ fn source(kind: RuntimeKind) -> &'static str {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    HEXLOWER.encode(&Sha256::digest(bytes))
-}
-
 /// The packaged source's digest (hex SHA-256).
 fn digest(kind: RuntimeKind) -> String {
-    sha256_hex(source(kind).as_bytes())
+    install::sha256_hex(source(kind).as_bytes())
 }
 
 /// How a runtime's gate reaches the host's permission route.
@@ -383,12 +377,12 @@ pub fn staged(layout: &DataLayout, kind: RuntimeKind) -> StagedPolicy {
 
 /// Writes `kind`'s packaged gate to its directory, unless an intact copy is already there, and
 /// removes older copies. The directory appears whole or not at all.
-pub fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
+pub(crate) fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
     let policy = staged(layout, kind);
     let root = layout.policies_dir();
     crate::config::create_private_dir(&root)?;
     if policy.dir.symlink_metadata().is_ok() && policy.verify().is_err() {
-        remove_path(&policy.dir)?;
+        install::remove_path(&policy.dir)?;
     }
     if policy.dir.symlink_metadata().is_err() {
         let temporary = root.join(format!(
@@ -408,7 +402,7 @@ pub fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
                 .with_context(|| format!("staging {}", policy.dir.display()))
         });
         if let Err(error) = written {
-            let _ = remove_path(&temporary);
+            let _ = install::remove_path(&temporary);
             return Err(error);
         }
     }
@@ -424,7 +418,7 @@ pub fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
             .and_then(|n| n.to_str())
             .unwrap_or_default();
         if path != policy.dir && (name.starts_with(&own) || name.starts_with(&leftover)) {
-            remove_path(&path)?;
+            install::remove_path(&path)?;
         }
     }
     Ok(policy)
@@ -432,22 +426,12 @@ pub fn stage(layout: &DataLayout, kind: RuntimeKind) -> Result<StagedPolicy> {
 
 /// Leaves `dir` readable but not writable, as a gate requires of its directory.
 fn seal(dir: &Path) -> Result<()> {
-    set_mode(dir, crate::contracts::FILES.sealed_dir_mode)
+    install::set_mode(dir, crate::contracts::FILES.sealed_dir_mode)
 }
 
 /// Lets the owner change `dir` again (to rewrite the credential).
 fn unseal(dir: &Path) -> Result<()> {
-    set_mode(dir, crate::contracts::FILES.private_dir_mode)
-}
-
-fn set_mode(dir: &Path, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
-        .with_context(|| format!("setting the mode of {}", dir.display()))
-}
-
-fn remove_path(path: &Path) -> Result<()> {
-    crate::runtime::install::remove_path(path)
+    install::set_mode(dir, crate::contracts::FILES.private_dir_mode)
 }
 
 impl StagedPolicy {
@@ -461,13 +445,13 @@ impl StagedPolicy {
     }
 
     /// This launch's gate file.
-    pub fn credential(&self) -> PathBuf {
+    pub(crate) fn credential(&self) -> PathBuf {
         self.dir.join(&CATALOG.staging.credential)
     }
 
     /// The directory is a real directory holding only the gate source and the credential, as
     /// regular files, and the source is the packaged one.
-    pub fn verify(&self) -> Result<()> {
+    pub(crate) fn verify(&self) -> Result<()> {
         let staging = &CATALOG.staging;
         let meta = self
             .dir
@@ -495,7 +479,7 @@ impl StagedPolicy {
         let bytes = std::fs::read(&path)
             .with_context(|| format!("EVY's gate is missing at {}", path.display()))?;
         ensure!(
-            sha256_hex(&bytes) == digest(self.kind),
+            install::sha256_hex(&bytes) == digest(self.kind),
             "{} is not the gate EVY packaged",
             path.display()
         );
@@ -663,7 +647,7 @@ impl GateConfig {
 
 /// A launch's gate: staged, verified, credential written.
 #[derive(Clone, Debug)]
-pub struct Activation {
+pub(crate) struct Activation {
     pub policy: StagedPolicy,
     pub groups: Vec<ToolGroup>,
     /// The browser's MCP server, when the browser group is on.
@@ -679,7 +663,7 @@ impl Activation {
 
 /// What a launch tells its gate beyond the endpoint and the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GateLaunch {
+pub(crate) struct GateLaunch {
     /// The workspace the file tools may reach, and where every command starts.
     pub workspace: PathBuf,
     /// Hermes: the program its launcher runs as.
@@ -694,7 +678,7 @@ pub struct GateLaunch {
 /// The environment a command runs with: the owner's, not the runtime's. The gate applies it on
 /// top of the runtime's own environment, which is the toolchain's allow-list plus the launch.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct CommandEnvironment {
+pub(crate) struct CommandEnvironment {
     /// The owner's own value of each of `commands.owner_variables` the host has.
     pub set: BTreeMap<String, String>,
     /// The runtime's own variables, which a command does not see.
@@ -751,7 +735,7 @@ impl CommandEnvironment {
 /// The gate for one launch of `kind`, or `None` when native tools stay off.
 /// No group or no endpoint activates nothing. A group that is on, but whose staged gate is
 /// missing or not the packaged one, is logged on `log` and the launch continues without it.
-pub fn activate(
+pub(crate) fn activate(
     layout: &DataLayout,
     kind: RuntimeKind,
     groups: &[ToolGroup],
@@ -1074,7 +1058,7 @@ mod tests {
             stage(&layout, kind).unwrap();
         }
 
-        remove_path(policy.dir()).unwrap();
+        install::remove_path(policy.dir()).unwrap();
         assert!(!go(), "missing");
     }
 

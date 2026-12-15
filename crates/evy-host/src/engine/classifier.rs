@@ -247,13 +247,7 @@ enum Decision {
 /// One head's probabilities and decision.
 #[derive(Clone, Debug, PartialEq)]
 struct HeadPrediction {
-    /// Recorded class order.
-    pub classes: Vec<String>,
     pub probabilities: Vec<f64>,
-    /// The most probable class (the first of equals).
-    pub top: String,
-    /// Its lead over the runner-up.
-    pub margin: f64,
     /// The label `apply_head` resolves: the flagged class at or above the threshold, else the
     /// top class. `None` when the head abstains for a reason other than being shadow only.
     /// A shadow-only head keeps this label and still abstains.
@@ -394,11 +388,8 @@ fn decide(policy: &HeadPolicy, probabilities: Vec<f64>, evidence_verified: bool)
         (None, Mode::Threshold) => Decision::Clear,
     };
     HeadPrediction {
-        top: policy.classes.get(top).cloned().unwrap_or_default(),
         label: resolved.map(|i| policy.classes[i].clone()),
-        classes: policy.classes.clone(),
         probabilities,
-        margin,
         decision,
     }
 }

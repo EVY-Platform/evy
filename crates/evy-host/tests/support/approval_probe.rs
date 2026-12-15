@@ -48,7 +48,7 @@ use evy_host::runtime::hermes::HermesAdapter;
 use evy_host::runtime::install::HostEnvironment;
 use evy_host::runtime::pi::PiAdapter;
 use evy_host::runtime::policy::{self, GateEndpoint, StagedPolicy, ToolGroup};
-use evy_host::runtime::process::{self, LaunchSpec};
+use evy_host::runtime::process;
 use evy_host::runtime::{ProgressSink, RuntimeAdapter, RuntimeKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -423,7 +423,6 @@ async fn permission(
 /// How a sandbox starts its runtime.
 #[derive(Clone, Default)]
 struct Launch {
-    env: Vec<(String, String)>,
     /// Native tools behind EVY's packaged gate: the production adapter stages the gate, writes
     /// the profile and builds the launch.
     native: Option<GateEndpoint>,
@@ -555,13 +554,7 @@ impl Sandbox {
 
     /// With native tools on, the production launch (the adapter activates the gate and writes
     /// the profile); otherwise the profile as the test left it. Then this sandbox's additions.
-    fn finish_launch(&self, spec: &mut LaunchSpec) {
-        spec.env.extend(
-            self.launch
-                .env
-                .iter()
-                .map(|(name, value)| (name.into(), value.into())),
-        );
+    fn finish_launch(&self) {
         if self.launch.writable_gate && self.launch.native.is_some() {
             std::fs::set_permissions(
                 self.policy().dir(),
@@ -650,12 +643,12 @@ impl Sandbox {
     async fn connect_pi(&mut self) -> Result<ApprovalProbe, String> {
         self.stop().await;
         let adapter = self.pi_adapter();
-        let mut spec = match self.launch.native {
+        let spec = match self.launch.native {
             Some(_) => adapter.launch(&LogSink::discard()),
             None => adapter.run_spec(),
         }
         .expect("the Pi launch");
-        self.finish_launch(&mut spec);
+        self.finish_launch();
         let mut probe = ApprovalProbe::spawn(spec.command())?;
         probe.open(&self.workspace_text(), TIMING.live()).await?;
         Ok(probe)
@@ -665,13 +658,13 @@ impl Sandbox {
         let adapter = self.hermes_adapter();
         if self.gateway.is_none() {
             self.stop().await;
-            let mut gateway = match self.launch.native {
+            let gateway = match self.launch.native {
                 Some(_) => adapter.launch(&LogSink::discard()),
                 None => adapter.run_specs(),
             }
             .expect("the Hermes launch")
             .gateway;
-            self.finish_launch(&mut gateway);
+            self.finish_launch();
             let log = std::fs::File::create(self.gateway_log()).unwrap();
             let child = gateway
                 .command()
@@ -685,8 +678,8 @@ impl Sandbox {
         }
         // The ACP process reads the profile as it is now: a test edit since the gateway started
         // stays in place.
-        let mut acp = adapter.run_specs().expect("the Hermes launch").acp;
-        self.finish_launch(&mut acp);
+        let acp = adapter.run_specs().expect("the Hermes launch").acp;
+        self.finish_launch();
         // The gateway takes a moment to serve ACP: retry until it answers.
         let deadline = Instant::now() + TIMING.live();
         loop {
@@ -945,21 +938,11 @@ impl ApprovalProbe {
 
     /// Runs one prompt to its end, answering each permission request with `answer` after holding
     /// it for the settle time.
-    pub async fn prompt(&mut self, text: &str, answer: impl FnMut(&Value) -> Answer) -> Turn {
-        self.prompt_within(text, TIMING.live(), answer).await
-    }
-
-    /// [`ApprovalProbe::prompt`] with its own bound on the whole turn.
-    pub async fn prompt_within(
-        &mut self,
-        text: &str,
-        limit: Duration,
-        mut answer: impl FnMut(&Value) -> Answer,
-    ) -> Turn {
+    pub async fn prompt(&mut self, text: &str, mut answer: impl FnMut(&Value) -> Answer) -> Turn {
         let id = self.send_prompt(text).await;
         let mut turn = Turn::default();
         let mut waiting: VecDeque<(Instant, Value)> = VecDeque::new();
-        let deadline = Instant::now() + limit;
+        let deadline = Instant::now() + TIMING.live();
         loop {
             let next = waiting
                 .front()

@@ -115,20 +115,6 @@
       }
     },
     {
-      "why": "the variables of the former Docker launch are ignored: runtimes use the origin EVY uses",
-      "env": {
-        "EVY_DOCKER_HOSTNAME": "host.docker.internal",
-        "EVY_DOCKER_OLLAMA_URL": "http://host.docker.internal:31434/v1",
-        "EVY_ALLOW_CUSTOM_GATEWAY": "1",
-        "EVY_DOCKER": "/nonexistent/docker"
-      },
-      "expect": {
-        "ollama": "http://127.0.0.1:11434",
-        "runtime_base": "http://127.0.0.1:11434/v1",
-        "mcp": "http://127.0.0.1:4321/mcp"
-      }
-    },
-    {
       "why": "the data directory override",
       "env": {
         "EVY_DATA_DIR": "/tmp/evy-config-test"

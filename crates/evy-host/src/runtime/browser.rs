@@ -236,7 +236,7 @@ impl Catalog {
 }
 
 /// Browser support's install: the pinned servers and their Node.
-pub fn servers_plan() -> Result<&'static Plan> {
+fn servers_plan() -> Result<&'static Plan> {
     PLAN.as_ref().map_err(|e| anyhow!("{e}"))
 }
 
@@ -255,7 +255,7 @@ pub struct BrowserChoice {
 
 /// The owner's browser on `os`: the default browser `default_id` when it is supported, else the
 /// first of the preference that `installed` finds. `home` is the owner's home.
-pub fn choose(
+pub(crate) fn choose(
     os: Os,
     home: &str,
     default_id: Option<&str>,
@@ -298,7 +298,7 @@ pub fn choose(
 }
 
 /// The default browser's id in the reply of `os`'s probe, if it names one.
-pub fn default_id(os: Os, reply: &str) -> Option<String> {
+fn default_id(os: Os, reply: &str) -> Option<String> {
     match CATALOG.default_browser[&os].reply {
         ProbeReply::Line => reply
             .lines()
@@ -346,7 +346,7 @@ fn probe_default(os: Os, home: &str, host: &HostEnvironment) -> Option<String> {
 }
 
 /// The owner's own browser, as `host` (the owner's environment) shows it.
-pub fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
+fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
     let os = Os::current()?;
     let home = host
         .get(&CATALOG.home_variable)
@@ -357,7 +357,7 @@ pub fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
 
 /// The MCP server a runtime starts to reach the chosen browser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct BrowserServer {
+pub(crate) struct BrowserServer {
     /// The server's name in the runtime's profile.
     pub name: String,
     /// How both runtimes name the server's tools: this prefix and the tool's own name.
@@ -372,7 +372,7 @@ pub struct BrowserServer {
 }
 
 /// The server for `choice`, run from browser support's verified install.
-pub fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
+pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
     let entry = &CATALOG.browsers[&choice.browser];
     let rules = &CATALOG.servers[&entry.server];
     let launch: InstallLaunch = servers_plan()?.launch()?;
@@ -478,7 +478,19 @@ mod tests {
         home: String,
         choices: Vec<ChoiceCase>,
         replies: Vec<ReplyCase>,
+        /// Shared server arguments, environment and tool prefix.
+        server: ServerTemplate,
+        /// One row per browser and OS; the profile path is the only part that varies.
         servers: Vec<ServerCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ServerTemplate {
+        leading_args: Vec<String>,
+        trailing_args: Vec<String>,
+        env: BTreeMap<String, String>,
+        tools_prefix: String,
     }
 
     #[derive(Deserialize)]
@@ -507,10 +519,8 @@ mod tests {
     struct ServerCase {
         os: Os,
         browser: Browser,
-        /// The install's own arguments, then these.
-        args: Vec<String>,
-        env: BTreeMap<String, String>,
-        tools_prefix: String,
+        /// Follows `leading_args` and precedes `trailing_args`.
+        profile: String,
     }
 
     fn fixture() -> Fixture {
@@ -580,7 +590,11 @@ mod tests {
         let plan = servers_plan().unwrap();
         let installed = Installed::unchecked(plan, dir.path()).unwrap();
         let launch: InstallLaunch = plan.launch().unwrap();
+        let mut args = f.server.leading_args.clone();
         for case in &f.servers {
+            args.truncate(f.server.leading_args.len());
+            args.push(case.profile.clone());
+            args.extend(f.server.trailing_args.iter().cloned());
             let choice = BrowserChoice {
                 browser: case.browser,
                 user_data_dir: PathBuf::from(crate::contracts::fill(
@@ -590,17 +604,17 @@ mod tests {
             };
             let server = server(&choice, &installed).unwrap();
             let own = &launch.servers[&server.name];
-            assert_eq!(server.args.len(), own.args.len() + case.args.len());
+            assert_eq!(server.args.len(), own.args.len() + args.len());
             assert_eq!(
                 &server.args[own.args.len()..],
-                case.args.as_slice(),
+                args.as_slice(),
                 "{:?} on {}",
                 case.browser,
                 case.os.as_str()
             );
             assert!(server.command.starts_with(dir.path().to_str().unwrap()));
-            assert_eq!(server.env, case.env);
-            assert_eq!(server.tools_prefix, case.tools_prefix);
+            assert_eq!(server.env, f.server.env);
+            assert_eq!(server.tools_prefix, f.server.tools_prefix);
             assert_eq!(
                 server.first_step,
                 CATALOG.browsers[&case.browser].first_step

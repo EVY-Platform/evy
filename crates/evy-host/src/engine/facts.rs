@@ -290,17 +290,6 @@ pub(crate) fn derive_with(
     }
 }
 
-/// Whether `tool` is one of `runtime`'s browser tools.
-pub(crate) fn is_browser_tool(runtime: RuntimeKind, tool: &str) -> bool {
-    matches!(
-        TOOL_FACTS
-            .tools
-            .get(&runtime)
-            .and_then(|tools| tools.get(tool)),
-        Some(ToolRule::Browser { .. })
-    )
-}
-
 /// `runtime`'s browser tools whose reply lists the open pages.
 pub(crate) fn reply_tools(runtime: RuntimeKind) -> Vec<String> {
     (TOOL_FACTS.tools.get(&runtime).into_iter().flatten())

@@ -68,7 +68,7 @@ use crate::runtime::{
 };
 use crate::tools::ToolEndpoint;
 
-pub const IMPORT_SCRIPT: &str = include_str!("../../../../runtimes/hermes/import_session.py");
+const IMPORT_SCRIPT: &str = include_str!("../../../../runtimes/hermes/import_session.py");
 
 /// The `launch` section of `config/runtimes/hermes/install.json`. Templates may name the
 /// install's values, `{data}` (`HERMES_HOME`) and `{locks}` (the gateway's lock folder).
@@ -428,28 +428,6 @@ impl HermesAdapter {
         let socket = &LAUNCH.control_socket;
         let data = self.layout.hermes_data();
         let homes = [data.clone(), profile_dir(&data)];
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        for home in &homes {
-            let pointer = home.join(&socket.pointer);
-            if let Ok(text) = std::fs::read_to_string(&pointer)
-                && let Some(parent) = Path::new(text.trim()).parent()
-            {
-                dirs.push(parent.to_path_buf());
-            }
-            let _ = std::fs::remove_file(&pointer);
-            let name = format!(
-                "{}{}",
-                socket.dir_prefix,
-                socket_hash(home, socket.hash_chars)
-            );
-            let roots = socket
-                .dir_variables
-                .iter()
-                .filter_map(|variable| self.host_variable(variable))
-                .map(PathBuf::from)
-                .chain(socket.fallback_dirs.iter().cloned());
-            dirs.extend(roots.map(|root| root.join(&name)));
-        }
         let names: Vec<String> = homes
             .iter()
             .map(|home| {
@@ -460,6 +438,23 @@ impl HermesAdapter {
                 )
             })
             .collect();
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for (home, name) in homes.iter().zip(&names) {
+            let pointer = home.join(&socket.pointer);
+            if let Ok(text) = std::fs::read_to_string(&pointer)
+                && let Some(parent) = Path::new(text.trim()).parent()
+            {
+                dirs.push(parent.to_path_buf());
+            }
+            let _ = std::fs::remove_file(&pointer);
+            let roots = socket
+                .dir_variables
+                .iter()
+                .filter_map(|variable| self.host_variable(variable))
+                .map(PathBuf::from)
+                .chain(socket.fallback_dirs.iter().cloned());
+            dirs.extend(roots.map(|root| root.join(name)));
+        }
         for dir in dirs {
             let named = dir
                 .file_name()
@@ -777,7 +772,7 @@ fn import_file_name(session_id: &str) -> String {
 /// The import script's input: one user and one assistant message per turn, in order, and the
 /// gateway call that imports them (`import` in `config/contracts/hermes-session.json`). `cwd` is
 /// the workspace the session belongs to.
-pub fn import_spec(session_id: &str, cwd: &str, turns: &[HistoryTurn]) -> Value {
+fn import_spec(session_id: &str, cwd: &str, turns: &[HistoryTurn]) -> Value {
     let roles = &SESSIONS.roles;
     let messages: Vec<Value> = turns
         .iter()
@@ -808,7 +803,7 @@ pub fn import_spec(session_id: &str, cwd: &str, turns: &[HistoryTurn]) -> Value 
 
 /// A Hermes-shaped message uid derived from the canonical turn id and the role, so the same turn
 /// always imports with the same uids (`message_uid` in `config/contracts/hermes-session.json`).
-pub fn message_uid(turn_id: &str, role: &str) -> String {
+fn message_uid(turn_id: &str, role: &str) -> String {
     HERMES_SESSION
         .message_uid
         .derive(&[("turn_id", turn_id), ("role", role)])

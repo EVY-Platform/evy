@@ -121,10 +121,9 @@ impl HostConfig {
     }
 
     pub fn layout(&self) -> DataLayout {
-        let layout = DataLayout::new(&self.data_dir);
-        match &self.runtime_installs {
-            Some(installs) => layout.with_installs(installs),
-            None => layout,
+        DataLayout {
+            root: self.data_dir.clone(),
+            installs: self.runtime_installs.clone(),
         }
     }
 
@@ -163,7 +162,7 @@ pub struct Settings {
 /// turns the classifier off.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ClassifierSettings {
+pub(crate) struct ClassifierSettings {
     /// Where the packaged bundle (`manifest.json` and one model per head) is staged, as this
     /// path with its digest appended.
     pub bundle: PathBuf,
@@ -210,7 +209,7 @@ impl ClassifierSettings {
 
 /// Limits of the MCP tool server and of the private permission route beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ToolSettings {
+pub(crate) struct ToolSettings {
     pub limits: limits::ToolLimits,
     /// How long a request body may take to arrive.
     pub body_wait: Duration,
@@ -303,7 +302,7 @@ impl ModelSettings {
     }
 
     /// The reasoning effort both runtime profiles request.
-    pub fn reasoning_effort(&self) -> &str {
+    pub(crate) fn reasoning_effort(&self) -> &str {
         &self.reasoning_effort
     }
 
@@ -327,35 +326,35 @@ impl ModelSettings {
         self.pi_context
     }
 
-    pub fn timing(&self) -> ModelTiming {
+    pub(crate) fn timing(&self) -> ModelTiming {
         self.timing
     }
 
     /// `EVY_OLLAMA`, every `PATH` entry, then the packaged install locations; first file wins.
-    pub fn binary_candidates(&self) -> &[PathBuf] {
+    pub(crate) fn binary_candidates(&self) -> &[PathBuf] {
         &self.binary_candidates
     }
 
-    pub fn serve_args(&self) -> &[String] {
+    pub(crate) fn serve_args(&self) -> &[String] {
         &self.serve_args
     }
 
     /// Child variable carrying [`ModelSettings::ollama_context`] to a spawned `ollama serve`.
-    pub fn context_variable(&self) -> &str {
+    pub(crate) fn context_variable(&self) -> &str {
         &self.context_variable
     }
 
     /// Child variable carrying the listen address to a spawned `ollama serve`.
-    pub fn host_variable(&self) -> &str {
+    pub(crate) fn host_variable(&self) -> &str {
         &self.host_variable
     }
 
-    pub fn use_proxy(&self) -> bool {
+    pub(crate) fn use_proxy(&self) -> bool {
         self.use_proxy
     }
 
     /// `ModelState::Failed` text when there is neither a running Ollama nor a binary to start.
-    pub fn not_installed(&self) -> &str {
+    pub(crate) fn not_installed(&self) -> &str {
         &self.not_installed
     }
 }
@@ -556,7 +555,7 @@ impl Settings {
     }
 
     /// The permission classifier.
-    pub fn classifier(&self) -> &ClassifierSettings {
+    pub(crate) fn classifier(&self) -> &ClassifierSettings {
         &self.classifier
     }
 
@@ -572,7 +571,7 @@ impl Settings {
 
     /// The native tool groups `kind` may use, behind EVY's gate. The packaged settings give
     /// `files`; an empty list means the runtime's native tools are off.
-    pub fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
+    pub(crate) fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
     }
 
@@ -588,7 +587,7 @@ impl Settings {
         Ok(self)
     }
 
-    pub fn tools(&self) -> ToolSettings {
+    pub(crate) fn tools(&self) -> ToolSettings {
         self.tools
     }
 
@@ -701,13 +700,6 @@ impl DataLayout {
         }
     }
 
-    /// The same layout with runtime installs kept in `installs` (see
-    /// [`HostConfig::runtime_installs`]).
-    pub fn with_installs(mut self, installs: impl Into<PathBuf>) -> Self {
-        self.installs = Some(installs.into());
-        self
-    }
-
     /// `runtimes/installs/`: the pinned runtime installs.
     pub fn installs_dir(&self) -> PathBuf {
         self.installs.clone().unwrap_or_else(|| {
@@ -717,11 +709,11 @@ impl DataLayout {
         })
     }
 
-    pub fn lock_file(&self) -> PathBuf {
+    pub(crate) fn lock_file(&self) -> PathBuf {
         self.root.join(&HOST.layout.lock)
     }
 
-    pub fn secret_key(&self) -> PathBuf {
+    pub(crate) fn secret_key(&self) -> PathBuf {
         self.root.join(&HOST.layout.secret_key)
     }
 
@@ -733,7 +725,7 @@ impl DataLayout {
         self.root.join(&HOST.layout.sync_addr)
     }
 
-    pub fn logs_dir(&self) -> PathBuf {
+    pub(crate) fn logs_dir(&self) -> PathBuf {
         self.root.join(&HOST.layout.logs)
     }
 
@@ -741,12 +733,12 @@ impl DataLayout {
         self.logs_dir().join(&HOST.layout.host_log)
     }
 
-    pub fn ollama_log(&self) -> PathBuf {
+    pub(crate) fn ollama_log(&self) -> PathBuf {
         self.logs_dir().join(&HOST.layout.ollama_log)
     }
 
     /// `runtimes/<kind>/`.
-    pub fn runtime_dir(&self, kind: RuntimeKind) -> PathBuf {
+    pub(crate) fn runtime_dir(&self, kind: RuntimeKind) -> PathBuf {
         self.root.join(&HOST.layout.runtimes).join(kind.as_str())
     }
 
@@ -773,7 +765,7 @@ impl DataLayout {
 
     /// The folders the runtimes write. Nothing private to the host may live in or above one of
     /// them.
-    pub fn runtime_folders(&self) -> [PathBuf; 4] {
+    pub(crate) fn runtime_folders(&self) -> [PathBuf; 4] {
         [
             self.pi_home(),
             self.pi_workspace(),
@@ -784,7 +776,7 @@ impl DataLayout {
 
     /// `permissions/`: the permission store with SQLite's side files. Only the owner may enter
     /// it, and it is outside every runtime folder, chat storage and sync.
-    pub fn permissions_dir(&self) -> PathBuf {
+    pub(crate) fn permissions_dir(&self) -> PathBuf {
         self.root.join(&HOST.layout.permissions)
     }
 
@@ -800,7 +792,7 @@ impl DataLayout {
     }
 
     /// Create the root, `logs/`, every runtime folder and the owner-only permission directory.
-    pub fn create_dirs(&self) -> Result<()> {
+    pub(crate) fn create_dirs(&self) -> Result<()> {
         let mounts = self.runtime_folders();
         for dir in [self.root.clone(), self.logs_dir()].iter().chain(&mounts) {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -848,7 +840,7 @@ pub struct HostLock {
 
 impl HostLock {
     /// Fails if another holder (any process, or another `HostLock` in this one) has it.
-    pub fn acquire(path: &Path) -> Result<HostLock> {
+    fn acquire(path: &Path) -> Result<HostLock> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;

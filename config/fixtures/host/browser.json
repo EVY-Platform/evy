@@ -131,70 +131,41 @@
       "expect": null
     }
   ],
+  "server": {
+    "leading_args": [
+      "--autoConnect",
+      "--userDataDir"
+    ],
+    "trailing_args": [
+      "--no-usage-statistics",
+      "--no-performance-crux"
+    ],
+    "env": {
+      "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
+      "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
+    },
+    "tools_prefix": "mcp__chrome_devtools__"
+  },
   "servers": [
     {
       "os": "macos",
       "browser": "chrome",
-      "args": [
-        "--autoConnect",
-        "--userDataDir",
-        "/Users/owner/Library/Application Support/Google/Chrome",
-        "--no-usage-statistics",
-        "--no-performance-crux"
-      ],
-      "env": {
-        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
-        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
-      },
-      "tools_prefix": "mcp__chrome_devtools__"
+      "profile": "/Users/owner/Library/Application Support/Google/Chrome"
     },
     {
       "os": "macos",
       "browser": "edge",
-      "args": [
-        "--autoConnect",
-        "--userDataDir",
-        "/Users/owner/Library/Application Support/Microsoft Edge",
-        "--no-usage-statistics",
-        "--no-performance-crux"
-      ],
-      "env": {
-        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
-        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
-      },
-      "tools_prefix": "mcp__chrome_devtools__"
+      "profile": "/Users/owner/Library/Application Support/Microsoft Edge"
     },
     {
       "os": "linux",
       "browser": "chrome",
-      "args": [
-        "--autoConnect",
-        "--userDataDir",
-        "/Users/owner/.config/google-chrome",
-        "--no-usage-statistics",
-        "--no-performance-crux"
-      ],
-      "env": {
-        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
-        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
-      },
-      "tools_prefix": "mcp__chrome_devtools__"
+      "profile": "/Users/owner/.config/google-chrome"
     },
     {
       "os": "linux",
       "browser": "edge",
-      "args": [
-        "--autoConnect",
-        "--userDataDir",
-        "/Users/owner/.config/microsoft-edge",
-        "--no-usage-statistics",
-        "--no-performance-crux"
-      ],
-      "env": {
-        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
-        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
-      },
-      "tools_prefix": "mcp__chrome_devtools__"
+      "profile": "/Users/owner/.config/microsoft-edge"
     }
   ]
 }

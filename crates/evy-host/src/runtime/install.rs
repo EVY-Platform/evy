@@ -83,7 +83,7 @@ pub(crate) fn other_plan(name: &str, label: &str, recipe: &str) -> Result<Plan> 
 }
 
 /// The `launch` section of `kind`'s packaged recipe (the same on every platform).
-pub fn launch_section<L: DeserializeOwned>(kind: RuntimeKind) -> Result<L> {
+pub(crate) fn launch_section<L: DeserializeOwned>(kind: RuntimeKind) -> Result<L> {
     let recipe: Value = serde_json::from_str(recipe(kind))
         .with_context(|| format!("{}'s install recipe", kind.as_str()))?;
     serde_json::from_value(recipe["launch"].clone())
@@ -193,7 +193,7 @@ impl Toolchain {
 }
 
 /// The platform key of this machine (`<os>-<arch>`).
-pub fn platform() -> Result<String> {
+pub(crate) fn platform() -> Result<String> {
     Ok(format!(
         "{}-{}",
         Os::current()?.as_str(),
@@ -394,7 +394,7 @@ impl Plan {
     }
 
     /// The recipe's `launch` section.
-    pub fn launch<L: DeserializeOwned>(&self) -> Result<L> {
+    pub(crate) fn launch<L: DeserializeOwned>(&self) -> Result<L> {
         serde_json::from_value(self.recipe.launch.clone())
             .with_context(|| format!("{}'s launch section", self.name))
     }
@@ -405,12 +405,13 @@ impl Plan {
     }
 
     /// Hex SHA-256 of everything that determines the install.
-    pub fn identity(&self) -> &str {
+    #[cfg(test)]
+    pub(crate) fn identity(&self) -> &str {
         &self.identity
     }
 
     /// The install folder below `installs`.
-    pub fn dir(&self, installs: &Path) -> PathBuf {
+    pub(crate) fn dir(&self, installs: &Path) -> PathBuf {
         let short = self
             .identity
             .get(..self.identity_chars)
@@ -515,7 +516,6 @@ impl Values {
 pub struct Installed {
     dir: PathBuf,
     values: Values,
-    versions: BTreeMap<String, String>,
 }
 
 impl Installed {
@@ -525,24 +525,18 @@ impl Installed {
         let values = plan.values(dir).ok()?;
         Some(Installed {
             dir: dir.to_path_buf(),
-            versions: versions(plan, &values).ok()?,
             values,
         })
     }
 
     /// The install folder.
-    pub fn dir(&self) -> &Path {
+    pub(crate) fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    /// The pinned versions shown in the debug panel.
-    pub fn versions(&self) -> &BTreeMap<String, String> {
-        &self.versions
     }
 
     /// Fills a launch template: the install's values, then `extra` (`{home}`, `{data}`, ...).
     /// Fails if a placeholder is left.
-    pub fn fill(&self, template: &str, extra: &[(&str, &str)]) -> Result<String> {
+    pub(crate) fn fill(&self, template: &str, extra: &[(&str, &str)]) -> Result<String> {
         let text = self.values.fill(template)?;
         let text = crate::contracts::fill(&text, extra);
         for (name, _) in extra {
@@ -554,17 +548,21 @@ impl Installed {
         Ok(text)
     }
 
-    pub fn path(&self, template: &str, extra: &[(&str, &str)]) -> Result<PathBuf> {
+    pub(crate) fn path(&self, template: &str, extra: &[(&str, &str)]) -> Result<PathBuf> {
         self.fill(template, extra).map(PathBuf::from)
     }
 
     /// Each of `templates` as a path, filled as [`fill`](Self::fill) does.
-    pub fn paths(&self, templates: &[String], extra: &[(&str, &str)]) -> Result<Vec<PathBuf>> {
+    pub(crate) fn paths(
+        &self,
+        templates: &[String],
+        extra: &[(&str, &str)],
+    ) -> Result<Vec<PathBuf>> {
         templates.iter().map(|t| self.path(t, extra)).collect()
     }
 
     /// Each variable of `set`, its value filled as [`fill`](Self::fill) does.
-    pub fn variables(
+    pub(crate) fn variables(
         &self,
         set: &BTreeMap<String, String>,
         extra: &[(&str, &str)],
@@ -669,11 +667,11 @@ impl Installer {
         self
     }
 
-    pub fn host(&self) -> &HostEnvironment {
+    pub(crate) fn host(&self) -> &HostEnvironment {
         &self.host
     }
 
-    pub fn installs(&self) -> &Path {
+    pub(crate) fn installs(&self) -> &Path {
         &self.installs
     }
 
@@ -712,7 +710,7 @@ impl Installer {
 
     /// The verified install of `plan`, before a launch. Fails, saying why, if it is missing,
     /// interrupted, built for other inputs or another folder, or fails a check.
-    pub fn locate(&self, plan: &Plan) -> Result<Installed> {
+    pub(crate) fn locate(&self, plan: &Plan) -> Result<Installed> {
         let dir = plan.dir(&self.installs);
         let marker_path = dir.join(&TOOLCHAIN.layout.marker);
         let text = match std::fs::read_to_string(&marker_path) {
@@ -741,11 +739,7 @@ impl Installer {
         for check in &plan.recipe.checks {
             run_check(plan, &values, check)?;
         }
-        Ok(Installed {
-            dir,
-            versions: versions(plan, &values)?,
-            values,
-        })
+        Ok(Installed { dir, values })
     }
 
     /// The install of `plan`, built first if it is missing or not intact.
@@ -1096,6 +1090,18 @@ fn version_at_least(found: &str, minimum: &str) -> Result<bool> {
             .collect()
     };
     Ok(parse(found)? >= parse(minimum)?)
+}
+
+/// Hex SHA-256 of `bytes`.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    HEXLOWER.encode(&Sha256::digest(bytes))
+}
+
+/// Sets `path`'s permission bits to `mode`.
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .with_context(|| format!("setting the mode of {}", path.display()))
 }
 
 /// Removes a file or a folder tree; a missing one is fine. Read-only folders inside are made

@@ -1228,12 +1228,8 @@ impl Core {
             return;
         };
         let op = &gate.op;
-        let runtime = op.runtime();
-        if !facts::is_browser_tool(runtime, &gate.tool) {
-            return;
-        }
         running.pages.learn(
-            runtime,
+            op.runtime(),
             &gate.tool,
             op.parameters(),
             request.outcome == Outcome::Completed,
