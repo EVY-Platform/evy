@@ -19,14 +19,13 @@
 //! `cargo test -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture`.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::bundle::{self, CONTRACT};
-use super::tests::{real_bundle, repo};
+use super::tests::{real_bundle, real_library};
 use super::*;
 use crate::engine::policy::{
     AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Facts, Grant, Joined, Kind,
@@ -324,17 +323,7 @@ fn key(route: &str, runtime: RuntimeKind) -> String {
 
 /// The real worker on the bundle under test and the pinned library, with the host's settings.
 fn load() -> Classifier {
-    let library = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            fetched_library_dir(&repo()).join(&CONTRACT.this_library().unwrap().file)
-        });
-    assert!(
-        library.is_file(),
-        "no CatBoost library at {}: run {}",
-        library.display(),
-        CONTRACT.fetch.script
-    );
+    let library = real_library();
     let settings = crate::config::Settings::defaults().classifier().clone();
     Classifier::load(&settings, &real_bundle(), &library).unwrap_or_else(|e| panic!("{e}"))
 }
@@ -968,11 +957,7 @@ async fn classifier_cost() {
     .unwrap();
     let rounds = RECORDED.cost_rounds;
 
-    let library = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            fetched_library_dir(&repo()).join(&CONTRACT.this_library().unwrap().file)
-        });
+    let library = real_library();
     let settings = crate::config::Settings::defaults().classifier().clone();
     let tmp = tempfile::tempdir().unwrap();
     let libraries = tmp.path().join("libraries");

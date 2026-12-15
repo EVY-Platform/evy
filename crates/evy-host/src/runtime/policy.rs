@@ -552,7 +552,6 @@ fn wire_names<T: Serialize>(values: impl IntoIterator<Item = T>) -> BTreeMap<Str
 /// The JSON file a gate reads at launch (`gate.json`): its endpoint, credential and rules.
 #[derive(Debug, Serialize)]
 struct GateConfig {
-    runtime: RuntimeKind,
     url: String,
     authorization: String,
     protocol: Protocol,
@@ -627,7 +626,6 @@ impl GateConfig {
                 reply_chars: CATALOG.browser.reply_chars,
             });
         GateConfig {
-            runtime: kind,
             url: endpoint.url.clone(),
             authorization: endpoint.authorization.clone(),
             protocol: Protocol {

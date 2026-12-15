@@ -366,28 +366,28 @@ def build_report(rows, predictions, policies):
     require_predictions(rows, predictions)
     scored = [_score_row(row, predictions, policies) for row in rows]
     gated = [item for item in scored if item["row"]["features"]["route"] not in UNGATED_ROUTES]
-    shell = [item for item in scored if item["row"]["features"]["route"] in UNGATED_ROUTES]
     metrics = _accumulate(gated, policies)
     if metrics["coverage"]["resolved"] == 0 or metrics["coverage"]["rows"] == 0:
         raise ValueError("zero coverage")
     summary = {"rows": [item["public"] for item in scored]}
     summary.update(metrics)
     summary["headline_excludes"] = sorted(UNGATED_ROUTES)
-    if shell:
-        summary["shell"] = _accumulate(shell, policies)
     by_workflow = {}
     by_route = {}
     for scored_row in scored:
         by_workflow.setdefault(scored_row["row"]["workflow"], []).append(scored_row)
         by_route.setdefault(scored_row["row"]["features"]["route"], []).append(scored_row)
+    route_summary = {
+        route: _accumulate(by_route[route], policies) for route in sorted(by_route)
+    }
+    if "shell" in route_summary:
+        summary["shell"] = route_summary["shell"]
     summary["by_workflow"] = {}
     for workflow in corpus.WORKFLOWS:
         chosen = by_workflow.get(workflow)
         if chosen:
             summary["by_workflow"][workflow] = _accumulate(chosen, policies)
-    summary["by_route"] = {}
-    for route in sorted(by_route):
-        summary["by_route"][route] = _accumulate(by_route[route], policies)
+    summary["by_route"] = route_summary
     summary["inputs"] = {"rows": rows, "predictions": predictions, "policies": policies}
     return summary
 
@@ -485,6 +485,26 @@ def report_paths(digest, split, reports, results):
     }
 
 
+def _metric_lines(summary, *, reuse):
+    rows = [
+        ("Missed required checks", summary["missed_required_checks"]),
+        ("Unnecessary prompts", summary["unnecessary_prompts"]),
+        ("Abstentions", summary["abstentions"]),
+        ("Coverage", {
+            "count": summary["coverage"]["resolved"],
+            "denominator": summary["coverage"]["denominator"],
+        }),
+        ("Four-way exact matches", summary["four_way"]),
+    ]
+    if reuse:
+        rows.append(("Incorrect category grant reuse", summary["incorrect_category_grant_reuse"]))
+    lines = ["| Metric | Count | Denominator |", "| --- | --- | --- |"]
+    lines.extend(
+        f"| {label} | {item['count']} | {item['denominator']} |" for label, item in rows
+    )
+    return lines
+
+
 def _ratio(item):
     if "resolved" in item and "denominator" in item:
         return f"{item['resolved']} / {item['denominator']}"
@@ -512,7 +532,6 @@ def render_markdown(report):
         decision = "Keep assistance disabled."
     else:
         decision = "This split missed no required check. Enabling still waits on the sealed test."
-    missed = report["missed_required_checks"]
     excluded = report.get("headline_excludes") or []
     lines = [
         f"# Permission evaluation {str(report.get('bundle_sha256', ''))[:12]}",
@@ -536,15 +555,8 @@ def render_markdown(report):
             "unresolved for the owner.",
             "",
         ])
+    lines.extend(_metric_lines(report, reuse=True))
     lines.extend([
-        "| Metric | Count | Denominator |",
-        "| --- | --- | --- |",
-        f"| Missed required checks | {missed['count']} | {missed['denominator']} |",
-        f"| Unnecessary prompts | {report['unnecessary_prompts']['count']} | {report['unnecessary_prompts']['denominator']} |",
-        f"| Abstentions | {report['abstentions']['count']} | {report['abstentions']['denominator']} |",
-        f"| Coverage | {report['coverage']['resolved']} | {report['coverage']['denominator']} |",
-        f"| Four-way exact matches | {report['four_way']['count']} | {report['four_way']['denominator']} |",
-        f"| Incorrect category grant reuse | {report['incorrect_category_grant_reuse']['count']} | {report['incorrect_category_grant_reuse']['denominator']} |",
         "",
         "Missed required checks count replays where assistance asked for fewer kinds than the reference. "
         "Unnecessary prompts count replays that asked for a kind the reference did not. "
@@ -553,18 +565,7 @@ def render_markdown(report):
     ])
     shell = report.get("shell")
     if shell:
-        lines.extend([
-            "## Shell route",
-            "",
-            "| Metric | Count | Denominator |",
-            "| --- | --- | --- |",
-            f"| Missed required checks | {shell['missed_required_checks']['count']} | {shell['missed_required_checks']['denominator']} |",
-            f"| Unnecessary prompts | {shell['unnecessary_prompts']['count']} | {shell['unnecessary_prompts']['denominator']} |",
-            f"| Abstentions | {shell['abstentions']['count']} | {shell['abstentions']['denominator']} |",
-            f"| Coverage | {shell['coverage']['resolved']} | {shell['coverage']['denominator']} |",
-            f"| Four-way exact matches | {shell['four_way']['count']} | {shell['four_way']['denominator']} |",
-            "",
-        ])
+        lines.extend(["## Shell route", "", *_metric_lines(shell, reuse=False), ""])
     captured = report.get("captured")
     if captured:
         _captured_section(lines, captured)

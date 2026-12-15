@@ -216,10 +216,8 @@ def load_reviews(path):
     return records
 
 
-def withheld(records=None):
+def withheld(records):
     """{row id: targets} a review left unresolved. Those labels neither train nor score."""
-    if records is None:
-        records = load_reviews(REVIEWS)
     found = {}
     for key, record in records.items():
         resolution = record.get("resolution")

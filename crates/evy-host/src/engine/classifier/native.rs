@@ -330,26 +330,8 @@ mod tests {
     use serde_json::Value;
 
     use super::super::bundle::{self, model_path, sha256};
-    use super::super::tests::{FX, copy_bundle, repo, settings};
+    use super::super::tests::{FX, copy_bundle, real_library, settings};
     use super::super::*;
-
-    /// The pinned library for this platform: `EVY_TEST_CATBOOST_LIBRARY`, else where
-    /// `scripts/fetch-classifier.sh` puts it. Missing, the test fails and says how to get it.
-    fn real_library() -> PathBuf {
-        let path = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let library = CONTRACT.this_library().unwrap();
-                super::super::fetched_library_dir(&repo()).join(&library.file)
-            });
-        assert!(
-            path.is_file(),
-            "no CatBoost library at {}: run {} (or set EVY_TEST_CATBOOST_LIBRARY)",
-            path.display(),
-            CONTRACT.fetch.script
-        );
-        path
-    }
 
     /// The bundle under test and the real library, copied into a fresh folder, after `edit`
     /// changes the bundle. Returns the folder, the settings, the bundle and the library.

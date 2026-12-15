@@ -203,10 +203,6 @@ impl Capture {
         Capture { records, sentinels }
     }
 
-    pub fn records(&self) -> &[Captured] {
-        &self.records
-    }
-
     /// Checks every record and writes them. Fails on a private sentinel, a value outside the
     /// feature contract, or a word that is not one.
     pub fn save(self) {

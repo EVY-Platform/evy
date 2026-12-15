@@ -62,7 +62,6 @@ type Messages = Record<
 >;
 
 type Config = {
-	runtime: string;
 	url: string;
 	authorization: string;
 	protocol: {
@@ -108,7 +107,7 @@ type Config = {
 		reason_field: string;
 		operation_field: string;
 		permit_field: string;
-		argument_keys: { path: string; cwd: string; command: string; target: string };
+		argument_keys: { path: string; command: string; target: string };
 		messages: Messages;
 	};
 };
@@ -428,7 +427,7 @@ export function commandEnvironment(config: Config, base: NodeJS.ProcessEnv): Nod
 }
 
 /** The shell text that runs `command` holding this launch's mark file open. */
-export function markedCommand(config: Config, command: string): string {
+function markedCommand(config: Config, command: string): string {
 	return (config.commands.mark?.prefix ?? "") + command;
 }
 

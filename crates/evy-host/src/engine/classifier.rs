@@ -775,6 +775,24 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    /// The pinned library for this platform: `EVY_TEST_CATBOOST_LIBRARY`, else where
+    /// `scripts/fetch-classifier.sh` puts it. Missing, the test fails and says how to get it.
+    pub(super) fn real_library() -> PathBuf {
+        let path = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let library = CONTRACT.this_library().unwrap();
+                fetched_library_dir(&repo()).join(&library.file)
+            });
+        assert!(
+            path.is_file(),
+            "no CatBoost library at {}: run {} (or set EVY_TEST_CATBOOST_LIBRARY)",
+            path.display(),
+            CONTRACT.fetch.script
+        );
+        path
+    }
+
     /// The bundle under test: `EVY_TEST_PERMISSION_BUNDLE` (an exported candidate), else the
     /// tracked bundle the host embeds.
     pub(super) fn real_bundle() -> PathBuf {

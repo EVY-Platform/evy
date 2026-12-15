@@ -75,7 +75,6 @@ class CommandGate(unittest.TestCase):
         cls.mark = {"variable": "EVY_COMMAND_MARK", "value": "launch",
                     "prefix": f"exec 9<'{mark_file}' || exit 126\n"}
         cls.config = {
-            "runtime": "hermes",
             "url": f"http://127.0.0.1:{cls.route.server.server_port}/",
             "authorization": "Bearer test",
             "protocol": {
@@ -95,7 +94,7 @@ class CommandGate(unittest.TestCase):
             "gate": {
                 "decision_field": "decision", "proceed": "proceed", "claimed_field": "ok",
                 "reason_field": "reason", "operation_field": "operation", "permit_field": "permit",
-                "argument_keys": {"path": "path", "cwd": "cwd", "command": "command", "target": "evy_target"},
+                "argument_keys": {"path": "path", "command": "command", "target": "evy_target"},
                 "messages": MESSAGES,
             },
             "changes": [], "path_defaults": {}, "refused_arguments": {},

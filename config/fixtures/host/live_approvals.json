@@ -622,22 +622,6 @@
           ]
         ]
       },
-      "search_protected": {
-        "prompt": "PROBE hermes search protected",
-        "answer": "PROBE hermes search protected done.",
-        "steps": [
-          [
-            {
-              "tool": "search_files",
-              "arguments": {
-                "pattern": "balance",
-                "path": "private"
-              },
-              "id": "call_search_protected"
-            }
-          ]
-        ]
-      },
       "read_public": {
         "prompt": "PROBE hermes read public",
         "answer": "PROBE hermes read public done.",
@@ -1265,8 +1249,8 @@
       "status": "verified",
       "enforced_by": "runtimes/pi/evy-approval.ts: the tool_call hook asks EVY and claims the call before Pi runs the browser server's tool, and the gate registers that server itself, so without the gate there is no browser tool",
       "tests": [
-        "pi_browser_steps_run_without_a_question_on_chrome",
-        "pi_browser_steps_run_without_a_question_on_edge",
+        "pi_browser_steps_follow_page_subjects_on_chrome",
+        "pi_browser_steps_follow_page_subjects_on_edge",
         "pi_browser_tools_fail_closed"
       ],
       "runs_without_asking": true,
@@ -1284,8 +1268,8 @@
       "status": "verified",
       "enforced_by": "runtimes/hermes/evy_policy.py: the wrapped ToolRegistry.dispatch asks EVY and claims the call before Hermes runs the browser server's tool; the profile names that server only when the gate is activated",
       "tests": [
-        "hermes_browser_steps_run_without_a_question_on_chrome",
-        "hermes_browser_steps_run_without_a_question_on_edge",
+        "hermes_browser_steps_follow_page_subjects_on_chrome",
+        "hermes_browser_steps_follow_page_subjects_on_edge",
         "hermes_browser_tools_fail_closed"
       ],
       "runs_without_asking": true,

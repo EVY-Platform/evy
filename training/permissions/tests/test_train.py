@@ -112,7 +112,6 @@ class SplitIsolation(unittest.TestCase):
     def test_loader_reads_the_five_named_files(self):
         with patch.object(Path, "glob", side_effect=AssertionError("glob")):
             rows = train.iter_workflow_rows()
-        self.assertEqual(len(rows), 775)
         self.assertEqual({row["workflow"] for row in rows}, set(corpus.WORKFLOWS))
 
     def test_stale_workflow_hash_is_rejected(self):

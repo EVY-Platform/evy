@@ -78,11 +78,6 @@ pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     u64::deserialize(d).map(Duration::from_millis)
 }
 
-/// Deserializes a list of whole milliseconds.
-pub fn millis_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Duration>, D::Error> {
-    Vec::<u64>::deserialize(d).map(|v| v.into_iter().map(Duration::from_millis).collect())
-}
-
 /// How this host's mains state is read. The macOS command was calibrated against `pmset`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]

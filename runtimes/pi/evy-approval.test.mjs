@@ -110,7 +110,6 @@ async function startGate(t, extra = {}) {
 	});
 	await new Promise((done) => server.listen(0, "127.0.0.1", done));
 	const config = {
-		runtime: "pi",
 		url: `http://127.0.0.1:${server.address().port}/`,
 		authorization: "Bearer test",
 		protocol: {
@@ -128,7 +127,7 @@ async function startGate(t, extra = {}) {
 		gate: {
 			decision_field: "decision", proceed: "proceed", claimed_field: "ok", reason_field: "reason",
 			operation_field: "operation", permit_field: "permit",
-			argument_keys: { path: "path", cwd: "cwd", command: "command", target: "evy_target" },
+			argument_keys: { path: "path", command: "command", target: "evy_target" },
 			messages: { denied: "denied", unavailable: "unavailable", outside: "outside", changed: "changed", different: "different", not_enabled: "not_enabled" },
 		},
 		...extra,

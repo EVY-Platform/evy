@@ -188,7 +188,6 @@
     "permit_field": "permit",
     "argument_keys": {
       "path": "path",
-      "cwd": "cwd",
       "command": "command",
       "target": "evy_target"
     },

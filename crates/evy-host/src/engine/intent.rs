@@ -265,8 +265,6 @@ pub mod benchmark {
 
     /// One naming of a page's subject.
     pub struct Naming {
-        /// The site the answer is kept for (host and port).
-        pub site: String,
         /// The subject word, or why there is none.
         pub subject: Result<String, Failure>,
         /// From sending the request to the checked reply.
@@ -280,7 +278,7 @@ pub mod benchmark {
         address: &str,
         title: Option<&str>,
     ) -> Result<Naming> {
-        let (site, address) =
+        let (_, address) =
             facts::page_question(address).context("the address is not a web page")?;
         let question = PageQuestion {
             address,
@@ -290,7 +288,6 @@ pub mod benchmark {
         let started = Instant::now();
         let subject = namer.name_page(&question).await;
         Ok(Naming {
-            site,
             subject,
             elapsed: started.elapsed(),
         })

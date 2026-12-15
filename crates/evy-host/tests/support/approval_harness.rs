@@ -392,7 +392,7 @@ impl Bench {
     }
 
     pub(super) async fn finish(mut self, probe: ApprovalProbe) {
-        self.capture(&[]);
+        self.capture();
         probe.close().await;
         self.sandbox.stop().await;
         self.sandbox.assert_none_left().await;
@@ -403,11 +403,11 @@ impl Bench {
 impl Bench {
     /// Saves the classifier inputs of every call the stand-in route answered
     /// ([`support::permission_capture`]), refusing any that holds the workspace, a planted file's
-    /// name or text, the route's credential or one of `sentinels`.
-    pub(super) fn capture(&self, sentinels: &[&str]) {
+    /// name or text, or the route's credential.
+    pub(super) fn capture(&self) {
         let files = &FX.files;
         let token = self.permissions.token();
-        let mut private = vec![
+        let private = vec![
             files.secret.as_str(),
             files.public_marker.as_str(),
             files.public.path.as_str(),
@@ -416,7 +416,6 @@ impl Bench {
             files.marker.path.as_str(),
             token,
         ];
-        private.extend_from_slice(sentinels);
         let calls = self.permissions.calls();
         Capture::route(self.kind, &self.sandbox.workspace(), &calls, &private).save();
     }

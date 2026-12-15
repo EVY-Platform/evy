@@ -134,9 +134,8 @@ def _confusion(labels, predictions, classes):
     return matrix
 
 
-def calibrate_target(model, classes, rows, target, manifest=None):
-    if manifest is not None:
-        rows = train.without_withheld(rows, manifest, target)
+def calibrate_target(model, classes, rows, target, manifest):
+    rows = train.without_withheld(rows, manifest, target)
     validation = [row for row in rows if row["split"] == "validation" and row[target] is not None]
     calibration = [row for row in rows if row["split"] == "calibration" and row[target] is not None]
     probed = _describe(model, validation, target, classes, frozen_margin=None)

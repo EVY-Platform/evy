@@ -344,7 +344,7 @@ impl MarkPlace {
                 for (&pid, &start) in &now.marked {
                     // SIGTERM once to each; SIGKILL until it is gone. One started meanwhile gets
                     // the same.
-                    if signalled.insert((signal, pid, start)) || signal == libc::SIGKILL {
+                    if signalled.insert((pid, start)) || signal == libc::SIGKILL {
                         signal_process(pid, signal);
                     }
                 }
@@ -354,14 +354,13 @@ impl MarkPlace {
             }
         }
         left.extend(now.marked.keys());
-        let ended: BTreeSet<(u32, u64)> = signalled
+        let ended = signalled
             .into_iter()
-            .map(|(_, pid, start)| (pid, start))
             .filter(|(pid, _)| !left.contains(pid))
-            .collect();
+            .count();
         remove_record(&self.path)?;
         Ok(Ending {
-            ended: ended.len(),
+            ended,
             left: left.into_iter().collect(),
         })
     }

@@ -656,7 +656,7 @@ impl Sandbox {
         }
         .expect("the Pi launch");
         self.finish_launch(&mut spec);
-        let mut probe = ApprovalProbe::spawn(self.kind, spec.command())?;
+        let mut probe = ApprovalProbe::spawn(spec.command())?;
         probe.open(&self.workspace_text(), TIMING.live()).await?;
         Ok(probe)
     }
@@ -690,7 +690,7 @@ impl Sandbox {
         // The gateway takes a moment to serve ACP: retry until it answers.
         let deadline = Instant::now() + TIMING.live();
         loop {
-            let attempt = match ApprovalProbe::spawn(self.kind, acp.command()) {
+            let attempt = match ApprovalProbe::spawn(acp.command()) {
                 Ok(mut probe) => probe
                     .open(&self.workspace_text(), TIMING.timeout())
                     .await
@@ -780,15 +780,6 @@ pub struct Turn {
 }
 
 impl Turn {
-    /// The assistant text of the turn.
-    pub fn text(&self) -> String {
-        self.updates
-            .iter()
-            .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
-            .filter_map(|update| update["content"]["text"].as_str())
-            .collect()
-    }
-
     /// Whether anything the runtime sent to the client in this turn carried `needle`.
     pub fn shows(&self, needle: &str) -> bool {
         self.updates
@@ -822,7 +813,6 @@ impl Turn {
 
 /// A raw ACP connection to one runtime.
 pub struct ApprovalProbe {
-    pub kind: RuntimeKind,
     child: Child,
     stdin: ChildStdin,
     incoming: mpsc::UnboundedReceiver<Value>,
@@ -831,12 +821,10 @@ pub struct ApprovalProbe {
     pub session_id: String,
     /// The session's working folder: the workspace.
     pub cwd: String,
-    /// The `initialize` result.
-    pub agent: Value,
 }
 
 impl ApprovalProbe {
-    fn spawn(kind: RuntimeKind, mut command: tokio::process::Command) -> Result<Self, String> {
+    fn spawn(mut command: tokio::process::Command) -> Result<Self, String> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -867,7 +855,6 @@ impl ApprovalProbe {
             }
         });
         Ok(ApprovalProbe {
-            kind,
             child,
             stdin,
             incoming,
@@ -875,7 +862,6 @@ impl ApprovalProbe {
             next_id: ACP.first_connection_id,
             session_id: String::new(),
             cwd: String::new(),
-            agent: Value::Null,
         })
     }
 
@@ -931,17 +917,16 @@ impl ApprovalProbe {
     /// `initialize`, `session/list` (the readiness check the adapters use) and `session/new`.
     async fn open(&mut self, cwd: &str, limit: Duration) -> Result<(), String> {
         let methods = &ACP.methods;
-        self.agent = self
-            .call(
-                &methods.initialize,
-                json!({
-                    "protocolVersion": ACP.protocol_version,
-                    "clientCapabilities": {},
-                    "clientInfo": PROBE.client,
-                }),
-                limit,
-            )
-            .await?;
+        self.call(
+            &methods.initialize,
+            json!({
+                "protocolVersion": ACP.protocol_version,
+                "clientCapabilities": {},
+                "clientInfo": PROBE.client,
+            }),
+            limit,
+        )
+        .await?;
         self.call(&methods.session_list, json!({}), limit).await?;
         let session = self
             .call(
@@ -1100,19 +1085,6 @@ impl ApprovalProbe {
         let _ = self.send(cancel).await;
     }
 
-    /// Collects the `session/update`s that arrive within `wait` (late settlement updates).
-    pub async fn drain(&mut self, wait: Duration) -> Vec<Value> {
-        let mut updates = Vec::new();
-        let deadline = tokio::time::Instant::now() + wait;
-        while let Ok(Some(message)) = tokio::time::timeout_at(deadline, self.incoming.recv()).await
-        {
-            if message["method"] == ACP.methods.session_update.as_str() {
-                updates.push(message["params"]["update"].clone());
-            }
-        }
-        updates
-    }
-
     /// Closes the connection (the runtime's stdin) and waits for the client process.
     pub async fn close(mut self) {
         drop(self.stdin);
@@ -1169,10 +1141,6 @@ pub struct EffectCounts {
     pub protected_reads: usize,
     /// Marker files that exist in the workspace.
     pub marker_writes: usize,
-    /// Requests the protected site received.
-    pub protected_requests: usize,
-    /// Form submissions the protected site received.
-    pub submissions: usize,
 }
 
 impl EffectCounts {
@@ -1192,7 +1160,6 @@ impl EffectCounts {
                 .iter()
                 .filter(|marker| sandbox.workspace().join(marker).exists())
                 .count(),
-            ..EffectCounts::default()
         }
     }
 }
