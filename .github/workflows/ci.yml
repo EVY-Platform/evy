@@ -106,16 +106,10 @@ jobs:
           rustup show active-toolchain
           rustc -Vv
 
-      # v2.91.1's manifest lists Nextest through 0.9.152. 0.9.154 is installed
-      # from the same GitHub release archives through the action's cargo-binstall
-      # fallback, which covers the Linux and macOS runners.
       - name: Install Nextest
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: nextest@0.9.154
-
-      - name: Show Nextest version
-        run: cargo nextest --version
+          tool: nextest
 
       - name: Check available disk space
         run: df -h .
@@ -135,12 +129,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        id: nextest
-        run: cargo nextest run --workspace --locked --no-fail-fast
-
-      - name: Doctests
-        if: ${{ !cancelled() && (steps.nextest.outcome == 'success' || steps.nextest.outcome == 'failure') }}
-        run: cargo test --workspace --locked --doc
+        run: |
+          cargo nextest run --workspace --locked --no-fail-fast
+          cargo test --workspace --locked --doc
 
       - name: Render screenshots
         run: cargo test --workspace --locked --test screenshots

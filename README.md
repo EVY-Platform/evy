@@ -126,13 +126,7 @@ cargo nextest run --workspace --locked --no-fail-fast
 cargo test --workspace --locked --doc
 ```
 
-Install [cargo-nextest 0.9.154](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer. CI and the Linux images use that version.
-
-```sh
-curl -LsSf https://get.nexte.st/install.sh | sh -s -- --version 0.9.154
-```
-
-Nextest runs the workspace tests and chooses how many to run at once from the logical CPUs available to its process. Inside Docker that count can be lower than on the host. It does not run doctests, so those stay on `cargo test --doc`. Ignored tests stay ignored, including the live suites, and the ordinary cases in those binaries still run. The screenshot target is left out of this run.
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`.
 
 **EVY Formatting** and **EVY Permission tests** run on Ubuntu. CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each

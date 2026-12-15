@@ -66,9 +66,8 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-in
     && rm /tmp/rustup-init.sh \
     && chmod -R a+rX "${RUSTUP_HOME}" "${CARGO_HOME}"
 
-# The same Nextest release CI installs. The script selects the architecture and checks the archive checksum.
 RUN curl --proto '=https' --tlsv1.2 -fsSL https://get.nexte.st/install.sh -o /tmp/nextest-install.sh \
-    && sh /tmp/nextest-install.sh --version 0.9.154 --install-dir /usr/local/cargo/bin \
+    && sh /tmp/nextest-install.sh --install-dir /usr/local/cargo/bin \
     && rm /tmp/nextest-install.sh \
     && chmod a+rX /usr/local/cargo/bin/cargo-nextest
 
