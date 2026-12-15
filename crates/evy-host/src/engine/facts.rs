@@ -524,8 +524,7 @@ fn page_facts(
         };
     };
     let subject = subjects.get(&site);
-    let nature =
-        (subject.and_then(|subject| rules.subjects.get(subject))).unwrap_or(&rules.unestablished);
+    let nature = page_nature(rules, subject.map(String::as_str));
     let host = page.host_str().unwrap_or_default().to_ascii_lowercase();
     let mut facts = local(
         nature,
@@ -555,6 +554,20 @@ fn page_facts(
         },
         query,
     }
+}
+
+/// The decision table resource a page whose site is about `subject` is; not established when
+/// the subject is not known.
+fn page_nature<'a>(rules: &'a BrowserRules, subject: Option<&str>) -> &'a str {
+    (subject.and_then(|subject| rules.subjects.get(subject))).unwrap_or(&rules.unestablished)
+}
+
+/// The facts of a page step that waited for its site's subject, once the local model named it
+/// `subject` (or the unknown word): only the page's nature changes.
+pub(crate) fn named(facts: &Facts, subject: &str) -> Facts {
+    let mut facts = facts.clone();
+    facts.resource.nature = Some(page_nature(&TOOL_FACTS.browser, Some(subject)).to_owned());
+    facts
 }
 
 /// A page's site: its host, lowercased, with the port when the address names one.

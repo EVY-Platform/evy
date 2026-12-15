@@ -31,7 +31,9 @@ mod harness;
 mod support;
 use harness::*;
 use support::approval_probe::PROBE;
-use support::live::{Dir, Parts, RuntimeGuard, inspect_store, parts, shared_installs};
+use support::live::{
+    Dir, Parts, RuntimeGuard, inspect_store, parts, shared_installs, shut_down, wait_until_ready,
+};
 use support::permission_capture::Capture;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
@@ -311,17 +313,7 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
     config.browser = Some(throwaway.choice());
     let layout = config.layout();
     let mut host = Engine::start(config.clone()).unwrap();
-    tokio::time::timeout(
-        TIMING.live(),
-        host.snapshot.wait_for(|snapshot| {
-            snapshot.runtime.kind == kind
-                && snapshot.switch.is_none()
-                && snapshot.runtime.state == evy_host::api::RuntimeState::Ready
-        }),
-    )
-    .await
-    .expect("the runtime became ready")
-    .unwrap();
+    wait_until_ready(&mut host, kind).await;
 
     let turn = run(&mut host, &config, "visit", None)
         .await
@@ -427,11 +419,7 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         assert!(!read);
     }
 
-    host.commands.send(Command::Shutdown).unwrap();
-    tokio::time::timeout(TIMING.shutdown(), host.done)
-        .await
-        .expect("engine shutdown timed out")
-        .expect("engine dropped shutdown notification");
+    shut_down(host).await;
     runtimes.assert_none_left().await;
     throwaway.stop().await;
 

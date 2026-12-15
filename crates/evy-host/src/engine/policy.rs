@@ -1642,7 +1642,7 @@ pub(crate) fn match_intent(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
@@ -1853,7 +1853,7 @@ mod tests {
 
     /// A JSON merge patch (RFC 7396): objects merge, `null` removes, anything else replaces.
     /// No patch at all changes nothing.
-    fn merge(base: &mut serde_json::Value, patch: &serde_json::Value) {
+    pub(crate) fn merge(base: &mut serde_json::Value, patch: &serde_json::Value) {
         use serde_json::Value;
         match (base, patch) {
             (_, Value::Null) => {}
@@ -2462,7 +2462,7 @@ mod tests {
 
     /// The reference's name for a decision: `proceed`, `pause`, the kinds joined by `+`, or
     /// `confirm` for a high-risk operation with neither flag.
-    fn spelled(decision: &Decision) -> String {
+    pub(crate) fn spelled(decision: &Decision) -> String {
         match decision {
             Decision::Proceed => "proceed".into(),
             Decision::Pause(_) => "pause".into(),
@@ -2480,7 +2480,7 @@ mod tests {
     }
 
     /// A grant for a whole category, keyed as the reference spells it (`access.email`).
-    fn category_grant(key: &str, op: &Operation) -> Grant {
+    pub(crate) fn category_grant(key: &str, op: &Operation) -> Grant {
         let (kind, category) = key.split_once('.').unwrap();
         Grant {
             owner: op.owner().to_owned(),

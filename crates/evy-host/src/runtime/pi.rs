@@ -198,16 +198,8 @@ impl PiAdapter {
         let agent = self.agent_dir();
         let extra = [("home", path_text(&home)?), ("agent", path_text(&agent)?)];
         let extra: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (*k, *v)).collect();
-        let path = LAUNCH
-            .path
-            .iter()
-            .map(|p| installed.path(p, &extra))
-            .collect::<Result<Vec<_>>>()?;
-        let mut set = LAUNCH
-            .env
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), installed.fill(v, &extra)?)))
-            .collect::<Result<Vec<_>>>()?;
+        let path = installed.paths(&LAUNCH.path, &extra)?;
+        let mut set = installed.variables(&LAUNCH.env, &extra)?;
         set.extend(activation.map(Activation::env));
         Ok(LaunchSpec {
             program: installed.path(&LAUNCH.program, &extra)?,
@@ -242,9 +234,15 @@ impl PiAdapter {
         policy::command_marks(&self.layout, RuntimeKind::Pi)
     }
 
-    /// Ends the processes the commands of the last launch left running (a server started with
-    /// `&`), within the stop wait.
-    async fn end_commands(&self) -> Result<()> {
+    /// Ends the recorded pi-acp (one a crashed host left running), then what the commands of
+    /// the last launch left running (a server started with `&`), each within the stop wait.
+    async fn end_recorded(&self) -> Result<()> {
+        process::end_recorded(
+            &self.record_path(),
+            self.lifecycle.stop_wait,
+            self.lifecycle.stop_poll,
+        )
+        .await?;
         self.command_marks()
             .end_logged(
                 self.lifecycle.stop_wait,
@@ -440,14 +438,7 @@ impl RuntimeAdapter for PiAdapter {
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
         *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log.clone();
         // A pi-acp an earlier start (or a crashed host) left running.
-        self.end_group().await;
-        process::end_recorded(
-            &self.record_path(),
-            self.lifecycle.stop_wait,
-            self.lifecycle.stop_poll,
-        )
-        .await?;
-        self.end_commands().await?;
+        self.stop().await?;
         // Verified before anything runs from it.
         let installed = self.installer.locate(install::packaged(RuntimeKind::Pi)?)?;
         // `prepare` wrote them already; rewriting keeps a manual edit from surviving a restart.
@@ -544,24 +535,12 @@ impl RuntimeAdapter for PiAdapter {
     async fn stop(&self) -> Result<()> {
         // The client has exited (or was killed); pi-acp normally exits with it.
         self.end_group().await;
-        process::end_recorded(
-            &self.record_path(),
-            self.lifecycle.stop_wait,
-            self.lifecycle.stop_poll,
-        )
-        .await?;
-        self.end_commands().await
+        self.end_recorded().await
     }
 
     async fn cleanup(&self, log: LogSink) -> Result<()> {
         *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log;
-        process::end_recorded(
-            &self.record_path(),
-            self.lifecycle.stop_wait,
-            self.lifecycle.stop_poll,
-        )
-        .await?;
-        self.end_commands().await
+        self.end_recorded().await
     }
 }
 

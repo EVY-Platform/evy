@@ -902,7 +902,7 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     use evy_host::api::{Command, Event};
     use evy_host::config::HostConfig;
     use evy_host::engine::Engine;
-    use support::live::{Dir, RuntimeGuard, shared_installs};
+    use support::live::{Dir, RuntimeGuard, shared_installs, shut_down, wait_until_ready};
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
@@ -943,17 +943,7 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     config.no_relay = true;
     let layout = config.layout();
     let mut host = Engine::start(config.clone()).unwrap();
-    tokio::time::timeout(
-        TIMING.live(),
-        host.snapshot.wait_for(|snapshot| {
-            snapshot.runtime.kind == kind
-                && snapshot.switch.is_none()
-                && snapshot.runtime.state == evy_host::api::RuntimeState::Ready
-        }),
-    )
-    .await
-    .expect("the runtime became ready")
-    .unwrap();
+    wait_until_ready(&mut host, kind).await;
 
     for name in ["command_change", "command_outside"] {
         let scenario = &scenarios[name];
@@ -988,11 +978,7 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     );
     assert!(workspace.join(&FX.commands.changed).is_file());
 
-    host.commands.send(Command::Shutdown).unwrap();
-    tokio::time::timeout(TIMING.shutdown(), host.done)
-        .await
-        .expect("engine shutdown timed out")
-        .expect("engine dropped shutdown notification");
+    shut_down(host).await;
     runtimes.assert_none_left().await;
     let db = rusqlite::Connection::open(layout.permissions_db()).unwrap();
     let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
@@ -1021,10 +1007,10 @@ async fn hermes_engine_records_what_a_command_touches() {
 /// ends the processes its background commands started, so its crash case starts one that leaves
 /// them (a session of its own, under no Hermes process): only EVY's mark finds it.
 async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
-    use evy_host::api::{Command, Event, RuntimeState};
+    use evy_host::api::{Command, Event};
     use evy_host::config::HostConfig;
     use evy_host::engine::{Engine, EngineHandle};
-    use support::live::{Dir, RuntimeGuard, shared_installs};
+    use support::live::{Dir, RuntimeGuard, shared_installs, shut_down, wait_until_ready};
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
@@ -1063,17 +1049,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
             .filter(|text| !text.is_empty())
     };
     let ready = |mut host: EngineHandle| async move {
-        tokio::time::timeout(
-            TIMING.live(),
-            host.snapshot.wait_for(|snapshot| {
-                snapshot.runtime.kind == kind
-                    && snapshot.switch.is_none()
-                    && snapshot.runtime.state == RuntimeState::Ready
-            }),
-        )
-        .await
-        .expect("the runtime became ready")
-        .unwrap();
+        wait_until_ready(&mut host, kind).await;
         host
     };
     let prompt = |host: &EngineHandle, name: &str| {
@@ -1103,13 +1079,6 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         .await
         .expect("the turn ended")
     }
-    let quit = |host: EngineHandle| async move {
-        host.commands.send(Command::Shutdown).unwrap();
-        tokio::time::timeout(TIMING.shutdown(), host.done)
-            .await
-            .expect("engine shutdown timed out")
-            .expect("engine dropped shutdown notification");
-    };
     let gone = |pid: String| async move {
         let deadline = std::time::Instant::now() + TIMING.timeout();
         while alive(&pid) && std::time::Instant::now() < deadline {
@@ -1146,7 +1115,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     assert!(mark.is_file());
 
     // Quitting stops the runtime, and what its commands left running.
-    quit(host).await;
+    shut_down(host).await;
     assert!(
         !alive(&left),
         "the background process {left} outlived the runtime"
@@ -1170,7 +1139,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     assert!(alive(&left), "the crash left {left} running");
     let host = ready(Engine::start(config()).unwrap()).await;
     assert!(gone(left.clone()).await, "cleanup ended {left}");
-    quit(host).await;
+    shut_down(host).await;
     runtimes.assert_none_left().await;
     let names = [
         &FX.commands.pid,

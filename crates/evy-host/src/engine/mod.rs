@@ -466,7 +466,6 @@ fn start_inner(
         page_subjects: facts::Subjects::new(),
         naming: HashSet::new(),
         memory_only: HashSet::new(),
-        pages: HashMap::new(),
         history,
     };
     rt.spawn(core.run(done_tx));
@@ -489,6 +488,9 @@ struct Running {
     conn: Arc<AcpConnection>,
     /// Native sessions created or loaded in this connection (a fresh connection has none).
     loaded: HashSet<String>,
+    /// The last address known for each browser page (the browser's MCP server lives as long as
+    /// the runtime's process). Memory only.
+    pages: facts::Pages,
 }
 
 /// The current runtime ([`Core::kind`]). Exactly one of these at a time.
@@ -671,9 +673,6 @@ pub(crate) struct Core {
     intent: Arc<dyn IntentExtractor>,
     /// Operations dispatched without a store record (ordinary work while the store is down).
     memory_only: HashSet<String>,
-    /// The last address known for each browser page, by runtime and connection (the browser's
-    /// MCP server lives as long as the runtime's process). Memory only.
-    pages: HashMap<(RuntimeKind, u64), facts::Pages>,
     page_namer: Arc<dyn PageNamer>,
     /// Taken by startup.
     classifier_source: Option<ClassifierSource>,
@@ -1198,6 +1197,7 @@ impl Core {
         self.runtime = Runtime::Running(Running {
             conn: Arc::new(conn),
             loaded: HashSet::new(),
+            pages: facts::Pages::default(),
         });
     }
 

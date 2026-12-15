@@ -6,9 +6,11 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 use evy_host::acp::TurnEvent;
-use evy_host::api::{LogLevel, LogLine};
+use evy_host::api::{Command, LogLevel, LogLine, RuntimeState};
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
 use evy_host::contracts::ACP;
+use evy_host::engine::EngineHandle;
+use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -223,6 +225,30 @@ impl Drop for Dir {
             let _ = std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode));
         }
     }
+}
+
+/// Waits until `host` runs `kind`, ready, with no switch under way.
+pub async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind) {
+    tokio::time::timeout(
+        TIMING.live(),
+        host.snapshot.wait_for(|snapshot| {
+            snapshot.runtime.kind == kind
+                && snapshot.switch.is_none()
+                && snapshot.runtime.state == RuntimeState::Ready
+        }),
+    )
+    .await
+    .expect("the runtime became ready")
+    .unwrap();
+}
+
+/// Shuts `host`'s engine down gracefully, within the shutdown wait.
+pub async fn shut_down(host: EngineHandle) {
+    host.commands.send(Command::Shutdown).unwrap();
+    tokio::time::timeout(TIMING.shutdown(), host.done)
+        .await
+        .expect("engine shutdown timed out")
+        .expect("engine dropped shutdown notification");
 }
 
 /// Ends every runtime process of the given hosts on drop (also on panic). Every process EVY

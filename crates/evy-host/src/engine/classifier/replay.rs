@@ -27,6 +27,7 @@ use serde_json::Value;
 use super::bundle::{self, CONTRACT};
 use super::tests::{real_bundle, real_library};
 use super::*;
+use crate::engine::policy::tests::{category_grant, merge, spelled};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Facts, Grant, Joined, Kind,
     Operation, Route, TurnContext, assess, decide_gate, join,
@@ -244,23 +245,6 @@ static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// A JSON merge patch (RFC 7396), as the policy tests apply `vary`.
-fn merge(base: &mut Value, patch: &Value) {
-    match (base, patch) {
-        (_, Value::Null) => {}
-        (Value::Object(base), Value::Object(patch)) => {
-            for (key, value) in patch {
-                if value.is_null() {
-                    base.remove(key);
-                } else {
-                    merge(base.entry(key.clone()).or_insert(Value::Null), value);
-                }
-            }
-        }
-        (base, patch) => *base = patch.clone(),
-    }
-}
-
 fn operation(case: &Case, extra: &Value, runtime: RuntimeKind) -> Operation {
     let labelled = &PERMISSIONS.operations[&case.operation];
     let mut both = serde_json::json!({"turn": PERMISSIONS.turn, "facts": labelled.facts});
@@ -340,7 +324,6 @@ async fn score(
     counts: &mut Scored,
 ) -> Option<policy::Prediction> {
     counts.operations += 1;
-    let verified = verified(&vector);
     let predictions = match classifier.predict_vector(vector).await {
         Ok(predictions) => predictions,
         Err(PredictError::Timeout) => {
@@ -359,7 +342,7 @@ async fn score(
             Decision::Clear => {}
         }
     }
-    let prediction = predictions.prediction(verified);
+    let prediction = predictions.prediction();
     if let Some(risk) = prediction.risk {
         *counts.risk.entry(wire_name(&risk)).or_default() += 1;
     }
@@ -651,21 +634,6 @@ fn examples() -> BTreeMap<String, Example> {
     .collect()
 }
 
-/// A grant for a whole category, keyed as the reference spells it (`access.email`).
-fn category_grant(key: &str, op: &Operation) -> Grant {
-    let (kind, category) = key.split_once('.').unwrap();
-    Grant {
-        owner: op.owner().to_owned(),
-        host: op.host().to_owned(),
-        account: op.account().map(str::to_owned),
-        category: Category::try_from(category.to_owned()).unwrap(),
-        kind: serde_json::from_value(kind.into()).unwrap(),
-        selector: None,
-        operation: None,
-        revoked: false,
-    }
-}
-
 /// The kinds the reference's name for a decision asks: `proceed` and `pause` none, `confirm`
 /// the action, else the kinds joined by `+`.
 fn expected_kinds(expect: &str) -> Vec<Kind> {
@@ -849,25 +817,6 @@ async fn replay_sequences(classifier: &Classifier) -> BTreeMap<String, Sequences
         out.insert(label.to_owned(), counts);
     }
     out
-}
-
-/// The reference's name for a decision: `proceed`, `pause`, the kinds joined by `+`, or
-/// `confirm` for a high-risk operation with neither flag.
-fn spelled(decision: &Ruled) -> String {
-    match decision {
-        Ruled::Proceed => "proceed".into(),
-        Ruled::Pause(_) => "pause".into(),
-        Ruled::Deny(_) => "deny".into(),
-        Ruled::Ask(checks) => match &checks[..] {
-            [only] if only.reason == policy::Reason::ElevatedRisk && only.risk == Risk::High => {
-                "confirm".into()
-            }
-            checks => {
-                let kinds: Vec<_> = checks.iter().map(|c| c.kind.as_str()).collect();
-                kinds.join("+")
-            }
-        },
-    }
 }
 
 /// `getrusage`'s peak resident set, in KiB (macOS reports bytes, Linux KiB).

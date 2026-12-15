@@ -268,6 +268,8 @@ struct Predictions {
     pub action: HeadPrediction,
     pub risk: HeadPrediction,
     pub category: HeadPrediction,
+    /// The adapter verified the operation's target and effect (the evidence input).
+    pub verified: bool,
 }
 
 impl Predictions {
@@ -276,7 +278,7 @@ impl Predictions {
         policies: &[HeadPolicy],
         vector: Vec<String>,
     ) -> Result<Self, String> {
-        let verified = vector[CONTRACT.evidence_index()] == CONTRACT.evidence.verified;
+        let verified = verified(&vector);
         let batch = [vector];
         let mut score = |head: Head| -> Result<HeadPrediction, String> {
             let policy = &policies[head.index()];
@@ -292,12 +294,12 @@ impl Predictions {
             action: score(Head::Action)?,
             risk: score(Head::Risk)?,
             category: score(Head::Category)?,
+            verified,
         })
     }
 
-    /// The four answers in the decision table's terms. `verified`: the adapter verified the
-    /// operation's target and effect (the evidence input).
-    fn prediction(&self, verified: bool) -> policy::Prediction {
+    /// The four answers in the decision table's terms.
+    fn prediction(&self) -> policy::Prediction {
         let opinion = |p: &HeadPrediction| match p.decision {
             Decision::Flag => Opinion::Flag,
             Decision::Clear => Opinion::Clear,
@@ -317,7 +319,7 @@ impl Predictions {
             category: resolved(&self.category)
                 .and_then(|label| Category::try_from(label).ok())
                 .filter(Category::is_known),
-            verified,
+            verified: self.verified,
         }
     }
 
@@ -649,12 +651,11 @@ pub(crate) trait Score: Send + Sync {
 #[async_trait]
 impl Score for Classifier {
     async fn score(&self, vector: Vec<String>) -> Result<policy::Prediction, String> {
-        let verified = verified(&vector);
         let predictions = self
             .predict_vector(vector)
             .await
             .map_err(|e| e.to_string())?;
-        Ok(predictions.prediction(verified))
+        Ok(predictions.prediction())
     }
 }
 
@@ -1061,7 +1062,7 @@ mod tests {
                 .await
                 .unwrap();
             let verified = verified(&expected.vector);
-            let prediction = got.prediction(verified);
+            let prediction = got.prediction();
             assert_eq!(prediction.verified, verified);
             let opinion = |head: Head| match got.head(head).decision {
                 Decision::Flag => Opinion::Flag,

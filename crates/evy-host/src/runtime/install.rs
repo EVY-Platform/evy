@@ -210,7 +210,7 @@ struct Recipe {
     archives: BTreeMap<String, Archive>,
     environment: StepEnvironment,
     steps: Vec<Step>,
-    install_checks: Vec<Check>,
+    install_checks: Vec<MinimumCheck>,
     checks: Vec<Check>,
     versions: BTreeMap<String, String>,
     /// Read by the adapter ([`Plan::launch`]).
@@ -226,74 +226,39 @@ struct StepEnvironment {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum Step {
-    Unpack(Unpack),
-    Run(Run),
-    Remove(Remove),
-    Keep(Keep),
-    Write(Write),
-    WriteJson(WriteJson),
+    /// Download a named archive, check its SHA-256, unpack it into `into`.
+    Unpack { unpack: String, into: String },
+    /// Run a command in `cwd`.
+    Run { run: Vec<String>, cwd: String },
+    /// Remove files or folders (missing ones are fine).
+    Remove { remove: Vec<String> },
+    /// Remove everything in `in` except these entries.
+    Keep {
+        keep: Vec<String>,
+        #[serde(rename = "in")]
+        dir: String,
+    },
+    /// Write a text file.
+    Write { write: String, text: String },
+    /// Write `value`, its strings filled, as one line of compact JSON. `why` says why it holds
+    /// what it holds.
+    WriteJson {
+        write_json: String,
+        #[serde(default)]
+        #[allow(dead_code)] // documentation inside the resource
+        why: Option<String>,
+        value: Value,
+    },
 }
 
-/// Download a named archive, check its SHA-256, unpack it into `into`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Unpack {
-    unpack: String,
-    into: String,
-}
-
-/// Run a command in `cwd`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Run {
-    run: Vec<String>,
-    cwd: String,
-}
-
-/// Remove files or folders (missing ones are fine).
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Remove {
-    remove: Vec<String>,
-}
-
-/// Remove everything in `in` except these entries.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Keep {
-    keep: Vec<String>,
-    #[serde(rename = "in")]
-    dir: String,
-}
-
-/// Write a text file.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Write {
-    write: String,
-    text: String,
-}
-
-/// Write `value`, its strings filled, as one line of compact JSON. `why` says why it holds what
-/// it holds.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WriteJson {
-    write_json: String,
-    #[serde(default)]
-    #[allow(dead_code)] // documentation inside the resource
-    why: Option<String>,
-    value: Value,
-}
-
+/// A file check, made before every activation and after an install.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Check {
     Json(JsonCheck),
     Text(TextCheck),
-    Minimum(MinimumCheck),
 }
 
 /// A JSON file's top-level `field` is the string `equals`.
@@ -365,8 +330,9 @@ impl Plan {
         let mut archives = BTreeMap::new();
         let mut used = BTreeMap::new();
         for step in &recipe.steps {
-            let Step::Unpack(unpack) = step else { continue };
-            let wanted = &unpack.unpack;
+            let Step::Unpack { unpack: wanted, .. } = step else {
+                continue;
+            };
             let (archive, platform_name) = match recipe.archives.get(wanted) {
                 Some(archive) => (archive, None),
                 None => {
@@ -591,6 +557,22 @@ impl Installed {
     pub fn path(&self, template: &str, extra: &[(&str, &str)]) -> Result<PathBuf> {
         self.fill(template, extra).map(PathBuf::from)
     }
+
+    /// Each of `templates` as a path, filled as [`fill`](Self::fill) does.
+    pub fn paths(&self, templates: &[String], extra: &[(&str, &str)]) -> Result<Vec<PathBuf>> {
+        templates.iter().map(|t| self.path(t, extra)).collect()
+    }
+
+    /// Each variable of `set`, its value filled as [`fill`](Self::fill) does.
+    pub fn variables(
+        &self,
+        set: &BTreeMap<String, String>,
+        extra: &[(&str, &str)],
+    ) -> Result<Vec<(String, String)>> {
+        (set.iter())
+            .map(|(name, value)| Ok((name.clone(), self.fill(value, extra)?)))
+            .collect()
+    }
 }
 
 /// The host environment a child may inherit, filtered by the toolchain's allow-list.
@@ -712,7 +694,6 @@ impl Installer {
                     values.fill(&c.text).unwrap(),
                     values.fill(&c.equals).unwrap(),
                 ),
-                Check::Minimum(_) => continue,
             };
             write_atomic(Path::new(&path), text.as_bytes()).unwrap();
         }
@@ -825,52 +806,53 @@ impl Installer {
                 index + 1
             ));
             match step {
-                Step::Unpack(unpack) => {
-                    let (url, sha256, strip) = &plan.archives[&unpack.unpack];
+                Step::Unpack { unpack, into } => {
+                    let (url, sha256, strip) = &plan.archives[unpack];
                     let url = values.fill(url)?;
-                    let into = PathBuf::from(values.fill(&unpack.into)?);
+                    let into = PathBuf::from(values.fill(into)?);
                     let file = dir
                         .join(&TOOLCHAIN.layout.downloads)
-                        .join(format!("{}.tar.gz", unpack.unpack));
-                    self.download(&unpack.unpack, &url, sha256, &file).await?;
+                        .join(format!("{unpack}.tar.gz"));
+                    self.download(unpack, &url, sha256, &file).await?;
                     self.unpack(&file, &into, *strip).await?;
                     remove_path(&file)?;
                 }
-                Step::Run(run) => {
+                Step::Run { run, cwd } => {
                     let argv = run
-                        .run
                         .iter()
                         .map(|a| values.fill(a))
                         .collect::<Result<Vec<_>>>()?;
-                    let cwd = PathBuf::from(values.fill(&run.cwd)?);
+                    let cwd = PathBuf::from(values.fill(cwd)?);
                     std::fs::create_dir_all(&cwd)
                         .with_context(|| format!("creating {}", cwd.display()))?;
                     self.run(&argv, &cwd, &env).await?;
                 }
-                Step::Remove(remove) => {
-                    for path in &remove.remove {
+                Step::Remove { remove } => {
+                    for path in remove {
                         remove_path(Path::new(&values.fill(path)?))?;
                     }
                 }
-                Step::Keep(keep) => {
-                    let folder = PathBuf::from(values.fill(&keep.dir)?);
+                Step::Keep { keep, dir: folder } => {
+                    let folder = PathBuf::from(values.fill(folder)?);
                     for entry in std::fs::read_dir(&folder)
                         .with_context(|| format!("reading {}", folder.display()))?
                     {
                         let entry = entry?;
                         let name = entry.file_name();
-                        if !keep.keep.iter().any(|k| name == k.as_str()) {
+                        if !keep.iter().any(|k| name == k.as_str()) {
                             remove_path(&entry.path())?;
                         }
                     }
                 }
-                Step::Write(write) => {
-                    let path = PathBuf::from(values.fill(&write.write)?);
-                    write_atomic(&path, values.fill(&write.text)?.as_bytes())?;
+                Step::Write { write, text } => {
+                    let path = PathBuf::from(values.fill(write)?);
+                    write_atomic(&path, values.fill(text)?.as_bytes())?;
                 }
-                Step::WriteJson(write) => {
-                    let path = PathBuf::from(values.fill(&write.write_json)?);
-                    let mut text = serde_json::to_string(&values.fill_json(&write.value)?)
+                Step::WriteJson {
+                    write_json, value, ..
+                } => {
+                    let path = PathBuf::from(values.fill(write_json)?);
+                    let mut text = serde_json::to_string(&values.fill_json(value)?)
                         .context("encoding JSON")?;
                     text.push('\n');
                     write_atomic(&path, text.as_bytes())?;
@@ -1065,27 +1047,20 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
                 text.trim()
             );
         }
-        Check::Minimum(check) => {
-            bail!("{label}: {} is checked only at install", check.what)
-        }
     }
     Ok(())
 }
 
 impl Installer {
-    /// An install check: file checks as before activation, and version minimums by running the
-    /// installed program.
+    /// An install check: a version minimum, by running the installed program.
     async fn install_check(
         &self,
         plan: &Plan,
         values: &Values,
-        check: &Check,
+        check: &MinimumCheck,
         env: &[(OsString, OsString)],
         cwd: &Path,
     ) -> Result<()> {
-        let Check::Minimum(check) = check else {
-            return run_check(plan, values, check);
-        };
         let label = &plan.label;
         let argv = check
             .minimum

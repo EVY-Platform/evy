@@ -305,16 +305,8 @@ impl HermesAdapter {
         let data = self.layout.hermes_data();
         let locks = self.locks_dir();
         let extra = [("data", path_text(&data)?), ("locks", path_text(&locks)?)];
-        let path = LAUNCH
-            .path
-            .iter()
-            .map(|p| installed.path(p, &extra))
-            .collect::<Result<Vec<_>>>()?;
-        let set = LAUNCH
-            .env
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), installed.fill(v, &extra)?)))
-            .collect::<Result<Vec<_>>>()?;
+        let path = installed.paths(&LAUNCH.path, &extra)?;
+        let set = installed.variables(&LAUNCH.env, &extra)?;
         self.installer.host().child(&LAUNCH.pass, &path, &set)
     }
 

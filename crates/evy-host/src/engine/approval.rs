@@ -41,8 +41,7 @@ use async_trait::async_trait;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::Core;
-use super::facts::{self, Derived, PageQuery, Pages, Shown, Subjects, TOOL_FACTS};
+use super::facts::{self, Derived, PageQuery, Shown, TOOL_FACTS};
 use super::grants::{GrantId, NewGrant, PermissionStore};
 use super::intent::ollama::Failure;
 use super::intent::{Candidates, IntentExtractor, OwnerInput, PageNamer, PageQuestion, Selection};
@@ -54,6 +53,7 @@ use super::policy::{
     Ruling, TaskSource, TurnContext,
 };
 use super::turn::TurnPhase;
+use super::{Core, Runtime};
 use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey};
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::Component;
@@ -94,19 +94,11 @@ pub(super) enum Intent {
     },
 }
 
-/// Cancel the model call when the turn is retired, including on early exits.
-struct IntentExtraction(tokio::task::AbortHandle);
+/// A task off the loop (intent extraction, scoring) that is cancelled when this is dropped: when
+/// the turn is retired, including on early exits.
+struct AbortOnDrop(tokio::task::AbortHandle);
 
-impl Drop for IntentExtraction {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// Cancel scoring when the operation's turn is retired, including on early exits.
-struct Scoring(tokio::task::AbortHandle);
-
-impl Drop for Scoring {
+impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -120,7 +112,7 @@ pub(super) struct Approvals {
     questions: Vec<Question>,
     pub intent: Intent,
     /// Opt-in extraction still running. Dropped on retirement, which cancels it.
-    extraction: Option<IntentExtraction>,
+    extraction: Option<AbortOnDrop>,
     /// Indices of extracted requests already spent on an operation.
     consumed: BTreeSet<usize>,
     /// A question or native request was cancelled, expired or overflowed: a reply that still
@@ -161,6 +153,14 @@ impl Approvals {
             .collect()
     }
 
+    /// Whether held operation `id` has all it waits for: the owner's request read, its site's
+    /// subject and the classifier's answer.
+    fn ready(&self, id: &str) -> bool {
+        !matches!(self.intent, Intent::Pending)
+            && (self.op(id))
+                .is_some_and(|gate| matches!(gate.state, OpState::Held { .. }) && !gate.waits())
+    }
+
     fn op(&self, id: &str) -> Option<&GateOp> {
         self.ops.iter().find(|op| op.op.id() == id)
     }
@@ -173,8 +173,9 @@ impl Approvals {
 /// One gate call of this turn. Its facts live in `op`.
 struct GateOp {
     op: Operation,
-    /// Set while a browser step waits for its site's subject.
-    naming: Option<Naming>,
+    /// Set while a browser step waits for its site's subject. The page's address and title stay
+    /// here, in memory only.
+    naming: Option<PageQuery>,
     staged: Vec<NewGrant>,
     tool: String,
     tool_call_id: String,
@@ -182,7 +183,7 @@ struct GateOp {
     assessment: policy::Assessment,
     /// Set while the local classifier scores this operation. Dropped on retirement, which
     /// cancels it.
-    scoring: Option<Scoring>,
+    scoring: Option<AbortOnDrop>,
     /// What the local classifier said, once it answered in time.
     prediction: Option<policy::Prediction>,
     shown: Shown,
@@ -197,15 +198,6 @@ impl GateOp {
     fn waits(&self) -> bool {
         self.naming.is_some() || self.scoring.is_some()
     }
-}
-
-/// What a browser step's facts are derived from again once its site's subject is known. The
-/// page's address and title stay here, in memory only.
-struct Naming {
-    query: PageQuery,
-    request: PreflightRequest,
-    workspace: String,
-    pages: Pages,
 }
 
 enum OpState {
@@ -542,18 +534,12 @@ impl Core {
         };
         let workspace = self.adapter(runtime).describe().session_cwd;
         let no_pages = facts::Pages::default();
-        let pages = (self.pages.get(&(runtime, context.connection))).unwrap_or(&no_pages);
+        let pages = self.running().map_or(&no_pages, |running| &running.pages);
         let Derived {
             facts,
             shown,
-            query,
+            query: naming,
         } = facts::derive(runtime, &request, &workspace, pages, &self.page_subjects);
-        let naming = query.map(|query| Naming {
-            query,
-            request: request.clone(),
-            workspace: workspace.clone(),
-            pages: pages.clone(),
-        });
         let op = match Operation::new(new_id(), context, facts, request.arguments) {
             Ok(op) => op,
             Err(e) => {
@@ -630,12 +616,13 @@ impl Core {
             self.begin_intent();
         }
         self.start_naming();
-        let waits = (self.turn.as_ref()).is_some_and(|t| {
-            matches!(t.approvals.intent, Intent::Pending)
-                || t.approvals.op(&id).is_some_and(GateOp::waits)
-        });
-        if !waits {
-            self.decide_operation(&id);
+        self.decide_if_ready(&id);
+    }
+
+    /// Decide held operation `id` once it has all it waits for.
+    fn decide_if_ready(&mut self, id: &str) {
+        if (self.turn.as_ref()).is_some_and(|t| t.approvals.ready(id)) {
+            self.decide_operation(id);
         }
     }
 
@@ -651,8 +638,7 @@ impl Core {
             return;
         }
         let wanted: Vec<PageQuery> = (turn.approvals.ops.iter())
-            .filter_map(|gate| gate.naming.as_ref())
-            .map(|naming| naming.query.clone())
+            .filter_map(|gate| gate.naming.clone())
             .collect();
         let timeout = self.config.settings.engine().page_subject.timeout;
         for PageQuery { site, question } in wanted {
@@ -708,45 +694,31 @@ impl Core {
                 PERMISSIONS.vocabulary.unknown_category.clone()
             }
         };
-        let answered: Subjects = [(site.clone(), subject)].into_iter().collect();
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
         let mut named = Vec::new();
         for gate in turn.approvals.ops.iter_mut() {
-            if !(gate.naming.as_ref()).is_some_and(|naming| naming.query.site == site) {
+            if !(gate.naming.as_ref()).is_some_and(|query| query.site == site) {
                 continue;
             }
-            let Some(naming) = gate.naming.take() else {
-                continue;
-            };
-            let derived = facts::derive(
-                gate.op.runtime(),
-                &naming.request,
-                &naming.workspace,
-                &naming.pages,
-                &answered,
-            );
+            gate.naming = None;
             let id = gate.op.id().to_owned();
-            // The same id, turn and arguments: only the page's facts are new.
+            // The same id, turn and arguments: only the page's nature is new, and the digest
+            // binds the new facts.
             if let Ok(op) = Operation::new(
                 id.clone(),
                 gate.op.context().clone(),
-                derived.facts,
-                naming.request.arguments,
+                facts::named(gate.op.facts(), &subject),
+                gate.op.parameters().clone(),
             ) {
                 gate.assessment = policy::assess(&op);
                 gate.op = op;
-                gate.shown = derived.shown;
             }
             named.push(id);
         }
-        if matches!(turn.approvals.intent, Intent::Pending) {
-            return;
-        }
-        named.retain(|id| turn.approvals.op(id).is_some_and(|g| !g.waits()));
         for id in named {
-            self.decide_operation(&id);
+            self.decide_if_ready(&id);
         }
     }
 
@@ -1251,7 +1223,8 @@ impl Core {
         else {
             return;
         };
-        let Some(connection) = self.running().map(|r| r.conn.id()) else {
+        // Page ids belong to one server, which lives as long as the runtime's connection.
+        let Runtime::Running(running) = &mut self.runtime else {
             return;
         };
         let op = &gate.op;
@@ -1259,10 +1232,7 @@ impl Core {
         if !facts::is_browser_tool(runtime, &gate.tool) {
             return;
         }
-        // Page ids belong to one server, which lives as long as the runtime's connection.
-        self.pages
-            .retain(|(kind, conn), _| *kind != runtime || *conn == connection);
-        self.pages.entry((runtime, connection)).or_default().learn(
+        running.pages.learn(
             runtime,
             &gate.tool,
             op.parameters(),
@@ -1566,7 +1536,7 @@ impl Core {
         runtime: RuntimeKind,
         tool: &str,
         generation: u64,
-    ) -> Option<Scoring> {
+    ) -> Option<AbortOnDrop> {
         // Contract words only: never a path, an address, a page's subject or the owner's words.
         let vector = match super::classifier::projection::project(op.facts()) {
             Ok(vector) => vector,
@@ -1618,7 +1588,7 @@ impl Core {
                 result: Err(format!("scoring panicked: {panic}")),
             },
         );
-        Some(Scoring(task))
+        Some(AbortOnDrop(task))
     }
 
     /// The classifier answered for operation `id` of turn `generation`. An answer for another
@@ -1636,7 +1606,6 @@ impl Core {
         if turn.generation != generation {
             return;
         }
-        let intent_pending = matches!(turn.approvals.intent, Intent::Pending);
         let Some(gate) = turn.approvals.op_mut(id) else {
             return;
         };
@@ -1659,9 +1628,7 @@ impl Core {
                 ),
             ),
         }
-        if !intent_pending && !gate.waits() {
-            self.decide_operation(id);
-        }
+        self.decide_if_ready(id);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1736,7 +1703,7 @@ impl Core {
             .turn
             .as_mut()
             .expect("intent starts with an admitted turn");
-        turn.approvals.extraction = Some(IntentExtraction(task));
+        turn.approvals.extraction = Some(AbortOnDrop(task));
         turn.approvals.intent = Intent::Pending;
     }
 
@@ -1778,12 +1745,11 @@ impl Core {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        let held: Vec<String> = (turn.approvals.ops.iter())
-            .filter(|g| matches!(g.state, OpState::Held { .. }) && !g.waits())
+        let ids: Vec<String> = (turn.approvals.ops.iter())
             .map(|g| g.op.id().to_owned())
             .collect();
-        for id in held {
-            self.decide_operation(&id);
+        for id in ids {
+            self.decide_if_ready(&id);
         }
     }
 

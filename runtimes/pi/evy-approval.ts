@@ -655,6 +655,37 @@ export default function (pi: ExtensionAPI) {
 	const browsing = new Map<string, Prepared>();
 	const isBrowserTool = (tool: string) => browser !== undefined && tool.startsWith(browser.server.tools_prefix);
 
+	/** Asks EVY whether call `id` of `tool` may run with `args` in `cwd`, and keeps its permit.
+	 * Returns the block, with why, unless it may. */
+	async function prepare(
+		id: string,
+		tool: string,
+		args: Record<string, unknown>,
+		cwd: string,
+		ctx: { signal?: AbortSignal; sessionManager: { getSessionId(): string } },
+	): Promise<{ block: true; reason: string } | undefined> {
+		let answer: Record<string, unknown>;
+		try {
+			answer = await ask(
+				config,
+				config.protocol.verbs.prepare,
+				{ session_id: ctx.sessionManager.getSessionId(), tool_call_id: id, tool, arguments: args, cwd },
+				config.timeouts_ms.prepare,
+				ctx.signal,
+			);
+		} catch {
+			return { block: true, reason: messages.unavailable };
+		}
+		const g = config.gate;
+		const operation = answer[g.operation_field];
+		const permit = answer[g.permit_field];
+		if (answer[g.decision_field] !== g.proceed || typeof operation !== "string" || typeof permit !== "string") {
+			return { block: true, reason: refusal(config, answer[g.reason_field]) };
+		}
+		prepared.set(id, { tool, arguments: args, operation, permit });
+		return undefined;
+	}
+
 	/** Asks EVY before a browser tool runs, and claims the call's own arguments. Returns why not. */
 	async function gateBrowser(
 		tool: string,
@@ -663,26 +694,8 @@ export default function (pi: ExtensionAPI) {
 		ctx: { cwd: string; signal?: AbortSignal; sessionManager: { getSessionId(): string } },
 	): Promise<string | undefined> {
 		if (!browserTools.has(tool)) return messages.not_enabled;
-		const args = { ...input };
-		let answer: Record<string, unknown>;
-		try {
-			answer = await ask(
-				config,
-				config.protocol.verbs.prepare,
-				{ session_id: ctx.sessionManager.getSessionId(), tool_call_id: id, tool, arguments: args, cwd: ctx.cwd },
-				config.timeouts_ms.prepare,
-				ctx.signal,
-			);
-		} catch {
-			return messages.unavailable;
-		}
-		const g = config.gate;
-		const operation = answer[g.operation_field];
-		const permit = answer[g.permit_field];
-		if (answer[g.decision_field] !== g.proceed || typeof operation !== "string" || typeof permit !== "string") {
-			return refusal(config, answer[g.reason_field]);
-		}
-		prepared.set(id, { tool, arguments: args, operation, permit });
+		const refused = await prepare(id, tool, { ...input }, ctx.cwd, ctx);
+		if (refused) return refused.reason;
 		try {
 			browsing.set(id, await claim(id, tool, { ...input }, ctx.signal));
 		} catch (error) {
@@ -724,32 +737,7 @@ export default function (pi: ExtensionAPI) {
 		} catch (error) {
 			return { block: true, reason: error instanceof Refused ? error.message : messages.outside };
 		}
-		let answer: Record<string, unknown>;
-		try {
-			answer = await ask(
-				config,
-				config.protocol.verbs.prepare,
-				{
-					session_id: ctx.sessionManager.getSessionId(),
-					tool_call_id: event.toolCallId,
-					tool,
-					arguments: args,
-					cwd,
-				},
-				config.timeouts_ms.prepare,
-				ctx.signal,
-			);
-		} catch {
-			return { block: true, reason: messages.unavailable };
-		}
-		const g = config.gate;
-		const operation = answer[g.operation_field];
-		const permit = answer[g.permit_field];
-		if (answer[g.decision_field] !== g.proceed || typeof operation !== "string" || typeof permit !== "string") {
-			return { block: true, reason: refusal(config, answer[g.reason_field]) };
-		}
-		prepared.set(event.toolCallId, { tool, arguments: args, operation, permit });
-		return undefined;
+		return await prepare(event.toolCallId, tool, args, cwd, ctx);
 	});
 
 	pi.on("session_start", async () => {

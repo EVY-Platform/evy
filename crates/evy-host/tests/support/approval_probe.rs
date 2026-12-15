@@ -956,15 +956,7 @@ impl ApprovalProbe {
         limit: Duration,
         mut answer: impl FnMut(&Value) -> Answer,
     ) -> Turn {
-        let methods = &ACP.methods;
-        let params = json!({
-            "sessionId": self.session_id,
-            "prompt": [{"type": "text", "text": text}],
-        });
-        let id = self
-            .request(&methods.session_prompt, params)
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+        let id = self.send_prompt(text).await;
         let mut turn = Turn::default();
         let mut waiting: VecDeque<(Instant, Value)> = VecDeque::new();
         let deadline = Instant::now() + limit;
@@ -988,22 +980,11 @@ impl ApprovalProbe {
                 turn.error = Some(json!(format!("the runtime exited\n{}", self.stderr())));
                 return turn;
             };
-            let method = message["method"].as_str();
-            if method == Some(methods.session_update.as_str()) {
-                turn.updates.push(message["params"]["update"].clone());
-            } else if method == Some(methods.request_permission.as_str()) {
+            if message["method"].as_str() == Some(ACP.methods.request_permission.as_str()) {
                 waiting.push_back((Instant::now() + TIMING.settle(), message.clone()));
                 turn.max_outstanding = turn.max_outstanding.max(waiting.len());
                 turn.requests.push(message);
-            } else if method.is_some() && message.get("id").is_some() {
-                // A client method the probe does not offer.
-                let error = json!({"code": PROBE.wire.method_not_found, "message": method});
-                let reply =
-                    json!({"jsonrpc": PROBE.wire.jsonrpc, "id": message["id"], "error": error});
-                let _ = self.send(reply).await;
-            } else if message["id"] == id {
-                turn.stop_reason = message["result"]["stopReason"].as_str().map(str::to_owned);
-                turn.error = message.get("error").cloned();
+            } else if self.record(id, &message, &mut turn).await {
                 return turn;
             }
         }
@@ -1012,15 +993,7 @@ impl ApprovalProbe {
     /// Runs one prompt that raises no question and sends `session/cancel`, as Stop does, as soon
     /// as `ready` holds; then waits for the prompt to end.
     pub async fn prompt_and_stop(&mut self, text: &str, mut ready: impl FnMut() -> bool) -> Turn {
-        let methods = &ACP.methods;
-        let params = json!({
-            "sessionId": self.session_id,
-            "prompt": [{"type": "text", "text": text}],
-        });
-        let id = self
-            .request(&methods.session_prompt, params)
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+        let id = self.send_prompt(text).await;
         let mut turn = Turn::default();
         let mut stopped = false;
         let deadline = Instant::now() + TIMING.live();
@@ -1041,22 +1014,41 @@ impl ApprovalProbe {
                 turn.error = Some(json!(format!("the runtime exited\n{}", self.stderr())));
                 return turn;
             };
-            let method = message["method"].as_str();
-            if method == Some(methods.session_update.as_str()) {
-                turn.updates.push(message["params"]["update"].clone());
-            } else if method == Some(methods.request_permission.as_str()) {
+            if message["method"].as_str() == Some(ACP.methods.request_permission.as_str()) {
                 panic!("unexpected permission request: {message}");
-            } else if method.is_some() && message.get("id").is_some() {
-                let error = json!({"code": PROBE.wire.method_not_found, "message": method});
-                let reply =
-                    json!({"jsonrpc": PROBE.wire.jsonrpc, "id": message["id"], "error": error});
-                let _ = self.send(reply).await;
-            } else if message["id"] == id {
-                turn.stop_reason = message["result"]["stopReason"].as_str().map(str::to_owned);
-                turn.error = message.get("error").cloned();
+            } else if self.record(id, &message, &mut turn).await {
                 return turn;
             }
         }
+    }
+
+    /// Sends `session/prompt` with `text`; returns the request's id.
+    async fn send_prompt(&mut self, text: &str) -> u64 {
+        let params = json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": text}],
+        });
+        self.request(&ACP.methods.session_prompt, params)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Records a message of prompt `id` that is not a permission request: an update, a client
+    /// method the probe does not offer (refused), or the prompt's end. Returns whether it ended.
+    async fn record(&mut self, id: u64, message: &Value, turn: &mut Turn) -> bool {
+        let method = message["method"].as_str();
+        if method == Some(ACP.methods.session_update.as_str()) {
+            turn.updates.push(message["params"]["update"].clone());
+        } else if method.is_some() && message.get("id").is_some() {
+            let error = json!({"code": PROBE.wire.method_not_found, "message": method});
+            let reply = json!({"jsonrpc": PROBE.wire.jsonrpc, "id": message["id"], "error": error});
+            let _ = self.send(reply).await;
+        } else if message["id"] == id {
+            turn.stop_reason = message["result"]["stopReason"].as_str().map(str::to_owned);
+            turn.error = message.get("error").cloned();
+            return true;
+        }
+        false
     }
 
     async fn answer(&mut self, request: &Value, answer: Answer) {

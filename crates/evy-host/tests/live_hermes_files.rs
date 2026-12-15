@@ -26,7 +26,7 @@ use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{Dir, RuntimeGuard, fixture, inspect_store, shared_installs};
+use support::live::{Dir, RuntimeGuard, fixture, inspect_store, shared_installs, shut_down};
 use support::permission_capture::Capture;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
@@ -211,11 +211,7 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
     assert!(turn.assistant_text.contains(&FX.other.path));
     assert!(turn.assistant_text.contains(&FX.denied));
 
-    host.commands.send(Command::Shutdown).unwrap();
-    timeout(TIMING.shutdown(), host.done)
-        .await
-        .expect("engine shutdown timed out")
-        .expect("engine dropped shutdown notification");
+    shut_down(host).await;
     runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();

@@ -469,11 +469,11 @@ fn project_with(rules: &Projection, facts: &Facts) -> Result<Vec<String>> {
 pub mod capture {
     use std::collections::BTreeMap;
 
-    use anyhow::{Context as _, Result, ensure};
+    use anyhow::{Context as _, Result};
     use serde::de::DeserializeOwned;
-    use serde_json::{Map, Value};
+    use serde_json::Value;
 
-    use crate::contracts::{PERMISSION_FEATURES, PREFLIGHT};
+    use crate::contracts::PREFLIGHT;
     use crate::engine::facts::{self, Pages, Subjects};
     use crate::runtime::RuntimeKind;
     use crate::tools::permissions::{CompleteRequest, Outcome, PreflightRequest};
@@ -545,12 +545,7 @@ pub mod capture {
 
     /// Whether `vector` is one whole classifier input, each value one of its field's.
     pub fn check(vector: &[String]) -> Result<()> {
-        let fields = &PERMISSION_FEATURES.fields;
-        ensure!(vector.len() == fields.len(), "{} inputs", vector.len());
-        let named: Map<String, Value> = (fields.iter().zip(vector))
-            .map(|(field, value)| (field.name.clone(), Value::String(value.clone())))
-            .collect();
-        super::features::encode(&named).map(drop)
+        Ok(super::super::bundle::check_vector(vector)?)
     }
 
     /// A call's own fields, without the envelope.

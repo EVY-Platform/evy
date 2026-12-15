@@ -140,6 +140,13 @@ struct ChatReply {
     eval_count: Option<u64>,
 }
 
+impl ChatReply {
+    /// Tokens of the prompt and the reply: the context's size or more means it was cut short.
+    fn used(&self) -> u64 {
+        self.prompt_eval_count.unwrap_or_default() + self.eval_count.unwrap_or_default()
+    }
+}
+
 #[derive(Deserialize)]
 struct ReplyMessage {
     content: String,
@@ -329,16 +336,11 @@ impl OllamaExtractor {
                 ..Candidates::default()
             });
         }
-        let reply = tokio::time::timeout(
-            self.timeout,
-            self.send(&request, self.limits.max_response_bytes),
-        )
-        .await
-        .map_err(|_| Failure::Timeout)??;
-        let reply: ChatReply = serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)?;
+        let reply = self
+            .chat(&request, self.timeout, self.limits.max_response_bytes)
+            .await?;
+        let used = reply.used();
         let content = &*kept.insert(reply.message.content);
-        let used =
-            reply.prompt_eval_count.unwrap_or_default() + reply.eval_count.unwrap_or_default();
         if used >= options.num_ctx {
             return Err(Failure::Truncated);
         }
@@ -377,16 +379,9 @@ impl OllamaExtractor {
         if bytes > self.page.limits.max_request_bytes {
             return Err(Failure::OversizedRequest);
         }
-        let reply = tokio::time::timeout(
-            self.page.timeout,
-            self.send(&request, self.page.limits.max_response_bytes),
-        )
-        .await
-        .map_err(|_| Failure::Timeout)??;
-        let reply: ChatReply = serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)?;
-        let used =
-            reply.prompt_eval_count.unwrap_or_default() + reply.eval_count.unwrap_or_default();
-        if used >= contract.options.num_ctx {
+        let limit = self.page.limits.max_response_bytes;
+        let reply = self.chat(&request, self.page.timeout, limit).await?;
+        if reply.used() >= contract.options.num_ctx {
             return Err(Failure::Truncated);
         }
         let named: PageSubjectReply =
@@ -395,6 +390,20 @@ impl OllamaExtractor {
             return Err(Failure::InvalidReply);
         }
         Ok(named.subject)
+    }
+
+    /// POST the chat request and decode its reply, waiting at most `timeout` and reading at most
+    /// `limit` bytes.
+    async fn chat(
+        &self,
+        request: &ChatRequest<'_>,
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<ChatReply, Failure> {
+        let reply = tokio::time::timeout(timeout, self.send(request, limit))
+            .await
+            .map_err(|_| Failure::Timeout)??;
+        serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)
     }
 
     /// POST the chat request and read at most `limit` bytes of the reply.

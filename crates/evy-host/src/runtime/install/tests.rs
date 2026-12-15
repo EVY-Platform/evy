@@ -512,8 +512,8 @@ fn the_packaged_recipes_resolve_on_every_listed_platform() {
             let values = plan.values(root.path()).unwrap();
             assert_eq!(versions(&plan, &values).unwrap(), case.versions);
             for step in &plan.recipe.steps {
-                if let Step::Unpack(unpack) = step {
-                    values.fill(&plan.archives[&unpack.unpack].0).unwrap();
+                if let Step::Unpack { unpack, .. } = step {
+                    values.fill(&plan.archives[unpack].0).unwrap();
                 }
             }
             identities.push(plan.identity().to_owned());

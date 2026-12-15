@@ -24,7 +24,9 @@ use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{Dir, RuntimeGuard, inspect_store, refuse_approval_log, shared_installs};
+use support::live::{
+    Dir, RuntimeGuard, inspect_store, refuse_approval_log, shared_installs, shut_down,
+};
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
@@ -173,11 +175,7 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         }
     );
 
-    host.commands.send(Command::Shutdown).unwrap();
-    timeout(TIMING.shutdown(), host.done)
-        .await
-        .expect("engine shutdown timed out")
-        .expect("engine dropped shutdown notification");
+    shut_down(host).await;
     runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();

@@ -286,10 +286,10 @@ def browser_reply(result):
     return (text if isinstance(text, str) else json.dumps(text, default=str)), failed
 
 
-def with_first_step(config, result):
-    """The result, with the owner's one step added when the server could not reach the browser."""
+def with_first_step(config, result, text, failed):
+    """The result, with the owner's one step added when the server could not reach the browser.
+    ``text`` and ``failed`` are what :func:`browser_reply` read from it."""
     server = config["browser"]["server"]
-    text, failed = browser_reply(result)
     if not any(marker in text for marker in server["unreachable"]):
         return result
     try:
@@ -521,7 +521,7 @@ def install(config):
                     outcome = protocol["outcomes"]["unknown"]
                 if name in replies:
                     reply = text[: config["browser"]["reply_chars"]]
-                return with_first_step(config, result)
+                return with_first_step(config, result, text, failed)
             return result
         finally:
             fields = {"operation": operation, "outcome": outcome}
