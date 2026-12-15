@@ -167,7 +167,7 @@ The page-subject test asks the same model to name 72 fictional sites from their 
 EVY_PAGE_SPLIT=final cargo test --locked -p evy-host --test live_page_subject -- --ignored --nocapture
 ```
 
-The host replay puts every operation in `config/fixtures/host/permissions.json` and `permission-capture.json`, and every step of `training/permissions/tests/permission_replays.json`, through the rules alone and through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default and runs on its own:
+The host replay puts every operation in `config/fixtures/host/permissions.json` and `permission-capture.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default and runs on its own:
 
 ```sh
 cargo test --locked -p evy-host --lib classifier::replay

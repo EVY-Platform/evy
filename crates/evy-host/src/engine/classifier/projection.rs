@@ -1,6 +1,6 @@
 //! From the facts the host verified about one operation ([`Facts`]) to the classifier inputs of
 //! `config/contracts/permission-features.json`, by the mapping in
-//! `config/contracts/permission-projection.json` (shared with the Python tests).
+//! `config/contracts/permission-projection.json` (the Python tests read its evidence rule).
 //!
 //! Only what the host established goes in. A fact it could not establish takes the field's
 //! `missing` value. Paths, addresses, accounts, names, recipients, amounts and the owner's words
