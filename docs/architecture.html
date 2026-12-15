@@ -600,7 +600,42 @@ sequenceDiagram
 
 <section id="permissions">
   <h2>Permissions</h2>
-  <p>Pi and Hermes have their own tools besides EVY's. Each runtime gets the groups <code>native_tools</code> in <a href="../config/host.json"><code>config/host.json</code></a> turns on for it. The packaged settings turn on <code>files</code> for both. With a group on, an EVY gate inside the runtime asks the engine before, at and after every call. Nothing allows by default: a gate goes ahead only on a <code>proceed</code> decision followed by a successful <code>claim</code>.</p>
+  <p>Pi and Hermes have their own tools besides EVY's. Each runtime gets the groups <code>native_tools</code> in <a href="../config/host.json"><code>config/host.json</code></a> turns on for it. The packaged settings turn on <code>files</code> and <code>shell</code> for both. With a group on, an EVY gate inside the runtime asks the engine before, at and after each gated call. The <a href="#permission-limits">Hermes worker exception</a> remains open. Nothing allows by default: a gate goes ahead only on a <code>proceed</code> decision followed by a successful <code>claim</code>.</p>
+  <h3 id="permission-plan">Planned Phase 1 permission flow</h3>
+  <p><strong>Keep silent execution.</strong> EVY checks every proposed dispatch in the host. A permitted step can run without a question even when the site subject or the full effects of a command are unknown. Record that uncertainty. Existing refusals, pauses and mandatory confirmations still apply. The diagram shows the <a href="phase_1_specs.md#phase-1-permission-improvements">Phase 1 target</a>. The interfaces and limitations below describe the current build.</p>
+  <figure>
+    <div class="scroll">
+<pre class="mermaid">
+flowchart TD
+    A[Tool call including workers and retries] --> B{Host gate available?}
+    B -->|No| X[No dispatch]
+    B -->|Yes| C[Verify arguments and check sensitive origins and capabilities]
+    P[Task data sources and sensitivity] --> D
+    C --> D[Apply Rust policy, CatBoost, verified intent and grants]
+    D -->|Denied or paused| X
+    D -->|Required confirmation| Q
+    D -->|Permitted without review| H
+    D -->|Context warrants review| R[Separate local action review]
+    R --> F[Host keeps all required checks]
+    F -->|Deny or pause| X
+    F -->|Specific concern requires confirmation| Q{Owner approves exact action?}
+    F -->|Permitted by policy| H
+    Q -->|No or timeout| X
+    Q -->|Yes| H{Single-use claim valid?}
+    H -->|No| X
+    H -->|Yes| I[Dispatch once and record outcome]
+    I -->|Update for next step| P
+</pre>
+    </div>
+    <figcaption>Silent and owner-approved calls both consume a single-use claim. A missing gate stops dispatch. An unavailable reviewer leaves the host decision unchanged.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Gate coverage.</strong> Route host and native tools, Pi and Hermes workers, scheduled calls, launches and retries through the same authorisation protocol. Disable uncovered routes. Each claim covers one host-visible dispatch. <a href="phase_2.md">Phase 2</a> handles command isolation.</li>
+    <li><strong>Browser checks.</strong> Match canonical origins with explicit subdomain rules before navigation. Recheck the observed origin on later tool calls and invalidate approval if the target changes. Known banking, password and health origins and detected credential entry require fresh confirmation. Qwen may identify additional sensitive sites. A generic grant cannot waive these checks.</li>
+    <li><strong>Task data.</strong> Carry source operation IDs, categories and sensitivity through summaries and delegated steps. If the source is unclear, carry the task’s sensitive labels into the next potential disclosure check. Verify recipient and scope separately from read access. Discard labels at task end and keep raw content out of audit metadata.</li>
+    <li><strong>Action review.</strong> For a possible sensitive transfer or mismatch with the request, send the authenticated request, proposed arguments, destination and source labels to a separate tool-free local Qwen call. Treat tool content as untrusted. Exclude agent reasoning and earlier verdicts. Rust validates risk, authorisation, recommendation and reason. Only a specific concern can tighten the decision. Routine steps skip this call.</li>
+    <li><strong>Offline benchmark.</strong> Replay identical adversarial sequences and benign controls after each change. Count forbidden dispatches, interruptions and silent completions separately from model calls. See the <a href="phase_1_specs.md#phase-1-permission-improvements">acceptance checks</a>.</li>
+  </ul>
   <h3 id="permission-protocols">Interfaces</h3>
   <div class="scroll">
     <table>
@@ -712,7 +747,7 @@ sequenceDiagram
         <tr><td class="k">Start</td><td>Pi's gate registers the server itself after its hooks are in place. Hermes' profile names the server only when its gate is activated. No working gate, no browser server: chat and EVY's tools keep working.</td></tr>
         <tr><td class="k">Gate</td><td>Every browser call is prepared, claimed with its own arguments and completed, like any native tool. A tool with the server's prefix that the group does not list is refused.</td></tr>
         <tr><td class="k">Facts</td><td><a href="../config/contracts/tool-facts.json"><code>tool-facts.json</code></a> says which tool opens an address and which argument holds it, which tools read or act on a page, and which only list or close tabs. The page a step acts on is the last address and title EVY knows for it: from the call that opened it and from the tab list in the server's replies. The site is the address's host and port. Typing, clicking, filling, uploading, pressing keys, dragging and answering a dialog act on the page; a script runs on it. A page EVY knows no address for is recorded like a command it could not read (<code>unestablished_resource</code>) and still runs.</td></tr>
-        <tr><td class="k">Subject</td><td>There is no list of sites. The first step on a site asks the local model <a href="#page-subject">what the page is about</a> from its address and title, and the answer holds for that site until EVY quits. The <code>subjects</code> table of <code>tool-facts.json</code> turns the answer into a nature and so a sensitivity: banking, passwords and health are high, taxes medium, accounts, email, messaging, calendar, contacts, documents, education and photos low, and the rest (travel, shopping, dining, files, software, browsing) none.</td></tr>
+        <tr><td class="k">Subject</td><td>The current build has no list of sites. The <a href="#permission-plan">planned browser checks</a> add local rules for known sensitive origins. The first step on a site asks the local model <a href="#page-subject">what the page is about</a> from its address and title, and the answer holds for that site until EVY quits. The <code>subjects</code> table of <code>tool-facts.json</code> turns the answer into a nature and so a sensitivity: banking, passwords and health are high, taxes medium, accounts, email, messaging, calendar, contacts, documents, education and photos low, and the rest (travel, shopping, dining, files, software, browsing) none.</td></tr>
       </tbody>
     </table>
   </div>

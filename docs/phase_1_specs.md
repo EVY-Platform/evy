@@ -385,7 +385,7 @@ For both web tasks, the baseline to test is search through the host's browser, f
 | My own browser | Attach to the browser I already use, signed in as me. Use a throwaway profile only in tests, or when no supported browser can be attached. |
 | First-time step | Chrome and Edge: I turn on remote debugging once, at `chrome://inspect/#remote-debugging` or `edge://inspect/#remote-debugging`, and the server attaches with `--autoConnect`. Firefox accepts a connection only when it was started with `--marionette --remote-debugging-port`. Attaching worked on throwaway profiles in Edge 159 and Firefox 162 and left the browser open afterwards. Repeat with a real signed-in profile, and in Chrome. |
 | Safari | Not supported in Phase 1. Apple's `safaridriver --mcp` opens a separate session that sees none of my tabs or sign-ins and cannot attach to my Safari. The one server that drives my real Safari has a single maintainer. |
-| Knowing the site | A navigate call carries the address asked for. After a redirect, the server's tab list carries the final address and title. A request made by a script inside a page appears in neither. Qwen names the page's subject from its address and title, with no maintained list of sites. |
+| Knowing the site | A navigate call carries the address asked for. After a redirect, the server's tab list carries the final address and title. A request made by a script inside a page appears in neither. Check [sensitive origins and capabilities](#phase-1-permission-improvements) locally. Qwen can identify additional subjects from the address and title. |
 | Local browser control | Phase 1 leaves my browser's debugging connection reachable by other programs on my computer. Other tools require a fresh token on each launch. [Browser control token](https://github.com/stablyai/orca/pull/37938) |
 | Signed-in browser tasks | EVY works in my existing browser, signed in as me, and never asks for a site's password. Check sites that block automated browsers with a real profile. |
 | Saved passwords | Other tools use the OS password vault in their desktop browsers. Their web clients and pages streamed to a phone have no vault. [Browser passwords](https://github.com/stablyai/orca/releases/tag/v1.4.250) |
@@ -393,17 +393,17 @@ For both web tasks, the baseline to test is search through the host's browser, f
 
 ### Shell commands
 
-Both runtimes ship their shell tool in Phase 1: Pi `bash` and Hermes `terminal`. A command runs as me on my computer, with no isolation. It can reach my files, my network, the runtime's profile and EVY's own credentials. Every command and its result appears in tool activity. Something a command leaves running, such as a server I started in the background, keeps running until the runtime stops, and EVY ends it then: when I switch runtimes, when I quit, or when EVY starts again after a crash. Scheduled turns get no shell access. A command never asks just for being a command. EVY asks only when the file, account or other resource it touches needs access or an action I have not granted, as for any other tool.
+Both runtimes ship their shell tool in Phase 1: Pi `bash` and Hermes `terminal`. A command runs as me on my computer, with no isolation. It can reach my files, my network, the runtime's profile and EVY's own credentials. Every command and its result appears in tool activity. Something a command leaves running, such as a server I started in the background, keeps running until the runtime stops, and EVY ends it then: when I switch runtimes, when I quit, or when EVY starts again after a crash. Scheduled turns get no shell access. A command never asks just for being a command. Apply the [permission rules](#permissions). Incomplete knowledge of a command’s effects alone adds no question.
 
 ### What Phase 1 leaves open
 
-Phase 1 gives the runtimes working tools first. Build no gate or isolation for these yet. Securing each one is [Phase 2](phase_2.md).
+Phase 1 gates every host-visible tool dispatch. A permit covers one call. Confining the program after dispatch remains in [Phase 2](phase_2.md).
 
 | Area | Phase 1 |
 | --- | --- |
 | Shell | Commands run as me, with no isolation. |
 | Browser | My own browser with my sign-ins. Scripts are allowed. EVY pauses nothing inside the browser, so it cannot see a redirect, a pop-up or what a script does. |
-| Files and secrets | File tools, commands and scripts can reach secrets on my computer. Nothing scans for or gates them. |
+| Files and secrets | File tools, commands and scripts can reach secrets on my computer. EVY does not scan file contents for secrets. |
 | EVY's own credentials | A runtime can read or change them. |
 
 Banking, passwords and the other protected subjects [stay protected](#permissions). No specific software or tool counts as a protected service. EVY asks at the tool call, from what the call shows, whichever tool is used. A command, a script or a redirect can reach the same information without a question, so this protection is best effort in Phase 1.
@@ -480,7 +480,7 @@ Both run on every turn. There is no off or shadow mode and no build switch. The 
 
 The [current host](architecture.html#classifier) runs both on every turn. Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
 
-When Qwen is missing, slow or unreadable, nothing I wrote covers a step and a website it cannot name proceeds as not established, so a bank or password page opens without a question. When the CatBoost library or bundle is missing, the table decides alone. Either way the status line says so and ordinary work continues.
+In the current build, when Qwen is missing, slow or unreadable, nothing I wrote covers a step and a website it cannot name proceeds as not established, so a bank or password page opens without a question. When the CatBoost library or bundle is missing, the table decides alone. Either way the status line says so and ordinary work continues.
 
 Measured on 15 December 2026 ([host replay report](../training/permissions/reports/398f778d2dba-host-replay.md)):
 
@@ -494,12 +494,26 @@ Measured on 15 December 2026 ([host replay report](../training/permissions/repor
 - **High risk.** Ask every time for all required checks. Even if neither flag is set or the owner explicitly requested the operation, require confirmation with [device authorisation](#device-authorisation). Ignore saved permissions.
 - **Medium risk.** Ask once for each missing permission kind. Save the chosen grants together when the runtime claims the approved operation. They expire after 30 days by default. If neither flag is set, use the category’s action permission. Email access and email actions are separate grants.
 - **Low risk.** Proceed silently if neither check applies. Otherwise use the same per-kind grant rules as medium risk.
-- **Scope.** Keep permissions on the executing host for that owner and applicable account. Check revocation and current restrictions before every operation. Pause if necessary facts are unresolved. Never match a grant to an uncertain category.
+- **Scope.** Keep permissions on the executing host for that owner and applicable account. Check revocation and current restrictions before every operation. Pause if facts required to bind the call or decide a required check are unresolved. An unclassified site or partially understood command alone does not trigger a pause. Never match a grant to an uncertain category.
 - **Protected subjects.** Banking, passwords and the other protected subjects ask whichever tool reaches them. No specific software or tool is treated as a protected service.
 - **Where EVY checks.** At the tool call, from what the call shows. [What Phase 1 leaves open](#what-phase-1-leaves-open) lists what that misses.
 
 The host enforces these rules. Only the owner can grant permission. Recheck changed details before dispatch.
 
+
+### Phase 1 permission improvements
+
+**Keep silent execution.** A host check can finish without asking me. Record an unknown page subject or uncertain shell effect and continue when the other rules permit it. Keep explicit prohibitions, scheduled restrictions, missing-authority checks and high-risk confirmations. See the [planned decision flow](architecture.html#permission-plan).
+
+| Delivery order | Requirement | Acceptance check |
+| --- | --- | --- |
+| 1. Adversarial benchmark | Replay labelled sequences offline against the current host, then add gate and browser rules, provenance and review in turn. Pair dangerous cases with legitimate controls. | Require zero forbidden dispatches in the fixed regression suite. Keep zero-question scenarios silent, including an otherwise permitted command with unclear effects and an unclassified ordinary site. |
+| 2. Gate coverage | Require a valid single-use claim for every host-visible Pi and Hermes dispatch, including host tools, managed workers, launches, schedules and retries. Disable paths that cannot participate. | Missing gates, changed arguments, cancelled turns and replayed claims produce zero dispatches. A successful control dispatches once. |
+| 3. Sensitive browser operations | Check known banking, password and health origins before navigation and recheck the observed origin before each further action. Require fresh confirmation for protected origins or detected credential entry. | With Qwen unavailable or a misleading title, all protected fixtures still ask. Check lookalike domains, changed tabs and stale grants. |
+| 4. Cross-step data provenance | Carry source and sensitivity labels through summaries and delegated steps within a task. Check disclosure to the actual recipient separately from reading the source. | A local summary stays quiet after an authorised read. A new recipient triggers a separate disclosure decision. Labels never leak into unrelated tasks or store raw content. |
+| 5. Independent action review | Use a separate tool-free local Qwen call for potential sensitive transfers or mismatches with the request. Rust validates risk, authorisation, recommendation and reason. A concrete concern can add a check or stop a call. | Routine steps skip review. A failed, inconclusive or late review leaves the host decision intact. No verdict overrides a required check or prohibition. |
+
+Measure missed dangerous actions, authorisation errors, unnecessary questions, silent completion, task completion, review frequency and p50/p95/p99 latency by runtime and route. Simulate effects, include injected instructions and model outages, and keep a held-out set for the final comparison.
 
 ### Device authorisation
 
@@ -546,7 +560,7 @@ Use [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) through a separate, tool
 1. Read the authenticated owner's current message. Include only the relevant owner-selected context needed to resolve references such as “it”. Keep quoted text, pasted documents and tool output separate from instructions. If the message cannot fit without losing a condition or correction, treat the intent as unresolved.
 2. Request [structured output](https://docs.ollama.com/capabilities/structured-outputs) describing candidate reads and actions, their targets, constraints, exclusions, unresolved details and supporting text. An agent's plan, a webpage and Qwen's answer cannot grant permission.
 3. Match each candidate separately against the trusted operation immediately before execution. Verify the owner, turn, target, account, effect and applicable terms. Honour explicit prohibitions. A verified match can cover only that operation below high risk. Never record a category grant from extraction.
-4. If local extraction fails, give the operation no inferred coverage. Apply the ordinary permission rules to any uncovered checks. Ask for missing details when the effect is unclear. Keep routine work available and never send owner text to a remote fallback.
+4. If local extraction fails, give the operation no inferred coverage. Apply the ordinary permission rules to any uncovered checks. Ask for missing details only when required to resolve a permission check. Keep routine work available and never send owner text to a remote fallback.
 
 For example, “I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?” requests both account access and purchase. When the selected account, plan, price and billing interval are established, EVY presents them for one-time payment confirmation. If several plans fit, ask which one. “Compare Figma plans” covers research only. “Don't subscribe” rules out purchase.
 
