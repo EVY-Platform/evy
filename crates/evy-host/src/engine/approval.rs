@@ -605,7 +605,7 @@ impl Core {
             Component::Engine,
             format!("{runtime} asks to use {} (operation {id})", request.tool),
         );
-        let scoring = self.start_scoring(&op, generation);
+        let scoring = self.start_scoring(&op, runtime, &request.tool, generation);
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1560,8 +1560,13 @@ impl Core {
 
     /// Score `op`'s projected inputs off the loop, if the classifier is ready. The operation
     /// waits for the answer, the classifier's timeout or the end of its turn.
-    fn start_scoring(&mut self, op: &Operation, generation: u64) -> Option<Scoring> {
-        let scorer = self.classifier.clone()?;
+    fn start_scoring(
+        &mut self,
+        op: &Operation,
+        runtime: RuntimeKind,
+        tool: &str,
+        generation: u64,
+    ) -> Option<Scoring> {
         // Contract words only: never a path, an address, a page's subject or the owner's words.
         let vector = match super::classifier::projection::project(op.facts()) {
             Ok(vector) => vector,
@@ -1577,6 +1582,21 @@ impl Core {
                 return None;
             }
         };
+        // The live suites' capture (`tests/support/permission_capture.rs`) reads this line back,
+        // whether or not the classifier is running.
+        self.log.debug(
+            Component::Engine,
+            format!(
+                "classifier inputs {}",
+                serde_json::json!({
+                    "operation": op.id(),
+                    "runtime": runtime,
+                    "tool": tool,
+                    "features": vector,
+                })
+            ),
+        );
+        let scorer = self.classifier.clone()?;
         let timeout = self.config.settings.classifier().timeout;
         let operation = op.id().to_owned();
         let failed = operation.clone();
