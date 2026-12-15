@@ -128,8 +128,15 @@ cargo test --workspace --locked --no-fail-fast
 **EVY Formatting** and **EVY Permission tests** run on Ubuntu. CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy and the workspace
-tests. The desktop tests render seven scenes in `target/screenshots/` using Mesa on
-Ubuntu and Metal on macOS.
+tests. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+on macOS. This command generates the PNGs locally.
+
+```sh
+cargo test --locked -p evy-desktop --test screenshots
+```
+
+The command writes seven desktop scenes in `target/screenshots/` and seven approval
+scenes in `training/permissions/artifacts/approvals/screenshots/`.
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
@@ -177,7 +184,7 @@ scripts/linux-test.sh ubuntu
 scripts/linux-test.sh arch
 ```
 
-The default run is `cargo test` and `cargo clippy` inside the container. It needs about 15 GB of disk per distro. Results land in `target/linux-test/<distro>/`. On Apple silicon, Arch runs under emulation, so it is slow.
+The default run executes `cargo test`, `cargo clippy` and the screenshot command inside the container. It needs about 15 GB of disk per distro. Results land in `target/linux-test/<distro>/`. On Apple silicon, Arch runs under emulation, so it is slow.
 
 ```sh
 scripts/linux-test.sh ubuntu --live

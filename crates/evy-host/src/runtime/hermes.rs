@@ -405,8 +405,19 @@ impl HermesAdapter {
         let gateway = self.gateway.lock().await.take();
         let poll = self.lifecycle.ready_retry;
         if let Some(mut gateway) = gateway {
-            process::stop_group(gateway.group, self.lifecycle.stop_timeout, poll).await;
-            let _ = tokio::time::timeout(self.lifecycle.stop_timeout, gateway.child.wait()).await;
+            let stop_timeout = self.lifecycle.stop_timeout;
+            let stop = process::stop_group(gateway.group, stop_timeout, poll);
+            tokio::pin!(stop);
+            // An exited child can keep its process group visible until we reap it.
+            tokio::select! {
+                biased;
+                _ = &mut stop => {
+                    let _ = tokio::time::timeout(stop_timeout, gateway.child.wait()).await;
+                }
+                _ = gateway.child.wait() => {
+                    stop.await;
+                }
+            }
         }
         process::end_recorded(&self.record_path(), self.lifecycle.stop_timeout, poll).await?;
         self.remove_socket_leftovers();
@@ -951,6 +962,11 @@ mod tests {
             deserialize_with = "crate::config::operational::millis"
         )]
         startup_timeout: Duration,
+        #[serde(
+            rename = "stop_timeout_ms",
+            deserialize_with = "crate::config::operational::millis"
+        )]
+        stop_timeout: Duration,
         /// File timestamps may be this much coarser than the clock.
         #[serde(
             rename = "timestamp_slack_ms",
@@ -1262,6 +1278,7 @@ mod tests {
         let settings = crate::config::Settings::defaults_with(|o| {
             o.timing.poll = r.poll;
             o.timing.startup_timeout = r.startup_timeout;
+            o.timing.bounded_wait = r.stop_timeout;
         })
         .unwrap();
         let tmp = tempfile::tempdir().unwrap();

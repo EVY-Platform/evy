@@ -143,6 +143,10 @@ live_screenshots() {
     run_as_user env EVY_LIVE=1 cargo test --workspace --locked --test screenshots
 }
 
+render_screenshots() {
+    run_as_user cargo test --workspace --locked --test screenshots
+}
+
 # Screenshots land in $CARGO_TARGET_DIR/screenshots (live scenes under live/).
 # CARGO_TARGET_TMPDIR is <target>/tmp and the test joins its parent with "screenshots".
 # The target volume outlives the run, so run_root clears this before either tier.
@@ -300,6 +304,7 @@ run_root() {
     else
         run_step "cargo test" workspace_tests
         run_step "cargo clippy" clippy_all
+        run_step "render screenshots" render_screenshots
         run_step "copy screenshots" copy_screenshots
     fi
     finish

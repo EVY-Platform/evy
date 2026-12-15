@@ -126,6 +126,9 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
 
+      - name: Render screenshots
+        run: cargo test --workspace --locked --test screenshots
+
       - name: Verify screenshots
         if: runner.os == 'Linux'
         run: |

@@ -132,15 +132,16 @@
   "fake_bin": {
     "shell": "#!/bin/sh\n",
     "gateway": "if [ \"$1\" = gateway ]; then trap 'exit 1' TERM; while :; do sleep 0.05; done; fi\n",
-    "probe": "touch \"$$.{start}\"\nmkdir probing || touch {overlapped}\nsleep 0.05\ntouch \"$$.{end}\"\nrmdir probing\nexit 1\n",
+    "probe": "touch \"$$.{start}\"\nmkdir probing || touch {overlapped}\nsleep 0.025\ntouch \"$$.{end}\"\nrmdir probing\nexit 1\n",
     "mode": "755"
   },
   "readiness": {
     "overlapped": "overlapped",
     "start": "start",
     "end": "end",
-    "poll_ms": 150,
-    "startup_timeout_ms": 1500,
+    "poll_ms": 50,
+    "startup_timeout_ms": 750,
+    "stop_timeout_ms": 250,
     "timestamp_slack_ms": 20
   },
   "sockets": {
