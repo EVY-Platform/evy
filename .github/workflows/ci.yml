@@ -115,10 +115,11 @@ jobs:
         with:
           shared-key: ${{ runner.os == 'Linux' && 'linux' || '' }}
 
-      - name: Install Nextest
+      # cargo-shear runs on Linux only; installing it on both legs keeps one step.
+      - name: Install cargo tools
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: nextest
+          tool: nextest,cargo-shear@1.14.1
 
       - name: Check available disk space
         run: df -h .
@@ -128,6 +129,11 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings
+
+      # Source scanning ignores cfg, so one platform covers both.
+      - name: Unused dependencies
+        if: runner.os == 'Linux'
+        run: cargo shear --locked
 
       - name: Test
         run: |
