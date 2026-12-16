@@ -192,6 +192,24 @@ git diff origin/dev...HEAD -- ':(glob)crates/*/src/**/*.rs' > pr.diff
 cargo mutants --in-place --in-diff pr.diff --test-tool nextest
 ```
 
+**Dependencies.** **EVY Dependencies** ([`deps.yml`](.github/workflows/deps.yml)) runs
+[cargo-deny](https://embarkstudios.github.io/cargo-deny/) with the rules in
+[`deny.toml`](deny.toml), over the dependencies EVY builds for Apple silicon Macs and x86-64 and
+Arm Linux. On every pull request it checks that each dependency has a licence from the `allow`
+list (all compatible with shipping EVY under GPL-3.0-only), comes from crates.io, has no
+wildcard version, and that `openssl-sys` and `native-tls` stay out: EVY uses rustls. Pushes to
+`dev`, a daily run and manual runs also check the [RustSec](https://rustsec.org/) advisories: a
+known vulnerability, a yanked version or an unmaintained direct dependency fails the run, and
+GitHub emails the failure. Pull requests skip the advisories, so a newly published advisory
+cannot turn an unrelated pull request red. To run every check locally, install cargo-deny at the
+version `deps.yml` pins (`cargo install cargo-deny --locked --version <version>`) and run the
+command below. Add a licence to `allow` only if it is compatible with GPL-3.0-only; ignore an
+advisory only with an `ignore` entry whose reason says why it cannot affect EVY.
+
+```sh
+cargo deny --locked check
+```
+
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
 Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform.
