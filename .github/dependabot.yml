@@ -1,0 +1,56 @@
+# Weekly version-update pull requests, merged by hand. What stays manual: "Dependencies" in
+# README.md. Each new release waits 7 days before Dependabot proposes it.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    ignore:
+      # Exact pins that move together, by hand. See the comments in Cargo.toml. `gpui` is the
+      # alias; Dependabot names a renamed dependency by its package.
+      - dependency-name: gpui-pre
+      - dependency-name: gpui-kit
+      - dependency-name: agent-client-protocol-schema
+    groups:
+      rust-minor-patch:
+        update-types: [minor, patch]
+
+  # The workflows and the composite action; Dependabot looks for action.yml only in the
+  # directories listed.
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/rust-setup"]
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # rust-toolchain.toml. A new minor release also needs `rust-version` in Cargo.toml, by hand.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+
+  # Hook revisions in .pre-commit-config.yaml: Dependabot reads the `# frozen: vX` comments and
+  # writes the new tag's commit and version.
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      hooks:
+        patterns: ["*"]

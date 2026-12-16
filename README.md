@@ -210,6 +210,23 @@ advisory only with an `ignore` entry whose reason says why it cannot affect EVY.
 cargo deny --locked check
 ```
 
+[Dependabot](.github/dependabot.yml) opens update pull requests every Monday, for releases at
+least seven days old, and they are merged by hand. It updates the Cargo dependencies (minor and
+patch updates in one pull request, at most three open), the actions in the workflows and in
+`.github/actions/rust-setup`, the toolchain in `rust-toolchain.toml` and the hook revisions in
+`.pre-commit-config.yaml` (by hand, `prek update --freeze --cooldown-days 7` does the same).
+`rust-version` in `Cargo.toml` is the pinned toolchain's minor
+release (`1.100` for `1.100.1`): when a toolchain pull request moves to a new minor release,
+raise it by hand in the same pull request. A Biome hook update also needs the version in
+`biome.json`'s `$schema` raised by hand. Everything else stays manual: `gpui-pre`, `gpui-kit`
+and `agent-client-protocol-schema`, exact pins that move together (see `Cargo.toml`); the
+hashed Python locks in `training/permissions/`, which Dependabot cannot read (it only reads
+`.txt` requirement files), recompiled as the
+[training README](training/permissions/README.md) shows; the npm, pipx and `install-action`
+tool versions in the workflows; and the pins in `config/runtimes/*/install.json`,
+`config/runtimes/toolchain.json`, `config/linux-test.json` and
+`config/contracts/permission-classifier.json`.
+
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
 Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform.
