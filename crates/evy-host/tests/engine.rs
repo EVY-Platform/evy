@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::timing::TIMING;

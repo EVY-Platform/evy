@@ -277,7 +277,7 @@ struct Manifest {
     heads: Vec<ManifestHead>,
     policy_sha256: String,
     /// The frozen split the models were trained on. Training provenance only.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "training provenance, never read by the host")]
     split_manifest_sha256: String,
 }
 
@@ -321,7 +321,7 @@ struct ManifestHead {
 pub(super) struct Golden {
     pub id: String,
     pub probabilities: BTreeMap<String, Vec<f64>>,
-    #[allow(dead_code)] // which development split or fixture it came from
+    #[allow(dead_code, reason = "which development split or fixture it came from")]
     pub source: String,
     pub vector: Vec<String>,
 }

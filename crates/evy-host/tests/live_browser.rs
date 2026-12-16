@@ -24,10 +24,13 @@ use serde_json::Value;
 mod browser_fixture;
 use browser_fixture::{BrowserSites, FX as BROWSER, Scenario, SiteCounts, ThrowawayBrowser};
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "each binary uses a different part of the harness")]
 #[path = "support/approval_harness.rs"]
 mod harness;
-#[allow(dead_code)] // each binary uses a different part of the test helpers
+#[allow(
+    dead_code,
+    reason = "each binary uses a different part of the test helpers"
+)]
 mod support;
 use harness::*;
 use support::approval_probe::PROBE;

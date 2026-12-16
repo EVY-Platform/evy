@@ -34,7 +34,7 @@ use evy_host::intent_benchmark as bench;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{percentile, unload_model};
 

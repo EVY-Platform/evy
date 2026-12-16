@@ -16,7 +16,7 @@ use evy_host::runtime::{HistoryTurn, PiAdapter, ProgressSink, RuntimeAdapter};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
     ADAPTERS, LIVE, RECALL, Reply, collect_reply, fixture, imported_session_id, refuse_approval,

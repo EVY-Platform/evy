@@ -1206,7 +1206,7 @@ pub(crate) struct FeatureField {
     #[serde(rename = "type")]
     pub kind: FeatureKind,
     /// Which trusted component supplies the fact.
-    #[allow(dead_code)] // provenance, audited by the training pipeline
+    #[allow(dead_code, reason = "provenance, audited by the training pipeline")]
     pub producer: String,
     pub values: Vec<String>,
     /// The value an absent fact takes. Absent evidence is never the same as verified absence.

@@ -24,10 +24,13 @@ use std::sync::LazyLock;
 use support::approval_probe::{EffectCounts, Meddle, PROBE};
 use support::permission_capture::Capture;
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "each binary uses a different part of the harness")]
 #[path = "support/approval_harness.rs"]
 mod harness;
-#[allow(dead_code)] // each binary uses a different part of the test helpers
+#[allow(
+    dead_code,
+    reason = "each binary uses a different part of the test helpers"
+)]
 mod support;
 use harness::*;
 

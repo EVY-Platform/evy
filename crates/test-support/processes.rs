@@ -5,7 +5,7 @@
 //! data folder, so a process whose working folder is inside a test's data folder belongs to the
 //! test.
 
-#![allow(dead_code)] // each including test tree uses a different part
+#![allow(dead_code, reason = "each including test tree uses a different part")]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

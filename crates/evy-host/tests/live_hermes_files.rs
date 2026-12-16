@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::timeout;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
     Dir, fixture, host_config, inspect_store, send_prompt, shut_down, wait_until_ready,

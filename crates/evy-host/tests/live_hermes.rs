@@ -18,7 +18,7 @@ use evy_host::runtime::{
 };
 use serde::Deserialize;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
     ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, refuse_approval,

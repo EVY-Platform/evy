@@ -76,7 +76,7 @@ mod tests {
         vector: Vec<String>,
         /// Grant state is not a feature: examples that differ only here encode identically.
         #[serde(default)]
-        #[allow(dead_code)]
+        #[allow(dead_code, reason = "deserialized only to accept the fixture field")]
         grant: Option<String>,
     }
 

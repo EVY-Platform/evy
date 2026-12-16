@@ -572,7 +572,10 @@ fn resident_kib() -> u64 {
     // SAFETY: task_info writes at most `count` words into the struct it is given.
     let info = unsafe {
         let mut info = std::mem::zeroed::<libc::mach_task_basic_info>();
-        #[allow(deprecated)]
+        #[allow(
+            deprecated,
+            reason = "libc deprecates the Mach bindings in favour of the mach2 crate"
+        )]
         let task = libc::mach_task_self();
         libc::task_info(
             task,

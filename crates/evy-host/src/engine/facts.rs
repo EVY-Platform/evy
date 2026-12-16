@@ -790,7 +790,7 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PagesFixture {
-        #[allow(dead_code)]
+        #[allow(dead_code, reason = "documentation inside the fixture")]
         about: String,
         steps: Vec<PageStep>,
         selected: String,

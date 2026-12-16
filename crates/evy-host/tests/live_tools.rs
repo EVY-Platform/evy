@@ -21,7 +21,7 @@ use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
     Dir, host_config, inspect_store, refuse_approval_log, send_prompt, shut_down, wait_until_ready,

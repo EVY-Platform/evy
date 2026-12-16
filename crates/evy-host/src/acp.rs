@@ -1541,7 +1541,10 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct File {
         unit: Fixture,
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "deserialized only to accept the other test's data"
+        )]
         connection: serde::de::IgnoredAny,
     }
 

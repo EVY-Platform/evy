@@ -530,7 +530,10 @@ struct Launch {
 }
 
 /// Results of spawned work, tagged with the operation id the loop expects.
-#[allow(clippy::large_enum_variant)] // a handful per turn or switch; boxing buys nothing
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a handful per turn or switch; boxing buys nothing"
+)]
 enum TaskMsg {
     Progress {
         op: u64,
@@ -577,7 +580,10 @@ enum TaskMsg {
     },
 }
 
-#[allow(clippy::large_enum_variant)] // built and consumed once per loop iteration
+#[allow(
+    clippy::large_enum_variant,
+    reason = "built and consumed once per loop iteration"
+)]
 enum Input {
     /// `None`: every command sender is gone.
     Command(Option<Command>),

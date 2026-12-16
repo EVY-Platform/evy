@@ -246,7 +246,7 @@ enum Step {
     WriteJson {
         write_json: String,
         #[serde(default)]
-        #[allow(dead_code)] // documentation inside the resource
+        #[allow(dead_code, reason = "documentation inside the resource")]
         why: Option<String>,
         value: Value,
     },

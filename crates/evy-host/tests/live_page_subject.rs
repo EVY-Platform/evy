@@ -20,7 +20,7 @@ use evy_host::config::{Environment, Settings};
 use evy_host::intent_benchmark as bench;
 use serde::Deserialize;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{percentile, unload_model};
 
@@ -28,7 +28,7 @@ use support::live::{percentile, unload_model};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "documentation inside the fixture")]
     about: String,
     /// Names the one split to run.
     split_variable: String,
