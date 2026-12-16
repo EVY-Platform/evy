@@ -9,6 +9,8 @@
 //! Scenarios, sites and the throwaway browser are `config/fixtures/host/live_browser.json`; the
 //! gate checks reuse the native tool scenarios of `config/fixtures/host/live_approvals.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::sync::Arc;
 
 use evy_host::api::{ApprovalKind, ApprovalView, Command, Event, OwnerDecision};

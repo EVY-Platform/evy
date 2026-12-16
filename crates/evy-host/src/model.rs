@@ -145,6 +145,10 @@ impl OllamaManager {
 
 #[async_trait]
 impl ModelManager for OllamaManager {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "a poisoned lock means `start` panicked; recovering from it instead would be a behaviour change"
+    )]
     fn start(&self, log: LogSink) {
         let mut task = self.task.lock().unwrap();
         if task.is_some() {
@@ -168,6 +172,10 @@ impl ModelManager for OllamaManager {
         self.tx.subscribe()
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "a poisoned lock means `start` panicked; recovering from it instead would be a behaviour change"
+    )]
     async fn shutdown(&self) {
         // Dropping the worker drops any `Child` handle without killing it: Ollama keeps running.
         let task = self.task.lock().unwrap().take();

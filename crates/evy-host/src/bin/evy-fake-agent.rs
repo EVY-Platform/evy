@@ -61,6 +61,11 @@
 //! Every answered permission request is also reported on stderr (`permission_report`), so a
 //! test can read the outcome and the response count of a prompt that was cancelled meanwhile.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test agent binary: a failure should crash the test"
+)]
+
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

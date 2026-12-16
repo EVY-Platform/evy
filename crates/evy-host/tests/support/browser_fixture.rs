@@ -13,6 +13,8 @@
 //!
 //! Pages, paths, programs and flags are `config/fixtures/host/live_browser.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};

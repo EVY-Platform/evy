@@ -24,6 +24,8 @@
 //!   the turn. With `EVY_INTENT_SPLIT=tune`, only that split's cases run (for tuning without
 //!   seeing `final`); the header records the split.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

@@ -5,6 +5,8 @@
 //! Each test uses its own data dir and ends its Pi processes even when it fails. The install is
 //! shared by every live test, under `target/tmp`. Prompts are literal: the model is a 2B one.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::sync::LazyLock;
 use std::time::Instant;
 

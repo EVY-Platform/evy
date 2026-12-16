@@ -7,6 +7,8 @@
 //! fake agent's keywords and scripted texts come from `config/fixtures/host/fake.json` ([`FAKE`]),
 //! and the generic waits from the shared test defaults ([`TIMING`]).
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;

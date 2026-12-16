@@ -1,6 +1,8 @@
 //! Data dirs, engine helpers and the shared fixtures of the tests that start the real
 //! runtimes (`config/fixtures/host/{live,recall,live-adapters}.json`).
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};

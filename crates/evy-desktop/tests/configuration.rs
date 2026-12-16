@@ -4,6 +4,8 @@
 //! and invalid overrides failing before anything is created. Every run starts outside the
 //! checkout.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::Path;
 use std::process::{Command, Output};
 

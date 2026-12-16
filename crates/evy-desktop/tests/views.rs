@@ -3,6 +3,8 @@
 //! responder (`support/history.rs`) that the test seeds through a temp `Store` and can hold, fail
 //! or release request by request.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};

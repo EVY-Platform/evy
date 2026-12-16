@@ -10,6 +10,8 @@
 //! `config/contracts/approval-text.json` (`native.edit.question`, `native.read.question`).
 //! The scenario itself is `config/fixtures/host/live_hermes_files.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::sync::{Arc, LazyLock};
 
 use evy_host::api::{

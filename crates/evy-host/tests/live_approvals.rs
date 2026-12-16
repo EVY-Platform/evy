@@ -15,6 +15,8 @@
 //! the packaged gate staged, verified, sealed read-only and launched by the production adapters,
 //! asking a test stand-in for the host's permission route on the adapter credential.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use evy_host::contracts::PREFLIGHT;
 use evy_host::runtime::policy::{self, ToolGroup};
 use evy_host::runtime::{RuntimeKind, install};

@@ -26,6 +26,8 @@
 //! Names and wire constants are the `probe` section of
 //! `config/fixtures/host/live_approvals.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;

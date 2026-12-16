@@ -1,6 +1,8 @@
 //! Store: record log, projections, settings, runtime sessions, commit feed. Origins, synthetic
 //! turn contents and fault-injection SQL are test data in `config/fixtures/host/store.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::Path;
 use std::sync::LazyLock;
 

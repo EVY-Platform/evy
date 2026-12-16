@@ -5,6 +5,8 @@
 //! ([`TIMING`]); sync's exceptions to them, sizes and synthetic record contents are test data in
 //! `config/fixtures/host/sync.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;

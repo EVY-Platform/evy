@@ -8,6 +8,8 @@
 //! fixture model server itself is [`support::scripted_model`]. Waits are the shared test
 //! defaults ([`TIMING`]).
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::sync::{Arc, LazyLock, Mutex};
 
 use evy_host::api::{Command, Event, LogLevel};

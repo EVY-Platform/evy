@@ -14,6 +14,8 @@
 //! `target/tmp/<permission_capture>/<test binary>/<test>.json`. The reviewed union of those files
 //! is `config/fixtures/host/permission-capture.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};

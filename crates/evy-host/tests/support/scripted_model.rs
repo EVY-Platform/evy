@@ -7,6 +7,8 @@
 //! overrides are cleared, and the packaged default Ollama port is held while it is free so a
 //! request that ignored the override would be counted.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};

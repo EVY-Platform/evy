@@ -5,6 +5,8 @@
 //! Every case injects its own environment: the test runner's environment is never read or
 //! changed.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::net::SocketAddr;

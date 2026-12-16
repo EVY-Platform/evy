@@ -12,6 +12,8 @@
 //! Prompts are literal and assertions only look for the planted code or "pong": the model is a
 //! 2B model with thinking off.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::net::{SocketAddr, UdpSocket};

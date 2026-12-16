@@ -5,6 +5,8 @@
 //! Each test uses its own temp data dir and ends its Hermes processes (also when it panics). The
 //! install is shared by every live test, under `target/tmp`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Instant;

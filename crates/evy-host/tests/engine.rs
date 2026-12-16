@@ -7,6 +7,8 @@
 //! Fault injection into the store (a failing `selected_runtime` write) uses a trigger installed
 //! through a second `rusqlite::Connection` on `<data-dir>/evy.db` (see `tests/store.rs`).
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
