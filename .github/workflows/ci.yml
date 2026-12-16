@@ -328,13 +328,30 @@ jobs:
           path: ${{ steps.installs-dir.outputs.path }}
           key: runtime-installs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/runtimes/toolchain.json', 'config/runtimes/*/install.json') }}
 
+      # A run with no cached installs downloads the runtimes, and codeload.github.com sometimes
+      # answers a hosted runner with HTTP 429. Only when the output shows that: wait, then run
+      # the tests once more (what was installed stays). Any other failure fails at once.
       - name: Scripted-model live tests
         id: tests
         if: steps.changes.outputs.run == 'true'
-        run: >-
-          cargo test --locked -p evy-host --no-fail-fast
-          --test live_tools --test live_approvals --test live_hermes_files
-          -- --ignored --test-threads=1
+        shell: bash
+        env:
+          LOG: ${{ runner.temp }}/live-tests.log
+        run: |
+          run_tests() {
+            cargo test --locked -p evy-host --no-fail-fast \
+              --test live_tools --test live_approvals --test live_hermes_files \
+              -- --ignored --test-threads=1 2>&1 | tee "$LOG"
+          }
+          if run_tests; then
+            exit 0
+          fi
+          if ! grep -qF '429 Too Many Requests' "$LOG"; then
+            exit 1
+          fi
+          echo "::warning::A runtime download was rate-limited (HTTP 429); running the live tests once more."
+          sleep 120
+          run_tests
 
       # Only caches saved on dev reach every pull request, so only dev saves; a pull request reads
       # them. Saved even when a test fails, but only with both installs complete: EVY writes an
