@@ -1,0 +1,6 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+	"files": { "includes": ["runtimes/pi/**"] },
+	"formatter": { "indentStyle": "tab", "lineWidth": 120 },
+	"linter": { "rules": { "preset": "recommended" } }
+}
