@@ -140,7 +140,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests; on macOS a failed test is retried twice and reported as flaky if it then passes; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh
