@@ -649,6 +649,7 @@ fn python_string(text: &str) -> String {
 /// A float as Python's `repr` writes it: the shortest digits that read back exactly, positional
 /// for decimal exponents from -4 to 15 (always with a fractional part), scientific otherwise
 /// with a signed exponent of at least two digits.
+#[expect(clippy::string_slice, reason = "`digits` holds ASCII digits only")]
 fn python_float(value: f64) -> String {
     let scientific = format!("{value:e}");
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));

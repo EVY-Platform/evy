@@ -85,6 +85,10 @@ fn here() -> (String, String) {
 impl Capture {
     /// Every operation the engine of `config`'s data dir logged, with what its audit recorded.
     /// `sentinels` are the test's private values; the data dir is always one.
+    #[expect(
+        clippy::string_slice,
+        reason = "the index is a find result for an ASCII brace"
+    )]
     pub fn engine(config: &HostConfig, sentinels: &[&str]) -> Capture {
         let (suite, test) = here();
         let layout = config.layout();

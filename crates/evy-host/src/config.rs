@@ -1158,6 +1158,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::string_slice, reason = "a host id is ASCII hex")]
     fn secret_key_round_trips_with_mode_0600() {
         let case = &FX.secret_key;
         let tmp = tempfile::tempdir().unwrap();

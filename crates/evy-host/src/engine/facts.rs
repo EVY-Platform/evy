@@ -667,6 +667,10 @@ impl Pages {
 }
 
 /// Every page a reply lists, or `None` when it lists none.
+#[expect(
+    clippy::string_slice,
+    reason = "every index comes from rfind or ends_with of a whole string, so it is a char boundary"
+)]
 fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
     let mut lines = reply
         .lines()

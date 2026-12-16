@@ -129,6 +129,10 @@ fn approval_risk(risk: Risk) -> ApprovalRisk {
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
+#[expect(
+    clippy::string_slice,
+    reason = "the loop above stops on a char boundary"
+)]
 fn clip(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max {
         return (text.to_owned(), false);

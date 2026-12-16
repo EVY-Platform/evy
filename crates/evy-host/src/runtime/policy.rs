@@ -370,6 +370,7 @@ pub struct StagedPolicy {
 }
 
 /// `kind`'s gate directory for the packaged source (staged or not).
+#[expect(clippy::string_slice, reason = "a digest is ASCII hex")]
 pub fn staged(layout: &DataLayout, kind: RuntimeKind) -> StagedPolicy {
     let short = &digest(kind)[..CATALOG.staging.digest_chars];
     StagedPolicy {
@@ -963,6 +964,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::string_slice, reason = "a digest is ASCII hex")]
     fn staging_writes_the_packaged_source_once_and_replaces_older_gates() {
         let (_dir, layout) = layout();
         for kind in RuntimeKind::ALL {

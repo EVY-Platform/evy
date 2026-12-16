@@ -454,6 +454,10 @@ impl PageNamer for OllamaExtractor {
 
 /// The user turn of a naming: the address line, then the title line, each value cut to
 /// `max_bytes` at a character boundary.
+#[expect(
+    clippy::string_slice,
+    reason = "the loop above stops on a char boundary"
+)]
 fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
     let u = &PAGE_SUBJECT.user;
     let cut = |text: &str| -> String {
@@ -476,6 +480,10 @@ fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
 
 /// The user turn: the owner's message verbatim, then what the owner quoted, then the trusted
 /// selections, each as its own section.
+#[expect(
+    clippy::string_slice,
+    reason = "quoted_spans returns char_indices positions"
+)]
 fn user_turn(input: &OwnerInput) -> String {
     let u = &INTENT.user;
     let list = |items: Vec<String>| {

@@ -1398,6 +1398,10 @@ fn tool_payload(value: Option<&Value>, max_bytes: usize) -> Option<Value> {
 }
 
 /// Shortens long wire text for display or logging.
+#[expect(
+    clippy::string_slice,
+    reason = "the loop above stops on a char boundary"
+)]
 fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
