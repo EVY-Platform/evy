@@ -131,7 +131,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 **EVY Formatting** and **EVY Permission tests** run on Ubuntu. CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests. They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh

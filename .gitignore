@@ -4,3 +4,6 @@ benchmarks/
 docs/plans/
 /training/permissions/artifacts/
 /training/**/__pycache__/
+.env
+.env.*
+!.env.example

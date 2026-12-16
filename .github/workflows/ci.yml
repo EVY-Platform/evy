@@ -13,6 +13,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 jobs:
   formatting:
     name: EVY Formatting
@@ -72,25 +77,11 @@ jobs:
             os: ubuntu-24.04
           - name: EVY Rust macOS
             os: macos-26
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Linux packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang cmake pkg-config gcc libc6-dev make git curl ca-certificates jq \
-            zstd libzstd-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev \
-            libasound2-dev libssl-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
 
       - name: Verify jq and xcodebuild
         if: runner.os == 'macOS'
@@ -99,12 +90,11 @@ jobs:
           jq --version
           xcodebuild -version
 
-      - name: Install Rust toolchain
-        run: |
-          rustup --version
-          rustup toolchain install --profile minimal --component rustfmt,clippy --no-self-update
-          rustup show active-toolchain
-          rustc -Vv
+      # Linux packages, toolchain, build cache and the classifier library; the fetch needs jq.
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ${{ runner.os == 'Linux' && 'linux' || '' }}
 
       - name: Install Nextest
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
@@ -113,17 +103,6 @@ jobs:
 
       - name: Check available disk space
         run: df -h .
-
-      # The pinned CatBoost model library the permission classifier loads; its parity tests run
-      # on both platforms. The script checks the SHA-256 of a cached copy too.
-      - name: Cache the classifier library
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/classifier
-          key: classifier-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/contracts/permission-classifier.json') }}
-
-      - name: Fetch the classifier library
-        run: scripts/fetch-classifier.sh
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
