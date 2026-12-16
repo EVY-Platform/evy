@@ -106,7 +106,8 @@ fn dl_error() -> String {
 /// Resolve `name` as a function pointer of type `T`.
 ///
 /// # Safety
-/// `T` must be the `extern "C"` function type the library exports under `name`.
+/// `library` must be a live handle from `dlopen`, not yet passed to `dlclose`, and `T` must be
+/// the `extern "C"` function type the library exports under `name`.
 unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadError> {
     debug_assert_eq!(size_of::<T>(), size_of::<*mut c_void>());
     // SAFETY: `library` is a live dlopen handle and `name` is NUL-terminated.

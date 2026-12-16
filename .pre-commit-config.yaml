@@ -11,9 +11,12 @@ repos:
         language: system
         types: [rust]
         pass_filenames: false
+      # The screenshots target has `test = false`, so --all-targets leaves it out.
       - id: cargo-clippy
         name: cargo clippy
-        entry: cargo clippy --workspace --all-targets --locked -- -D warnings
+        entry: >-
+          sh -c 'cargo clippy --workspace --all-targets --locked -- -D warnings
+          && cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings'
         language: system
         types: [rust]
         pass_filenames: false

@@ -955,7 +955,11 @@ mod tests {
         let log = &FX.log;
         let (sink, mut rx) = LogSink::channel();
         sink.info(&log.info.source, &log.info.message);
-        sink.warn(&log.warn.source, &log.warn.message);
+        #[expect(
+            clippy::redundant_clone,
+            reason = "a clone of the sink must feed the same channel"
+        )]
+        sink.clone().warn(&log.warn.source, &log.warn.message);
         LogSink::discard().error(&log.discarded.source, &log.discarded.message);
         let a = rx.try_recv().unwrap();
         assert_eq!(

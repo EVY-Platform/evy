@@ -122,13 +122,14 @@ scripts/fetch-classifier.sh
 cargo fmt --all -- --check
 python3 -m unittest discover -s training/permissions/tests
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings
 cargo nextest run --workspace --locked --no-fail-fast
 cargo test --workspace --locked --doc
 ```
 
 Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`.
 
-**Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi gate and gitleaks on the staged changes. Each push runs Clippy. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks.
+**Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi gate and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks.
 
 **EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each

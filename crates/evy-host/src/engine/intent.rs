@@ -236,6 +236,7 @@ impl PageNamer for Unavailable {
 /// for anything else.
 pub mod benchmark {
     use std::collections::BTreeSet;
+    use std::fmt;
     use std::time::Duration;
 
     use anyhow::{Context as _, Result};
@@ -309,7 +310,6 @@ pub mod benchmark {
     }
 
     /// One extraction.
-    #[derive(Debug)]
     pub struct Extraction {
         /// The validated candidates, as JSON, or why there are none.
         pub candidates: Result<Value, Failure>,
@@ -318,6 +318,20 @@ pub mod benchmark {
         pub rejected_reply: Option<String>,
         /// From sending the request to the parsed reply.
         pub elapsed: Duration,
+    }
+
+    /// The owner's words in the candidates and the model's reply stay out of logs.
+    impl fmt::Debug for Extraction {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Extraction")
+                .field("failure", &self.candidates.as_ref().err())
+                .field(
+                    "rejected_reply_bytes",
+                    &self.rejected_reply.as_ref().map(String::len),
+                )
+                .field("elapsed", &self.elapsed)
+                .finish_non_exhaustive()
+        }
     }
 
     /// Run the host's extractor once on `message` with `selections` (a JSON list of trusted

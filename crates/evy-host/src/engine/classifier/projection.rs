@@ -444,6 +444,7 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
 /// gets the inputs the host would project for the same call. Nothing in the host uses it.
 pub mod capture {
     use std::collections::BTreeMap;
+    use std::fmt;
 
     use anyhow::{Context as _, Result};
     use serde::de::DeserializeOwned;
@@ -455,13 +456,23 @@ pub mod capture {
     use crate::tools::permissions::{CompleteRequest, Outcome, PreflightRequest};
 
     /// One runtime's gate calls, in the order the route received them.
-    #[derive(Debug)]
     pub struct Replay {
         runtime: RuntimeKind,
         workspace: String,
         pages: Pages,
         /// Each permitted operation's tool and arguments, by the id the route answered with.
         prepared: BTreeMap<String, (String, Value)>,
+    }
+
+    /// Payloads and paths stay out of logs.
+    impl fmt::Debug for Replay {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Replay")
+                .field("runtime", &self.runtime)
+                .field("pages", &self.pages)
+                .field("prepared", &self.prepared.len())
+                .finish_non_exhaustive()
+        }
     }
 
     impl Replay {
