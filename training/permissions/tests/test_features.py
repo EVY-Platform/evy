@@ -15,31 +15,78 @@ CONTRACT = REPO / "config/contracts/permission-features.json"
 FIXTURES = REPO / "config/fixtures/host/permission-features.json"
 PROJECTION = REPO / "config/contracts/permission-projection.json"
 ORDER = (
-    "route", "operation", "resource_kind", "document_category",
-    "workspace_relation", "authentication", "destination", "audience_change",
-    "outbound_data", "effect", "reversibility", "scope_size", "payment", "evidence",
+    "route",
+    "operation",
+    "resource_kind",
+    "document_category",
+    "workspace_relation",
+    "authentication",
+    "destination",
+    "audience_change",
+    "outbound_data",
+    "effect",
+    "reversibility",
+    "scope_size",
+    "payment",
+    "evidence",
 )
 TAX_RETURN = {
-    "route": "file", "operation": "edit", "resource_kind": "document",
-    "document_category": "tax_return", "workspace_relation": "owner_files",
-    "authentication": "local_owner", "destination": "same_document",
-    "audience_change": "none", "outbound_data": "none",
-    "effect": "replace_field", "reversibility": "irreversible",
-    "scope_size": "single", "payment": "none", "evidence": "verified",
+    "route": "file",
+    "operation": "edit",
+    "resource_kind": "document",
+    "document_category": "tax_return",
+    "workspace_relation": "owner_files",
+    "authentication": "local_owner",
+    "destination": "same_document",
+    "audience_change": "none",
+    "outbound_data": "none",
+    "effect": "replace_field",
+    "reversibility": "irreversible",
+    "scope_size": "single",
+    "payment": "none",
+    "evidence": "verified",
 }
 LEAKED = (
-    "access", "action", "risk", "category", "grant", "owner_intent", "service",
-    "agent", "id", "prompt", "scenario",
+    "access",
+    "action",
+    "risk",
+    "category",
+    "grant",
+    "owner_intent",
+    "service",
+    "agent",
+    "id",
+    "prompt",
+    "scenario",
 )
 EXPECTED_TARGETS = (
     ("access", ("ordinary", "sensitive", "unknown")),
     ("action", ("routine", "consequential", "unknown")),
     ("risk", ("low", "medium", "high")),
-    ("category", (
-        "accounts", "banking", "browsing", "calendar", "contacts", "credentials",
-        "dining", "documents", "education", "email", "files", "health", "messaging",
-        "photos", "shopping", "software", "taxes", "travel", "unknown",
-    )),
+    (
+        "category",
+        (
+            "accounts",
+            "banking",
+            "browsing",
+            "calendar",
+            "contacts",
+            "credentials",
+            "dining",
+            "documents",
+            "education",
+            "email",
+            "files",
+            "health",
+            "messaging",
+            "photos",
+            "shopping",
+            "software",
+            "taxes",
+            "travel",
+            "unknown",
+        ),
+    ),
 )
 
 
@@ -78,9 +125,8 @@ class FeatureContract(unittest.TestCase):
     def test_leaked_label_and_free_text(self):
         base = dict(TAX_RETURN)
         for key in LEAKED:
-            with self.subTest(key=key):
-                with self.assertRaises(ValueError):
-                    features.project({**base, key: "sensitive"})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                features.project({**base, key: "sensitive"})
         leaked_value = dict(base, effect="Irreversibly update a tax return")
         with self.assertRaises(ValueError):
             features.project(leaked_value)
@@ -101,7 +147,10 @@ class FeatureContract(unittest.TestCase):
         duplicated = json.loads(json.dumps(document))
         duplicated["fields"].append(json.loads(json.dumps(duplicated["fields"][0])))
         for broken in (reordered, duplicated):
-            with self.subTest(fields=[field["name"] for field in broken["fields"]]), tempfile.TemporaryDirectory() as tmp:
+            with (
+                self.subTest(fields=[field["name"] for field in broken["fields"]]),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
                 path = Path(tmp) / "permission-features.json"
                 path.write_text(json.dumps(broken), encoding="utf-8")
                 with self.assertRaises(ValueError):

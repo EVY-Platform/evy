@@ -94,12 +94,15 @@ class BundleRoundTrip(unittest.TestCase):
             val_rows = [row for row in rows if row["split"] == "validation"]
             model = train.fit_model(train_rows, val_rows, target, params)
             train.save_head(model, run / target)
-            _write_json(run / target / "calibration.json", {
-                "frozen_margin": 0.05,
-                "mode": "shadow_only" if target == "category" else "threshold",
-                "threshold": None if target == "category" else 0.4,
-                "abstain_classes": ["browsing"] if target == "category" else [],
-            })
+            _write_json(
+                run / target / "calibration.json",
+                {
+                    "frozen_margin": 0.05,
+                    "mode": "shadow_only" if target == "category" else "threshold",
+                    "threshold": None if target == "category" else 0.4,
+                    "abstain_classes": ["browsing"] if target == "category" else [],
+                },
+            )
         cls.bundle = root / "bundle"
         export.export_bundle(run, cls.bundle)
 
@@ -243,8 +246,9 @@ class BundleRoundTrip(unittest.TestCase):
 class TrackedBundle(unittest.TestCase):
     def test_tracked_bundle_is_the_pinned_one_and_reloads(self):
         bundle = features.REPO / "config" / "classifier" / "bundle"
-        pin = json.loads((features.REPO / "config" / "contracts" / "permission-classifier.json")
-                         .read_text(encoding="utf-8"))["manifest_sha256"]
+        pin = json.loads(
+            (features.REPO / "config" / "contracts" / "permission-classifier.json").read_text(encoding="utf-8")
+        )["manifest_sha256"]
         self.assertEqual(_sha256(bundle / "manifest.json"), pin)
         summary = export.verify(bundle)
         self.assertEqual(summary["heads"], list(HEADS))

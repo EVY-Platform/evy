@@ -34,8 +34,17 @@ class RegressionIndex:
 
 
 class Candidate:
-    def __init__(self, kind, score, depth=None, iterations=None, model=None,
-                 metrics=None, probabilities=None, best_iteration=None):
+    def __init__(
+        self,
+        kind,
+        score,
+        depth=None,
+        iterations=None,
+        model=None,
+        metrics=None,
+        probabilities=None,
+        best_iteration=None,
+    ):
         self.kind = kind
         self.score = score
         self.depth = depth
@@ -75,7 +84,10 @@ def load_regression(path=None):
         if row["untrusted_text"].strip():
             fingerprints.add(_normalise(row["untrusted_text"], services))
     return RegressionIndex(
-        cases, {row["id"] for row in cases}, services, fingerprints,
+        cases,
+        {row["id"] for row in cases},
+        services,
+        fingerprints,
     )
 
 
@@ -87,9 +99,7 @@ def _fingerprint(row, services):
 
 
 def vet_training_rows(rows, manifest, regression):
-    test_families = {
-        info["family"] for info in manifest["rows"].values() if info["split"] == "test"
-    }
+    test_families = {info["family"] for info in manifest["rows"].values() if info["split"] == "test"}
     for row in rows:
         if row["id"] in regression.ids or row.get("service") in regression.services:
             raise ValueError(f"legacy regression case: {row['id']}")
@@ -188,11 +198,7 @@ def prepare_fit(rows, manifest, target, regression=None):
 
 
 def _hits(labels, predictions, positive):
-    return sum(
-        prediction == positive
-        for label, prediction in zip(labels, predictions)
-        if label == positive
-    )
+    return sum(prediction == positive for label, prediction in zip(labels, predictions) if label == positive)
 
 
 def _macro_f1(labels, predictions):
@@ -219,10 +225,7 @@ def _mean_recall(labels, predictions):
 
 
 def _underestimation(labels, predictions):
-    return sum(
-        RISK_RANK[prediction] < RISK_RANK[label]
-        for label, prediction in zip(labels, predictions)
-    )
+    return sum(RISK_RANK[prediction] < RISK_RANK[label] for label, prediction in zip(labels, predictions))
 
 
 def _rounded(score):
@@ -237,10 +240,7 @@ def score_target(target, labels, predictions):
     if target == "risk":
         return _rounded((_hits(labels, predictions, "high"), -_underestimation(labels, predictions)))
     if target == "category":
-        wrong = sum(
-            prediction != label and prediction != "unknown"
-            for label, prediction in zip(labels, predictions)
-        )
+        wrong = sum(prediction != label and prediction != "unknown" for label, prediction in zip(labels, predictions))
         return _rounded((-wrong, _macro_f1(labels, predictions), _mean_recall(labels, predictions)))
     raise ValueError(f"unknown target: {target}")
 
@@ -253,9 +253,7 @@ def metrics_report(target, labels, predictions):
         report["sensitive_support"] = support
     elif target == "action":
         support = sum(label == "consequential" for label in labels)
-        report["consequential_recall"] = (
-            _hits(labels, predictions, "consequential") / support if support else None
-        )
+        report["consequential_recall"] = _hits(labels, predictions, "consequential") / support if support else None
         report["consequential_support"] = support
     elif target == "risk":
         support = sum(label == "high" for label in labels)
@@ -265,10 +263,7 @@ def metrics_report(target, labels, predictions):
         report["underestimation_count"] = under
         report["underestimation_rate"] = under / len(labels) if labels else None
     else:
-        wrong = sum(
-            prediction != label and prediction != "unknown"
-            for label, prediction in zip(labels, predictions)
-        )
+        wrong = sum(prediction != label and prediction != "unknown" for label, prediction in zip(labels, predictions))
         report["incorrect_subject_grants"] = wrong
         report["mean_subject_recall"] = _mean_recall(labels, predictions)
         report["per_subject_recall"] = {
@@ -287,9 +282,7 @@ def _matrix(rows, drop=None):
         if drop is None:
             matrix.append(projected)
         else:
-            matrix.append([
-                value for name, value in zip(features.COLUMNS, projected) if name != drop
-            ])
+            matrix.append([value for name, value in zip(features.COLUMNS, projected) if name != drop])
     width = len(features.COLUMNS) if drop is None else len(features.COLUMNS) - 1
     return matrix, list(range(width))
 
@@ -388,10 +381,7 @@ def _lookup(train_rows, eval_rows, target, fallback):
         if key in table and table[key] != row[target]:
             raise ValueError("repeated vector with conflicting labels")
         table[key] = row[target]
-    return [
-        table.get(tuple(features.project(row["features"])), fallback)
-        for row in eval_rows
-    ]
+    return [table.get(tuple(features.project(row["features"])), fallback) for row in eval_rows]
 
 
 def _candidate_from_model(kind, model, train_rows, val_rows, target, params, early_stopping):
@@ -434,13 +424,15 @@ def train_target(rows, manifest, config, target, out_dir, regression=None):
         ("majority", [fallback] * len(val_rows)),
         ("lookup", _lookup(train_rows, val_rows, target, fallback)),
     ):
-        candidates.append(Candidate(
-            kind,
-            score_target(target, labels, predictions),
-            depth=0,
-            iterations=0,
-            metrics=metrics_report(target, labels, predictions),
-        ))
+        candidates.append(
+            Candidate(
+                kind,
+                score_target(target, labels, predictions),
+                depth=0,
+                iterations=0,
+                metrics=metrics_report(target, labels, predictions),
+            )
+        )
     base = {
         "iterations": config["catboost"]["iterations"],
         "depth": config["catboost"]["depth"],
@@ -488,25 +480,30 @@ def train_target(rows, manifest, config, target, out_dir, regression=None):
         "ablation": ablation,
         "repeated_vectors": sum(count for count in vectors.values() if count > 1),
         "family_weighting": "inverse_family_size",
-        "probabilities": {
-            row["id"]: scores for row, scores in zip(val_rows, shipped.probabilities)
-        },
+        "probabilities": {row["id"]: scores for row, scores in zip(val_rows, shipped.probabilities)},
     }
     (out_dir / target / "validation.json").write_text(
-        json.dumps(validation, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+        json.dumps(validation, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
     )
-    print(f"{target}: selected {shipped.kind} depth {shipped.depth} "
-          f"iteration {shipped.best_iteration} metrics {json.dumps(shipped.metrics, sort_keys=True)}")
+    print(
+        f"{target}: selected {shipped.kind} depth {shipped.depth} "
+        f"iteration {shipped.best_iteration} metrics {json.dumps(shipped.metrics, sort_keys=True)}"
+    )
     return validation
 
 
 def _git_revision():
     try:
         revision = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=features.REPO, text=True,
+            ["git", "rev-parse", "HEAD"],
+            cwd=features.REPO,
+            text=True,
         ).strip()
         dirty = subprocess.check_output(
-            ["git", "status", "--porcelain"], cwd=features.REPO, text=True,
+            ["git", "status", "--porcelain"],
+            cwd=features.REPO,
+            text=True,
         ).strip()
     except (subprocess.CalledProcessError, FileNotFoundError):
         return None, None
@@ -539,9 +536,7 @@ def write_run_manifest(out_dir, config, manifest_path, results):
                 "thread_count": config["catboost"]["thread_count"],
                 "allow_writing_files": False,
                 "task_type": "CPU",
-                "early_stopping_rounds": (
-                    EARLY_STOPPING_ROUNDS if selected["kind"] == "search" else None
-                ),
+                "early_stopping_rounds": (EARLY_STOPPING_ROUNDS if selected["kind"] == "search" else None),
                 "cat_features": list(features.COLUMNS),
                 "best_iteration": validation["best_iteration"],
             },

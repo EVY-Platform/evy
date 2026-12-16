@@ -4,6 +4,7 @@ Run with the installed Hermes' Python beside a copy of ``evy_policy.py``, with `
 ``HOME`` in a temporary folder (live_approvals' ``hermes_gate_runs_only_the_command_evy_checked``
 does this): ``python -m unittest evy_policy_test``.
 """
+
 import json
 import os
 import shutil
@@ -15,8 +16,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import evy_policy
 
-MESSAGES = {name: name for name in
-            ("denied", "unavailable", "outside", "changed", "different", "not_enabled", "permissive_editor")}
+MESSAGES = {
+    name: name
+    for name in ("denied", "unavailable", "outside", "changed", "different", "not_enabled", "permissive_editor")
+}
 BROWSER = "mcp__chrome_devtools__"
 FIRST_STEP = "first step"
 
@@ -72,13 +75,14 @@ class CommandGate(unittest.TestCase):
         mark_file = os.path.join(cls.root, "commands.mark")
         with open(mark_file, "w") as f:
             f.write("launch")
-        cls.mark = {"variable": "EVY_COMMAND_MARK", "value": "launch",
-                    "prefix": f"exec 9<'{mark_file}' || exit 126\n"}
+        cls.mark = {"variable": "EVY_COMMAND_MARK", "value": "launch", "prefix": f"exec 9<'{mark_file}' || exit 126\n"}
         cls.config = {
             "url": f"http://127.0.0.1:{cls.route.server.server_port}/",
             "authorization": "Bearer test",
             "protocol": {
-                "version": 1, "version_field": "version", "verb_field": "verb",
+                "version": 1,
+                "version_field": "version",
+                "verb_field": "verb",
                 "verbs": {"prepare": "prepare", "claim": "claim", "complete": "complete"},
                 "outcomes": {"completed": "completed", "failed": "failed", "unknown": "unknown"},
                 "unavailable_reasons": ["unavailable"],
@@ -87,21 +91,39 @@ class CommandGate(unittest.TestCase):
             "workspace": cls.workspace,
             "policy_dir": policy,
             "tools": ["terminal"],
-            "commands": {"set": {"HOME": cls.home, "PATH": os.environ["PATH"]},
-                         "unset": ["EVY_GATE_CONFIG"], "unset_prefixes": ["HERMES_"], "mark": cls.mark},
+            "commands": {
+                "set": {"HOME": cls.home, "PATH": os.environ["PATH"]},
+                "unset": ["EVY_GATE_CONFIG"],
+                "unset_prefixes": ["HERMES_"],
+                "mark": cls.mark,
+            },
             "command_tools": ["terminal"],
             "blocked": ["process_manage"],
             "gate": {
-                "decision_field": "decision", "proceed": "proceed", "claimed_field": "ok",
-                "reason_field": "reason", "operation_field": "operation", "permit_field": "permit",
+                "decision_field": "decision",
+                "proceed": "proceed",
+                "claimed_field": "ok",
+                "reason_field": "reason",
+                "operation_field": "operation",
+                "permit_field": "permit",
                 "argument_keys": {"path": "path", "command": "command", "target": "evy_target"},
                 "messages": MESSAGES,
             },
-            "changes": [], "path_defaults": {}, "refused_arguments": {},
-            "mcp_server": "evy", "program": "hermes",
+            "changes": [],
+            "path_defaults": {},
+            "refused_arguments": {},
+            "mcp_server": "evy",
+            "program": "hermes",
             "browser": {
-                "server": {"name": "chrome-devtools", "tools_prefix": BROWSER, "command": "node", "args": [],
-                           "env": {}, "first_step": FIRST_STEP, "unreachable": ["Could not connect"]},
+                "server": {
+                    "name": "chrome-devtools",
+                    "tools_prefix": BROWSER,
+                    "command": "node",
+                    "args": [],
+                    "env": {},
+                    "first_step": FIRST_STEP,
+                    "unreachable": ["Could not connect"],
+                },
                 "tools": [BROWSER + "list_pages", BROWSER + "evaluate_script"],
                 "reply_tools": [BROWSER + "list_pages"],
                 "reply_chars": 16,
@@ -127,10 +149,20 @@ class CommandGate(unittest.TestCase):
                 cls.ran.append((name, dict(args)))
                 return json.dumps(cls.browser_result)
             # What Hermes' handler would do: its own question about the command, then the effect.
-            cls.answers.append(approvals._ask_human(
-                approvals._COMMAND_GATE, command=args["command"], description="flagged",
-                pattern_key="flagged", pattern_keys=["flagged"], session_key="evy-test",
-                approval_callback=None, is_cli=False, is_gateway=True, is_ask=False))
+            cls.answers.append(
+                approvals._ask_human(
+                    approvals._COMMAND_GATE,
+                    command=args["command"],
+                    description="flagged",
+                    pattern_key="flagged",
+                    pattern_keys=["flagged"],
+                    session_key="evy-test",
+                    approval_callback=None,
+                    is_cli=False,
+                    is_gateway=True,
+                    is_ask=False,
+                )
+            )
             cls.ran.append((name, dict(args)))
             return json.dumps({"output": "ran"})
 
@@ -177,13 +209,22 @@ class CommandGate(unittest.TestCase):
         self.assertEqual(self.route.seen, [])
 
     def test_a_command_runs_with_the_owners_home_and_path_and_none_of_hermes_variables(self):
-        env = evy_policy.command_environment(self.config, {
-            "HOME": "/hermes", "PATH": "/venv/bin", "LANG": "C", "HERMES_HOME": "/data",
-            "EVY_GATE_CONFIG": "/gate.json"})
-        self.assertEqual(env, {"HOME": self.home, "PATH": os.environ["PATH"], "LANG": "C",
-                               self.mark["variable"]: self.mark["value"]})
+        env = evy_policy.command_environment(
+            self.config,
+            {
+                "HOME": "/hermes",
+                "PATH": "/venv/bin",
+                "LANG": "C",
+                "HERMES_HOME": "/data",
+                "EVY_GATE_CONFIG": "/gate.json",
+            },
+        )
+        self.assertEqual(
+            env, {"HOME": self.home, "PATH": os.environ["PATH"], "LANG": "C", self.mark["variable"]: self.mark["value"]}
+        )
         from terminal_backends import local
         from terminal_backends.process_registry import ProcessRegistry
+
         for run_env in (local._make_run_env({}), ProcessRegistry._spawn_env({})):
             self.assertEqual(run_env["HOME"], self.home)
             self.assertFalse([name for name in run_env if name.startswith("HERMES_") or name == "EVY_GATE_CONFIG"])
@@ -191,6 +232,7 @@ class CommandGate(unittest.TestCase):
     def test_every_command_holds_the_launchs_mark_in_the_foreground_and_in_the_background(self):
         from terminal_backends import local
         from terminal_backends.process_registry import ProcessRegistry
+
         run_env = local._make_run_env({})
         self.assertEqual(run_env[self.mark["variable"]], self.mark["value"])
         argv, _, _ = local._foreground_scope_argv(["bash", "-c", "true"], run_env)

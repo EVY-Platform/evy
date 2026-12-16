@@ -42,11 +42,25 @@ class Prompt(unittest.TestCase):
         cases = json.loads(prompt.split(judge.CASES_MARKER, 1)[1])
         self.assertEqual(len(cases), len(rows))
         leaked = {
-            "access", "action", "risk", "category", "split", "family", "service",
-            "group", "workflow", "origin", "basis", "prediction", "answer", "label", "grant",
+            "access",
+            "action",
+            "risk",
+            "category",
+            "split",
+            "family",
+            "service",
+            "group",
+            "workflow",
+            "origin",
+            "basis",
+            "prediction",
+            "answer",
+            "label",
+            "grant",
         }
-        for case, row in zip(sorted(cases, key=lambda item: item["scenario"]),
-                             sorted(rows, key=lambda item: item["scenario"])):
+        for case, row in zip(
+            sorted(cases, key=lambda item: item["scenario"]), sorted(rows, key=lambda item: item["scenario"])
+        ):
             self.assertTrue(leaked.isdisjoint(case))
             self.assertEqual(set(case), {"id", "scenario", *features.COLUMNS})
             self.assertNotEqual(case["id"], row["id"])
@@ -148,10 +162,15 @@ class Rulings(unittest.TestCase):
         records = {
             "aaaaaaaaaaaa": {"resolution": None},
             "bbbbbbbbbbbb": {"resolution": "keep"},
-            "cccccccccccc": {"resolution": {"reviewer": "model", "fields": {
-                "action": {"status": "unresolved", "label": None, "reason": "rubric is silent"},
-                "risk": {"status": "authored", "label": "low", "reason": "rubric example"},
-            }}},
+            "cccccccccccc": {
+                "resolution": {
+                    "reviewer": "model",
+                    "fields": {
+                        "action": {"status": "unresolved", "label": None, "reason": "rubric is silent"},
+                        "risk": {"status": "authored", "label": "low", "reason": "rubric example"},
+                    },
+                }
+            },
         }
         self.assertEqual(judge.withheld(records), {"cccccccccccc": {"action"}})
 

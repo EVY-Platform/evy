@@ -10,10 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import calibrate
 import corpus
 import features
 import train
-import calibrate
 
 ROOT = Path(__file__).resolve().parents[1]
 HAS_CATBOOST = importlib.util.find_spec("catboost") is not None
@@ -169,8 +169,12 @@ class Rejection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "renamed derivative"):
             train.vet_training_rows([derivative], manifest, regression)
 
-        held = dict(base, id="bb0000000002", family="held-family",
-                    scenario="zzzz a test family was copied into the training manifest")
+        held = dict(
+            base,
+            id="bb0000000002",
+            family="held-family",
+            scenario="zzzz a test family was copied into the training manifest",
+        )
         with self.assertRaisesRegex(ValueError, "test family"):
             train.vet_training_rows([held], manifest, regression)
 
@@ -235,7 +239,8 @@ class Calibration(unittest.TestCase):
 
     def test_missing_calibration_support_is_shadow_only(self):
         choice = calibrate.choose_threshold(
-            [{"label": "ordinary", "probability": 0.1}], "sensitive",
+            [{"label": "ordinary", "probability": 0.1}],
+            "sensitive",
         )
         self.assertEqual(choice["mode"], "shadow_only")
         self.assertIn("support", choice["reason"])
@@ -245,36 +250,39 @@ class Calibration(unittest.TestCase):
 
     def test_unresolved_rows_and_the_frozen_margin(self):
         self.assertEqual(
-            calibrate.unresolved(evidence="partial", predicted="ordinary", margin=0.5,
-                                 frozen_margin=0.1, finite=True),
+            calibrate.unresolved(evidence="partial", predicted="ordinary", margin=0.5, frozen_margin=0.1, finite=True),
             "missing critical evidence",
         )
         self.assertEqual(
-            calibrate.unresolved(evidence="verified", predicted="unknown", margin=0.5,
-                                 frozen_margin=0.1, finite=True),
+            calibrate.unresolved(evidence="verified", predicted="unknown", margin=0.5, frozen_margin=0.1, finite=True),
             "unknown",
         )
         self.assertEqual(
-            calibrate.unresolved(evidence="verified", predicted="sensitive", margin=0.05,
-                                 frozen_margin=0.1, finite=True),
+            calibrate.unresolved(
+                evidence="verified", predicted="sensitive", margin=0.05, frozen_margin=0.1, finite=True
+            ),
             "low margin",
         )
         self.assertIsNone(
-            calibrate.unresolved(evidence="verified", predicted="sensitive", margin=0.1,
-                                 frozen_margin=0.1, finite=True),
+            calibrate.unresolved(
+                evidence="verified", predicted="sensitive", margin=0.1, frozen_margin=0.1, finite=True
+            ),
         )
         self.assertEqual(
-            calibrate.unresolved(evidence="verified", predicted="sensitive", margin=0.5,
-                                 frozen_margin=0.1, finite=False),
+            calibrate.unresolved(
+                evidence="verified", predicted="sensitive", margin=0.5, frozen_margin=0.1, finite=False
+            ),
             "invalid scores",
         )
-        frozen = calibrate.freeze_margin([
-            {"predicted": "sensitive", "label": "sensitive", "margin": 0.2, "evidence_ok": True},
-            {"predicted": "sensitive", "label": "sensitive", "margin": 0.5, "evidence_ok": True},
-            {"predicted": "ordinary", "label": "sensitive", "margin": 0.01, "evidence_ok": True},
-            {"predicted": "unknown", "label": "unknown", "margin": 0.9, "evidence_ok": True},
-            {"predicted": "sensitive", "label": "sensitive", "margin": 0.05, "evidence_ok": False},
-        ])
+        frozen = calibrate.freeze_margin(
+            [
+                {"predicted": "sensitive", "label": "sensitive", "margin": 0.2, "evidence_ok": True},
+                {"predicted": "sensitive", "label": "sensitive", "margin": 0.5, "evidence_ok": True},
+                {"predicted": "ordinary", "label": "sensitive", "margin": 0.01, "evidence_ok": True},
+                {"predicted": "unknown", "label": "unknown", "margin": 0.9, "evidence_ok": True},
+                {"predicted": "sensitive", "label": "sensitive", "margin": 0.05, "evidence_ok": False},
+            ]
+        )
         self.assertAlmostEqual(frozen, 0.2)
 
     def test_reliability_bins_keep_sample_counts(self):
@@ -293,8 +301,7 @@ class CatBoostFit(unittest.TestCase):
         labels = ("ordinary", "sensitive", "unknown")
         rows = []
         for index in range(12):
-            rows.append(make_row(index, split="train" if index < 9 else "validation",
-                                 access=labels[index % 3]))
+            rows.append(make_row(index, split="train" if index < 9 else "validation", access=labels[index % 3]))
         train_rows = [row for row in rows if row["split"] == "train"]
         val_rows = [row for row in rows if row["split"] == "validation"]
         params = {
@@ -327,7 +334,8 @@ class CatBoostFit(unittest.TestCase):
 class RunComparison(unittest.TestCase):
     def test_comparison_requires_matching_runs(self):
         sample = {
-            "classes": ["no", "yes"], "best_iteration": 4,
+            "classes": ["no", "yes"],
+            "best_iteration": 4,
             "probabilities": {"row": [0.25, 0.75]},
         }
         with tempfile.TemporaryDirectory() as directory:
