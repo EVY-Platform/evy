@@ -61,13 +61,14 @@ use crate::format::{countdown, escape_controls, relative_time, short_date};
 use crate::settings::ThemeSettings;
 
 /// An answer I gave, and whether it reached EVY.
+#[derive(Debug)]
 struct Answer {
     decision: OwnerDecision,
     delivered: bool,
 }
 
 /// What the chat keeps between snapshots about the questions and the permissions panel.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Approvals {
     /// Questions I answered. Their buttons stay disabled until a snapshot no longer lists them.
     answers: HashMap<ApprovalKey, Answer>,
@@ -107,6 +108,7 @@ pub(super) struct Approvals {
 
 /// The question on screen with engine strings already escaped. Owned here so a countdown tick
 /// does not escape or copy the detail preview again while it is collapsed.
+#[derive(Debug)]
 struct Prepared {
     request: ApprovalKey,
     question: String,

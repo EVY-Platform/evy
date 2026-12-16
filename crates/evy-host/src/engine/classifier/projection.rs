@@ -455,6 +455,7 @@ pub mod capture {
     use crate::tools::permissions::{CompleteRequest, Outcome, PreflightRequest};
 
     /// One runtime's gate calls, in the order the route received them.
+    #[derive(Debug)]
     pub struct Replay {
         runtime: RuntimeKind,
         workspace: String,

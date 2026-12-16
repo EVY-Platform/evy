@@ -103,6 +103,7 @@ use switch::Switch;
 use turn::{SessionReady, Turn};
 
 /// What the app holds while the engine runs.
+#[derive(Debug)]
 pub struct EngineHandle {
     /// Dropping every sender without `Command::Shutdown` stops the engine abruptly (host death).
     pub commands: mpsc::UnboundedSender<Command>,
@@ -117,6 +118,10 @@ pub struct EngineHandle {
 }
 
 /// Injectable parts, for tests.
+#[expect(
+    missing_debug_implementations,
+    reason = "a bag of injected trait objects"
+)]
 pub struct EngineParts {
     /// One adapter per runtime kind (both kinds are required).
     pub adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
@@ -241,6 +246,7 @@ pub struct EngineHooks {
     pub store_observer: Arc<OnceLock<Weak<Store>>>,
 }
 
+#[derive(Debug)]
 pub struct Engine;
 
 impl Engine {

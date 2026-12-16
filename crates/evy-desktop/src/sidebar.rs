@@ -26,6 +26,7 @@ pub enum SidebarEvent {
     Open(String),
 }
 
+#[derive(Debug)]
 pub struct Sidebar {
     history: UnboundedSender<HistoryRequest>,
     host_id: String,

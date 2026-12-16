@@ -320,6 +320,10 @@ struct Knobs {
     discarded: Vec<String>,
 }
 
+#[expect(
+    missing_debug_implementations,
+    reason = "its knobs hold test hook closures"
+)]
 pub struct FakeAdapter {
     kind: RuntimeKind,
     state_dir: PathBuf,

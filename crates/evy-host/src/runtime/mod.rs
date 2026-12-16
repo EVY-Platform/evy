@@ -255,6 +255,7 @@ impl fmt::Debug for ProgressSink {
 }
 
 /// What [`RuntimeAdapter::start`] returns: a connected, initialized ACP connection.
+#[derive(Debug)]
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,

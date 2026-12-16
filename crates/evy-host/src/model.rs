@@ -125,6 +125,7 @@ fn locate_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Real manager for the shared Ollama service.
+#[derive(Debug)]
 pub struct OllamaManager {
     config: OllamaConfig,
     tx: watch::Sender<ModelStatus>,
@@ -716,6 +717,7 @@ struct PullProgress {
 }
 
 /// A manager that touches nothing and reports `Ready` with the packaged model (engine tests).
+#[derive(Debug)]
 pub struct NoopModelManager {
     tx: watch::Sender<ModelStatus>,
 }

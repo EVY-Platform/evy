@@ -39,6 +39,7 @@ pub enum ShutdownState {
     Finished,
 }
 
+#[derive(Debug)]
 pub struct AppView {
     settings: &'static DesktopSettings,
     commands: mpsc::UnboundedSender<Command>,

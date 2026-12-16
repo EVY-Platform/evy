@@ -300,8 +300,7 @@ async fn invalid_config_creates_nothing() {
         SyncConfig::disabled(),
     );
     let err = Engine::start_with(HostConfig::new(fixture().invalid_name, &dir), parts)
-        .err()
-        .expect("an empty name is refused");
+        .expect_err("an empty name is refused");
     assert!(format!("{err:#}").contains("name"), "{err:#}");
     assert!(!dir.exists());
 }

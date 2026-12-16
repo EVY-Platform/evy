@@ -134,12 +134,17 @@ pub struct HermesLaunchSpecs {
 }
 
 /// The running gateway.
+#[derive(Debug)]
 struct Gateway {
     child: tokio::process::Child,
     /// Its process group, which every ACP process joins.
     group: u32,
 }
 
+#[expect(
+    missing_debug_implementations,
+    reason = "holds the tool endpoint's bearer token, which must not be printed"
+)]
 pub struct HermesAdapter {
     layout: DataLayout,
     model: ModelSettings,

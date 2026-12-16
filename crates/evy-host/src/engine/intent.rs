@@ -265,6 +265,7 @@ pub mod benchmark {
     }
 
     /// One naming of a page's subject.
+    #[derive(Debug)]
     pub struct Naming {
         /// The subject word, or why there is none.
         pub subject: Result<String, Failure>,
@@ -308,6 +309,7 @@ pub mod benchmark {
     }
 
     /// One extraction.
+    #[derive(Debug)]
     pub struct Extraction {
         /// The validated candidates, as JSON, or why there are none.
         pub candidates: Result<Value, Failure>,

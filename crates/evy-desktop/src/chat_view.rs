@@ -101,6 +101,7 @@ pub enum ChatEvent {
 }
 
 /// The turn this host is running, as reported by `TurnStarted` and `Chunk`s.
+#[derive(Debug)]
 struct ActiveReply {
     conversation_id: String,
     /// The id the engine saves this turn under; its stored copy replaces the stream.
@@ -130,6 +131,7 @@ struct OpenRead {
     clippy::struct_excessive_bools,
     reason = "independent view flags, not one state"
 )]
+#[derive(Debug)]
 pub struct ChatView {
     settings: &'static DesktopSettings,
     commands: UnboundedSender<Command>,

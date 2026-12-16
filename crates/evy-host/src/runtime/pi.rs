@@ -79,6 +79,10 @@ static LAUNCH: LazyLock<PiLaunch> = LazyLock::new(|| {
         .expect("packaged Pi launch section is valid")
 });
 
+#[expect(
+    missing_debug_implementations,
+    reason = "holds the tool endpoint's bearer token, which must not be printed"
+)]
 pub struct PiAdapter {
     layout: DataLayout,
     model: ModelSettings,

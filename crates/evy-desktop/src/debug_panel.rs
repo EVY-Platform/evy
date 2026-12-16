@@ -33,6 +33,7 @@ use crate::chrome::WindowChrome as _;
 use crate::format::{clock, duration_ms, short_id, thousands, timestamp};
 use crate::settings::{AppAction, DesktopSettings, current};
 
+#[derive(Debug)]
 pub struct DebugPanel {
     settings: &'static DesktopSettings,
     commands: UnboundedSender<Command>,
