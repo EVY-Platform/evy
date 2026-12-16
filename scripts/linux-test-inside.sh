@@ -155,10 +155,12 @@ render_screenshots() {
 # CARGO_TARGET_TMPDIR is <target>/tmp and the test joins its parent with "screenshots".
 # The target volume outlives the run, so run_root clears this before either tier.
 clear_screenshots() {
-    rm -rf "${TARGET}/${SCREENSHOTS_DIR}"
+    rm -rf "${TARGET:?}/${SCREENSHOTS_DIR}"
 }
 
 has_png() {
+    # find prints at most one line and exits, so grep -q cannot cut its output short.
+    # shellcheck disable=SC2337
     [ -d "$1" ] && find "$1" -name '*.png' -print -quit | grep -q .
 }
 
@@ -216,7 +218,7 @@ find_window() {
 # the data directory are owned by that user. X11 is selected because DISPLAY
 # is set and WAYLAND_DISPLAY is not.
 window_capture() {
-    local data=$1 bin=$2 window= elapsed=0 strangers
+    local data=$1 bin=$2 window='' elapsed=0 strangers
     [ -n "$data" ] && [ -n "$bin" ] || fail "window capture needs a data directory and the evy binary"
     [ -x "$bin" ] || fail "evy binary is not executable: $bin"
     "$bin" --data-dir "$data" >"${OUT}/evy.log" 2>&1 &

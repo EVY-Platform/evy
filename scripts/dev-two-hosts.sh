@@ -42,6 +42,8 @@ plain() {
 }
 
 port() {
+    # Either test failing is a bad port, so `A && B || fail` is the intent.
+    # shellcheck disable=SC2015
     [[ "$2" =~ ^[0-9]+$ ]] && ((10#$2 >= 1 && 10#$2 <= 65535)) ||
         fail "$1 must be a port number from 1 to 65535, not '$2'"
 }
