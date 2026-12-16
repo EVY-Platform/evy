@@ -140,7 +140,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests; the Linux leg also runs cargo-shear and builds the docs with rustdoc warnings as errors. They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh
@@ -149,6 +149,32 @@ cargo test --locked -p evy-desktop --test screenshots
 
 The command writes seven desktop scenes in `target/screenshots/` and seven approval
 scenes in `training/permissions/artifacts/approvals/screenshots/`.
+
+**Coverage.** On **EVY Rust Linux** the tests and the screenshots run instrumented by
+[cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), and two steps gate the job:
+
+- **Coverage floor**: line coverage of the workspace must stay at or above `COVERAGE_FLOOR`
+  in [`ci.yml`](.github/workflows/ci.yml), set to the measured share rounded down, minus one.
+  Raise it as coverage grows.
+- **Coverage of changed lines**: on a pull request,
+  [diff-cover](https://github.com/Bachmann1234/diff_cover) requires that at least 80% of the
+  measured lines it adds or changes run in a test. A pull request that changes no measured
+  line passes.
+
+Both write their report to the job summary. Coverage leaves out `tests/` folders, the
+`test-support` crate, `src/bin/` and the desktop's `main.rs`: the `COVERAGE_IGNORE` pattern in
+`ci.yml`. Adding a path to that pattern, in a reviewed pull request, is the only way around the
+gates. To see coverage locally, install cargo-llvm-cov at the version "Install cargo tools"
+pins (`cargo install cargo-llvm-cov --locked --version <version>`) and
+`rustup component add llvm-tools`, then run the command below. It builds in
+`target/llvm-cov-target/`, apart from your regular build, and writes
+`target/llvm-cov/html/index.html`. CI also counts the screenshots test, so its total is a
+little higher.
+
+```sh
+cargo llvm-cov nextest --workspace --locked --html \
+  --ignore-filename-regex '(/tests/|/test-support/|/src/bin/|evy-desktop/src/main\.rs)'
+```
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
