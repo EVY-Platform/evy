@@ -140,7 +140,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests; on macOS a failed test is retried twice and reported as flaky if it then passes; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests; on macOS a failed test is retried twice and reported as flaky if it then passes; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live (scripted model)** runs the live tests that need no Ollama on Ubuntu (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh
@@ -241,6 +241,15 @@ The tool and approval tests use a scripted model and need no Ollama. The browser
 cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1
 ```
 
+**Live tests in CI.** **EVY Live (scripted model)** in [`ci.yml`](.github/workflows/ci.yml) runs
+`live_tools`, `live_approvals` and `live_hermes_files` on every push to `dev` and on every pull
+request that changes `crates/`, `runtimes/`, `config/`, `Cargo.toml`, `Cargo.lock`,
+`rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests it
+passes without running them. It restores the runtime installs that runs on `dev` cache,
+keyed on `config/runtimes/toolchain.json` and the install recipes. EVY checks a restored install
+as it checks its own and rebuilds one made for other pins. `live_browser` runs only on a Mac: its
+throwaway browser starts Chrome and Edge from their macOS paths.
+
 The intent benchmark uses the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`). The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`. It fails if that model is missing, if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.
 
 ```sh
@@ -277,7 +286,7 @@ The default run executes Nextest, doctests, `cargo clippy` and the screenshot co
 scripts/linux-test.sh ubuntu --live
 ```
 
-`--live` also runs the live tests and checks that the window opens. It adds the runtime installs and a 2 GB model.
+`--live` also runs the live tests and checks that the window opens. It runs `live_pi`, `live_hermes` and `live_engine` on the small model `config/linux-test.json` pins, and `live_tools`, `live_approvals` and `live_hermes_files` on the scripted model. `live_browser` is left out: the image has no Chrome or Edge, and the test starts them from their macOS paths. It adds the runtime installs and a 2 GB model.
 
 ```sh
 scripts/linux-test.sh ubuntu --clean

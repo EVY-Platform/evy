@@ -264,6 +264,111 @@ jobs:
         if: always()
         run: df -h .
 
+  # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
+  # the installed Pi and Hermes, their tools and EVY's gate. The real-model suites run nightly
+  # (nightly.yml). live_browser is left out: its throwaway browser starts Chrome and Edge from
+  # their macOS paths (config/fixtures/host/live_browser.json). The job always starts, so it can
+  # become a required check; on a pull request that touches nothing it tests, it skips its steps.
+  # Bounds: on an Apple silicon Mac the tests take about 5 minutes and the two runtime installs
+  # under 2 more; a cold Linux build of the test binaries took a minute and a quarter on 10 cores.
+  # At three times slower on the runner that is about 25 minutes with nothing cached.
+  live-scripted:
+    name: EVY Live (scripted model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      # Full history: the first step diffs against the base branch.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Decide whether to run
+        id: changes
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A failing diff must fail the job, not skip the tests.
+          changed=$(git diff --name-only "$BASE...HEAD")
+          if grep -qE '^(crates/|runtimes/|config/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|scripts/fetch-classifier\.sh$|\.github/)' <<<"$changed"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No change the live tests cover: skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The same packages, toolchain, Linux build cache and classifier library as EVY Rust Linux.
+      - name: Set up Rust
+        if: steps.changes.outputs.run == 'true'
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: linux
+
+      # Every live test shares one install of Pi and Hermes in Cargo's CARGO_TARGET_TMPDIR
+      # (target/tmp), in the folder config/fixtures/host/live.json names. It is restored after
+      # "Set up Rust", whose cache deletes loose files under target/. The key covers every file
+      # the install's identity is computed from. EVY still checks what it restores: a folder
+      # whose marker names other pins or another path, or whose version checks fail, is rebuilt.
+      - name: Locate the runtime installs
+        id: installs-dir
+        if: steps.changes.outputs.run == 'true'
+        run: echo "path=target/tmp/$(jq -er .installs_dir config/fixtures/host/live.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the runtime installs
+        id: installs
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.installs-dir.outputs.path }}
+          key: runtime-installs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/runtimes/toolchain.json', 'config/runtimes/*/install.json') }}
+
+      - name: Scripted-model live tests
+        id: tests
+        if: steps.changes.outputs.run == 'true'
+        run: >-
+          cargo test --locked -p evy-host --no-fail-fast
+          --test live_tools --test live_approvals --test live_hermes_files
+          -- --ignored --test-threads=1
+
+      # Only caches saved on dev reach every pull request, so only dev saves; a pull request reads
+      # them. Saved even when a test fails, but only with both installs complete: EVY writes an
+      # install's marker last and removes a failed install. A cold install can meet HTTP 429 from
+      # codeload.github.com, so a failed test must not keep the next runs cold too.
+      - name: Check the runtime installs
+        id: installs-complete
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' && steps.installs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/dev' }}
+        shell: bash
+        env:
+          INSTALLS: ${{ steps.installs-dir.outputs.path }}
+        run: |
+          marker=$(jq -er .layout.marker config/runtimes/toolchain.json)
+          # The two runtimes these suites install.
+          for kind in pi hermes; do
+            found=("$INSTALLS/$kind"-*/"$marker")
+            if [ ! -f "${found[0]}" ]; then
+              echo "::warning::The $kind install is missing or incomplete, so the installs are not cached."
+              exit 0
+            fi
+          done
+          echo "complete=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save the runtime installs
+        if: ${{ !cancelled() && steps.installs-complete.outputs.complete == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.installs-dir.outputs.path }}
+          key: ${{ steps.installs.outputs.cache-primary-key }}
+
+      - name: Disk left
+        if: always()
+        run: df -h .
+
   # Advisory: mutates the Rust source lines a pull request changes and lists the mutants no test
   # catches. Never a required check.
   mutants:
