@@ -3,6 +3,7 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -13,6 +14,9 @@ use evy_host::runtime::RuntimeKind;
 use evy_host::store::{
     ConversationRow, InsertOutcome, RuntimeSession, Store, StoreCounts, settings_keys,
 };
+use proptest::prelude::*;
+use proptest::sample::Index;
+use proptest::test_runner::FileFailurePersistence;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::broadcast::error::TryRecvError;
@@ -27,7 +31,23 @@ struct Fixture {
     /// Hex digits of a history hash.
     history_hash_hex_len: usize,
     subscribe_capacity: usize,
+    merge: Merge,
     faults: Faults,
+}
+
+/// Generated logs for the merge property.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Merge {
+    cases: u32,
+    /// Fewest and most records in each origin's log.
+    records: [usize; 2],
+    /// Most extra deliveries of records already in the list.
+    duplicates: usize,
+    /// Creation and completion times are below this, so turns often tie on time.
+    times: i64,
+    /// A record's id from its `{origin}` and `{seq}`.
+    record_id: String,
 }
 
 #[derive(Deserialize)]
@@ -956,4 +976,193 @@ fn configured_subscribe_capacity_bounds_the_feed() {
     append_turn(&s, a(), &turn("t2", "c1", 20));
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Lagged(2))));
     assert_eq!(rx.try_recv().unwrap().seq, 3);
+}
+
+/// One generated record before it has an id: a conversation, or a turn in the conversation the
+/// index picks.
+#[derive(Clone, Debug)]
+enum Planned {
+    Conversation { created: i64 },
+    Turn { completed: i64, conversation: Index },
+}
+
+fn planned() -> impl Strategy<Value = Planned> {
+    let times = 0..FX.merge.times;
+    prop_oneof![
+        times
+            .clone()
+            .prop_map(|created| Planned::Conversation { created }),
+        (times, any::<Index>()).prop_map(|(completed, conversation)| Planned::Turn {
+            completed,
+            conversation
+        }),
+    ]
+}
+
+fn record_id(origin: &str, seq: u64) -> String {
+    fill(
+        &FX.merge.record_id,
+        &[("origin", origin), ("seq", &seq.to_string())],
+    )
+}
+
+/// Both origins' logs (seqs from 1), and every conversation id a turn may name: each generated
+/// conversation, and one that no record creates.
+fn logs(plans: &[(&str, Vec<Planned>); 2]) -> (Vec<Record>, Vec<String>) {
+    let mut targets: Vec<String> = plans
+        .iter()
+        .flat_map(|(origin, plan)| {
+            (1..)
+                .zip(plan)
+                .filter(|(_, planned)| matches!(planned, Planned::Conversation { .. }))
+                .map(|(seq, _)| record_id(origin, seq))
+        })
+        .collect();
+    targets.push(record_id(a(), 0));
+    let records = plans
+        .iter()
+        .flat_map(|(origin, plan)| {
+            (1..).zip(plan).map(|(seq, planned)| {
+                let id = record_id(origin, seq);
+                match planned {
+                    Planned::Conversation { created } => {
+                        conv_record(origin, seq, &conv(&id, *created))
+                    }
+                    Planned::Turn {
+                        completed,
+                        conversation,
+                    } => turn_record(
+                        origin,
+                        seq,
+                        &turn(&id, conversation.get(&targets), *completed),
+                    ),
+                }
+            })
+        })
+        .collect();
+    (records, targets)
+}
+
+/// How a store receives the records: a sort key for each record (keys past the last record go
+/// unused), and extra deliveries, each picking a record and giving it a key. Independent of the
+/// logs, so a failing case shrinks its logs and its orders separately.
+type Delivery = (Vec<u32>, Vec<(Index, u32)>);
+
+fn delivery() -> impl Strategy<Value = Delivery> {
+    let [_, most] = FX.merge.records;
+    (
+        prop::collection::vec(any::<u32>(), 2 * most),
+        prop::collection::vec((any::<Index>(), any::<u32>()), 0..=FX.merge.duplicates),
+    )
+}
+
+/// Record indices in delivery order: every record once and the extra ones, by key (ties in
+/// record order, so keys shrunk to zero deliver the logs as written).
+fn order(len: usize, (keys, again): &Delivery) -> Vec<usize> {
+    let mut keyed: Vec<(u32, usize)> = keys
+        .iter()
+        .copied()
+        .zip(0..len)
+        .chain(again.iter().map(|(record, key)| (*key, record.index(len))))
+        .collect();
+    keyed.sort_unstable();
+    keyed.into_iter().map(|(_, record)| record).collect()
+}
+
+/// Two logs, the conversation ids turns may name, and a delivery order for each of two stores.
+fn merge() -> impl Strategy<Value = (Vec<Record>, Vec<String>, Vec<usize>, Vec<usize>)> {
+    let [fewest, most] = FX.merge.records;
+    let log = || prop::collection::vec(planned(), fewest..=most);
+    (log(), log(), delivery(), delivery()).prop_map(|(from_a, from_b, to_x, to_y)| {
+        let (records, targets) = logs(&[(a(), from_a), (b(), from_b)]);
+        let x = order(records.len(), &to_x);
+        let y = order(records.len(), &to_y);
+        (records, targets, x, y)
+    })
+}
+
+/// Offers the records in `order` again and again until every origin's cursor is at the end of
+/// its log, checking each outcome against the cursor before it. Each pass inserts at least the
+/// next record of every origin not yet complete, so the longest log bounds the passes.
+fn deliver(store: &Store, records: &[Record], order: &[usize]) -> Result<(), TestCaseError> {
+    let mut ends: BTreeMap<String, u64> = BTreeMap::new();
+    for r in records {
+        let end = ends.entry(r.origin.clone()).or_default();
+        *end = (*end).max(r.seq);
+    }
+    let passes = ends.values().copied().max().unwrap_or_default();
+    let mut cursors: BTreeMap<String, u64> = BTreeMap::new();
+    for _ in 0..passes {
+        for &i in order {
+            let record = &records[i];
+            let cursor = cursors.get(&record.origin).copied().unwrap_or_default();
+            let expected = match record.seq.cmp(&(cursor + 1)) {
+                std::cmp::Ordering::Less => InsertOutcome::Duplicate,
+                std::cmp::Ordering::Equal => InsertOutcome::Inserted,
+                std::cmp::Ordering::Greater => InsertOutcome::Gap {
+                    expected: cursor + 1,
+                },
+            };
+            let outcome = store.insert_remote(record).unwrap();
+            prop_assert_eq!(
+                outcome,
+                expected,
+                "{}#{} at cursor {}",
+                record.origin,
+                record.seq,
+                cursor
+            );
+            if outcome == InsertOutcome::Inserted {
+                cursors.insert(record.origin.clone(), record.seq);
+            }
+        }
+        if cursors == ends {
+            break;
+        }
+    }
+    prop_assert_eq!(&cursors, &ends);
+    prop_assert_eq!(store.cursors().unwrap(), ends);
+    Ok(())
+}
+
+/// Failure seeds go to `crates/evy-host/proptest-regressions/tests/store.txt`, beside the ones
+/// proptest keeps for the library's own properties.
+fn merge_config() -> ProptestConfig {
+    let mut config = ProptestConfig::with_cases(FX.merge.cases);
+    config.failure_persistence = Some(Box::new(FileFailurePersistence::Direct(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/proptest-regressions/tests/store.txt"
+    ))));
+    config
+}
+
+proptest! {
+    #![proptest_config(merge_config())]
+
+    /// Two origins' logs delivered to two stores in different orders, with duplicates and
+    /// re-offers: `insert_remote` accepts exactly the next seq of each origin, and both stores
+    /// end with the same cursors, conversations, turns, history hashes and counts.
+    #[test]
+    fn stores_converge_whatever_the_delivery_order(
+        (records, targets, x_order, y_order) in merge(),
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (x_dir, y_dir) = (tmp.path().join("x"), tmp.path().join("y"));
+        let (x, y) = (open(&x_dir), open(&y_dir));
+        deliver(&x, &records, &x_order)?;
+        deliver(&y, &records, &y_order)?;
+        prop_assert_eq!(x.cursors().unwrap(), y.cursors().unwrap());
+        prop_assert_eq!(x.conversations().unwrap(), y.conversations().unwrap());
+        for id in &targets {
+            let turns = x.turn_ids(id).unwrap();
+            prop_assert_eq!(&turns, &y.turn_ids(id).unwrap());
+            prop_assert_eq!(
+                Store::history_hash(&turns),
+                Store::history_hash(&y.turn_ids(id).unwrap())
+            );
+        }
+        let counts = x.counts().unwrap();
+        prop_assert_eq!(counts, y.counts().unwrap());
+        prop_assert_eq!(counts.records, records.len() as u64);
+    }
 }
