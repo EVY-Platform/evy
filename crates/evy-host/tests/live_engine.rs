@@ -720,10 +720,12 @@ fn peer_sync(name: &str, bind: SocketAddr, peer_id: &str, peer_addr: SocketAddr)
 }
 
 /// SIGKILL every process of the host's runtime at once, as a crash would.
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn kill_runtime(dir: &Dir) {
     let processes = processes_under(std::slice::from_ref(&dir.path));
     assert!(!processes.is_empty(), "no runtime process to kill");
     for (pid, _) in &processes {
+        // SAFETY: `kill` signals one process; no memory is involved.
         unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
     }
     eprintln!("killed {processes:?}");
@@ -739,6 +741,7 @@ fn runtime_processes(dir: &Dir) -> String {
 
 /// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps
 /// running the turn).
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn kill_hermes_acp(dir: &Dir) {
     let acp: Vec<_> = processes_under(std::slice::from_ref(&dir.path))
         .into_iter()
@@ -746,6 +749,7 @@ fn kill_hermes_acp(dir: &Dir) {
         .collect();
     assert!(!acp.is_empty(), "no Hermes ACP process to kill");
     for (pid, _) in &acp {
+        // SAFETY: `kill` signals one process; no memory is involved.
         unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
     }
     eprintln!("killed the ACP process(es) {acp:?}");

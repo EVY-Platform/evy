@@ -77,6 +77,7 @@ impl LaunchSpec {
 }
 
 /// Sends `signal` to process group `group`. False if no process of it is left.
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 pub fn signal_group(group: u32, signal: i32) -> bool {
     let Ok(group) = libc::pid_t::try_from(group) else {
         return false;
@@ -89,6 +90,7 @@ pub fn signal_group(group: u32, signal: i32) -> bool {
 }
 
 /// Some process of group `group` still exists.
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 pub(crate) fn group_alive(group: u32) -> bool {
     let Ok(group) = libc::pid_t::try_from(group) else {
         return false;
@@ -162,6 +164,7 @@ fn inspect(pid: u32) -> Option<(u64, Vec<String>)> {
 }
 
 /// The group leader of `pid`'s group, if `pid` leads one.
+#[expect(unsafe_code, reason = "libc::getpgid FFI call")]
 fn leads_group(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
@@ -399,6 +402,7 @@ impl MarkPlace {
 }
 
 /// Sends `signal` to process `pid`.
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn signal_process(pid: u32, signal: i32) {
     if let Ok(pid) = libc::pid_t::try_from(pid)
         && pid > 0
@@ -409,6 +413,7 @@ fn signal_process(pid: u32, signal: i32) {
 }
 
 /// This user's processes that carry `mark`, and the children of those that carry none.
+#[expect(unsafe_code, reason = "libc::getuid FFI call")]
 fn scan(mark: &Mark) -> Scan {
     let Ok(mut system) = System::new() else {
         return Scan::default();
@@ -471,6 +476,7 @@ struct VnodeFdInfo {
 
 /// Whether process `pid` has the mark file open; `None` if EVY cannot look.
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "proc_pidinfo and proc_pidfdinfo FFI calls")]
 fn holds_file(pid: u32, mark: &Mark) -> Option<bool> {
     use std::mem::size_of;
     let pid = libc::c_int::try_from(pid).ok()?;
@@ -690,6 +696,7 @@ mod tests {
     }
 
     /// Process `pid` exists.
+    #[expect(unsafe_code, reason = "libc::kill FFI call")]
     fn alive(pid: u32) -> bool {
         // SAFETY: signal 0 only checks that the process exists.
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }

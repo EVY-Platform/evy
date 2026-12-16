@@ -7,6 +7,11 @@
 //! and the compiler keeps it on that thread. The library stays loaded for the life of the
 //! process (the function pointers must never outlive it).
 
+#![expect(
+    unsafe_code,
+    reason = "hand-written FFI binding to the CatBoost C API through dlopen"
+)]
+
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::Read as _;
 use std::path::Path;
@@ -91,6 +96,7 @@ fn dl_error() -> String {
     if message.is_null() {
         String::from("unknown dynamic loader error")
     } else {
+        // SAFETY: not null, so a NUL-terminated string valid until the next dl call.
         unsafe { CStr::from_ptr(message) }
             .to_string_lossy()
             .into_owned()
@@ -103,6 +109,7 @@ fn dl_error() -> String {
 /// `T` must be the `extern "C"` function type the library exports under `name`.
 unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadError> {
     debug_assert_eq!(size_of::<T>(), size_of::<*mut c_void>());
+    // SAFETY: `library` is a live dlopen handle and `name` is NUL-terminated.
     let pointer = unsafe { libc::dlsym(library, name.as_ptr()) };
     if pointer.is_null() {
         return Err(LoadError::Library(format!(
@@ -111,6 +118,8 @@ unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadEr
             dl_error()
         )));
     }
+    // SAFETY: the caller guarantees `T` is the exported function's pointer type, which has the
+    // size of a data pointer (checked above in debug builds).
     Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&pointer) })
 }
 
@@ -157,6 +166,7 @@ impl Api {
         if message.is_null() {
             String::from("unknown CatBoost error")
         } else {
+            // SAFETY: not null, so a NUL-terminated string owned by the library.
             unsafe { CStr::from_ptr(message) }
                 .to_string_lossy()
                 .into_owned()
@@ -213,6 +223,7 @@ impl Models {
             if !loaded {
                 return Err(LoadError::Native(head, models.api.last_error()));
             }
+            // SAFETY: a live handle and a NUL-terminated string that outlives the call.
             if !unsafe { (models.api.prediction_type)(handle, prediction_type.as_ptr()) } {
                 return Err(LoadError::Native(head, models.api.last_error()));
             }

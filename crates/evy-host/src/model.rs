@@ -577,6 +577,7 @@ impl Worker {
 }
 
 /// Spawn `<binary> serve` in its own session so it outlives EVY (and a Ctrl-C to EVY's terminal).
+#[expect(unsafe_code, reason = "pre_exec hook that calls setsid in the child")]
 fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
     if let Some(dir) = config.log_path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;

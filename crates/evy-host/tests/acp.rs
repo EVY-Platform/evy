@@ -1159,6 +1159,7 @@ async fn child_exit_mid_prompt_fails_turn_and_resolves_closed() {
     a.conn.shutdown(t()).await;
 }
 
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn process_exists(pid: i32) -> bool {
     // SAFETY: signal 0 only checks for existence; a zombie still exists, so this also proves
     // the child was reaped.

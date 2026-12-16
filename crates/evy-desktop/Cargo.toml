@@ -44,3 +44,6 @@ name = "screenshots"
 path = "tests/screenshots.rs"
 harness = false
 test = false
+
+[lints]
+workspace = true

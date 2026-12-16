@@ -508,6 +508,7 @@ fn socket_hash(home: &Path, chars: usize) -> String {
 }
 
 /// `path` is a real folder (not a link) of the current user.
+#[expect(unsafe_code, reason = "libc::getuid FFI call")]
 fn owned_by_us(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     // SAFETY: `getuid` has no preconditions.

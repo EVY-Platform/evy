@@ -553,6 +553,7 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
 }
 
 /// `getrusage`'s peak resident set, in KiB (macOS reports bytes, Linux KiB).
+#[expect(unsafe_code, reason = "libc::getrusage FFI call")]
 fn peak_kib() -> u64 {
     // SAFETY: getrusage writes only into the struct it is given.
     let usage = unsafe {
@@ -570,6 +571,7 @@ fn peak_kib() -> u64 {
 
 /// The current resident set, in KiB: `task_info` on macOS.
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "libc::task_info FFI call")]
 fn resident_kib() -> u64 {
     let word = std::mem::size_of::<libc::natural_t>();
     let mut count = (std::mem::size_of::<libc::mach_task_basic_info>() / word) as u32;

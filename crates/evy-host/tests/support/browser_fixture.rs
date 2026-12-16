@@ -336,6 +336,7 @@ impl ThrowawayBrowser {
 
     /// Ends the browser and everything attached to it, removes the profile and checks that
     /// nothing is left.
+    #[expect(unsafe_code, reason = "libc::kill FFI call")]
     pub async fn stop(mut self) {
         self.end();
         let deadline = tokio::time::Instant::now() + TIMING.timeout();
@@ -350,6 +351,7 @@ impl ThrowawayBrowser {
             );
             for line in &left {
                 if let Some(pid) = line.split_whitespace().next().and_then(|p| p.parse().ok()) {
+                    // SAFETY: `kill` signals one process; no memory is involved.
                     unsafe { libc::kill(pid, libc::SIGKILL) };
                 }
             }
@@ -369,14 +371,17 @@ impl ThrowawayBrowser {
         assert!(!self.profile.exists());
     }
 
+    #[expect(unsafe_code, reason = "libc::kill FFI calls")]
     fn end(&mut self) {
         if let Some(mut child) = self.child.take() {
             let group = child.id() as libc::pid_t;
+            // SAFETY: `kill` with a negative pid signals that process group; no memory is involved.
             unsafe { libc::kill(-group, libc::SIGTERM) };
             let deadline = std::time::Instant::now() + TIMING.timeout();
             while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
                 std::thread::sleep(TIMING.poll());
             }
+            // SAFETY: as above.
             unsafe { libc::kill(-group, libc::SIGKILL) };
             let _ = child.wait();
         }

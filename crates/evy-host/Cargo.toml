@@ -88,3 +88,6 @@ path = "tests/live_engine.rs"
 [[test]]
 name = "live_intent"
 path = "tests/live_intent.rs"
+
+[lints]
+workspace = true
