@@ -58,6 +58,28 @@ jobs:
           SKIP: cargo-fmt,cargo-clippy,gitleaks
         run: prek run --all-files --show-diff-on-failure
 
+      # Pi loads its gate as an ES module on the Node EVY installs (24, config/runtimes/toolchain.json):
+      # check it against that Node's types and the pinned Pi package, in a scratch folder.
+      - name: Type-check the Pi gate
+        shell: bash
+        env:
+          TYPESCRIPT_VERSION: 7.0.2
+          TYPES_NODE_VERSION: 24.19.5
+        run: |
+          pkg=$(jq -er '.inputs.PI_PACKAGE' config/runtimes/pi/install.json)
+          ver=$(jq -er '.inputs.PI_VERSION' config/runtimes/pi/install.json)
+          work="$RUNNER_TEMP/pi-gate"
+          mkdir -p "$work"
+          cp runtimes/pi/evy-approval.ts "$work/"
+          echo '{ "type": "module" }' > "$work/package.json"
+          npm install --prefix "$work" --no-save --ignore-scripts --no-audit --no-fund \
+            "$pkg@$ver" "typescript@$TYPESCRIPT_VERSION" "@types/node@$TYPES_NODE_VERSION"
+          cd "$work"
+          node_modules/.bin/tsc --noEmit --strict --noUncheckedIndexedAccess --noImplicitReturns \
+            --noImplicitOverride --noFallthroughCasesInSwitch --noUnusedLocals --noUnusedParameters \
+            --erasableSyntaxOnly --verbatimModuleSyntax --target es2024 --module nodenext \
+            --types node --skipLibCheck evy-approval.ts
+
   permission-tests:
     name: EVY Permission tests
     runs-on: ubuntu-24.04
