@@ -11,22 +11,38 @@ EVY works while it is open. When I close EVY on a device, its channel connection
 
 ### Install and first conversation
 
-1. I install EVY with one click.
-2. There is no account to create and nothing to set up.
-3. I can start chatting straight away, even offline on a new phone before I pair another device.
-4. I type a request and watch EVY reply, including what it did to get the answer.
+- **My device comes with EVY.** I can start chatting the first time I turn it on, even offline. Ollama, the local model, Pi and the classifier are already installed. I can download more models or install another agent later.
+- **I download EVY on my computer or phone.** I start the installation with one click. EVY uses the same internet connection to download and install any missing parts. I can type while it finishes.
+
+Either way, I can use EVY without creating an account or pairing another device. Once installation is complete, I can ask EVY to summarise a paragraph offline and watch it reply, including what it did to get the answer.
 
 ### When EVY asks me
 
+These rules apply to ordinary tasks. [Repairs I approve](#when-evy-needs-a-repair) are the Phase 1 exception.
+
 If I ask EVY to reserve a restaurant with my credit card, it shows me the payment details. I tap **Pay** and confirm with my fingerprint, face, passkey or device password. That covers one payment.
 
-I can explain the project I'm working on and then ask EVY to buy a Figma subscription. EVY [checks what I asked for locally](phase_1_specs.md#local-intent-extraction). If I already chose a plan and billing period, it shows me that choice before asking me to confirm the payment. If I left the choice open, it asks which subscription I want.
+I can explain the project I'm working on and then ask EVY to buy a Figma subscription. EVY [checks what I asked for](phase_1_specs.md#intent-extraction). If I already chose a plan and billing period, it shows me that choice before asking me to confirm the payment. If I left the choice open, it asks which subscription I want.
 
 I confirm the same way before EVY deletes a lot of files or gives someone access to one of my accounts. I confirm in EVY, even if I asked on WhatsApp or by email. If I can't confirm, I finish that step myself.
 
 When EVY proposes archiving my entire inbox, it asks for approval. If I choose to remember it, EVY saves it for that account for 30 days by default. Reading my mail is a separate permission. I can withdraw either grant at any time.
 
 EVY asks before it reads my banking or uses my passwords, whichever way it gets there. In Phase 1 EVY works in my own browser, files and commands, and these are not yet walled off, so it can miss a case. Stronger protection comes in [Phase 2](phase_2.md).
+
+### When EVY needs a repair
+
+If a required part breaks, EVY pauses my task. If it needs an agent to fix the problem, it explains what went wrong and asks me once. Choosing **Fix it** gives the agent full access under my account for that repair. It can read sensitive information, take high-risk actions and change EVY’s own tool checks without another prompt or device verification.
+
+I can stop the repair at any time. Approval ends when the part passes its check, the repair ends or I quit EVY. EVY asks again if I reopen it during a repair or the part breaks again. My original task keeps its usual [permission rules](phase_1_specs.md#permissions).
+
+If several things break together, EVY can download independent parts at the same time. It runs one agent repair at a time and asks separately for each part. If it cannot make progress, it tells me what is blocking it. If my saved chats won’t open, EVY uses a temporary chat to ask about repairing them. It preserves my permission history, including access I withdrew.
+
+While EVY is starting or fixing something, my messages wait in order. During an ordinary task, EVY returns a message it cannot accept. If I’ve started another draft, it keeps both.
+
+### Picking up interrupted work
+
+If EVY stopped while sending an email, it checks whether the message went out before trying again. It skips a confirmed send. If it can’t tell, it explains that I might send a duplicate and lets me choose **Repeat action** or **Skip**. This works even after I reopen EVY or it has to rebuild the chat.
 
 ### Pair another device
 
@@ -43,6 +59,10 @@ Once paired, on Wi-Fi or over the internet:
 1. My second device shows the same conversations.
 2. I can start a conversation on my computer and continue it on my phone, and the other way round — even if one device uses Pi and the other uses Hermes.
 3. I can remove a device by asking for it.
+
+### Running the model on another computer
+
+I can run the model on my home server while using EVY on my laptop. My requests and relevant context go to the server. Pi or Hermes still runs on my laptop, where EVY checks each proposed action and asks for the same permissions as when the model runs on my laptop. If I ask EVY to pay for something, I still have to confirm the payment. If the server is unavailable, I can retry or change its address in Settings while the task is paused.
 
 ### Using another device as host
 
@@ -76,7 +96,7 @@ On a new device or phone, or sometimes on my computer, EVY has no signed-in acco
 | "Make a five-slide presentation about our surf trip." | It produces a presentation I can open or receive as an attachment. |
 | "Research the best e-bikes under $2,000." | It searches, reads several sources and replies with a comparison and links. |
 
-EVY uses the browser I already use, signed in as me: Chrome, Edge or Firefox. Safari is not supported yet. The first time, EVY shows me the one step my browser needs. EVY can also run commands and work with files on my computer.
+EVY works in Chrome or Edge, signed in as me. The first time a task needs my browser, EVY downloads browser support and shows me the one step my browser needs. If neither browser is installed, EVY offers to install Chrome. I can decline and keep using EVY for other tasks, including commands and files.
 
 ### Schedule recurring tasks
 
@@ -94,6 +114,18 @@ EVY uses the browser I already use, signed in as me: Chrome, Edge or Firefox. Sa
 4. I disconnect an account by asking for it.
 
 On a new device or phone, EVY opens the service's sign-in first. I sign in once, with nothing to copy or paste, and EVY picks my request back up.
+
+### Installing and updating programs
+
+EVY uses the copies of Ollama, Pi and Hermes I already have. When it needs a missing program, it installs the latest official release. If an update breaks compatibility, EVY tells me which version it replaced and tries the last version that worked on my computer, then the version tested with EVY.
+
+EVY reinstalls a broken program automatically only if it installed that copy. It can roll back an incompatible version I installed myself. If adjusting Ollama’s context requires a restart, EVY asks first. If I decline or a restart wouldn’t help, it creates a separate model copy.
+
+EVY can replace a model it installed. If I installed or changed the model, EVY tries a separate replacement first and asks before deleting or overwriting mine.
+
+### Keeping my settings
+
+EVY keeps my preferences, including changes I make directly in its Pi and Hermes profiles. Restarting, switching agents, updating or repairing EVY leaves those changes in place. If one setting needs fixing, EVY keeps my other settings. It leaves my separate Pi and Hermes profiles alone.
 
 ### Switch runtime
 

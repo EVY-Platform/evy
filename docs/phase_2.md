@@ -4,6 +4,10 @@
 
 See [Completion criteria](roadmap.md#phase-2-reusable-skills-and-apps) in the roadmap.
 
+## Repair security
+
+Harden the [Phase 1 repair exception](phase_1_specs.md#approved-repairs). Investigate how to limit an agent’s access to what the broken part needs, preserve high-risk confirmations when permission checks are unavailable, and independently verify changes to EVY’s own tool gate. Test that a repair cannot extend its approval or leave ordinary tasks with weaker protections.
+
 ## Research remaining
 
 - What standards and tools to use for skills and apps (including UI)

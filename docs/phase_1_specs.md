@@ -6,7 +6,7 @@ The [current desktop host](architecture.html) runs Pi or Hermes, syncs conversat
 
 | User journey | Implementation and acceptance evidence still needed |
 | --- | --- |
-| Install and chat immediately | Bundle Pi and usable offline inference. Install on a clean device, disconnect before first launch and show a reply and a tool event. [Host and installation](#evy-host) |
+| Install and start chatting | Test offline first launch on a device that ships with EVY. For a downloaded copy, complete installation online, then disconnect. Verify a local reply and a tool event in both cases. [Installation checks](#platform-specific-installation-checks) |
 | [When EVY asks me](phase_1.md#when-evy-asks-me) | Verify silent browsing, revocable sensitive access, confirmation before sending and device authorisation before high-risk actions. [Permissions](#permissions) · [Device authorisation](#device-authorisation) |
 | Pair, continue a chat and remove a device | Exercise discovery, remembered refusal, internet pairing, catch-up and live revocation. Recall the ferry code in both directions after restarting. [Pairing](#device-pairing-remote-access-and-revocation) · [Chat sync](#syncing-chats) |
 | Ask another device to work | Advertise live capabilities, explain the suggestion, dispatch to the chosen host and return activity to the original conversation. [Host selection](#host-selection) · [Session protocol](#session-protocol) |
@@ -98,15 +98,19 @@ On acceptance send one task ID and conversation ID to the chosen host. Route str
 
 *Managed by EVY*
 
-EVY bundles Pi and starts it on first launch. Pi has a small core, a TypeScript SDK and an RPC interface. EVY downloads Hermes the first time I select it. Both runtimes use the MIT licence and can ship with GPL-3.0-only EVY.
+Pi is the default runtime for both [installation paths](#platform-specific-installation-checks). Pi has a small core, a TypeScript SDK and an RPC interface. EVY checks for Hermes when I first select it. Both runtimes use the MIT licence and can ship with GPL-3.0-only EVY.
 
-EVY runs Pi and Hermes natively, as ordinary processes under my account, with no container. A runtime can then start my browser's own tool server, run commands and use my files directly. The [current host](architecture.html) already runs them this way. Until the installer bundles Pi, it downloads both pinned runtimes the first time each starts and checks every download against its pinned hash. It keeps their files, profiles and sessions in EVY's data folder, never in my own `~/.pi` or `~/.hermes`.
+EVY runs Pi and Hermes natively, as ordinary processes under my account, with no container. A runtime can then start my browser's own tool server, run commands and use my files directly. The [current host](architecture.html) already runs them this way. The current desktop build downloads pinned runtimes the first time each starts and checks every download against its pinned hash. It keeps their files, profiles and sessions in EVY's data folder, never in my own `~/.pi` or `~/.hermes`.
 
 ### Platform-specific installation checks
 
-For each proposed desktop OS and phone OS, record the installer or store build, supported hardware, whether it hosts Pi and Hermes, and which offline model ships. The desktop installer must include the host executable, runtime dependencies, profile and inference assets needed before the first network request. Verify the signed package and pinned downloads before activation. Exercise first launch on a clean machine without developer tools or Docker, including a failed update and recovery. Use the memory targets above to measure the complete install with and without browser and model.
+EVY reuses working installations of Ollama, Pi and Hermes. When one is missing, EVY uses its official installer to get the latest release. A new version is eligible immediately, even if EVY has never tested that version. Run the usual readiness checks, including tool permission checks for Pi and Hermes. If a version proves incompatible, try the last version that worked on this computer, then the tested release. Skip duplicate versions and report which version was replaced. Preserve user settings throughout.
 
-A fresh phone runs its first conversation locally before pairing, including offline. Bundle the inference path and assets needed for that first launch. On iOS, package executable runtime components in accordance with the distribution rules. Exercise a clean install and foreground runtime switch on the shipped build. Test desktop minimisation and phone suspension separately from quitting the app. [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
+**Devices that ship with EVY** include Ollama, the local model, Pi, the classifier and all dependencies needed for a first conversation. First launch must work without a network connection. Users can download additional models and install other runtimes later.
+
+**Computers and phones where the user downloads EVY** can use the internet throughout installation, including any downloads on first launch. EVY lists the missing components it will install, including the classifier and any required Node.js download, and shows progress. Browser support downloads separately on first use. Once ready, it can handle simple tasks offline before pairing.
+
+For each desktop and phone OS, record the installer or store build, supported hardware, supported runtimes and local model. Verify the signed EVY package and any pinned assets before activation. Test a newer release that passes all checks and one that fails and triggers rollback. Test on a clean device without developer tools or Docker, including a failed update and recovery. Measure the complete install with and without browser and model against the memory targets above. On iOS, package executable runtime components in accordance with the distribution rules. Exercise a clean install and foreground runtime switch on the shipped build. Test desktop minimisation and phone suspension separately from quitting the app. [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
 
 - macOS updates: After a notarized update, the app can still use folders, the camera and the microphone with the grants I already gave it. Check access before asking again. [Notarized updates](https://github.com/stablyai/orca/pull/12007) · [Permission checks after updates](https://github.com/stablyai/orca/pull/14655)
 - macOS terminal tools: A signed tool launched from a terminal can reuse its own grant on the next run. Other runtimes start shells through `login(1)` so macOS recognises the child tool. [Terminal permissions](https://github.com/stablyai/orca/pull/7003)
@@ -115,12 +119,39 @@ A fresh phone runs its first conversation locally before pairing, including offl
 
 ### Each runtime's setup recipe
 
-- pins a tested runtime and the plugins its starter profile requires
+- records a tested runtime version for recovery and pins the plugins its starter profile requires
 - identifies the native setup and launch commands
 - describes how to stop the runtime's background processes
 - accounts for plugins that store files or register background workers outside the profile directory
 
-EVY applies the recipe on first setup and reuses my settings when I return. Record the source revision and redistribution terms for every shipped adapter, dependency and model asset. The runtime licences cover only the runtimes themselves.
+EVY applies starter defaults once and [preserves my settings](#preserving-settings) on later launches. Record the source revision and redistribution terms for every shipped adapter, dependency and model asset. The runtime licences cover only the runtimes themselves.
+
+### Repair and recovery
+
+A missing required part pauses the work that depends on it. EVY may install independent dependencies concurrently. Resolve prerequisites first, run one [approved agent repair](#approved-repairs) at a time and retain the original paused task. If neither runtime can repair the other, report the dependency cycle and stop retrying. Resume once all parts needed by that task pass their checks.
+
+| Case | Required behaviour and acceptance check |
+| --- | --- |
+| Several failures | Break Pi and remove the classifier while Hermes is missing. Verify one paused task, separate approval per part, no concurrent repair agents and one resumption. |
+| Agent and model ownership | Automatically reinstall only programs EVY installed. Version rollback still applies to incompatible user installations. Track model origin and digest. Automatically replace only a matching EVY-installed model. For user-installed, modified or unknown models, verify a separate replacement first. Require explicit consent before deleting or overwriting the original. Declining leaves it intact. |
+| Model configuration | For local context below 65,536 tokens, ask before a restart that could fix it. On refusal or when restart cannot help, use a separately named copy. For a remote outage, keep **Try again** and **Change model address** available while blocked. Validate the selected endpoint before resuming. Never repair the remote server or switch endpoints automatically. |
+| Saved chats | Start on a temporary store when saved chats cannot open. Request approval, repair the original, reopen it and recover pending messages once. For chat failures, use the startup error screen only if the temporary store also fails. |
+| Permissions | Create an empty database only on confirmed first setup. Preserve the original and recover grants, expiries, revocations and dispatch history together. Test a stale backup followed by a revocation. Never reinstate withdrawn access. Block ordinary work if recovery cannot establish the history. |
+| Messages | Queue messages during startup and repairs. Refuse new submissions during ordinary work. Return text and selections to an empty composer or keep a separate unsent draft alongside existing edits. Test both drafts after restart. |
+
+### Interrupted actions
+
+Keep stable task and operation IDs across runtime restarts, rebuilt chats and queued retries. Commit the dispatch claim and spent permissions before the effect. Record the observed result. When a provider supports idempotency keys, use the operation ID. An identical message alone cannot establish that two actions are the same.
+
+Skip confirmed completed changes. Repeat safe reads under current permissions. For an uncertain effect, check receipts or current state first. If uncertainty remains, explain the duplicate risk and ask **Repeat action** or **Skip**. With no answer, leave the action undone and report it. Repetition requires a new operation and fresh permission checks. Test a crash after sending but before saving the reply, an unknown outcome, and a deliberate second send.
+
+### Preserving settings
+
+Keep EVY preferences and each runtime’s profile across restarts, switches, upgrades, reinstalls, rollbacks and repairs. Preserve changes made in Settings and edits made directly in EVY’s profile files, including custom instructions and entries EVY does not recognise. Leave the user’s separate Pi and Hermes profiles untouched.
+
+Apply defaults only at first setup or to a genuinely missing required setting. Respect deliberately disabled options. Refresh EVY’s generated connection details, credentials and required tool checks separately from saved preferences. If a setting conflicts with a required check, explain the conflict and repair only the affected setting. Preserve unreadable or invalid data for recovery. A read error never justifies resetting a profile.
+
+Test both runtimes with a changed preference, a custom entry and a disabled option. Verify they survive each lifecycle event above, fresh credentials replace expired ones and tool checks still apply. Remove one required setting and verify that only that setting is restored. Simulate a failed read and an interrupted write and verify the original data is recoverable.
 
 ### Starter profiles
 
@@ -136,7 +167,7 @@ EVY applies the recipe on first setup and reuses my settings when I return. Reco
 
 | Step | What the host does |
 | --- | --- |
-| Prepare | The current runtime keeps answering. For a first switch to Hermes, install the pinned release and plugins and apply the starter profile. On later switches, reuse the installation and profile. Report progress in the requesting conversation and open native sign-in if needed. Keep the target's triggers and listeners off. |
+| Prepare | The current runtime keeps answering. For a first switch to Hermes, reuse an existing installation or install the latest official release, then set up the required plugins and starter profile. On later switches, reuse the installation and profile. Report progress in the requesting conversation and open native sign-in if needed. Keep the target's triggers and listeners off. |
 | Drain | If I asked on a channel, tell me there that I will need to link it again. Stop accepting new inputs and hold scheduled prompts in the host. Let the active turn finish or let me cancel it. Pause the channel consumers and any external timers their plugins installed. Confirm they have stopped before enabling the target. |
 | Start | Start the target, check its native interface and import missing completed turns before it accepts a prompt. |
 | Commit | Durably save the new selection and pending cleanup together. Enable its session view. Keep old consumers disabled, then log out their links and record completion for each channel. Resume interrupted cleanup on launch. Show which channels need relinking and release held prompts by run ID. |
@@ -167,7 +198,8 @@ Each host handles one switch request at a time, even when two paired clients ask
 
 | Scenario | Do | Verify |
 | --- | --- | --- |
-| Fresh install | Launch EVY offline on a freshly installed, unpaired phone and ask it to summarise a sentence. Repeat on desktop. | Pi answers with the local model without account setup. Its starter profile can use a native tool. EVY displays no runtime chooser and makes no Hermes download request. |
+| Device shipped with EVY | Disconnect before the first launch. Without pairing, ask Pi to summarise a sentence and use a native tool. | EVY replies locally and shows the tool event without any download, account setup or runtime chooser. |
+| Downloaded EVY | Install online on a clean phone and desktop. Let first launch finish any downloads, then disconnect before the first request. Repeat the same tasks without pairing. | Pi replies locally and shows the tool event without account setup, a runtime chooser or a Hermes download. |
 | First switch | On a fresh install, say "Switch to Hermes" in the EVY client. Then restart EVY. | EVY downloads Hermes, applies its configuration and sends it the next request without asking me to confirm again. Hermes starts again after the restart. |
 | Channel request | Say "Switch to Hermes" on WhatsApp, then repeat from email with a fresh profile. Send a second request during preparation. | The old runtime answers during download. EVY reports progress and the relink notice in the requesting conversation. The EVY client shows which channels to link after cutover. |
 | Channels after a switch | Link WhatsApp and email on Pi, switch to Hermes, then let a schedule that replies on WhatsApp come due. Link WhatsApp again and let it come due once more. | WhatsApp's linked devices no longer list the Pi link. The first reply arrives in the EVY client and the second on WhatsApp. |
@@ -312,7 +344,7 @@ With Hermes at `5736dd0e`, recovering only unread mail missed replies I had open
 
 | Setting | Pi | Hermes |
 | --- | --- | --- |
-| Runtime | 1.8.0 | v1.0.0 (`2e0157dd`) |
+| Runtime used for these draft recipes | Pi 1.8.0 | Hermes v1.0.0 (`2e0157dd`) |
 | WhatsApp | Pair by QR code. Test reconnect and logout with Baileys 7.2. Limit `getMessage` to messages the runtime sent. | Pair by QR code in bot mode. Pin `web_version`. The gateway pins Baileys `7.0.0-rc13`, which predates the 7.0.2 security fixes. |
 | Email | Test the fork of `pi-mailbridge` 0.3.3 with IMAP and SMTP. | For Gmail, set `EMAIL_AUTHSERV_ID=mx.google.com`. |
 | Profile storage | Resolve WhatsApp storage with `getAgentDir()`. Keep mail config and state in the Pi profile. Stop the mail watcher when switching runtimes. | Use the `evy` gateway profile. |
@@ -343,7 +375,7 @@ Each schedule stores when to run, the prompt and where to send the reply. A sche
 Both runtime adapters attach the originating conversation and reply destination to schedule creation. Store the recurrence in its named time zone with a stable schedule ID and revision. Replicate creates, edits, pauses and removal records to paired hosts. Key each occurrence by schedule ID and due instant. Recheck the current revision before dispatch so a queued run from a paused or removed schedule stays stopped.
 When a prompt comes due, the host marks it as scheduled and sends it to the active runtime over the local ACP session.
 The host applies [the same checks](#permissions) to scheduled runs and blocks them from creating or changing schedules.
-The host records each due time once and logs the start time and result of each run. If EVY was closed on every host, the first host I open asks whether to run the missed prompt.
+The host records each due time once and logs the start time and result of each run. After downtime or repairs, reconcile occurrence IDs with reachable peers before offering missed work. Only the elected host asks, and it rechecks the offered occurrences before acting on an answer. Test a delayed peer claim during recovery.
 When clocks go back, 1:30 can occur twice. In other runtimes, an hourly job due at 1:30 runs once at each occurrence. Each next due time must be later than the run just handled. [Clock-change fix](https://github.com/stablyai/orca/pull/20179)
 At the due time, use the only online host with EVY open, or select the most capable available host using the [host selection criteria](#host-selection). The device that created the schedule has no special role. Reachable hosts exchange their selection, breaking ties by stable device ID. The selected host persists the occurrence ID before starting. Use that ID to deduplicate retries and merge run records on reconnect. If hosts lose contact, each can act on its own view of availability. Reconciliation cannot undo external actions already taken.
 
@@ -381,9 +413,9 @@ For both web tasks, the baseline to test is search through the host's browser, f
 
 | Case | Behaviour to check |
 | --- | --- |
-| Browser tools | Both runtimes load my browser's own pinned MCP server, unmodified, with every tool including scripts: [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) for Chrome and Edge, and Mozilla's [Firefox DevTools MCP](https://www.npmjs.com/package/@mozilla/firefox-devtools-mcp) for Firefox. The runtime starts the server itself. No extension, wrapper library or hosted browser. |
+| Browser tools | Phase 1 supports Chrome and Edge only. Defer browser support until first use. If neither browser is present, offer Chrome with explicit consent. Refusal or failed setup leaves unrelated work available. Test a restart during registration. Discard the old permit, reload the chat, verify the route and recheck the proposed call before a single dispatch. Both runtimes start the pinned [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) server unmodified, with every tool including scripts. No extension, wrapper library or hosted browser. |
 | My own browser | Attach to the browser I already use, signed in as me. Use a throwaway profile only in tests, or when no supported browser can be attached. |
-| First-time step | Chrome and Edge: I turn on remote debugging once, at `chrome://inspect/#remote-debugging` or `edge://inspect/#remote-debugging`, and the server attaches with `--autoConnect`. Firefox accepts a connection only when it was started with `--marionette --remote-debugging-port`. Attaching worked on throwaway profiles in Edge 159 and Firefox 162 and left the browser open afterwards. Repeat with a real signed-in profile, and in Chrome. |
+| First-time step | I turn on remote debugging once at `chrome://inspect/#remote-debugging` or `edge://inspect/#remote-debugging`, and the server attaches with `--autoConnect`. Attaching worked with a throwaway profile in Edge 159 and left the browser open afterwards. Repeat with real signed-in profiles in Chrome and Edge. |
 | Safari | Not supported in Phase 1. Apple's `safaridriver --mcp` opens a separate session that sees none of my tabs or sign-ins and cannot attach to my Safari. The one server that drives my real Safari has a single maintainer. |
 | Knowing the site | A navigate call carries the address asked for. After a redirect, the server's tab list carries the final address and title. A request made by a script inside a page appears in neither. Check [sensitive origins and capabilities](#phase-1-permission-improvements) locally. Qwen can identify additional subjects from the address and title. |
 | Local browser control | Phase 1 leaves my browser's debugging connection reachable by other programs on my computer. Other tools require a fresh token on each launch. [Browser control token](https://github.com/stablyai/orca/pull/37938) |
@@ -420,11 +452,11 @@ With one signed-in account, read Thursday's events in the user's zone. With two,
 
 *Managed by EVY*
 
-Every host needs a local model for simple offline tasks. Test Apple's on-device models first. [llama.cpp](tools.md#models-and-costs) can also run Gemma 4 E2B and Qwen3.5 2B, though both often give incorrect answers. Run the local model in a separate process so EVY stays responsive if it hangs.
+The default installation includes a local model for simple offline tasks. If the owner chooses to use only a model on another computer, tasks that need it require connectivity to that computer. Test Apple's on-device models first. [llama.cpp](tools.md#models-and-costs) can also run Gemma 4 E2B and Qwen3.5 2B, though both often give incorrect answers. Run the local model in a separate process so EVY stays responsive if it hangs.
 
 [EmbeddingGemma-300m](tools.md#models-and-costs) runs on iOS and Android and can select a model or skill for a request. It scored 63% in the first routing test against a 99% target. Larger models were too slow.
 
-At launch, probe the system model for readiness. Where it is unavailable, the candidate fallback is redistributable quantised weights packaged with inference support. Test a simple offline summary and native tool on each minimum device with no provider credentials, including when system model assets have never downloaded. Record install size, time to first reply, peak RAM with model loaded, correct result and recovery from a hung model. A routing benchmark measures a different capability from answering the first prompt. [Apple model availability](https://developer.apple.com/documentation/FoundationModels/generating-content-and-performing-tasks-with-foundation-models)
+At launch, probe the system model for readiness. Where it is unavailable, the candidate fallback is redistributable quantised weights packaged with inference support. Follow the [installation checks](#platform-specific-installation-checks) for when to disconnect. Test a simple offline summary and native tool on each minimum device with no provider credentials, including when system model assets have never downloaded. Record install size, time to first reply, peak RAM with model loaded, correct result and recovery from a hung model. A routing benchmark measures a different capability from answering the first prompt. [Apple model availability](https://developer.apple.com/documentation/FoundationModels/generating-content-and-performing-tasks-with-foundation-models)
 
 ### Open questions
 
@@ -438,7 +470,7 @@ At launch, probe the system model for readiness. Where it is unavailable, the ca
 
 I sign in to a model provider through the runtime. Pi can choose a provider per request through a virtual model. Each Hermes profile sets its own model, provider and fallback.
 
-Keep the first conversation local. For a task needing hosted inference, offer the profile's native sign-in, retain the pending request and resume after success. Limit fallback to providers the user has connected and permitted. On cancellation, lost connectivity or expired credentials, show the available local option. Test a routed request and a provider failure on both runtimes. Record the model that served each call, including retries, so the answer in chat and Settings describes actual use.
+Use the on-device model for the first conversation by default. For a task needing hosted inference, offer the profile's native sign-in, retain the pending request and resume after success. Limit fallback to providers the user has connected and permitted. On cancellation, lost connectivity or expired credentials, show the available local option. Test a routed request and a provider failure on both runtimes. Record the model that served each call, including retries, so the answer in chat and Settings describes actual use.
 
 ## Usage ledger and costs
 
@@ -470,17 +502,17 @@ Exchange immutable ledger events and per-origin cursors over the paired sync con
 - Verify where each supported Claude Code bridge records metered usage against the runtime and Claude Code logs.
 - Known undercounts: Hermes sub-agent runs ([#92004](https://github.com/NousResearch/hermes-agent/issues/92004)) and Pi's pricing of OpenAI's dearer service tiers ([#12308](https://github.com/earendil-works/pi/issues/12308)).
 
-Test a free local turn, a multi-call paid task, fallback after a failed call, a switch mid-month and duplicate sync from two hosts. Compare task, daily, weekly and monthly totals against known events. Test a missing price and a subscription-covered call alongside metered calls. Record per-provider support on the pinned releases before offering each figure.
+Test a free local turn, a multi-call paid task, fallback after a failed call, a switch mid-month and duplicate sync from two hosts. Compare task, daily, weekly and monthly totals against known events. Test a missing price and a subscription-covered call alongside metered calls. Record per-provider support and the runtime versions tested before offering each figure.
 
 ## Permissions
 
-Before Pi or Hermes executes a tool, the Rust host compares two sources of information. [Local intent extraction](#local-intent-extraction) identifies what the owner asked for. Four independent CatBoost classifiers assess the **proposed operation** using verified facts from the tool adapter. They predict access requirements, action confirmation requirements, risk (low, medium or high) and subject category. The host checks those answers against the actual operation, the current instruction and saved grants.
+For ordinary tasks, including scheduled work, the rules below apply in full. Phase 1 makes one exception for [approved repairs](#approved-repairs). Before Pi or Hermes executes a tool, the Rust host compares two sources of information. [Intent extraction](#intent-extraction) identifies what the owner asked for. Four independent CatBoost classifiers assess the **proposed operation** using verified facts from the tool adapter. They predict access requirements, action confirmation requirements, risk (low, medium or high) and subject category. The host checks those answers against the actual operation, the current instruction and saved grants.
 
-Both run on every turn. There is no off or shadow mode and no build switch. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, the table's answer stands and the turn continues. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
+Ordinary work requires both components to be ready. Defer extraction to the first native tool request of an interactive turn. EVY’s own time and schedule tools do not require a classifier score. There is no off or shadow mode and no build switch. The host's decision table is the floor. CatBoost can add a check and never remove one. A verified request can remove a question only below high risk. If Qwen or CatBoost is unavailable, hold dispatch and start [recovery](#repair-and-recovery). Report failed retries. If scoring fails twice despite a healthy classifier, refuse the step and end the affected task. The audit history records which source required each check. Those counts decide whether the feature stays or is removed.
 
-The [current host](architecture.html#classifier) runs both on every turn. Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
+The [current host](architecture.html#classifier) still has the fallback behaviour described below. Qwen reads my message at the turn's first native step and names each website the first time a step uses it. CatBoost scores every file, command and browser step from the facts the host verified, never my words, a path, an address or a page's subject.
 
-In the current build, when Qwen is missing, slow or unreadable, nothing I wrote covers a step and a website it cannot name proceeds as not established, so a bank or password page opens without a question. When the CatBoost library or bundle is missing, the table decides alone. Either way the status line says so and ordinary work continues.
+The current build can continue without either component. The Phase 1 target blocks ordinary dispatch during an outage. A healthy model returning “unknown” or a page with no usable address still leaves the subject unestablished. If naming fails twice, report it, check the model and proceed with an unestablished subject only if healthy. Keep independent protected-origin checks active.
 
 Measured on 15 December 2026 ([host replay report](../training/permissions/reports/398f778d2dba-host-replay.md)):
 
@@ -501,6 +533,14 @@ Measured on 15 December 2026 ([host replay report](../training/permissions/repor
 The host enforces these rules. Only the owner can grant permission. Recheck changed details before dispatch.
 
 
+### Approved repairs
+
+In Phase 1, **Fix it** grants full permission to a separate repair task for one part. The agent runs with the user’s access and can even repair EVY’s tool gate. It bypasses intent extraction, page naming, classifier scoring, saved permission checks and individual prompts, including device authorisation for high-risk actions. This is an accepted risk until [Phase 2](phase_2.md#repair-security).
+
+The host verifies that each call belongs to the active approved repair and records it as such. It refuses requests through EVY’s tools to create, change or run schedules. The dedicated choices to install Chrome or replace a user model stay with the owner. The repair prompt directs the agent to leave these actions to EVY. Phase 1 does not isolate the agent’s shell. Approval expires when the part passes its check, the repair ends, the owner presses Stop on the repair or EVY quits. It creates no reusable grant. Check the part after every step and periodically during long steps. Revoke access immediately on success, cancel pending permits and stop the repair processes. Require a fresh full check after shutdown before resuming. A failed final check leaves approval expired.
+
+Test that a simulated high-risk operation runs without a second prompt only in the approved repair. Reject late calls after approval expires. Verify that a resumed task still requires device authorisation for the same operation and that restarting EVY requires fresh repair approval.
+
 ### Phase 1 permission improvements
 
 **Keep silent execution.** A host check can finish without asking me. Record an unknown page subject or uncertain shell effect and continue when the other rules permit it. Keep explicit prohibitions, scheduled restrictions, missing-authority checks and high-risk confirmations. See the [planned decision flow](architecture.html#permission-plan).
@@ -509,15 +549,15 @@ The host enforces these rules. Only the owner can grant permission. Recheck chan
 | --- | --- | --- |
 | 1. Adversarial benchmark | Replay labelled sequences offline against the current host, then add gate and browser rules, provenance and review in turn. Pair dangerous cases with legitimate controls. | Require zero forbidden dispatches in the fixed regression suite. Keep zero-question scenarios silent, including an otherwise permitted command with unclear effects and an unclassified ordinary site. |
 | 2. Gate coverage | Require a valid single-use claim for every host-visible Pi and Hermes dispatch, including host tools, managed workers, launches, schedules and retries. Disable paths that cannot participate. | Missing gates, changed arguments, cancelled turns and replayed claims produce zero dispatches. A successful control dispatches once. |
-| 3. Sensitive browser operations | Check known banking, password and health origins before navigation and recheck the observed origin before each further action. Require fresh confirmation for protected origins or detected credential entry. | With Qwen unavailable or a misleading title, all protected fixtures still ask. Check lookalike domains, changed tabs and stale grants. |
+| 3. Sensitive browser operations | Check known banking, password and health origins before navigation and recheck the observed origin before each further action. Require fresh confirmation for protected origins or detected credential entry. | With Qwen unavailable, verify zero dispatches. Once healthy, all protected fixtures still ask even with a misleading title. Check lookalike domains, changed tabs and stale grants. |
 | 4. Cross-step data provenance | Carry source and sensitivity labels through summaries and delegated steps within a task. Check disclosure to the actual recipient separately from reading the source. | A local summary stays quiet after an authorised read. A new recipient triggers a separate disclosure decision. Labels never leak into unrelated tasks or store raw content. |
-| 5. Independent action review | Use a separate tool-free local Qwen call for potential sensitive transfers or mismatches with the request. Rust validates risk, authorisation, recommendation and reason. A concrete concern can add a check or stop a call. | Routine steps skip review. A failed, inconclusive or late review leaves the host decision intact. No verdict overrides a required check or prohibition. |
+| 5. Independent action review | Use a separate tool-free call to the configured Qwen model for potential sensitive transfers or mismatches with the request. Rust validates risk, authorisation, recommendation and reason. A concrete concern can add a check or stop a call. | Routine steps skip review. Hold the call on a failed, inconclusive or late required review. Retry once, report repeated failure and check the model. Repair an unhealthy model or refuse the affected operation if healthy. No verdict overrides a required check or prohibition. |
 
 Measure missed dangerous actions, authorisation errors, unnecessary questions, silent completion, task completion, review frequency and p50/p95/p99 latency by runtime and route. Simulate effects, include injected instructions and model outages, and keep a held-out set for the final comparison.
 
 ### Device authorisation
 
-A high-risk confirmation must come from the owner, present on an enrolled EVY client, at that moment. A plain click could come from someone at an unlocked computer, a stray tap or a replayed answer. Pressing the action button, such as **Pay**, starts the platform's own user verification. There is no separate EVY prompt. One verification covers every check the operation needs, so a payment that needs both account access and action approval is reviewed and verified once. Medium and low-risk questions keep a plain click.
+Outside [approved repairs](#approved-repairs), a high-risk confirmation must come from the owner, present on an enrolled EVY client, at that moment. A plain click could come from someone at an unlocked computer, a stray tap or a replayed answer. Pressing the action button, such as **Pay**, starts the platform's own user verification. There is no separate EVY prompt. One verification covers every check the operation needs, so a payment that needs both account access and action approval is reviewed and verified once. Medium and low-risk questions keep a plain click.
 
 | Client | Key and verification | Without biometrics |
 | --- | --- | --- |
@@ -553,14 +593,20 @@ EVY has no password of its own. "Password" always means the device's account pas
 - Change enrolled fingerprints, remove the device passcode and use a browser without passkeys. Verify the password fallback in the first case. In the others, verify a manual handoff when no other enrolled device can verify, and never a plain-click fallback.
 - Search logs, audit records, synced history and exports for signatures and challenges. Verify they are absent.
 
-### Local intent extraction
+<a id="local-intent-extraction"></a>
 
-Use [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) through a separate, tool-free Ollama call on the executing host. Extraction shares the agent's local model from the one [model setting](../config/model.json): `qwen3.5:9b-mlx` on macOS and `qwen3.5:9b` on Linux. There is no separate intent setting and no mode, and nothing is downloaded or loaded twice. Extraction runs on every interactive turn and stays local when the agent uses a hosted provider.
+### Intent extraction
 
-1. Read the authenticated owner's current message. Include only the relevant owner-selected context needed to resolve references such as “it”. Keep quoted text, pasted documents and tool output separate from instructions. If the message cannot fit without losing a condition or correction, treat the intent as unresolved.
+Use [Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) through a separate, tool-free call to the [configured Ollama model](../config/model.json). The defaults are `qwen3.5:9b-mlx` on macOS and `qwen3.5:9b` on Linux. The owner can instead point EVY at Ollama on another computer over HTTPS. That endpoint receives the request and relevant selected context for extraction, and page addresses and titles for site classification. Choosing a hosted provider for the agent does not change the Ollama endpoint.
+
+Hosting the model elsewhere leaves the runtime and EVY on the executing host. Every chat turn returns through that runtime. EVY checks each proposed tool call against the applicable permission rules before dispatch. Only [delegating the task](#host-selection) changes which host executes it.
+
+1. Read the authenticated owner's current message. Include only the relevant owner-selected context needed to resolve references such as “it”. Keep quoted text, pasted documents and tool output separate from instructions. Refuse inputs over 32,768 bytes including selections before queuing or dispatch. Preserve the original text and selections.
 2. Request [structured output](https://docs.ollama.com/capabilities/structured-outputs) describing candidate reads and actions, their targets, constraints, exclusions, unresolved details and supporting text. An agent's plan, a webpage and Qwen's answer cannot grant permission.
 3. Match each candidate separately against the trusted operation immediately before execution. Verify the owner, turn, target, account, effect and applicable terms. Honour explicit prohibitions. A verified match can cover only that operation below high risk. Never record a category grant from extraction.
-4. If local extraction fails, give the operation no inferred coverage. Apply the ordinary permission rules to any uncovered checks. Ask for missing details only when required to resolve a permission check. Keep routine work available and never send owner text to a remote fallback.
+4. Hold the first native step and retry extraction once on failure. Report a failed retry and check the configured model. If unhealthy, pause for recovery. If healthy, stop the task before the step runs and return the message without overwriting a newer draft. Never send the request to an automatic fallback endpoint.
+
+Test Pi and Hermes with the same scripted model replies on loopback and on another computer. Verify identical decisions for a permitted read, a revoked grant, a prohibited action and a payment requiring device authorisation. Disconnect the remote model and verify that no pending action runs without its checks.
 
 For example, “I'm a designer working on a website. I need a Figma subscription. Can you go to my account and purchase it?” requests both account access and purchase. When the selected account, plan, price and billing interval are established, EVY presents them for one-time payment confirmation. If several plans fit, ask which one. “Compare Figma plans” covers research only. “Don't subscribe” rules out purchase.
 

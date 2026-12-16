@@ -29,7 +29,7 @@ We check the [Thoughtworks Technology Radar](https://www.thoughtworks.com/radar)
 
 Used in [Phase 1](roadmap.md#phase-1-personal-intelligence).
 
-EVY bundles Pi and downloads Hermes when a user first switches to it. Use the [starter profiles](phase_1_specs.md#starter-profiles) for scheduling, channels, tools, MCP servers, model routing and approvals. EVY opens native configuration and activates one profile at a time. See [Runtime selection](phase_1_specs.md#switch-sequence).
+EVY starts with Pi, preinstalled or downloaded during [installation](phase_1_specs.md#platform-specific-installation-checks), and downloads Hermes when a user first switches to it. Use the [starter profiles](phase_1_specs.md#starter-profiles) for scheduling, channels, tools, MCP servers, model routing and approvals. EVY opens native configuration and activates one profile at a time. See [Runtime selection](phase_1_specs.md#switch-sequence).
 
 Use [Agent Client Protocol v1](https://agentclientprotocol.com/protocol/v1/overview) for sessions between a client and a host, between paired hosts in either direction, and between each host and its local runtime. See the [Phase 1 test and candidate extensions](phase_1_specs.md#session-protocol).
 

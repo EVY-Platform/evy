@@ -23,8 +23,8 @@ A user can
 - install EVY on a phone or computer in one click, and pair another device
 - link two channels of their choice (Whatsapp and Email)
 - get tasks done like summarize emails, check flight schedules, quiz the user for a test, design presentation, research
-- use ordinary tools without prompts, remember or revoke access to sensitive information, and review each consequential action before it happens
-- get a simple task done offline, on the device's local model
+- use ordinary tools without prompts, remember or revoke access to sensitive information, and review each consequential action before it happens, except during a [repair the user approves](phase_1.md#when-evy-needs-a-repair)
+- get a simple task done offline on the device’s local model, from first launch on a device that ships with EVY or after installation on a computer or phone where the user downloads EVY
 - schedule recurring tasks
 - use a connected calendar or notes account in a task
 - switch to Hermes by asking for it, and have EVY download, configure and start it
@@ -38,6 +38,7 @@ A user can
 
 ### Completion criteria
 
+- [Repair security](phase_2.md#repair-security) limits the access granted by a single repair approval
 - A request like "check my latest instagram notifications and summarize" ends up creating a skill that can be re-played easily
 - A request like "I want to control my computer to play music from my phone" ends up creating an app on the computer and phone
 - Skills and Apps are automatically published unless the creator asks to keep private
