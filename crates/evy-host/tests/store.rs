@@ -21,6 +21,9 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::broadcast::error::TryRecvError;
 
+#[path = "support/integrity.rs"]
+mod integrity;
+
 /// `config/fixtures/host/store.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -210,6 +213,7 @@ fn append_assigns_contiguous_seqs_per_origin() {
     );
     assert_eq!(r2.id, "t1");
     assert_eq!(r2.turn().unwrap(), turn("t1", "c1", 10));
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -252,6 +256,7 @@ fn append_rejects_mismatched_bodies() {
         Some(&1),
         "failed appends use no seq"
     );
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -311,6 +316,7 @@ fn projections_match_records() {
             runtime_sessions: 0,
         }
     );
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -357,6 +363,7 @@ fn insert_remote_outcomes() {
     bad.id = "not-t3".into();
     assert!(s.insert_remote(&bad).is_err());
     assert_eq!(s.cursors().unwrap().get(b()), Some(&3));
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -372,6 +379,7 @@ fn cursors_track_last_seq_per_origin() {
     assert_eq!(cursors.len(), 2);
     assert_eq!(cursors[a()], 2);
     assert_eq!(cursors[b()], 1);
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -403,6 +411,7 @@ fn records_after_pages_by_seq() {
     assert!(s.records_after("unknown", 0, 100).unwrap().is_empty());
     // Pages carry the exact stored records.
     assert_eq!(page2[0].turn().unwrap(), turn("t3", "c1", 13));
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -429,6 +438,7 @@ fn turns_are_ordered_by_completion_then_id() {
     );
     assert_eq!(s.turn_ids("c2").unwrap(), ids(&["other"]));
     assert!(s.turn_ids("none").unwrap().is_empty());
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -554,6 +564,7 @@ fn reopening_keeps_everything() {
     );
     // Appends continue the sequence.
     assert_eq!(append_turn(&s, a(), &turn("t3", "c1", 30)).seq, 3);
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -582,6 +593,7 @@ fn conversation_updated_at_follows_latest_turn() {
     let c3 = s.conversation("c3").unwrap().unwrap();
     assert_eq!((c3.updated_at_ms, c3.turn_count), (900, 1));
     assert_eq!(s.conversations().unwrap()[0].id, "c3");
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -619,6 +631,7 @@ fn subscribe_fires_for_local_and_remote_commits() {
     assert_eq!(rx.try_recv().unwrap(), conv_rec);
     assert_eq!(rx.try_recv().unwrap(), turn_rec);
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -643,6 +656,7 @@ fn subscribe_fires_across_threads_after_commit() {
         append_turn(&s, a(), &turn(&format!("t{i}"), "c1", 10 + i));
     }
     reader.join().unwrap();
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -677,6 +691,7 @@ fn oversized_body_is_rejected() {
     ok.assistant_text = "y".repeat(max_body_bytes() - overhead + ok.assistant_text.len());
     assert_eq!(serde_json::to_vec(&ok).unwrap().len(), max_body_bytes());
     append_turn(&s, a(), &ok);
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -717,6 +732,7 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     assert_eq!(row.seen_hash, Store::history_hash(&ids(&["t1", "t2"])));
     // The other runtime's row is untouched (it has none).
     assert_eq!(s.runtime_session("c1", RuntimeKind::Hermes).unwrap(), None);
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -747,6 +763,7 @@ fn commit_turn_stays_dirty_when_a_remote_turn_was_appended_after_base() {
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
     assert!(row.dirty, "the native session lacks tb");
     assert_eq!(row.session_id, "evy-1");
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -776,6 +793,7 @@ fn commit_turn_stays_dirty_when_a_remote_turn_sorts_before_it() {
     assert_eq!(row.session_id, "evy-h");
     // The mapping follows the turn's runtime.
     assert_eq!(s.runtime_session("c1", RuntimeKind::Pi).unwrap(), None);
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -795,6 +813,7 @@ fn commit_turn_rejects_inconsistent_arguments() {
         .is_err()
     );
     assert_eq!(s.counts().unwrap(), StoreCounts::default());
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 #[test]
@@ -837,6 +856,7 @@ fn commit_turn_failure_leaves_no_partial_rows() {
         )
         .unwrap();
     assert_eq!(records[0].seq, 1);
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 /// The engine tests inject a failing `selected_runtime` write the same way: a trigger installed
@@ -976,6 +996,7 @@ fn configured_subscribe_capacity_bounds_the_feed() {
     append_turn(&s, a(), &turn("t2", "c1", 20));
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Lagged(2))));
     assert_eq!(rx.try_recv().unwrap().seq, 3);
+    integrity::assert_intact(&db_path(tmp.path()));
 }
 
 /// One generated record before it has an id: a conversation, or a turn in the conversation the
@@ -1164,5 +1185,7 @@ proptest! {
         let counts = x.counts().unwrap();
         prop_assert_eq!(counts, y.counts().unwrap());
         prop_assert_eq!(counts.records, records.len() as u64);
+        integrity::assert_intact(&db_path(&x_dir));
+        integrity::assert_intact(&db_path(&y_dir));
     }
 }
