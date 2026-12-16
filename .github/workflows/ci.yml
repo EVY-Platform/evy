@@ -135,6 +135,12 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo shear --locked
 
+      - name: Docs
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked
+
       - name: Test
         run: |
           cargo nextest run --workspace --locked --no-fail-fast

@@ -31,7 +31,7 @@ pub struct Operational {
 }
 
 /// A component that writes to the host log, named by its stable identifier. The runtimes log
-/// under their own [`RuntimeKind`] names.
+/// under their own [`RuntimeKind`](crate::runtime::RuntimeKind) names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Component {

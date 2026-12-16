@@ -4,7 +4,7 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | install the pinned Node, Pi and pi-acp if missing ([`install::Installer::ensure`]); render `models.json`, `settings.json`, `mcp.json`, `SYSTEM.md` into `<pi-home>/agent/` from `config/runtimes/pi/` and the settings (EVY-managed, overwritten each start); create the workspace |
-//! | `start` | end a pi-acp an earlier start left running; check the install ([`install::Installer::locate`]); start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`), as the ACP child; record it in `runtimes/pi/process.json` |
+//! | `start` | end a pi-acp an earlier start left running; check the install (`install::Installer::locate`); start `node <pi-acp>/dist/index.js` in its own process group, in the workspace, with `HOME` at `<pi-home>` (pi-acp keeps its session map in `$HOME/.pi/pi-acp/`, and both load skills from `$HOME/.agents/`), as the ACP child; record it in `runtimes/pi/process.json` |
 //! | `import_history` | write `<pi-home>/agent/sessions/evy/<session_id>.jsonl` (temp + rename, see `runtime::write_atomic`). Always a new file: Pi's `session/close` does not wait for its child, so an open session's file is never rewritten |
 //! | `discard_session` | `session/close`, then delete the session's file |
 //! | `stop` | SIGTERM to the process group (pi-acp and the Pi it started), wait within the stop wait, then SIGKILL; then the same for every process a command left running (marked with this launch's `runtimes/pi/commands.mark`, see [`process::MarkPlace`]) |
@@ -24,7 +24,7 @@
 //! built-in tools off by themselves; EVY's gate extension activates the file tools and `bash` once
 //! its hook is installed, and the managed `mcp.json` supplies EVY's tools. Pi's own `HOME` stays in
 //! EVY's data folder; the gate runs each command with the owner's `HOME` and `PATH` instead (see
-//! [`policy::CommandEnvironment`]).
+//! `policy::CommandEnvironment`).
 //! `samplingParams.reasoning_effort: "none"` turns thinking off; the provider needs a placeholder
 //! `apiKey`. Capabilities: `loadSession`,
 //! `sessionCapabilities: {list, close, delete}`, no `session/resume`. `session/load` finds any

@@ -126,6 +126,7 @@ cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings
 cargo nextest run --workspace --locked --no-fail-fast
 cargo test --workspace --locked --doc
 cargo shear --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
 Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version the "Install cargo tools" step in [`ci.yml`](.github/workflows/ci.yml) pins (`cargo install cargo-shear --locked --version <version>`).
@@ -135,7 +136,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 **EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests; the Linux leg also runs cargo-shear. They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests; the Linux leg also runs cargo-shear and builds the docs with rustdoc warnings as errors. They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh

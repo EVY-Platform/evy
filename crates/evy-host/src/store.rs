@@ -9,7 +9,7 @@
 //!   [`Store::subscribe`] fires only after that transaction has committed, in commit order (the
 //!   lock is held until the records are announced, so the feed never reorders seqs).
 //! - `seq` is per origin and contiguous from 1; [`Store::insert_remote`] accepts only the next seq.
-//! - Record bodies over [`max_body_bytes`](crate::record::max_body_bytes) are rejected, local or remote.
+//! - Record bodies over [`max_body_bytes`] are rejected, local or remote.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -87,7 +87,7 @@ pub struct ConversationRow {
     pub turn_count: u64,
 }
 
-/// A stored turn plus the host that created it (for the "from <host>" tag in the chat).
+/// A stored turn plus the host that created it (for the `from <host>` tag in the chat).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TurnRow {
     pub turn: TurnBody,

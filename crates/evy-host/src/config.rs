@@ -1,7 +1,7 @@
 //! Host configuration, data-directory layout, the single-process lock and the secret key.
 //!
 //! [`Settings`] is the resolved, immutable configuration snapshot: packaged defaults from
-//! `config/*.json` ([`defaults`]), overridden by the allowlisted environment variables
+//! `config/*.json` (`defaults`), overridden by the allowlisted environment variables
 //! ([`environment`]), validated and derived into URLs ([`endpoints`]) once, at the application
 //! boundary. [`HostConfig`] carries it; each component receives only the part it uses.
 //!
@@ -775,7 +775,7 @@ impl DataLayout {
         create_private_dir(&self.permissions_dir())
     }
 
-    /// Take the single-process lock (`host.lock`). See [`HostLock::acquire`].
+    /// Take the single-process lock (`host.lock`). See `HostLock::acquire`.
     pub fn lock(&self) -> Result<HostLock> {
         HostLock::acquire(&self.lock_file())
     }

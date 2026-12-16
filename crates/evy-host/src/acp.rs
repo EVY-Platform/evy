@@ -35,7 +35,7 @@
 //! - Updates outside any operation and unknown update variants go to the log sink only.
 //! - A `session/request_permission` for a live prompt goes to that prompt's stream as
 //!   [`TurnEvent::PermissionRequested`] and waits for [`AcpConnection::resolve_permission`]
-//!   (see [`permission`]). Every stream event is pushed with the state lock held, and a request
+//!   (see the `permission` module). Every stream event is pushed with the state lock held, and a request
 //!   is retired in the same critical section that ends its prompt, so a decision racing the
 //!   prompt's response either answers the request or learns that the prompt ended, never both,
 //!   and nothing follows `Done`. A request past the pending limit is not registered: the stream
