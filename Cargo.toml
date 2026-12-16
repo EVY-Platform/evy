@@ -54,6 +54,8 @@ tempfile = "3.27.0"
 syn = { version = "2.0.119", features = ["full", "visit", "parsing"] }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 quote = "1"
+# Only the generators and runner: no forking or timeouts, which the properties do not use.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

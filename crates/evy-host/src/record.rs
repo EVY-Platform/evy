@@ -424,4 +424,85 @@ mod tests {
             assert_eq!(format_utc_ms(case["ms"].as_i64().unwrap()), case["output"]);
         }
     }
+
+    /// `format_utc_ms` against chrono over generated instants. Sizes are `timestamps` in
+    /// `config/fixtures/host/properties.json`.
+    mod properties {
+        use chrono::{DateTime, Datelike as _, NaiveDate, SecondsFormat, Timelike as _, Utc};
+        use proptest::prelude::*;
+
+        use super::{Deserialize, LazyLock, format_utc_ms};
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Sizes {
+            cases: u32,
+            /// The years RFC 3339 can write: four digits, no sign.
+            years: [i32; 2],
+        }
+
+        static PX: LazyLock<Sizes> = LazyLock::new(|| {
+            let all: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../config/fixtures/host/properties.json"
+            ))
+            .unwrap();
+            serde_json::from_value(all["timestamps"].clone()).unwrap()
+        });
+
+        fn year_start_ms(year: i32) -> i64 {
+            NaiveDate::from_yo_opt(year, 1)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(PX.cases))]
+
+            /// Within four-digit years the output is chrono's RFC 3339 with milliseconds and `Z`,
+            /// before 1970 too.
+            #[test]
+            fn format_utc_ms_is_rfc3339_within_four_digit_years(
+                ms in year_start_ms(PX.years[0])..year_start_ms(PX.years[1] + 1),
+            ) {
+                let chrono = DateTime::from_timestamp_millis(ms).unwrap();
+                prop_assert_eq!(
+                    format_utc_ms(ms),
+                    chrono.to_rfc3339_opts(SecondsFormat::Millis, true)
+                );
+            }
+
+            /// Any `i64` formats without panicking. Wherever chrono can represent the instant,
+            /// the fields are chrono's proleptic Gregorian ones; outside four-digit years the
+            /// year is printed as a plain signed number padded to four characters, which is not
+            /// RFC 3339 (chrono writes `+10000` and `-0001` there).
+            #[test]
+            fn format_utc_ms_reads_chronos_calendar_wherever_chrono_can(
+                ms in prop_oneof![
+                    Just(i64::MIN),
+                    Just(i64::MAX),
+                    any::<i64>(),
+                    DateTime::<Utc>::MIN_UTC.timestamp_millis()
+                        ..=DateTime::<Utc>::MAX_UTC.timestamp_millis(),
+                ],
+            ) {
+                let text = format_utc_ms(ms);
+                if let Some(t) = DateTime::from_timestamp_millis(ms) {
+                    let fields = format!(
+                        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+                        t.year(),
+                        t.month(),
+                        t.day(),
+                        t.hour(),
+                        t.minute(),
+                        t.second(),
+                        t.timestamp_subsec_millis()
+                    );
+                    prop_assert_eq!(text, fields);
+                }
+            }
+        }
+    }
 }

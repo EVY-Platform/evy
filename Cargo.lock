@@ -2297,6 +2297,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "libc",
  "proc-macro2",
+ "proptest",
  "quote",
  "reqwest",
  "rusqlite",
