@@ -18,6 +18,7 @@ def _load(name):
     if loaded is not None:
         return loaded
     spec = importlib.util.spec_from_file_location(name, PERMISSIONS / "evaluate.py")
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)

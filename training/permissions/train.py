@@ -69,7 +69,7 @@ def _normalise(text, names):
     folded = text.casefold()
     for name in sorted(names, key=len, reverse=True):
         if len(name) >= 3:
-            folded = folded.replace(name.casefold(), " ")
+            folded = folded.replace(name.casefold(), " ")  # ty: ignore[missing-attribute]  # sorted(key=len) types names as Sized
     return " ".join(re.sub(r"[^a-z0-9]+", " ", folded).split())
 
 
@@ -369,7 +369,7 @@ def _majority(train_rows, target):
     totals = Counter()
     counts = Counter(row["family"] for row in train_rows)
     for row in train_rows:
-        totals[row[target]] += 1.0 / counts[row["family"]]
+        totals[row[target]] += 1.0 / counts[row["family"]]  # ty: ignore[invalid-assignment]  # typeshed types Counter values as int
     classes = list(corpus.TARGETS[target])
     return max(classes, key=lambda label: (totals[label], -classes.index(label)))
 
@@ -456,7 +456,7 @@ def train_target(rows, manifest, config, target, out_dir, regression=None):
     shipped = candidates[2]
     for candidate in candidates[3:]:
         shipped = prefer(shipped, candidate)
-    if shipped.model is None:
+    if shipped.model is None or shipped.probabilities is None:
         raise ValueError(f"{target} did not fit a CatBoost model")
     order = save_head(shipped.model, out_dir / target)
     predictions = _labels_from_probabilities(shipped.probabilities, order)

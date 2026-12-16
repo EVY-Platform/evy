@@ -6,6 +6,7 @@ import json
 import math
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import calibrate
 import corpus
@@ -680,7 +681,7 @@ def captured_vectors(models, manifest, policies):
     for operation in document["operations"]:
         vector = tuple(operation["features"])
         counts[vector] = counts.get(vector, 0) + 1
-    rows = [
+    rows: list[dict[str, Any]] = [
         {"id": f"capture:{index}", "features": dict(zip(features.COLUMNS, vector))}
         for index, vector in enumerate(counts)
     ]

@@ -5,6 +5,7 @@ import hashlib
 from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import Any
 
 import corpus
 import features
@@ -151,7 +152,7 @@ def verify(rows, proportions, pairs=None):
 
 def allocate(rows, proportions, seed):
     """Assign every connected group to one split. Larger groups are placed first."""
-    records = []
+    records: list[dict[str, Any]] = []
     for root, members in components(rows).items():
         families = defaultdict(set)
         for row in members:
@@ -233,7 +234,7 @@ def _audit(rows, pairs):
             extra = sorted({row["features"][name] for row in subset} - train_values[name])
             if extra:
                 unseen.setdefault(name, {})[part] = extra
-    duplicates = []
+    duplicates: list[dict[str, Any]] = []
     for left, right, ratio in pairs:
         if left["split"] == right["split"]:
             continue

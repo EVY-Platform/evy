@@ -127,13 +127,15 @@ cargo nextest run --workspace --locked --no-fail-fast
 cargo test --workspace --locked --doc
 cargo shear --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+ty check training/permissions
 ```
 
-Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version the "Install cargo tools" step in [`ci.yml`](.github/workflows/ci.yml) pins (`cargo install cargo-shear --locked --version <version>`).
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version the "Install cargo tools" step in [`ci.yml`](.github/workflows/ci.yml) pins (`cargo install cargo-shear --locked --version <version>`). The `ty` type checker comes from `training/permissions/requirements-dev.lock`, installed into the same environment (see the [training README](training/permissions/README.md)).
 
 **Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi gate and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks.
 
-**EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. CI fails if Python
+**EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. **EVY Permission
+tests** type-checks the training scripts with ty, then runs them; CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
 doctests; the Linux leg also runs cargo-shear and builds the docs with rustdoc warnings as errors. They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal

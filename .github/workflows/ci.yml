@@ -71,8 +71,12 @@ jobs:
       - name: Install locked training dependencies
         run: |
           python3.12 -m venv "$RUNNER_TEMP/permissions"
-          "$RUNNER_TEMP/permissions/bin/python" -m pip install --require-hashes -r training/permissions/requirements.lock
+          "$RUNNER_TEMP/permissions/bin/python" -m pip install --require-hashes \
+            -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
           echo "$RUNNER_TEMP/permissions/bin" >> "$GITHUB_PATH"
+
+      - name: Type-check the training scripts
+        run: ty check training/permissions
 
       - name: Run permission tests
         shell: python3 {0}

@@ -14,6 +14,7 @@ PERMISSIONS = Path(__file__).resolve().parents[1]
 ROOT = PERMISSIONS.parents[1]
 # Loaded by path: the CatBoost scorer beside this package is also called `evaluate`.
 _SPEC = importlib.util.spec_from_file_location("intent_evaluate", PERMISSIONS / "intent/evaluate.py")
+assert _SPEC is not None and _SPEC.loader is not None
 evaluate = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(evaluate)
 sys.path.insert(0, str(PERMISSIONS))
