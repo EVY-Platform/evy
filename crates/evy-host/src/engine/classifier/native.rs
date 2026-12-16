@@ -135,7 +135,7 @@ impl Api {
             )));
         }
         let c_path = CString::new(path.as_os_str().as_encoded_bytes())
-            .map_err(|_| LoadError::Library(format!("{} has a NUL byte", path.display())))?;
+            .map_err(|_nul| LoadError::Library(format!("{} has a NUL byte", path.display())))?;
         // SAFETY: a checked path; the handle is kept for the process lifetime.
         let library = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if library.is_null() {

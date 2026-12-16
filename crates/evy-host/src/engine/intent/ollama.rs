@@ -317,10 +317,10 @@ impl OllamaExtractor {
         if used >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
-        let candidates = Candidates::parse(content).map_err(|_| Failure::InvalidReply)?;
+        let candidates = Candidates::parse(content).map_err(|_invalid| Failure::InvalidReply)?;
         candidates
             .validate(input)
-            .map_err(|_| Failure::InvalidEvidence)?;
+            .map_err(|_invalid| Failure::InvalidEvidence)?;
         Ok(candidates)
     }
 
@@ -336,8 +336,8 @@ impl OllamaExtractor {
         if reply.used() >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
-        let named: PageSubjectReply =
-            serde_json::from_str(&reply.message.content).map_err(|_| Failure::InvalidReply)?;
+        let named: PageSubjectReply = serde_json::from_str(&reply.message.content)
+            .map_err(|_invalid| Failure::InvalidReply)?;
         if !PAGE_SUBJECT.subjects().contains(&named.subject) {
             return Err(Failure::InvalidReply);
         }
@@ -391,8 +391,8 @@ impl OllamaExtractor {
     ) -> Result<ChatReply, Failure> {
         let reply = tokio::time::timeout(timeout, self.send(request, limit))
             .await
-            .map_err(|_| Failure::Timeout)??;
-        serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)
+            .map_err(|_elapsed| Failure::Timeout)??;
+        serde_json::from_slice(&reply).map_err(|_invalid| Failure::InvalidReply)
     }
 
     /// POST the chat request and read at most `limit` bytes of the reply.

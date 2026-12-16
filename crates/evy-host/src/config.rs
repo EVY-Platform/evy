@@ -865,7 +865,7 @@ fn parse_secret_key(path: &Path, text: &str) -> Result<SecretKey> {
         .with_context(|| format!("{} is not hex", path.display()))?;
     let bytes: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| anyhow!("{} must hold 32 bytes", path.display()))?;
+        .map_err(|_wrong_length| anyhow!("{} must hold 32 bytes", path.display()))?;
     Ok(SecretKey::from_bytes(&bytes))
 }
 

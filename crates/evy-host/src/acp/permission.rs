@@ -247,7 +247,7 @@ pub(super) fn validate(
         return Err(Rejection::Invalid("it is larger than the size limit"));
     }
     let request: RequestPermissionRequest = serde_json::from_value(params.clone())
-        .map_err(|_| Rejection::Invalid("it is not a valid permission request"))?;
+        .map_err(|_invalid| Rejection::Invalid("it is not a valid permission request"))?;
     let fields = &request.tool_call.fields;
 
     // The schema types drop a field they cannot read. A dropped part of the action would leave

@@ -692,7 +692,7 @@ impl Shared {
         let (mut send, mut recv, hello) =
             tokio::time::timeout(self.settings.hello_timeout, handshake)
                 .await
-                .map_err(|_| {
+                .map_err(|_elapsed| {
                     anyhow!(
                         "no hello within {} s",
                         self.settings.hello_timeout.as_secs()

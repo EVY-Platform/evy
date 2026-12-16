@@ -335,7 +335,7 @@ pub(super) struct Scripted(pub super::IntentScript);
 impl IntentExtractor for Scripted {
     async fn extract(&self, input: OwnerInput) -> Result<Candidates, Failure> {
         let json = (self.0)(&input.text).await.ok_or(Failure::Unreachable)?;
-        Candidates::parse(&json).map_err(|_| Failure::InvalidReply)
+        Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
     }
 }
 

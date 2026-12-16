@@ -548,7 +548,7 @@ impl Classifier {
             .map_err(|e| LoadError::Worker(e.to_string()))?;
         let parity = started
             .recv()
-            .map_err(|_| LoadError::Worker(String::from("stopped while starting")))??;
+            .map_err(|_disconnected| LoadError::Worker(String::from("stopped while starting")))??;
         Ok(Classifier {
             jobs,
             timeout: settings.timeout,
@@ -602,8 +602,8 @@ impl Classifier {
             })?;
         tokio::time::timeout(self.timeout, answer)
             .await
-            .map_err(|_| PredictError::Timeout)?
-            .map_err(|_| PredictError::Stopped)?
+            .map_err(|_elapsed| PredictError::Timeout)?
+            .map_err(|_dropped| PredictError::Stopped)?
             .map_err(PredictError::Scoring)
     }
 }

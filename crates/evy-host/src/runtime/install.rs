@@ -900,7 +900,7 @@ impl Installer {
         };
         let actual = tokio::time::timeout(self.settings.step_timeout, fetch)
             .await
-            .map_err(|_| {
+            .map_err(|_elapsed| {
                 anyhow!(
                     "downloading {name} took longer than {:?}",
                     self.settings.step_timeout

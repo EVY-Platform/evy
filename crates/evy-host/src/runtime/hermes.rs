@@ -717,7 +717,7 @@ impl HermesAdapter {
         };
         let output = tokio::time::timeout(self.lifecycle.import_timeout, run)
             .await
-            .map_err(|_| {
+            .map_err(|_elapsed| {
                 anyhow!(
                     "the Hermes import of session {session_id} took longer than {:?}",
                     self.lifecycle.import_timeout
