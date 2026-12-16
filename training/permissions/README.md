@@ -64,7 +64,7 @@ training/permissions/artifacts/venv/bin/python training/permissions/evaluate.py 
 
 The classifier worker scores the exported golden vectors with CatBoost 1.2.8. Loading fails if any probability differs from the Python export by more than `parity_tolerance` (1e-6), or if applying the same Rust rules to both sets of probabilities yields a different label or decision. Even a smaller change can cross a threshold.
 
-Python and Rust independently check the labels in [the shared boundary cases](../../config/fixtures/host/classifier.json). Python's `apply_head` can return a label for a shadow-only head. Rust retains that label and abstains. The engine uses the permission rules alone during turns.
+Python and Rust independently check the labels in [the shared boundary cases](../../config/fixtures/host/classifier.json). Python's `apply_head` can return a label for a shadow-only head. Rust retains that label and abstains, so that head never adds a check.
 
 Run the synthetic checks from the repository root without a bundle or native library.
 
@@ -73,19 +73,13 @@ cargo test --locked -p evy-host --lib classifier
 training/permissions/artifacts/venv/bin/python -B -m unittest discover -s training/permissions/tests -p test_evaluate.py
 ```
 
-The optional `permission-catboost` feature enables the native bindings. Download the library and compare its SHA-256 with the [pinned digest](../../config/contracts/permission-classifier.json). The release publishes no checksum, so the pin records the first download.
+The host loads the CatBoost model library at runtime. [`permission-classifier.json`](../../config/contracts/permission-classifier.json) pins one file per platform from the 1.2.8 release (macOS universal, Linux x86_64 and aarch64) with its SHA-256. The release publishes no checksum, so each pin records the first download. `scripts/fetch-classifier.sh` downloads the file for this platform into `target/classifier` (or `$CARGO_TARGET_DIR/classifier`, or a folder given as its argument) and refuses one whose digest differs.
 
 ```sh
-mkdir -p training/permissions/artifacts/native
-curl -L -o training/permissions/artifacts/native/libcatboostmodel-darwin-universal2-1.2.8.dylib \
-  https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-darwin-universal2-1.2.8.dylib
-shasum -a 256 training/permissions/artifacts/native/libcatboostmodel-darwin-universal2-1.2.8.dylib
+scripts/fetch-classifier.sh
+cargo test --locked -p evy-host --lib classifier -- --nocapture
 ```
 
-Cargo ignores tests that need external artifacts by default. The following command runs them and prints the largest probability drift per head. It fails if the exported bundle at `training/permissions/artifacts/candidate/bundle` or the library above is missing. Override their paths with `EVY_TEST_PERMISSION_BUNDLE` and `EVY_TEST_CATBOOST_LIBRARY`.
+The parity tests run with the workspace tests on macOS and Linux and print the largest probability drift per head. They load the tracked bundle in `config/classifier/bundle` and the fetched library, and fail with a message naming the fetch script when the library is missing. Override their paths with `EVY_TEST_PERMISSION_BUNDLE` and `EVY_TEST_CATBOOST_LIBRARY`.
 
-```sh
-cargo test --locked -p evy-host --features permission-catboost --lib classifier -- --include-ignored --nocapture
-```
-
-The `classifier` section of `config/host.json` sets the mode (`off` by default, or `shadow`), paths relative to the data directory, timeout, queue capacity and file size limit. Selecting `shadow` has no effect on turns. The [validation report](reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays, so the classifier stays off. [Phase 1](../../docs/phase_1_specs.md#permissions) describes the target. The [current host](../../docs/architecture.html#classifier) never calls CatBoost during a turn.
+The host embeds the tracked bundle and verifies it, loads the library from `classifier` in the data directory and checks parity at every start. The `classifier` section of `config/host.json` sets the library folder, the timeout and the queue capacity. There is no off or shadow mode and no build flag. Every operation is scored after the decision table assesses it. The [join](../../docs/architecture.html#classifier) can add a check and never remove one; a missing library, a bad bundle, a timeout or an abstention leaves the table's answer. The [validation report](reports/d4c8e1f63a12-validation.md) records 20 missed checks and 91 unnecessary prompts across 675 replays. [Phase 1](../../docs/phase_1_specs.md#permissions) describes how the audit counts decide whether the classifier stays.

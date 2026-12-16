@@ -2270,8 +2270,10 @@ dependencies = [
  "evy-host",
  "gpui-kit",
  "gpui-pre",
+ "libc",
  "serde",
  "serde_json",
+ "sysinfo 0.40.5",
  "tempfile",
  "tokio",
 ]

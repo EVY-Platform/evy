@@ -1,5 +1,5 @@
-# Template for <data>/profiles/evy/config.yaml (HERMES_HOME of profile evy = /data/profiles/evy in
-# the slim image). EVY renders the final file on every start: it adds the model id, the container
+# Template for <hermes-data>/profiles/evy/config.yaml (HERMES_HOME of profile evy, inside EVY's data
+# folder). EVY renders the final file on every start: it adds the model id, the runtime
 # base URL and the context (model.default, model.base_url, model.context_length,
 # model.ollama_num_ctx) and the reasoning effort (agent.reasoning_effort) from its settings, and
 # the EVY tool server when one is running. With a native tool group on, it adds that group's
@@ -12,7 +12,8 @@ agent:
   disabled_toolsets: [mobile_device, cronjob]
 platform_toolsets:
   acp: []
-# Hermes asks about edits first; EVY's gate decides after that. The timeout, in seconds, must
+# Hermes asks about edits first; EVY's gate decides after that. Its question about a command EVY
+# already let through gets Hermes' one-time answer from the gate. The timeout, in seconds, must
 # outlast EVY's approval timeout plus grace (checked when the settings load).
 approvals:
   mode: manual

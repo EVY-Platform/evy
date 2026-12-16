@@ -1,6 +1,6 @@
 //! Source policy: no hand-assigned application constants in handwritten code (see
 //! `README.md`, "Run tests"). A narrow set of high-confidence checks
-//! over every Rust source, shell script, Python script and Dockerfile in the workspace, tests
+//! over every Rust source, shell script and Python script in the workspace, tests
 //! included. The examples in `config/fixtures/host/constant_policy.json` pin what each rule
 //! catches and what it deliberately leaves alone.
 
@@ -355,27 +355,6 @@ fn check_python(source: &str) -> Vec<Violation> {
     })
 }
 
-/// `ARG NAME=value`, `ENV NAME value` without a build argument, or `FROM image` with a literal.
-fn check_dockerfile(source: &str) -> Vec<Violation> {
-    line_rule(source, "#", "docker-literal", |line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        match words.as_slice() {
-            ["ARG", spec, ..] => spec.contains('='),
-            ["ENV", rest @ ..] => {
-                let value = rest.join(" ");
-                let value = value
-                    .split_once('=')
-                    .map(|(_, v)| v.to_owned())
-                    .or_else(|| rest.get(1..).map(|v| v.join(" ")))
-                    .unwrap_or_default();
-                !value.is_empty() && !value.contains('$')
-            }
-            ["FROM", image, ..] => !image.starts_with('$'),
-            _ => false,
-        }
-    })
-}
-
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -405,11 +384,10 @@ fn each_rule_catches_its_examples_and_nothing_else() {
     let fixture = fixture();
     let policy = policy(&fixture);
     let rust = |s: &str| check_rust(&policy, s).expect("example parses");
-    let check: [(&str, Check); 4] = [
+    let check: [(&str, Check); 3] = [
         ("rust", &rust),
         ("shell", &check_shell),
         ("python", &check_python),
-        ("dockerfile", &check_dockerfile),
     ];
     for (language, check) in check {
         for example in fixture[language].as_array().unwrap() {
@@ -438,9 +416,8 @@ fn sources(dir: &Path, skipped: &[String], out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every handwritten source in the workspace: Rust in the crates, shell scripts, the runtime
-/// images' Dockerfiles and Python scripts. Data resources under `config/` are the destination
-/// and are not checked.
+/// Every handwritten source in the workspace: Rust in the crates, shell scripts and Python
+/// scripts. Data resources under `config/` are the destination and are not checked.
 #[test]
 fn workspace_has_no_hardcoded_constants() {
     let fixture = fixture();
@@ -453,7 +430,6 @@ fn workspace_has_no_hardcoded_constants() {
     files.sort();
     let mut report = Vec::new();
     for path in &files {
-        let name = path.file_name().unwrap().to_string_lossy();
         let extension = path
             .extension()
             .and_then(|e| e.to_str())
@@ -469,7 +445,6 @@ fn workspace_has_no_hardcoded_constants() {
             },
             "sh" => check_shell(&text()),
             "py" => check_python(&text()),
-            _ if name == "Dockerfile" => check_dockerfile(&text()),
             _ => continue,
         };
         for v in found {

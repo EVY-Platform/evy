@@ -40,8 +40,6 @@
 //!   resolves.
 
 mod approval;
-// The offline classifier has no caller in the turn loop.
-#[cfg_attr(not(test), allow(dead_code))]
 mod classifier;
 pub(crate) mod facts;
 pub(crate) mod grants;
@@ -53,6 +51,12 @@ mod scheduler;
 mod switch;
 mod turn;
 
+/// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
+#[doc(hidden)]
+pub use classifier::fetched_library_dir;
+/// The live tests' replay of the classifier inputs (`tests/support/permission_capture.rs`).
+#[doc(hidden)]
+pub use classifier::projection::capture as permission_capture;
 pub use history::HistoryGate;
 
 use std::any::Any;
@@ -92,7 +96,7 @@ use crate::tools::{ToolRequest, ToolServer};
 
 use grants::PermissionStore;
 use history::HistoryWorker;
-use intent::IntentExtractor;
+use intent::{IntentExtractor, PageNamer};
 use scheduler::Scheduler;
 use switch::Switch;
 use turn::{SessionReady, Turn};
@@ -122,6 +126,20 @@ pub struct EngineParts {
     pub hooks: EngineHooks,
     /// Proposes what the owner asked for in each interactive turn.
     intent: Arc<dyn IntentExtractor>,
+    /// Names what a web page is about, once per site.
+    pages: Arc<dyn PageNamer>,
+    /// Adds the checks the local classifier finds to the decision table's.
+    classifier: ClassifierSource,
+}
+
+/// Where the local classifier comes from.
+enum ClassifierSource {
+    /// None: the decision table alone decides.
+    Absent,
+    /// The packaged bundle and the pinned native library, loaded off the loop at startup.
+    Packaged,
+    /// Ready now.
+    Ready(Arc<dyn classifier::Score>),
 }
 
 impl EngineParts {
@@ -136,7 +154,40 @@ impl EngineParts {
             sync,
             hooks: EngineHooks::default(),
             intent: Arc::new(intent::Unavailable),
+            pages: Arc::new(intent::Unavailable),
+            classifier: ClassifierSource::Absent,
         }
+    }
+
+    /// Load the packaged classifier at startup, as [`Engine::start`] does. The library comes
+    /// from `HostConfig::classifier_library`, else the data directory.
+    pub fn with_packaged_classifier(mut self) -> Self {
+        self.classifier = ClassifierSource::Packaged;
+        self
+    }
+
+    /// Answer the classifier from a script instead of the native models, for tests: an
+    /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
+    /// table's answer stands).
+    pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
+        self.classifier = ClassifierSource::Ready(Arc::new(approval::ScriptedClassifier(script)));
+        self
+    }
+
+    pub(crate) fn with_page_namer(mut self, pages: Arc<dyn PageNamer>) -> Self {
+        self.pages = pages;
+        self
+    }
+
+    /// Answer what each web page is about from a script instead of a model, for tests: the
+    /// page's address (without query or fragment) and title in, a subject word out (`None`: the
+    /// naming fails, so the page is not established).
+    pub fn with_page_script(self, script: PageScript) -> Self {
+        self.with_page_namer(Arc::new(approval::ScriptedPages(script)))
+    }
+
+    fn with_local_model(self, local: Arc<intent::ollama::OllamaExtractor>) -> Self {
+        self.with_intent(local.clone()).with_page_namer(local)
     }
 
     pub(crate) fn with_intent(mut self, intent: Arc<dyn IntentExtractor>) -> Self {
@@ -154,6 +205,16 @@ impl EngineParts {
 /// Owner text in, the intent extractor's JSON out (`None`: the extraction fails).
 pub type IntentScript =
     Arc<dyn Fn(&str) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// An operation's projected classifier inputs in, a prediction's JSON out (`None`: scoring
+/// fails).
+pub type ClassifierScript =
+    Arc<dyn Fn(Vec<String>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
+/// A page's address and title in, a subject word out (`None`: the naming fails).
+pub type PageScript = Arc<
+    dyn Fn(&str, Option<&str>) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync,
+>;
 
 /// Test-only knobs. The defaults change nothing.
 #[derive(Clone, Debug, Default)]
@@ -182,20 +243,20 @@ pub struct EngineHooks {
 pub struct Engine;
 
 impl Engine {
-    /// Start with the real parts: `PiAdapter::new(&config, &host_id)`,
-    /// `HermesAdapter::new(&config, &host_id)`, `OllamaManager::new(OllamaConfig::for_host(..))`,
+    /// Start with the real parts: `PiAdapter::new(&config)`,
+    /// `HermesAdapter::new(&config)`, `OllamaManager::new(OllamaConfig::for_host(..))`,
     /// `SyncConfig::from_host_config(&config)`, all on `config.settings`.
     ///
     /// Synchronous setup errors (data dir locked, store cannot open, bad key) are returned here;
     /// everything after that is reported through events and the snapshot. Must be called inside a
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        start_inner(config, |config, host_id, tools| {
+        start_inner(config, |config, tools| {
             let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
                 (
                     RuntimeKind::Pi,
                     Arc::new(
-                        PiAdapter::new(config, host_id)
+                        PiAdapter::new(config)
                             .with_tools(tools.endpoint(RuntimeKind::Pi))
                             .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
                     ) as Arc<dyn RuntimeAdapter>,
@@ -203,7 +264,7 @@ impl Engine {
                 (
                     RuntimeKind::Hermes,
                     Arc::new(
-                        HermesAdapter::new(config, host_id)
+                        HermesAdapter::new(config)
                             .with_tools(tools.endpoint(RuntimeKind::Hermes))
                             .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
                     ) as Arc<dyn RuntimeAdapter>,
@@ -217,31 +278,33 @@ impl Engine {
                 ))),
                 SyncConfig::from_host_config(config),
             )
-            // The one place a local intent extractor is chosen: Ollama on this machine only.
-            // `IntentSettings::mode` decides whether its result may cover anything.
-            .with_intent(Arc::new(intent::ollama::OllamaExtractor::new(
+            // The one place the intent extractor and the page namer are chosen: the agent's
+            // model on the Ollama on this machine only. Extraction runs on every interactive
+            // turn; naming once per site a browser step opens.
+            .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
                 &config.settings,
             )))
+            .with_packaged_classifier()
         })
     }
 
     /// Like [`Engine::start`] with injected parts.
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        start_inner(config, |_, _, _| parts)
+        start_inner(config, |_, _| parts)
     }
 }
 
 fn start_inner(
     mut config: HostConfig,
-    make_parts: impl FnOnce(&HostConfig, &str, &ToolServer) -> EngineParts,
+    make_parts: impl FnOnce(&HostConfig, &ToolServer) -> EngineParts,
 ) -> Result<EngineHandle> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
     // Reject an invalid configuration before creating directories, opening the database,
     // binding listeners or launching anything.
     config.validate()?;
-    // Docker bind mounts need absolute host paths (a relative one is read as a volume name), and
-    // the snapshot should show where the data really is.
+    // Runtime launches, gate configs and installs need absolute paths, and the snapshot should
+    // show where the data really is.
     config.data_dir = std::path::absolute(&config.data_dir)
         .with_context(|| format!("resolving {}", config.data_dir.display()))?;
     let layout = config.layout();
@@ -252,13 +315,13 @@ fn start_inner(
     let host_id = host_id_of(&secret_key);
     let (tool_server, tool_requests, permission_requests) =
         ToolServer::start(&config.settings).context("starting the host tool server")?;
-    let parts = make_parts(&config, &host_id, &tool_server);
+    let parts = make_parts(&config, &tool_server);
     let _ = parts.hooks.tool_endpoints.set(
         RuntimeKind::ALL
             .into_iter()
             .map(|kind| {
-                let local = tool_server.local_endpoint(kind);
-                (kind, (local.url().to_owned(), local.authorization()))
+                let endpoint = tool_server.endpoint(kind);
+                (kind, (endpoint.url().to_owned(), endpoint.authorization()))
             })
             .collect(),
     );
@@ -266,8 +329,8 @@ fn start_inner(
         RuntimeKind::ALL
             .into_iter()
             .map(|kind| {
-                let local = tool_server.local_permission_endpoint(kind);
-                (kind, (local.url().to_owned(), local.authorization()))
+                let endpoint = tool_server.permission_endpoint(kind);
+                (kind, (endpoint.url().to_owned(), endpoint.authorization()))
             })
             .collect(),
     );
@@ -287,9 +350,6 @@ fn start_inner(
         .unwrap_or(config.settings.host().runtime_fallback());
 
     let (log, log_rx) = LogSink::channel();
-    for warning in config.settings.warnings() {
-        log.warn(Component::Engine, warning);
-    }
     for kind in RuntimeKind::ALL {
         let current = profiles::identity(kind, config.settings.model());
         let invalidated = store
@@ -400,6 +460,11 @@ fn start_inner(
         permission_requests,
         permissions,
         intent: parts.intent,
+        page_namer: parts.pages,
+        classifier_source: Some(parts.classifier),
+        classifier: None,
+        page_subjects: facts::Subjects::new(),
+        naming: HashSet::new(),
         memory_only: HashSet::new(),
         history,
     };
@@ -423,6 +488,9 @@ struct Running {
     conn: Arc<AcpConnection>,
     /// Native sessions created or loaded in this connection (a fresh connection has none).
     loaded: HashSet<String>,
+    /// The last address known for each browser page (the browser's MCP server lives as long as
+    /// the runtime's process). Memory only.
+    pages: facts::Pages,
 }
 
 /// The current runtime ([`Core::kind`]). Exactly one of these at a time.
@@ -494,7 +562,24 @@ enum TaskMsg {
     Intent {
         generation: u64,
         conn_id: Option<u64>,
-        result: Result<(intent::OwnerInput, intent::Candidates), &'static str>,
+        /// An error is a failure's reason code only.
+        result: Result<(intent::OwnerInput, intent::Candidates), String>,
+    },
+    /// What the local model named a site's subject. An error is a failure's reason code only.
+    PageSubject {
+        site: String,
+        result: Result<String, String>,
+    },
+    /// The classifier loaded (with a line for the log) or why it could not.
+    ClassifierStarted {
+        result: Result<(Arc<dyn classifier::Score>, String), String>,
+    },
+    /// The classifier's answer about operation `operation` of turn `generation`. An error is
+    /// the reason there is none, for the log only.
+    Classified {
+        generation: u64,
+        operation: String,
+        result: Result<policy::Prediction, String>,
     },
 }
 
@@ -588,6 +673,17 @@ pub(crate) struct Core {
     intent: Arc<dyn IntentExtractor>,
     /// Operations dispatched without a store record (ordinary work while the store is down).
     memory_only: HashSet<String>,
+    page_namer: Arc<dyn PageNamer>,
+    /// Taken by startup.
+    classifier_source: Option<ClassifierSource>,
+    /// The local classifier once it is ready. `None` before that and when it is unavailable:
+    /// the decision table alone decides.
+    classifier: Option<Arc<dyn classifier::Score>>,
+    /// Each site's subject, as the local model named it, for the life of the host process.
+    /// Memory only, never logged.
+    page_subjects: facts::Subjects,
+    /// Sites being named now.
+    naming: HashSet<String>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }
@@ -677,7 +773,10 @@ impl Core {
 
         for kind in RuntimeKind::ALL {
             let adapter = self.adapter(kind);
-            match AssertUnwindSafe(adapter.cleanup()).catch_unwind().await {
+            match AssertUnwindSafe(adapter.cleanup(self.log.clone()))
+                .catch_unwind()
+                .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => self.log.warn(
                     Component::Engine,
@@ -694,6 +793,7 @@ impl Core {
         }
 
         self.refresh_grants();
+        self.start_classifier();
 
         self.model.start(self.log.clone());
         let mut model = self.model.status();
@@ -842,6 +942,13 @@ impl Core {
                 conn_id,
                 result,
             } => self.on_intent(generation, conn_id, result),
+            TaskMsg::PageSubject { site, result } => self.on_page_subject(site, result),
+            TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
+            TaskMsg::Classified {
+                generation,
+                operation,
+                result,
+            } => self.on_classified(generation, &operation, result),
         }
     }
 
@@ -1090,6 +1197,7 @@ impl Core {
         self.runtime = Runtime::Running(Running {
             conn: Arc::new(conn),
             loaded: HashSet::new(),
+            pages: facts::Pages::default(),
         });
     }
 

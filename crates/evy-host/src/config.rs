@@ -12,13 +12,18 @@
 //! sync.addr                     bound sync socket addresses (written by the engine)
 //! logs/host.log                 engine log
 //! logs/ollama.log               output of an `ollama serve` this host spawned
-//! runtimes/pi/home/             → /home/node/.pi
-//! runtimes/pi/workspace/        → /workspace
-//! runtimes/hermes/data/         → /data   (profile at profiles/evy/)
-//! runtimes/hermes/workspace/    → /workspace
-//! permissions/                  owner-only (0700), never mounted into a runtime
+//! logs/hermes-gateway.log       output of the Hermes gateway
+//! runtimes/installs/<runtime>-<identity>/   a pinned runtime install (see `runtime::install`)
+//! runtimes/pi/home/             Pi's HOME; its profile and sessions are in agent/ below it
+//! runtimes/pi/workspace/        Pi's working folder and session cwd
+//! runtimes/pi/process.json      the running pi-acp process, for cleanup after a crash
+//! runtimes/hermes/data/         HERMES_HOME (profile at profiles/evy/)
+//! runtimes/hermes/workspace/    Hermes' working folder and session cwd
+//! runtimes/hermes/gateway-locks/   the gateway's lock folder
+//! runtimes/hermes/gateway.json  the running gateway, for cleanup after a crash
+//! permissions/                  owner-only (0700), never inside a runtime folder
 //! permissions/permissions.sqlite3   grants, operation records and audit history
-//! policies/<runtime>-<digest>/  a staged runtime gate, mounted read-only into its runtime only
+//! policies/<runtime>-<digest>/  a staged runtime gate, sealed (0500), named by its runtime's profile
 //! ```
 //!
 //! The names above come from `config/host.json`.
@@ -42,20 +47,19 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
 use iroh::SecretKey;
-use serde::Deserialize;
 use url::Url;
 
 use crate::runtime::RuntimeKind;
 use crate::runtime::policy::ToolGroup;
 use defaults::{EnvTarget, HOST, MODEL};
-use endpoints::{Gateway, OllamaOrigin};
+use endpoints::OllamaOrigin;
 pub use environment::Environment;
 pub use limits::Limits;
 pub use operational::Component;
 pub use operational::{
-    AcpSettings, ApprovalSettings, DockerTiming, EngineSettings, HermesLifecycle, HostRankSettings,
-    IntentMode, IntentSettings, Operational, PermissionSettings, PiLifecycle, SchedulerSettings,
-    StoreSettings, SyncSettings,
+    AcpSettings, ApprovalSettings, EngineSettings, HermesLifecycle, HostRankSettings,
+    InstallSettings, IntentSettings, Operational, PageSubjectSettings, PermissionSettings,
+    PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use os::{Os, PerOs};
 pub use timing::Timing;
@@ -81,6 +85,15 @@ pub struct HostConfig {
     /// The resolved configuration snapshot (packaged defaults unless set with
     /// [`HostConfig::with_settings`]).
     pub settings: Arc<Settings>,
+    /// Where runtimes are installed, when not in the data folder's own `runtimes/installs/`.
+    /// Tests share one install between many temporary data folders.
+    pub runtime_installs: Option<PathBuf>,
+    /// The browser the browser tools attach to, when not the owner's own (tests attach to a
+    /// throwaway browser profile).
+    pub browser: Option<crate::runtime::browser::BrowserChoice>,
+    /// The folder holding the pinned CatBoost library, when not the data folder's own
+    /// (`classifier.library`). Tests share the one `scripts/fetch-classifier.sh` downloads.
+    pub classifier_library: Option<PathBuf>,
 }
 
 impl HostConfig {
@@ -95,6 +108,9 @@ impl HostConfig {
             no_relay: false,
             sync_bind: None,
             settings: Arc::new(Settings::defaults()),
+            runtime_installs: None,
+            browser: None,
+            classifier_library: None,
         }
     }
 
@@ -105,7 +121,10 @@ impl HostConfig {
     }
 
     pub fn layout(&self) -> DataLayout {
-        DataLayout::new(&self.data_dir)
+        DataLayout {
+            root: self.data_dir.clone(),
+            installs: self.runtime_installs.clone(),
+        }
     }
 
     /// Checks made before the engine creates any state.
@@ -127,63 +146,43 @@ impl HostConfig {
 pub struct Settings {
     host: HostSettings,
     model: ModelSettings,
-    docker: DockerSettings,
     tools: ToolSettings,
     timing: Timing,
     views: operational::Views,
     classifier: ClassifierSettings,
     live_scenes: bool,
     /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
-    /// `config/host.json`, packaged with `files`).
+    /// `config/host.json`, packaged with `files` and `shell`).
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
-    warnings: Vec<String>,
 }
 
-/// Configured classifier mode. Turns currently use only the permission rules in either mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ClassifierMode {
-    Off,
-    Shadow,
-}
-
-/// The `classifier` section of `config/host.json`: the optional CatBoost permission classifier.
-/// Relative paths are inside the data directory. A missing bundle or native library, or a build
-/// without the `permission-catboost` feature, leaves `shadow` behaving as `off`.
+/// The `classifier` section of `config/host.json`: the CatBoost permission classifier, which
+/// scores every native operation. Relative paths are inside the data directory. A missing native
+/// library or a bundle that fails its checks leaves the decision table alone in charge; nothing
+/// turns the classifier off.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ClassifierSettings {
-    pub mode: ClassifierMode,
-    /// The exported bundle directory (`manifest.json` and one model per head).
-    pub bundle: PathBuf,
-    /// The pinned CatBoost model library, loaded at runtime.
+pub(crate) struct ClassifierSettings {
+    /// The folder holding the pinned CatBoost model library for this platform, loaded at
+    /// runtime ([`HostConfig::classifier_library`] can name another).
     pub library: PathBuf,
     /// Bound on one prediction, queueing included. A later result is dropped.
     #[serde(rename = "timeout_ms", deserialize_with = "operational::millis")]
     pub timeout: Duration,
     /// Predictions that may wait for the worker; one more is refused, never queued.
     pub queue: usize,
-    /// Largest manifest or model file read.
-    pub max_file_bytes: u64,
 }
 
 impl ClassifierSettings {
-    /// The bundle directory for a host whose data directory is `data_dir`.
-    #[cfg(any(test, feature = "permission-catboost"))]
-    pub(crate) fn bundle_dir(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join(&self.bundle)
-    }
-
-    /// The native library for a host whose data directory is `data_dir`.
-    #[cfg(any(test, feature = "permission-catboost"))]
-    pub(crate) fn library_path(&self, data_dir: &Path) -> PathBuf {
+    /// The library folder for a host whose data directory is `data_dir`.
+    pub(crate) fn library_dir(&self, data_dir: &Path) -> PathBuf {
         data_dir.join(&self.library)
     }
 
-    /// Nonempty paths and a nonzero timeout, queue and file bound.
+    /// A nonempty library path and a nonzero timeout and queue.
     pub fn validate(&self) -> Result<()> {
-        if self.bundle.as_os_str().is_empty() || self.library.as_os_str().is_empty() {
-            bail!("the classifier bundle and library paths must not be empty");
+        if self.library.as_os_str().is_empty() {
+            bail!("the classifier library path must not be empty");
         }
         if self.timeout.is_zero() {
             bail!("the classifier timeout must be above zero");
@@ -191,16 +190,13 @@ impl ClassifierSettings {
         if self.queue == 0 {
             bail!("the classifier queue must hold at least one prediction");
         }
-        if self.max_file_bytes == 0 {
-            bail!("the classifier file limit must be above zero");
-        }
         Ok(())
     }
 }
 
 /// Limits of the MCP tool server and of the private permission route beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ToolSettings {
+pub(crate) struct ToolSettings {
     pub limits: limits::ToolLimits,
     /// How long a request body may take to arrive.
     pub body_wait: Duration,
@@ -213,7 +209,7 @@ pub struct ToolSettings {
     pub prepare_wait: Duration,
 }
 
-/// Host defaults that do not depend on the model or Docker.
+/// Host defaults that do not depend on the model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostSettings {
     name: String,
@@ -251,7 +247,7 @@ pub struct ModelSettings {
     id: String,
     reasoning_effort: String,
     ollama: OllamaOrigin,
-    container_base: Url,
+    runtime_base: Url,
     ollama_context: u64,
     pi_context: u64,
     hermes_minimum: u64,
@@ -293,7 +289,7 @@ impl ModelSettings {
     }
 
     /// The reasoning effort both runtime profiles request.
-    pub fn reasoning_effort(&self) -> &str {
+    pub(crate) fn reasoning_effort(&self) -> &str {
         &self.reasoning_effort
     }
 
@@ -302,9 +298,9 @@ impl ModelSettings {
         &self.ollama
     }
 
-    /// The OpenAI-compatible base both runtime profiles use.
-    pub fn container_base(&self) -> &Url {
-        &self.container_base
+    /// The OpenAI-compatible base both runtime profiles use: the origin above, with the API path.
+    pub fn runtime_base(&self) -> &Url {
+        &self.runtime_base
     }
 
     /// Context a managed Ollama serves and Hermes is configured with.
@@ -317,88 +313,36 @@ impl ModelSettings {
         self.pi_context
     }
 
-    pub fn timing(&self) -> ModelTiming {
+    pub(crate) fn timing(&self) -> ModelTiming {
         self.timing
     }
 
     /// `EVY_OLLAMA`, every `PATH` entry, then the packaged install locations; first file wins.
-    pub fn binary_candidates(&self) -> &[PathBuf] {
+    pub(crate) fn binary_candidates(&self) -> &[PathBuf] {
         &self.binary_candidates
     }
 
-    pub fn serve_args(&self) -> &[String] {
+    pub(crate) fn serve_args(&self) -> &[String] {
         &self.serve_args
     }
 
     /// Child variable carrying [`ModelSettings::ollama_context`] to a spawned `ollama serve`.
-    pub fn context_variable(&self) -> &str {
+    pub(crate) fn context_variable(&self) -> &str {
         &self.context_variable
     }
 
     /// Child variable carrying the listen address to a spawned `ollama serve`.
-    pub fn host_variable(&self) -> &str {
+    pub(crate) fn host_variable(&self) -> &str {
         &self.host_variable
     }
 
-    pub fn use_proxy(&self) -> bool {
+    pub(crate) fn use_proxy(&self) -> bool {
         self.use_proxy
     }
 
     /// `ModelState::Failed` text when there is neither a running Ollama nor a binary to start.
-    pub fn not_installed(&self) -> &str {
+    pub(crate) fn not_installed(&self) -> &str {
         &self.not_installed
-    }
-}
-
-/// How a runtime container is attached to the network.
-///
-/// `bridge` is Docker's network, where loopback is the container itself. `host` shares this
-/// machine's network, including loopback, so the tool server can stay bound there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DockerNetwork {
-    Bridge,
-    Host,
-}
-
-/// Container networking and the Docker executable.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DockerSettings {
-    gateway: Gateway,
-    network: DockerNetwork,
-    binary_candidates: Vec<PathBuf>,
-    cli: DockerCli,
-}
-
-/// How EVY runs the `docker` CLI.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DockerCli {
-    /// Set on every invocation.
-    pub environment: Vec<(String, String)>,
-    /// Added for `docker build`.
-    pub build_environment: Vec<(String, String)>,
-    pub timing: DockerTiming,
-    pub limits: limits::DockerLimits,
-}
-
-impl DockerSettings {
-    /// How a container reaches this machine (MCP and the derived Ollama URL).
-    pub fn gateway(&self) -> &Gateway {
-        &self.gateway
-    }
-
-    pub fn network(&self) -> DockerNetwork {
-        self.network
-    }
-
-    /// `EVY_DOCKER`, every `PATH` entry, the packaged locations below `HOME`, then the packaged
-    /// install locations; the first executable file wins.
-    pub fn binary_candidates(&self) -> &[PathBuf] {
-        &self.binary_candidates
-    }
-
-    pub fn cli(&self) -> &DockerCli {
-        &self.cli
     }
 }
 
@@ -413,12 +357,6 @@ impl Settings {
     /// Tests use this to assert every OS's expectations on either platform.
     pub fn defaults_for(os: Os) -> Settings {
         Self::resolve_for(os, &Environment::empty()).expect("packaged defaults are valid")
-    }
-
-    /// The same settings with another intent mode (tests and benchmarks of covered requests).
-    pub fn with_intent_mode(mut self, mode: IntentMode) -> Self {
-        self.views.engine.intent.mode = mode;
-        self
     }
 
     /// Packaged defaults for this build's OS, with per-host timings and limits.
@@ -445,7 +383,6 @@ impl Settings {
     ) -> Result<Self> {
         use environment::{flag, model, name, tokens};
         environment::check_mapping()?;
-        let mut warnings = Vec::new();
         let mut operational = operational::PACKAGED.clone();
         adjust(&mut operational);
         operational.validate()?;
@@ -462,84 +399,13 @@ impl Settings {
             tool_bind,
         };
 
-        let allow_custom = flag(env, EnvTarget::AllowCustomGateway)?.unwrap_or(false);
-        let network = *defaults::DOCKER.network.get(os);
-        let (gateway_name, gateway_value) = match env.text(EnvTarget::DockerGateway)? {
-            Some((n, v)) => (n, v),
-            None => {
-                let name = match network {
-                    DockerNetwork::Host => "config/host.json loopback",
-                    DockerNetwork::Bridge => "config/docker.json gateway",
-                };
-                (name, endpoints::default_gateway(os))
-            }
-        };
-        let (gateway, warning) =
-            endpoints::parse_gateway(gateway_name, &gateway_value, allow_custom, os)?;
-        warnings.extend(warning);
-        let docker_binary = &defaults::DOCKER.binary;
-        let mut docker_candidates: Vec<PathBuf> =
-            env.path(EnvTarget::DockerBinary)?.into_iter().collect();
-        docker_candidates.extend(
-            search_path
-                .iter()
-                .map(|dir| dir.join(&docker_binary.executable)),
-        );
-        if let Some(home) = home {
-            docker_candidates.extend(
-                docker_binary
-                    .home_relative_dirs
-                    .iter()
-                    .map(|dir| home.join(dir).join(&docker_binary.executable)),
-            );
-        }
-        docker_candidates.extend(installed(
-            &docker_binary.install_dirs,
-            &docker_binary.executable,
-        ));
-        let pairs = |map: &std::collections::BTreeMap<String, String>| {
-            map.iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect::<Vec<_>>()
-        };
-        let docker = DockerSettings {
-            gateway,
-            network,
-            binary_candidates: docker_candidates,
-            cli: DockerCli {
-                environment: pairs(&defaults::DOCKER.cli_environment),
-                build_environment: pairs(&defaults::DOCKER.build_environment),
-                timing: DockerTiming {
-                    command_timeout: operational.timing.command_timeout,
-                    run_timeout: operational.timing.startup_timeout,
-                    stop_margin: operational.timing.command_timeout,
-                },
-                limits: operational.limits.docker,
-            },
-        };
-
         let ollama = match env.text(EnvTarget::OllamaUrl)? {
             Some((n, v)) => endpoints::parse_ollama_origin(n, &v)?,
             None => {
                 endpoints::parse_ollama_origin("config/model.json ollama_url", &MODEL.ollama_url)?
             }
         };
-        let container_base = match env.text(EnvTarget::DockerOllamaUrl)? {
-            Some((n, v)) => endpoints::parse_container_base(
-                n,
-                &v,
-                &MODEL.container_api_path,
-                allow_custom,
-                os,
-                &ollama,
-            )?,
-            None => endpoints::derive_container_base(
-                &ollama,
-                &docker.gateway,
-                docker.network,
-                &MODEL.container_api_path,
-            ),
-        };
+        let runtime_base = endpoints::runtime_base(&ollama, &MODEL.runtime_api_path);
         let id = model(env, EnvTarget::Model)?.unwrap_or_else(|| MODEL.model.ids.get(os).clone());
         let ollama_context =
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
@@ -549,19 +415,15 @@ impl Settings {
         let mut binary_candidates: Vec<PathBuf> =
             env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
         binary_candidates.extend(
-            search_path
-                .iter()
+            (search_path.iter())
+                .chain(&MODEL.binary.install_dirs)
                 .map(|dir| dir.join(&MODEL.binary.executable)),
         );
-        binary_candidates.extend(installed(
-            &MODEL.binary.install_dirs,
-            &MODEL.binary.executable,
-        ));
         let model = ModelSettings {
             id,
             reasoning_effort: MODEL.model.reasoning_effort.clone(),
             ollama,
-            container_base,
+            runtime_base,
             ollama_context,
             pi_context,
             hermes_minimum: MODEL.context.hermes_minimum_tokens,
@@ -582,14 +444,12 @@ impl Settings {
         let settings = Settings {
             host,
             model,
-            docker,
             tools,
             timing: operational.timing,
             views,
             classifier: HOST.classifier.clone(),
             live_scenes: flag(env, EnvTarget::LiveScenes)?.unwrap_or(false),
             native_tools: HOST.native_tools.clone(),
-            warnings,
         };
         settings.validate().map_err(|e| {
             // Name the variables that feed the failed check.
@@ -602,7 +462,7 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Check the tool bind address, the intent model name, the native tool groups, the classifier
+    /// Check the tool bind address, the native tool groups, the classifier
     /// and the model context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
@@ -614,10 +474,6 @@ impl Settings {
             bail!("the tool server must bind a loopback address");
         }
         self.classifier.validate()?;
-        let intent = &self.views.engine.intent.model;
-        if intent.is_empty() || intent.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            bail!("the intent model must be an Ollama model name such as name:tag, without spaces");
-        }
         if m.ollama_context < m.hermes_minimum {
             bail!(
                 "the Ollama context of {} tokens is below the {} tokens Hermes requires",
@@ -661,10 +517,6 @@ impl Settings {
         &self.model
     }
 
-    pub fn docker(&self) -> &DockerSettings {
-        &self.docker
-    }
-
     pub fn engine(&self) -> &EngineSettings {
         &self.views.engine
     }
@@ -677,12 +529,16 @@ impl Settings {
         &self.views.pi
     }
 
+    pub fn install(&self) -> &InstallSettings {
+        &self.views.install
+    }
+
     pub fn hermes(&self) -> &HermesLifecycle {
         &self.views.hermes
     }
 
-    /// The optional permission classifier.
-    pub fn classifier(&self) -> &ClassifierSettings {
+    /// The permission classifier.
+    pub(crate) fn classifier(&self) -> &ClassifierSettings {
         &self.classifier
     }
 
@@ -698,7 +554,7 @@ impl Settings {
 
     /// The native tool groups `kind` may use, behind EVY's gate. The packaged settings give
     /// `files`; an empty list means the runtime's native tools are off.
-    pub fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
+    pub(crate) fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
     }
 
@@ -714,13 +570,8 @@ impl Settings {
         Ok(self)
     }
 
-    pub fn tools(&self) -> ToolSettings {
+    pub(crate) fn tools(&self) -> ToolSettings {
         self.tools
-    }
-
-    /// Accepted but noteworthy choices (a custom gateway), for the host log.
-    pub fn warnings(&self) -> &[String] {
-        &self.warnings
     }
 
     /// The sync socket for a fixed `--sync-port`.
@@ -731,10 +582,7 @@ impl Settings {
     /// The value `.env.example` shows for a variable (`None`: no packaged value).
     pub(crate) fn example_default(&self, target: EnvTarget) -> Option<String> {
         match target {
-            EnvTarget::DockerGateway => Some(self.docker.gateway.to_string()),
             EnvTarget::OllamaUrl => Some(self.model.ollama.base()),
-            EnvTarget::DockerOllamaUrl => Some(self.model.container_base.to_string()),
-            EnvTarget::AllowCustomGateway => Some(false.to_string()),
             EnvTarget::Model => Some(self.model.id.clone()),
             EnvTarget::OllamaContextLength => Some(self.model.ollama_context.to_string()),
             EnvTarget::PiContextLength => Some(self.model.pi_context.to_string()),
@@ -743,7 +591,6 @@ impl Settings {
             EnvTarget::LiveScenes => Some(false.to_string()),
             EnvTarget::DataDir
             | EnvTarget::DataHome
-            | EnvTarget::DockerBinary
             | EnvTarget::OllamaBinary
             | EnvTarget::Home
             | EnvTarget::SearchPath => None,
@@ -772,15 +619,6 @@ fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<Path
         None => PathBuf::from(&HOST.data_dir.home_fallback),
     };
     Ok(base.join(HOST.data_dir.relative_to_home.get(os)))
-}
-
-/// `executable` in each install directory, in order.
-fn installed<'a>(
-    dirs: &'a [defaults::InstallDir],
-    executable: &'a str,
-) -> impl Iterator<Item = PathBuf> + 'a {
-    dirs.iter()
-        .map(move |dir| Path::new(HOST.install_dirs.path(*dir)).join(executable))
 }
 
 /// The model manager's timings.
@@ -825,18 +663,31 @@ pub fn parse_peer_addr(s: &str) -> Result<(String, SocketAddr)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataLayout {
     root: PathBuf,
+    installs: Option<PathBuf>,
 }
 
 impl DataLayout {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        DataLayout { root: root.into() }
+        DataLayout {
+            root: root.into(),
+            installs: None,
+        }
     }
 
-    pub fn lock_file(&self) -> PathBuf {
+    /// `runtimes/installs/`: the pinned runtime installs.
+    pub fn installs_dir(&self) -> PathBuf {
+        self.installs.clone().unwrap_or_else(|| {
+            self.root
+                .join(&HOST.layout.runtimes)
+                .join(&HOST.layout.installs)
+        })
+    }
+
+    pub(crate) fn lock_file(&self) -> PathBuf {
         self.root.join(&HOST.layout.lock)
     }
 
-    pub fn secret_key(&self) -> PathBuf {
+    pub(crate) fn secret_key(&self) -> PathBuf {
         self.root.join(&HOST.layout.secret_key)
     }
 
@@ -848,7 +699,7 @@ impl DataLayout {
         self.root.join(&HOST.layout.sync_addr)
     }
 
-    pub fn logs_dir(&self) -> PathBuf {
+    pub(crate) fn logs_dir(&self) -> PathBuf {
         self.root.join(&HOST.layout.logs)
     }
 
@@ -856,16 +707,16 @@ impl DataLayout {
         self.logs_dir().join(&HOST.layout.host_log)
     }
 
-    pub fn ollama_log(&self) -> PathBuf {
+    pub(crate) fn ollama_log(&self) -> PathBuf {
         self.logs_dir().join(&HOST.layout.ollama_log)
     }
 
     /// `runtimes/<kind>/`.
-    pub fn runtime_dir(&self, kind: RuntimeKind) -> PathBuf {
+    pub(crate) fn runtime_dir(&self, kind: RuntimeKind) -> PathBuf {
         self.root.join(&HOST.layout.runtimes).join(kind.as_str())
     }
 
-    /// Mounted at `/home/node/.pi`; Pi's config lives in `agent/` below it.
+    /// Pi's `HOME`; its config lives in `agent/` below it.
     pub fn pi_home(&self) -> PathBuf {
         self.runtime_dir(RuntimeKind::Pi).join(&HOST.layout.pi_home)
     }
@@ -875,7 +726,7 @@ impl DataLayout {
             .join(&HOST.layout.workspace)
     }
 
-    /// Mounted at `/data`; the `evy` profile lives in `profiles/evy/`.
+    /// Hermes' `HERMES_HOME`; the `evy` profile lives in `profiles/evy/`.
     pub fn hermes_data(&self) -> PathBuf {
         self.runtime_dir(RuntimeKind::Hermes)
             .join(&HOST.layout.hermes_data)
@@ -886,9 +737,9 @@ impl DataLayout {
             .join(&HOST.layout.workspace)
     }
 
-    /// The directories mounted into a runtime container. Nothing private to the host may live
-    /// in or above one of them.
-    pub fn runtime_mounts(&self) -> [PathBuf; 4] {
+    /// The folders the runtimes write. Nothing private to the host may live in or above one of
+    /// them.
+    pub(crate) fn runtime_folders(&self) -> [PathBuf; 4] {
         [
             self.pi_home(),
             self.pi_workspace(),
@@ -898,8 +749,8 @@ impl DataLayout {
     }
 
     /// `permissions/`: the permission store with SQLite's side files. Only the owner may enter
-    /// it, and it is outside every runtime mount, chat storage and sync.
-    pub fn permissions_dir(&self) -> PathBuf {
+    /// it, and it is outside every runtime folder, chat storage and sync.
+    pub(crate) fn permissions_dir(&self) -> PathBuf {
         self.root.join(&HOST.layout.permissions)
     }
 
@@ -908,16 +759,15 @@ impl DataLayout {
         self.permissions_dir().join(&HOST.layout.permissions_db)
     }
 
-    /// `policies/`: the staged runtime gates, one digest-named directory per gate version. Never
-    /// mounted as a whole: a launch mounts only its own gate's directory, read-only.
+    /// `policies/`: the staged runtime gates, one sealed, digest-named directory per gate version.
+    /// A launch names only its own gate's directory.
     pub fn policies_dir(&self) -> PathBuf {
         self.root.join(&HOST.layout.policies)
     }
 
-    /// Create the root, `logs/`, every runtime mount directory and the owner-only permission
-    /// directory.
-    pub fn create_dirs(&self) -> Result<()> {
-        let mounts = self.runtime_mounts();
+    /// Create the root, `logs/`, every runtime folder and the owner-only permission directory.
+    pub(crate) fn create_dirs(&self) -> Result<()> {
+        let mounts = self.runtime_folders();
         for dir in [self.root.clone(), self.logs_dir()].iter().chain(&mounts) {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
@@ -964,7 +814,7 @@ pub struct HostLock {
 
 impl HostLock {
     /// Fails if another holder (any process, or another `HostLock` in this one) has it.
-    pub fn acquire(path: &Path) -> Result<HostLock> {
+    fn acquire(path: &Path) -> Result<HostLock> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
@@ -1059,7 +909,7 @@ pub fn host_id(key: &SecretKey) -> String {
     key.public().to_string()
 }
 
-/// First 8 chars of a host ID (container names, log prefixes).
+/// First 8 chars of a host ID (log prefixes).
 pub fn short_id(host_id: &str) -> &str {
     host_id.get(..8).unwrap_or(host_id)
 }
@@ -1193,7 +1043,6 @@ mod tests {
         .unwrap();
         let cases: ClassifierCases = serde_json::from_value(fixture["settings"].clone()).unwrap();
         let defaults = Settings::defaults();
-        assert_eq!(defaults.classifier().mode, ClassifierMode::Off);
 
         let valid: ClassifierSettings = serde_json::from_value(cases.valid.clone()).unwrap();
         let mut accepted = defaults.clone();
@@ -1201,8 +1050,7 @@ mod tests {
         accepted.validate().unwrap();
         assert_eq!(accepted.classifier(), &valid);
         let data_dir = Path::new(&FX.layout.data_dir);
-        assert_eq!(valid.bundle_dir(data_dir), data_dir.join(&valid.bundle));
-        assert_eq!(valid.library_path(data_dir), data_dir.join(&valid.library));
+        assert_eq!(valid.library_dir(data_dir), data_dir.join(&valid.library));
 
         for case in &cases.rejected {
             let settings: ClassifierSettings =
@@ -1259,7 +1107,7 @@ mod tests {
     }
 
     /// The permission store's directory is the owner's alone, stays that way when an earlier
-    /// run left it open, and no runtime container can see it.
+    /// run left it open, and it is outside every runtime folder.
     #[test]
     fn create_dirs_keeps_the_permission_store_private() {
         let case = &FX.layout;
@@ -1273,7 +1121,7 @@ mod tests {
             !l.permissions_db().exists(),
             "the store creates its own file"
         );
-        for mount in l.runtime_mounts() {
+        for mount in l.runtime_folders() {
             assert!(!dir.starts_with(&mount), "{} is mounted", dir.display());
             assert!(!mount.starts_with(&dir), "{} holds a mount", dir.display());
         }

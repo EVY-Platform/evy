@@ -1,5 +1,5 @@
 {
-  "url": "http://host.docker.internal:4321/mcp",
+  "url": "http://127.0.0.1:4321/mcp",
   "tokens": {
     "current": "fixture-token",
     "rotated": "rotated-fixture-token"
@@ -28,7 +28,7 @@
     }
   },
   "permissions": {
-    "url": "http://host.docker.internal:4321/permissions",
+    "url": "http://127.0.0.1:4321/permissions",
     "tokens": {
       "current": "fixture-adapter-token",
       "rotated": "rotated-fixture-adapter-token"
@@ -41,28 +41,11 @@
       "verb": "prepare",
       "session_id": "session-1",
       "tool_call_id": "call-1",
-      "tool": "browser_navigate",
+      "tool": "mcp__chrome_devtools__navigate_page",
       "arguments": {
         "url": "https://bank.example.test/login"
       },
-      "cwd": "/workspace",
-      "observed": {
-        "browser": {
-          "final_url": "https://accounts.example.test/transfer",
-          "navigation": "redirect",
-          "form": {
-            "action": "https://accounts.example.test/transfer",
-            "method": "post",
-            "recipients": [
-              {
-                "name": "payee",
-                "value": "Fictional Payee"
-              }
-            ]
-          },
-          "authenticated": true
-        }
-      }
+      "cwd": "/workspace"
     },
     "minimal_prepare": {
       "version": 1,
@@ -164,18 +147,14 @@
         "operation": "operation-1",
         "outcome": "allowed"
       },
-      "unknown_navigation": {
+      "observed_report": {
         "version": 1,
         "verb": "prepare",
         "session_id": "session-1",
         "tool_call_id": "call-1",
-        "tool": "browser_navigate",
+        "tool": "mcp__chrome_devtools__navigate_page",
         "arguments": {},
-        "observed": {
-          "browser": {
-            "navigation": "teleport"
-          }
-        }
+        "observed": {}
       },
       "mcp_request": {
         "jsonrpc": "2.0",

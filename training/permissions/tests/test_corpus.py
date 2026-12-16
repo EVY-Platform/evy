@@ -93,6 +93,34 @@ class Examples(unittest.TestCase):
             with self.assertRaises(ValueError):
                 corpus.validate([*self.rows, extra])
 
+    def test_every_captured_host_vector_is_in_the_corpus(self):
+        import json
+        capture = json.loads((corpus.ROOT.parents[1] / "config" / "fixtures" / "host"
+                              / "permission-capture.json").read_text(encoding="utf-8"))
+        vectors = {tuple(row["features"].values()) for row in self.rows}
+        for operation in capture["operations"]:
+            self.assertIn(tuple(operation["features"]), vectors, operation["test"])
+
+    def test_captured_vectors_keep_the_hosts_evidence(self):
+        row = next(r for r in self.rows if r["features"]["document_category"] == "unknown"
+                   and r["features"]["evidence"] == "verified")
+        corpus.validate(self.rows)
+        flipped = dict(row, features={**row["features"], "evidence": "unknown"})
+        with self.assertRaisesRegex(ValueError, "missing evidence"):
+            corpus.validate([flipped if r is row else r for r in self.rows])
+
+    def test_parent_must_name_another_existing_family(self):
+        child = next(r for r in self.rows if r.get("parent"))
+        siblings = [r for r in self.rows if r["family"] == child["family"]]
+        for parent in ("no_such_family", child["family"]):
+            changed = [dict(r, parent=parent) if r in siblings else r for r in self.rows]
+            with self.assertRaisesRegex(ValueError, "parent"):
+                corpus.validate(changed)
+        changed = [dict(r, parent="draft_lifecycle") if r is child else r for r in self.rows]
+        if child["parent"] != "draft_lifecycle":
+            with self.assertRaisesRegex(ValueError, "several parents"):
+                corpus.validate(changed)
+
     def test_reject_leakage(self):
         row = self.rows[0]
         for key in ("risk", "grant", "reason", "path", "service", "owner_request"):

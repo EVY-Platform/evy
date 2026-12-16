@@ -106,14 +106,35 @@ jobs:
           rustup show active-toolchain
           rustc -Vv
 
+      - name: Install Nextest
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
+
       - name: Check available disk space
         run: df -h .
+
+      # The pinned CatBoost model library the permission classifier loads; its parity tests run
+      # on both platforms. The script checks the SHA-256 of a cached copy too.
+      - name: Cache the classifier library
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/classifier
+          key: classifier-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/contracts/permission-classifier.json') }}
+
+      - name: Fetch the classifier library
+        run: scripts/fetch-classifier.sh
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --locked --no-fail-fast
+        run: |
+          cargo nextest run --workspace --locked --no-fail-fast
+          cargo test --workspace --locked --doc
+
+      - name: Render screenshots
+        run: cargo test --workspace --locked --test screenshots
 
       - name: Verify screenshots
         if: runner.os == 'Linux'

@@ -48,7 +48,6 @@
     ]
   },
   "message_uid": {
-    "derivation": "hex(sha256(\"evy:<turn_id>:<role>\")[..16])",
     "cases": [
       {
         "turn_id": "turn-1",
@@ -72,13 +71,7 @@
       }
     ]
   },
-  "max_session_id_len": 128,
-  "session_id_alphabet": "ASCII alphanumeric, '-', '_', '.'; must not start with '.'",
-  "session_id_derivation": "evy-<uuid v7> (engine/turn.rs)",
   "import_exec_spec": {
-    "interactive": true,
-    "workdir": null,
-    "user": null,
     "env": [
       [
         "HERMES_HOME",
@@ -96,13 +89,9 @@
     "argv": [
       "/opt/hermes/.venv/bin/python",
       "-"
-    ],
-    "timeout_secs": 120,
-    "stdin": "contents of runtimes/hermes/import_session.py (IMPORT_SCRIPT)"
+    ]
   },
   "acp_exec_spec": {
-    "interactive": true,
-    "workdir": "/workspace",
     "argv": [
       "hermes",
       "-p",
@@ -110,36 +99,11 @@
       "acp"
     ]
   },
-  "constants": {
-    "image_tag": "evy-runtime-hermes:1.0.0-2e0157dd-mcp",
-    "hermes_version": "1.0.0",
-    "hermes_commit": "2e0157dd",
-    "workspace": "/workspace",
-    "data": "/data",
-    "profile": "evy",
-    "import_dir": "evy-import",
-    "import_timeout_secs": 120,
-    "import_file_pattern": "<hermes-data>/evy-import/<session_id>.json"
-  },
   "import_script": {
-    "path": "runtimes/hermes/import_session.py",
-    "sha256": "9526d25249e0599a1b0506c6f250e62ac93821b77b7d18b2ffd53bc3727a9620",
-    "env_inputs": [
-      "IMPORT_FILE",
-      "HERMES_HOME",
-      "PYTHONPATH"
-    ],
-    "default_source": "acp",
     "gateway_call": {
       "verb": "session.mutate",
       "operation": "import",
       "expected_revision": 0
-    },
-    "turn_fields": [
-      "role",
-      "content",
-      "message_uid",
-      "timestamp"
-    ]
+    }
   }
 }

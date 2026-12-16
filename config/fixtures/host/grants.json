@@ -199,9 +199,9 @@
   "audit_rows": 2,
   "race_rounds": 24,
   "migration": {
-    "next": "-- version: 3\nCREATE TABLE later_notes (id INTEGER PRIMARY KEY) STRICT;",
+    "next": "-- version: 4\nCREATE TABLE later_notes (id INTEGER PRIMARY KEY) STRICT;",
     "next_table": "later_notes",
-    "broken": "-- version: 3\nCREATE TABLE half_done (id INTEGER PRIMARY KEY) STRICT;\nCREATE TABLE half_done (id INTEGER PRIMARY KEY) STRICT;",
+    "broken": "-- version: 4\nCREATE TABLE half_done (id INTEGER PRIMARY KEY) STRICT;\nCREATE TABLE half_done (id INTEGER PRIMARY KEY) STRICT;",
     "broken_table": "half_done"
   },
   "corrupt": "This file is not a SQLite database. It stands in for a permission store whose bytes were damaged on disk.",
@@ -226,6 +226,30 @@
       "source": "policy",
       "verdict": "requested",
       "text": "EVY asked me before looking at my email."
+    },
+    {
+      "operation": "inbox_read",
+      "kind": "access",
+      "source": "policy",
+      "verdict": "requested",
+      "text": "EVY added a check of its own and asked me before looking at my email.",
+      "check": "classifier"
+    },
+    {
+      "operation": "send",
+      "kind": "action",
+      "source": "policy",
+      "verdict": "requested",
+      "text": "EVY added a check of its own and asked me about an action involving my email.",
+      "check": "classifier"
+    },
+    {
+      "operation": "send",
+      "kind": "action",
+      "source": "policy",
+      "verdict": "requested",
+      "text": "EVY asked me about an action involving my email.",
+      "check": "both"
     },
     {
       "operation": "send",

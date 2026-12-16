@@ -66,12 +66,14 @@
       "operation_timeout_ms": 23,
       "startup_timeout_ms": 29,
       "long_operation_timeout_ms": 31,
+      "install_timeout_ms": 67,
       "background_refresh_ms": 37,
       "refresh_interval_ms": 41,
       "offline_gap_ms": 43,
       "rank_refresh_ms": 47,
       "approval_timeout_ms": 59,
       "intent_timeout_ms": 53,
+      "page_subject_timeout_ms": 2,
       "grant_lifetime_ms": 61,
       "backoff_multiplier": 3,
       "restart_attempts": 2
@@ -88,12 +90,14 @@
       "operation_timeout_ms": 123,
       "startup_timeout_ms": 129,
       "long_operation_timeout_ms": 131,
+      "install_timeout_ms": 167,
       "background_refresh_ms": 137,
       "refresh_interval_ms": 141,
       "offline_gap_ms": 143,
       "rank_refresh_ms": 147,
       "approval_timeout_ms": 159,
       "intent_timeout_ms": 153,
+      "page_subject_timeout_ms": 102,
       "grant_lifetime_ms": 163,
       "backoff_multiplier": 1,
       "restart_attempts": 4
@@ -104,7 +108,6 @@
       "sync_page": 1
     },
     "overshoot_ms": 1,
-    "fractional_bounded_wait_ms": 1500,
     "overflowing_restart_attempts": 200,
     "odd_memory": {
       "enough_memory_bytes": 7,

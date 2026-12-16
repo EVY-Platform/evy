@@ -1,0 +1,91 @@
+{
+  "install": {
+    "name": "browser",
+    "label": "browser support"
+  },
+  "home_variable": "HOME",
+  "placeholders": {
+    "home": "home",
+    "user_data_dir": "user_data_dir"
+  },
+  "browsers": {
+    "chrome": {
+      "label": "Chrome",
+      "server": "chrome-devtools",
+      "ids": {
+        "macos": ["com.google.chrome"],
+        "linux": ["google-chrome.desktop", "google-chrome-stable.desktop"]
+      },
+      "installed": {
+        "macos": ["/Applications/Google Chrome.app", "{home}/Applications/Google Chrome.app"],
+        "linux": [
+          "/usr/share/applications/google-chrome.desktop",
+          "/usr/local/share/applications/google-chrome.desktop",
+          "{home}/.local/share/applications/google-chrome.desktop"
+        ]
+      },
+      "user_data_dir": {
+        "macos": "{home}/Library/Application Support/Google/Chrome",
+        "linux": "{home}/.config/google-chrome"
+      },
+      "first_step": "EVY cannot reach your Chrome yet. In Chrome, open chrome://inspect/#remote-debugging and turn on remote debugging. You only need to do this once. Then ask EVY again."
+    },
+    "edge": {
+      "label": "Edge",
+      "server": "chrome-devtools",
+      "ids": {
+        "macos": ["com.microsoft.edgemac"],
+        "linux": ["microsoft-edge.desktop", "microsoft-edge-stable.desktop"]
+      },
+      "installed": {
+        "macos": ["/Applications/Microsoft Edge.app", "{home}/Applications/Microsoft Edge.app"],
+        "linux": [
+          "/usr/share/applications/microsoft-edge.desktop",
+          "/usr/local/share/applications/microsoft-edge.desktop",
+          "{home}/.local/share/applications/microsoft-edge.desktop"
+        ]
+      },
+      "user_data_dir": {
+        "macos": "{home}/Library/Application Support/Microsoft Edge",
+        "linux": "{home}/.config/microsoft-edge"
+      },
+      "first_step": "EVY cannot reach your Edge yet. In Edge, open edge://inspect/#remote-debugging and turn on remote debugging. You only need to do this once. Then ask EVY again."
+    }
+  },
+  "preference": ["chrome", "edge"],
+  "default_browser": {
+    "macos": {
+      "program": ["/usr/bin/plutil"],
+      "args": [
+        "-convert",
+        "json",
+        "-o",
+        "-",
+        "{home}/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+      ],
+      "reply": "launch_services"
+    },
+    "linux": {
+      "program": ["/usr/bin/xdg-settings", "/usr/local/bin/xdg-settings"],
+      "args": ["get", "default-web-browser"],
+      "reply": "line"
+    }
+  },
+  "launch_services": {
+    "handlers": "LSHandlers",
+    "scheme": "LSHandlerURLScheme",
+    "schemes": ["https", "http"],
+    "role": "LSHandlerRoleAll"
+  },
+  "servers": {
+    "chrome-devtools": {
+      "tools_prefix": "mcp__chrome_devtools__",
+      "args": ["--autoConnect", "--userDataDir", "{user_data_dir}", "--no-usage-statistics", "--no-performance-crux"],
+      "env": {
+        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
+        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"
+      },
+      "unreachable": ["Could not connect to Chrome"]
+    }
+  }
+}

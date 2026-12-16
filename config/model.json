@@ -1,16 +1,12 @@
 {
   "ollama_url": "http://127.0.0.1:11434",
-  "container_api_path": "/v1",
+  "runtime_api_path": "/v1",
   "model": {
     "ids": {
       "macos": "qwen3.5:9b-mlx",
       "linux": "qwen3.5:9b"
     },
     "reasoning_effort": "none"
-  },
-  "intent": {
-    "model": "qwen3.5:9b",
-    "mode": "off"
   },
   "context": {
     "ollama_tokens": 65536,
@@ -19,8 +15,8 @@
   "binary": {
     "executable": "ollama",
     "install_dirs": [
-      "homebrew",
-      "local"
+      "/opt/homebrew/bin",
+      "/usr/local/bin"
     ],
     "serve_args": [
       "serve"

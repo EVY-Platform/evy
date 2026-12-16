@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import calibrate
 import corpus
 import features
 import io_util
@@ -17,8 +18,11 @@ EXPERIMENT = ROOT / "experiment.json"
 HEADS = tuple(corpus.TARGETS)
 
 
-def development_rows():
-    selected = [row for row in corpus.load() if row["split"] in {"train", "validation"}]
+GOLDEN = {"all": {"train", "validation"}, "validation": {"validation"}}
+
+
+def development_rows(splits=GOLDEN["all"]):
+    selected = [row for row in corpus.load() if row["split"] in splits]
     return sorted(selected, key=lambda row: row["id"])
 
 
@@ -79,12 +83,13 @@ def _feature_count(model):
     return int(getattr(model, "n_features_in_", 0) or 0)
 
 
-def export_bundle(run, out):
+def export_bundle(run, out, golden="all"):
+    """`golden="validation"` keeps the tracked bundle small: validation rows and fixtures only."""
     run = Path(run)
     out = Path(out)
     selected = [
         {"id": row["id"], "source": row["split"], "features": row["features"]}
-        for row in development_rows()
+        for row in development_rows(GOLDEN[golden])
     ]
     selected.extend(fixture_rows())
     out.mkdir(parents=True, exist_ok=True)
@@ -162,7 +167,13 @@ def _assert_policy(manifest):
     for head in manifest["heads"]:
         if head.get("mode") not in {"threshold", "shadow_only"}:
             raise ValueError("altered threshold")
-        if head["mode"] == "threshold" and not isinstance(head.get("threshold"), (int, float)):
+        # Only a head with a class to flag has a threshold; category is gated by its margin.
+        flags = head.get("name") in calibrate.POSITIVE
+        if head["mode"] == "threshold" and flags and not isinstance(head.get("threshold"), (int, float)):
+            raise ValueError("altered threshold")
+        if not flags and head.get("threshold") is not None:
+            raise ValueError("altered threshold")
+        if head["mode"] == "threshold" and not isinstance(head.get("margin"), (int, float)):
             raise ValueError("altered threshold")
 
 
@@ -247,8 +258,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--golden", choices=sorted(GOLDEN), default="all",
+                        help="rows whose probabilities the bundle records for parity checks")
     args = parser.parse_args(argv)
-    bundle = export_bundle(args.run, args.out or Path(args.run) / "bundle")
+    bundle = export_bundle(args.run, args.out or Path(args.run) / "bundle", args.golden)
     summary = verify(bundle)
     digest = io_util.file_sha256(bundle / "manifest.json")
     print(f"verified {bundle} {digest} golden={summary['golden']}")

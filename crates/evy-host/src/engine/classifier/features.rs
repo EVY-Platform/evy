@@ -63,6 +63,9 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         examples: Vec<Example>,
+        /// Read by the `projection` tests.
+        #[serde(rename = "projections")]
+        _projections: serde::de::IgnoredAny,
     }
 
     #[derive(Deserialize)]

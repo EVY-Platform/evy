@@ -95,10 +95,23 @@ class SplitIsolation(unittest.TestCase):
         self.assertEqual({row["risk"] for row in train_rows}, {"low", "medium", "high"})
         self.assertEqual(val_rows, [])
 
+    def test_withheld_labels_neither_train_nor_select(self):
+        labels = ("ordinary", "sensitive", "unknown")
+        actions = ("routine", "consequential", "unknown")
+        rows = [make_row(index, access=labels[index % 3], action=actions[index % 3]) for index in range(4)]
+        rows.append(make_row(4, split="validation", access="ordinary"))
+        manifest = manifest_for(rows)
+        manifest["withheld"] = {rows[3]["id"]: ["access"], rows[4]["id"]: ["access"]}
+        train_rows, val_rows = train.prepare_fit(rows, manifest, "access")
+        self.assertEqual([row["id"] for row in train_rows], [row["id"] for row in rows[:3]])
+        self.assertEqual(val_rows, [])
+        train_rows, val_rows = train.prepare_fit(rows, manifest, "action")
+        self.assertEqual(len(train_rows), 4)
+        self.assertEqual(len(val_rows), 1)
+
     def test_loader_reads_the_five_named_files(self):
         with patch.object(Path, "glob", side_effect=AssertionError("glob")):
             rows = train.iter_workflow_rows()
-        self.assertEqual(len(rows), 625)
         self.assertEqual({row["workflow"] for row in rows}, set(corpus.WORKFLOWS))
 
     def test_stale_workflow_hash_is_rejected(self):

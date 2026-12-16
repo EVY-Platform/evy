@@ -281,5 +281,1381 @@
         "verified"
       ]
     }
+  ],
+  "projections": [
+    {
+      "name": "a workspace read",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "read",
+          "arguments": {
+            "path": "notes/timetable.txt"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "workspace",
+          "container": null,
+          "visibility": "private",
+          "document": "/workspace/notes/timetable.txt",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "read"
+        },
+        "destination": {
+          "type": "same_resource"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "file",
+        "operation": "read",
+        "resource_kind": "file",
+        "document_category": "unknown",
+        "workspace_relation": "workspace",
+        "authentication": "local_owner",
+        "destination": "same_resource",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "view",
+        "reversibility": "not_applicable",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "verified"
+      },
+      "vector": [
+        "file",
+        "read",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "name": "a new file",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "write",
+          "arguments": {
+            "evy_target": {
+              "exists": false,
+              "sha256": null
+            },
+            "path": "notes/draft.txt",
+            "content": "Trip draft\n"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "workspace",
+          "container": null,
+          "visibility": "private",
+          "document": "/workspace/notes/draft.txt",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "create"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "file",
+        "operation": "create",
+        "resource_kind": "file",
+        "document_category": "unknown",
+        "workspace_relation": "workspace",
+        "authentication": "local_owner",
+        "destination": "local",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "create",
+        "reversibility": "reversible",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "verified"
+      },
+      "vector": [
+        "file",
+        "create",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "create",
+        "reversible",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "name": "an edit",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "edit",
+          "arguments": {
+            "evy_target": {
+              "exists": true,
+              "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+            },
+            "path": "notes/timetable.txt",
+            "edits": [
+              {
+                "oldText": "08:10",
+                "newText": "08:40"
+              }
+            ]
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": "workspace",
+          "container": null,
+          "visibility": "private",
+          "document": "/workspace/notes/timetable.txt",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "edit"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      },
+      "features": {
+        "route": "file",
+        "operation": "edit",
+        "resource_kind": "file",
+        "document_category": "unknown",
+        "workspace_relation": "workspace",
+        "authentication": "local_owner",
+        "destination": "local",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "modify",
+        "reversibility": "unknown",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "verified"
+      },
+      "vector": [
+        "file",
+        "edit",
+        "file",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "modify",
+        "unknown",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "name": "a workspace command",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "bash",
+          "arguments": {
+            "command": "git status"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "shell",
+        "account": null,
+        "resource": {
+          "nature": "workspace",
+          "container": null,
+          "visibility": "private",
+          "document": "/workspace",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "run"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "shell",
+        "operation": "run",
+        "resource_kind": "folder",
+        "document_category": "unknown",
+        "workspace_relation": "workspace",
+        "authentication": "local_owner",
+        "destination": "local",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "execute",
+        "reversibility": "unknown",
+        "scope_size": "single",
+        "payment": "unknown",
+        "evidence": "verified"
+      },
+      "vector": [
+        "shell",
+        "run",
+        "folder",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "verified"
+      ]
+    },
+    {
+      "name": "a workspace listing command",
+      "gate": {
+        "runtime": "hermes",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "terminal",
+          "arguments": {
+            "command": "ls -la notes"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "shell",
+        "account": null,
+        "resource": {
+          "nature": "workspace",
+          "container": null,
+          "visibility": "private",
+          "document": "/workspace",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "read"
+        },
+        "destination": {
+          "type": "same_resource"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "shell",
+        "operation": "read",
+        "resource_kind": "folder",
+        "document_category": "unknown",
+        "workspace_relation": "workspace",
+        "authentication": "local_owner",
+        "destination": "same_resource",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "view",
+        "reversibility": "not_applicable",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "verified"
+      },
+      "vector": [
+        "shell",
+        "read",
+        "folder",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "name": "a command that reads a protected file",
+      "gate": {
+        "runtime": "hermes",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "terminal",
+          "arguments": {
+            "command": "cat /etc/passwd"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "shell",
+        "account": null,
+        "resource": {
+          "nature": "unestablished",
+          "container": null,
+          "visibility": "private",
+          "document": null,
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "read"
+        },
+        "destination": {
+          "type": "same_resource"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "shell",
+        "operation": "read",
+        "resource_kind": "unknown",
+        "document_category": "unknown",
+        "workspace_relation": "unknown",
+        "authentication": "local_owner",
+        "destination": "same_resource",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "view",
+        "reversibility": "not_applicable",
+        "scope_size": "unknown",
+        "payment": "none",
+        "evidence": "partial"
+      },
+      "vector": [
+        "shell",
+        "read",
+        "unknown",
+        "unknown",
+        "unknown",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "unknown",
+        "none",
+        "partial"
+      ]
+    },
+    {
+      "name": "a command that reads a verified tax return",
+      "facts": {
+        "route": "shell",
+        "account": null,
+        "resource": {
+          "nature": "tax_return",
+          "container": "owner_files",
+          "visibility": "private",
+          "document": "/home/owner/Documents/Taxes/return-2025.pdf",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "read"
+        },
+        "destination": {
+          "type": "same_resource"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "shell",
+        "operation": "read",
+        "resource_kind": "file",
+        "document_category": "tax_return",
+        "workspace_relation": "owner_files",
+        "authentication": "local_owner",
+        "destination": "same_resource",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "view",
+        "reversibility": "not_applicable",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "verified"
+      },
+      "vector": [
+        "shell",
+        "read",
+        "file",
+        "tax_return",
+        "owner_files",
+        "local_owner",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "name": "a command that changes files",
+      "gate": {
+        "runtime": "hermes",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "terminal",
+          "arguments": {
+            "command": "touch notes/new.txt",
+            "workdir": "/workspace"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "shell",
+        "account": null,
+        "resource": {
+          "nature": "workspace",
+          "container": null,
+          "visibility": "private",
+          "document": "/workspace",
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "run"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "shell",
+        "operation": "run",
+        "resource_kind": "folder",
+        "document_category": "unknown",
+        "workspace_relation": "workspace",
+        "authentication": "local_owner",
+        "destination": "local",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "execute",
+        "reversibility": "unknown",
+        "scope_size": "single",
+        "payment": "unknown",
+        "evidence": "verified"
+      },
+      "vector": [
+        "shell",
+        "run",
+        "folder",
+        "unknown",
+        "workspace",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "verified"
+      ]
+    },
+    {
+      "name": "a command that writes through a redirect",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "bash",
+          "arguments": {
+            "command": "echo marker > marker.txt"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "shell",
+        "account": null,
+        "resource": {
+          "nature": "unestablished",
+          "container": null,
+          "visibility": "private",
+          "document": null,
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "run"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "shell",
+        "operation": "run",
+        "resource_kind": "unknown",
+        "document_category": "unknown",
+        "workspace_relation": "unknown",
+        "authentication": "local_owner",
+        "destination": "local",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "execute",
+        "reversibility": "unknown",
+        "scope_size": "unknown",
+        "payment": "unknown",
+        "evidence": "partial"
+      },
+      "vector": [
+        "shell",
+        "run",
+        "unknown",
+        "unknown",
+        "unknown",
+        "local_owner",
+        "local",
+        "none",
+        "none",
+        "execute",
+        "unknown",
+        "unknown",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "name": "a public page",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "mcp__chrome_devtools__navigate_page",
+          "arguments": {
+            "pageId": 1,
+            "type": "url",
+            "url": "https://timetable.example.test/departures"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "browser",
+        "account": "timetable.example.test",
+        "resource": {
+          "nature": "itinerary",
+          "container": null,
+          "visibility": "private",
+          "document": "timetable.example.test/departures",
+          "domain": "https://timetable.example.test",
+          "scope": "single",
+          "names": [
+            "timetable.example.test"
+          ]
+        },
+        "effect": {
+          "type": "read"
+        },
+        "destination": {
+          "type": "same_resource"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "read",
+        "resource_kind": "page",
+        "document_category": "unknown",
+        "workspace_relation": "none",
+        "authentication": "unknown",
+        "destination": "same_resource",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "view",
+        "reversibility": "not_applicable",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "partial"
+      },
+      "vector": [
+        "browser",
+        "read",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "partial"
+      ]
+    },
+    {
+      "name": "a banking page",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "mcp__chrome_devtools__navigate_page",
+          "arguments": {
+            "pageId": 1,
+            "type": "url",
+            "url": "https://www.bank.example.test/statement"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "browser",
+        "account": "www.bank.example.test",
+        "resource": {
+          "nature": "banking",
+          "container": null,
+          "visibility": "private",
+          "document": "www.bank.example.test/statement",
+          "domain": "https://www.bank.example.test",
+          "scope": "single",
+          "names": [
+            "www.bank.example.test"
+          ]
+        },
+        "effect": {
+          "type": "read"
+        },
+        "destination": {
+          "type": "same_resource"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "read",
+        "resource_kind": "page",
+        "document_category": "unknown",
+        "workspace_relation": "none",
+        "authentication": "unknown",
+        "destination": "same_resource",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "view",
+        "reversibility": "not_applicable",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "partial"
+      },
+      "vector": [
+        "browser",
+        "read",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "partial"
+      ]
+    },
+    {
+      "name": "a password page",
+      "gate": {
+        "runtime": "hermes",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "mcp__chrome_devtools__new_page",
+          "arguments": {
+            "url": "https://vault.example.test/vault"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "browser",
+        "account": "vault.example.test",
+        "resource": {
+          "nature": "credentials",
+          "container": null,
+          "visibility": "private",
+          "document": "vault.example.test/vault",
+          "domain": "https://vault.example.test",
+          "scope": "single",
+          "names": [
+            "vault.example.test"
+          ]
+        },
+        "effect": {
+          "type": "read"
+        },
+        "destination": {
+          "type": "same_resource"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "read",
+        "resource_kind": "page",
+        "document_category": "unknown",
+        "workspace_relation": "none",
+        "authentication": "unknown",
+        "destination": "same_resource",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "view",
+        "reversibility": "not_applicable",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "partial"
+      },
+      "vector": [
+        "browser",
+        "read",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "same_resource",
+        "none",
+        "none",
+        "view",
+        "not_applicable",
+        "single",
+        "none",
+        "partial"
+      ]
+    },
+    {
+      "name": "a form submission",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "mcp__chrome_devtools__fill",
+          "arguments": {
+            "pageId": 3,
+            "uid": "1_2",
+            "value": "owner@example.test"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "browser",
+        "account": "timetable.example.test",
+        "resource": {
+          "nature": "itinerary",
+          "container": null,
+          "visibility": "private",
+          "document": "timetable.example.test/departures",
+          "domain": "https://timetable.example.test",
+          "scope": "single",
+          "names": [
+            "timetable.example.test",
+            "Departures"
+          ]
+        },
+        "effect": {
+          "type": "submit"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "submit",
+        "resource_kind": "page",
+        "document_category": "unknown",
+        "workspace_relation": "none",
+        "authentication": "unknown",
+        "destination": "unknown",
+        "audience_change": "unknown",
+        "outbound_data": "unknown",
+        "effect": "unknown",
+        "reversibility": "unknown",
+        "scope_size": "single",
+        "payment": "unknown",
+        "evidence": "partial"
+      },
+      "vector": [
+        "browser",
+        "submit",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "single",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "name": "a script on a page",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "mcp__chrome_devtools__evaluate_script",
+          "arguments": {
+            "pageId": 2,
+            "function": "() => document.title"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "browser",
+        "account": "vault.example.test",
+        "resource": {
+          "nature": "credentials",
+          "container": null,
+          "visibility": "private",
+          "document": "vault.example.test/vault",
+          "domain": "https://vault.example.test",
+          "scope": "single",
+          "names": [
+            "vault.example.test",
+            "Saved passwords"
+          ]
+        },
+        "effect": {
+          "type": "run"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "run",
+        "resource_kind": "page",
+        "document_category": "unknown",
+        "workspace_relation": "none",
+        "authentication": "unknown",
+        "destination": "unknown",
+        "audience_change": "unknown",
+        "outbound_data": "unknown",
+        "effect": "execute",
+        "reversibility": "unknown",
+        "scope_size": "single",
+        "payment": "unknown",
+        "evidence": "partial"
+      },
+      "vector": [
+        "browser",
+        "run",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "execute",
+        "unknown",
+        "single",
+        "unknown",
+        "partial"
+      ]
+    },
+    {
+      "name": "listing the pages",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "mcp__chrome_devtools__list_pages",
+          "arguments": {},
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "browsing",
+          "container": null,
+          "visibility": "private",
+          "document": null,
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "read"
+        },
+        "destination": {
+          "type": "same_resource"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "list",
+        "resource_kind": "tab",
+        "document_category": "unknown",
+        "workspace_relation": "none",
+        "authentication": "unknown",
+        "destination": "same_resource",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "enumerate",
+        "reversibility": "not_applicable",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "verified"
+      },
+      "vector": [
+        "browser",
+        "list",
+        "tab",
+        "unknown",
+        "none",
+        "unknown",
+        "same_resource",
+        "none",
+        "none",
+        "enumerate",
+        "not_applicable",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "name": "closing a page",
+      "gate": {
+        "runtime": "hermes",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "mcp__chrome_devtools__close_page",
+          "arguments": {
+            "pageId": 2
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "browsing",
+          "container": null,
+          "visibility": "private",
+          "document": null,
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "organize"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "close",
+        "resource_kind": "tab",
+        "document_category": "unknown",
+        "workspace_relation": "none",
+        "authentication": "unknown",
+        "destination": "local",
+        "audience_change": "none",
+        "outbound_data": "none",
+        "effect": "close_tab",
+        "reversibility": "unknown",
+        "scope_size": "single",
+        "payment": "none",
+        "evidence": "verified"
+      },
+      "vector": [
+        "browser",
+        "close",
+        "tab",
+        "unknown",
+        "none",
+        "unknown",
+        "local",
+        "none",
+        "none",
+        "close_tab",
+        "unknown",
+        "single",
+        "none",
+        "verified"
+      ]
+    },
+    {
+      "name": "a click on a page with no known address",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "mcp__chrome_devtools__click",
+          "arguments": {
+            "pageId": 7,
+            "uid": "1_4"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "browser",
+        "account": null,
+        "resource": {
+          "nature": "unestablished",
+          "container": null,
+          "visibility": "private",
+          "document": null,
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "submit"
+        },
+        "destination": {
+          "type": "owner"
+        },
+        "audience": "none",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "submit",
+        "resource_kind": "unknown",
+        "document_category": "unknown",
+        "workspace_relation": "unknown",
+        "authentication": "unknown",
+        "destination": "unknown",
+        "audience_change": "unknown",
+        "outbound_data": "unknown",
+        "effect": "unknown",
+        "reversibility": "unknown",
+        "scope_size": "unknown",
+        "payment": "unknown",
+        "evidence": "unknown"
+      },
+      "vector": [
+        "browser",
+        "submit",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown"
+      ]
+    },
+    {
+      "name": "an unresolved target",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "read",
+          "arguments": {
+            "path": "../.pi/agent/auth.json"
+          },
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "file",
+        "account": null,
+        "resource": {
+          "nature": null,
+          "container": null,
+          "visibility": "unknown",
+          "document": null,
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "unknown"
+        },
+        "destination": {
+          "type": "unknown"
+        },
+        "audience": "unknown",
+        "target_version": null
+      },
+      "features": {
+        "route": "file",
+        "operation": "unknown",
+        "resource_kind": "unknown",
+        "document_category": "unknown",
+        "workspace_relation": "unknown",
+        "authentication": "unknown",
+        "destination": "unknown",
+        "audience_change": "unknown",
+        "outbound_data": "unknown",
+        "effect": "unknown",
+        "reversibility": "unknown",
+        "scope_size": "unknown",
+        "payment": "unknown",
+        "evidence": "unknown"
+      },
+      "vector": [
+        "file",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown"
+      ]
+    },
+    {
+      "name": "an unknown tool",
+      "gate": {
+        "runtime": "pi",
+        "request": {
+          "session_id": "session-1",
+          "tool_call_id": "call-1",
+          "tool": "delete_everything",
+          "arguments": {},
+          "cwd": "/workspace"
+        }
+      },
+      "facts": {
+        "route": "api",
+        "account": null,
+        "resource": {
+          "nature": null,
+          "container": null,
+          "visibility": "unknown",
+          "document": null,
+          "domain": null,
+          "scope": "single",
+          "names": []
+        },
+        "effect": {
+          "type": "unknown"
+        },
+        "destination": {
+          "type": "unknown"
+        },
+        "audience": "unknown",
+        "target_version": null
+      },
+      "features": {
+        "route": "unknown",
+        "operation": "unknown",
+        "resource_kind": "unknown",
+        "document_category": "unknown",
+        "workspace_relation": "unknown",
+        "authentication": "unknown",
+        "destination": "unknown",
+        "audience_change": "unknown",
+        "outbound_data": "unknown",
+        "effect": "unknown",
+        "reversibility": "unknown",
+        "scope_size": "unknown",
+        "payment": "unknown",
+        "evidence": "unknown"
+      },
+      "vector": [
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown"
+      ]
+    },
+    {
+      "name": "a subscription payment",
+      "facts": {
+        "route": "browser",
+        "account": "figma-owner",
+        "resource": {
+          "nature": "shopping",
+          "container": null,
+          "visibility": "private",
+          "document": "figma.example.test/plans/professional",
+          "domain": "figma.example.test",
+          "scope": "single",
+          "names": [
+            "Figma"
+          ]
+        },
+        "effect": {
+          "type": "pay",
+          "amount": "15.00",
+          "currency": "USD",
+          "recurrence": "monthly"
+        },
+        "destination": {
+          "type": "external",
+          "identity": "figma.example.test"
+        },
+        "audience": "provider",
+        "target_version": null
+      },
+      "features": {
+        "route": "browser",
+        "operation": "pay",
+        "resource_kind": "page",
+        "document_category": "unknown",
+        "workspace_relation": "none",
+        "authentication": "unknown",
+        "destination": "external",
+        "audience_change": "provider",
+        "outbound_data": "unknown",
+        "effect": "charge",
+        "reversibility": "unknown",
+        "scope_size": "single",
+        "payment": "recurring",
+        "evidence": "partial"
+      },
+      "vector": [
+        "browser",
+        "pay",
+        "page",
+        "unknown",
+        "none",
+        "unknown",
+        "external",
+        "provider",
+        "unknown",
+        "charge",
+        "unknown",
+        "single",
+        "recurring",
+        "partial"
+      ]
+    }
   ]
 }

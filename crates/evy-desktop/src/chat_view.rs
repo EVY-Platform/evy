@@ -19,8 +19,8 @@
 use std::collections::HashSet;
 
 use evy_host::api::{
-    ChunkKind, Command, ConversationHistory, ConversationTurn, Event, HistoryRequest, HostSnapshot,
-    ModelState, PeerStatus, RuntimeState, SwitchStep, ToolActivity,
+    ChunkKind, ClassifierStatus, Command, ConversationHistory, ConversationTurn, Event,
+    HistoryRequest, HostSnapshot, ModelState, PeerStatus, RuntimeState, SwitchStep, ToolActivity,
 };
 use evy_host::runtime::RuntimeKind;
 use gpui::{
@@ -372,6 +372,26 @@ impl ChatView {
             },
             RuntimeState::Draining => "Finishing the current reply…".into(),
             RuntimeState::Failed { error } => format!("{runtime} stopped: {error}"),
+        };
+        // Until EVY can read what I ask for, my words cannot spare me a question.
+        let text = match &s.runtime.state {
+            RuntimeState::Ready | RuntimeState::Busy if !s.model.reads_requests() => {
+                if s.model.local {
+                    format!("{text} · EVY may ask me more often until the model is ready")
+                } else {
+                    format!(
+                        "{text} · EVY may ask me more often while the model is on another computer"
+                    )
+                }
+            }
+            _ => text,
+        };
+        // EVY's own second look at each step could not start: its rules decide alone.
+        let text = match (&s.runtime.state, &s.classifier) {
+            (RuntimeState::Ready | RuntimeState::Busy, ClassifierStatus::Unavailable(_)) => {
+                format!("{text} · EVY is checking each step with its rules alone")
+            }
+            _ => text,
         };
         text.into()
     }

@@ -1,12 +1,13 @@
 //! Live engine tests: the real engine with the real Pi and Hermes adapters, the real Ollama
-//! manager and (for two hosts) real Iroh sync on loopback. Every test is `#[ignore]` (needs Docker,
-//! the runtime images and Ollama serving the packaged model for this OS) and they must run one at a time:
+//! manager and (for two hosts) real Iroh sync on loopback. Every test is `#[ignore]` (needs Ollama
+//! serving the packaged model for this OS, and installs the runtimes on first use) and they must
+//! run one at a time:
 //!
 //! `cargo test -p evy-host --test live_engine -- --ignored --test-threads=1 --nocapture`
 //!
-//! Each test uses its own data dirs under `target/tmp` (Docker on macOS can bind-mount those, not
-//! `$TMPDIR`), so container names never collide. A guard stops and removes the test's containers
-//! even when the test panics, and every test ends by asserting none of them is left.
+//! Each test uses its own data dirs under `target/tmp` and the runtime installs every live test
+//! shares. A guard ends the test's runtime processes even when the test panics, and every test
+//! ends by asserting none of them is left.
 //!
 //! Prompts are literal and assertions only look for the planted code or "pong": the model is a
 //! 2B model with thinking off.
@@ -22,7 +23,6 @@ use evy_host::config::{Os, PerOs};
 use evy_host::contracts::OLLAMA;
 use evy_host::engine::{Engine, EngineHandle, EngineParts};
 use evy_host::model::{OllamaConfig, OllamaManager};
-use evy_host::runtime::docker::Docker;
 use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::store::Store;
 use evy_host::sync::SyncConfig;
@@ -34,9 +34,10 @@ use tokio::time::timeout;
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
-    ADAPTERS, ContainerGuard, Dir, LIVE, RECALL, fixture, inspect_store, live_config,
-    live_settings, refuse_approval_log,
+    ADAPTERS, Dir, LIVE, RECALL, fixture, inspect_store, live_config, live_settings,
+    refuse_approval_log,
 };
+use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_engine.json`. Generic waits are the shared test defaults
@@ -66,9 +67,10 @@ struct Fixture {
     recall_max: Duration,
     /// The Ollama runner `/api/ps` reports for the packaged model. The name differs by OS.
     runner: PerOs<String>,
-    /// Command line of the Hermes gateway process, which survives its ACP process.
+    /// Part of the Hermes gateway's command line; the gateway survives its ACP process.
     hermes_gateway: String,
-    scripts: Scripts,
+    /// Part of the command line of Hermes' disposable ACP process (`hermes -p evy acp`).
+    hermes_acp: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,17 +78,6 @@ struct Fixture {
 struct Hosts {
     a: String,
     b: String,
-}
-
-/// Shell scripts run with `docker exec <container> sh -c`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Scripts {
-    /// `pid: cmdline` of every process (the slim Hermes image has no `ps`).
-    processes: String,
-    /// Kills only the `hermes -p evy acp` process and prints how many it killed. The pattern is
-    /// split so the shell's own command line does not match it.
-    kill_hermes_acp: String,
 }
 
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -154,12 +145,11 @@ impl Host {
                 let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
                     (
                         RuntimeKind::Pi,
-                        Arc::new(PiAdapter::new(&config, &dir.host_id)) as Arc<dyn RuntimeAdapter>,
+                        Arc::new(PiAdapter::new(&config)) as Arc<dyn RuntimeAdapter>,
                     ),
                     (
                         RuntimeKind::Hermes,
-                        Arc::new(HermesAdapter::new(&config, &dir.host_id))
-                            as Arc<dyn RuntimeAdapter>,
+                        Arc::new(HermesAdapter::new(&config)) as Arc<dyn RuntimeAdapter>,
                     ),
                 ]);
                 let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(
@@ -492,10 +482,10 @@ fn contains_code(text: &str) -> bool {
 
 /// (a) The app's own `Engine::start`: Pi answers "pong"; a conversation and a turn are stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn chat_on_pi() {
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(&FX.hosts.a, &dir, None, Build::App);
     host.wait_ready(RuntimeKind::Pi).await;
     let snap = host.snapshot.borrow().clone();
@@ -531,10 +521,10 @@ async fn chat_on_pi() {
 /// (c) Two hosts: A (Pi) and B (Hermes) sync over loopback; B recalls a code told to A, and A sees
 /// B's turn and continues after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn two_hosts_share_the_conversation() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
-    let guard = ContainerGuard::new(&[&a_dir, &b_dir]);
+    let guard = RuntimeGuard::new([&a_dir.path, &b_dir.path]);
     let (mut a, mut b) = synced_pair(&a_dir, &b_dir).await;
 
     let told = a.prompt(None, &RECALL.plant).await;
@@ -577,10 +567,10 @@ async fn two_hosts_share_the_conversation() {
 
 /// (d) A shuts down while B is mid-turn: B finishes and answers again (Ollama stays up).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn a_host_quitting_mid_turn_on_the_other_does_not_stop_it() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
-    let guard = ContainerGuard::new(&[&a_dir, &b_dir]);
+    let guard = RuntimeGuard::new([&a_dir.path, &b_dir.path]);
     let (mut a, mut b) = synced_pair(&a_dir, &b_dir).await;
 
     let began = Instant::now();
@@ -612,10 +602,10 @@ async fn a_host_quitting_mid_turn_on_the_other_does_not_stop_it() {
 /// (e) Graceful shutdown during an active Hermes turn, then a new engine on the same data dir
 /// continues the same conversation (no blocked session).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -669,14 +659,14 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
 
 /// (f) While each runtime answers, `/api/ps` reports the packaged model on the runner this OS expects.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
     let runner = FX
         .runner
         .get(Os::current().expect("this operating system is supported"))
         .as_str();
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -729,61 +719,41 @@ fn peer_sync(name: &str, bind: SocketAddr, peer_id: &str, peer_addr: SocketAddr)
     sync
 }
 
-fn container(host: &Host) -> String {
-    host.snapshot
-        .borrow()
-        .runtime
-        .description
-        .as_ref()
-        .expect("runtime description")
-        .container
-        .clone()
+/// SIGKILL every process of the host's runtime at once, as a crash would.
+fn kill_runtime(dir: &Dir) {
+    let processes = processes_under(std::slice::from_ref(&dir.path));
+    assert!(!processes.is_empty(), "no runtime process to kill");
+    for (pid, _) in &processes {
+        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+    }
+    eprintln!("killed {processes:?}");
 }
 
-fn kill_container(name: &str) {
-    let docker = Docker::locate(live_settings().docker()).expect("docker");
-    let out = std::process::Command::new(docker.binary())
-        .args(["kill", name])
-        .output()
-        .expect("docker kill");
-    assert!(
-        out.status.success(),
-        "docker kill {name}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    eprintln!("killed {name}");
-}
-
-/// `pid: cmdline` of every process in the container (the slim Hermes image has no `ps`).
-fn container_processes(name: &str) -> String {
-    let docker = Docker::locate(live_settings().docker()).expect("docker");
-    let out = std::process::Command::new(docker.binary())
-        .args(["exec", name, "sh", "-c", &FX.scripts.processes])
-        .output()
-        .expect("docker exec");
-    String::from_utf8_lossy(&out.stdout).into_owned()
+/// `pid: command line` of every runtime process of the host.
+fn runtime_processes(dir: &Dir) -> String {
+    processes_under(std::slice::from_ref(&dir.path))
+        .into_iter()
+        .map(|(pid, cmd)| format!("{pid}: {cmd}\n"))
+        .collect()
 }
 
 /// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps
 /// running the turn).
-fn kill_hermes_acp(name: &str) {
-    let docker = Docker::locate(live_settings().docker()).expect("docker");
-    let out = std::process::Command::new(docker.binary())
-        .args(["exec", name, "sh", "-c", &FX.scripts.kill_hermes_acp])
-        .output()
-        .expect("docker exec");
-    let killed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    assert!(
-        out.status.success() && killed != "0",
-        "killing the ACP process in {name}: killed {killed:?}, {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    eprintln!("killed {killed} ACP process(es) in {name}");
+fn kill_hermes_acp(dir: &Dir) {
+    let acp: Vec<_> = processes_under(std::slice::from_ref(&dir.path))
+        .into_iter()
+        .filter(|(_, cmd)| cmd.contains(&FX.hermes_acp))
+        .collect();
+    assert!(!acp.is_empty(), "no Hermes ACP process to kill");
+    for (pid, _) in &acp {
+        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+    }
+    eprintln!("killed the ACP process(es) {acp:?}");
 }
 
 /// Wait until supervision has replaced a killed runtime.
 async fn wait_restarted(host: &mut Host, before: u32) {
-    host.wait_snap("runtime restarted after docker kill", TIMING.live(), |s| {
+    host.wait_snap("runtime restarted after a kill", TIMING.live(), |s| {
         s.runtime.restart_count > before
             && s.runtime.state == RuntimeState::Ready
             && s.switch.is_none()
@@ -795,10 +765,10 @@ async fn wait_restarted(host: &mut Host, before: u32) {
 /// (g) A switch requested while Pi is streaming waits for that reply to commit, refuses a new
 /// prompt, then Hermes answers in the same chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -863,10 +833,10 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
 /// (h) Two switch requests back to back: the second is refused, the first still completes, and
 /// the chat is still there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn a_second_switch_while_one_is_running_is_refused() {
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -909,10 +879,10 @@ async fn a_second_switch_while_one_is_running_is_refused() {
 /// (i) Hot-swap continuity: Pi → Hermes → Pi → Hermes, recalling the planted code after every
 /// switch; the stored chat keeps the first prompt and Pi's reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn switching_back_and_forth_three_times_keeps_recall() {
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -945,10 +915,10 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
 
 /// (j) B is shut down, A records a turn, B restarts, catches up, and continues on Hermes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
-    let guard = ContainerGuard::new(&[&a_dir, &b_dir]);
+    let guard = RuntimeGuard::new([&a_dir.path, &b_dir.path]);
     let (a_addr, b_addr) = (free_loopback_addr(), free_loopback_addr());
     let a_sync = peer_sync(&FX.hosts.a, a_addr, &b_dir.host_id, b_addr);
     let b_sync = peer_sync(&FX.hosts.b, b_addr, &a_dir.host_id, a_addr);
@@ -998,13 +968,13 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     guard.assert_none_left().await;
 }
 
-/// (k) `docker kill` mid-turn on Pi: the turn fails and is not stored, Pi comes back, and the
+/// (k) Pi killed mid-turn (SIGKILL to all its processes): the turn fails and is not stored, Pi comes back, and the
 /// earlier code is still recalled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -1021,7 +991,7 @@ async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
     let (_, _, start) = host.wait_started().await;
     host.wait_chunk(&conv).await;
     let restarts = host.snapshot.borrow().runtime.restart_count;
-    kill_container(&container(&host));
+    kill_runtime(&dir);
     let cut = host.finish(&conv, start, began).await;
     assert!(
         cut.turn_id.is_none(),
@@ -1040,13 +1010,13 @@ async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {
     guard.assert_none_left().await;
 }
 
-/// (l) `docker kill` Hermes while idle, then again mid-turn. Each time it comes back and the
+/// (l) Hermes killed (SIGKILL to all its processes) while idle, then again mid-turn. Each time it comes back and the
 /// planted code is still recalled. A blocked session would show up as a turn that never returns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -1059,7 +1029,7 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     let conv = told.conversation_id.clone();
 
     let restarts = host.snapshot.borrow().runtime.restart_count;
-    kill_container(&container(&host));
+    kill_runtime(&dir);
     wait_restarted(&mut host, restarts).await;
     let after_idle = host.prompt(Some(&conv), &RECALL.ask).await;
     assert_eq!(after_idle.runtime, RuntimeKind::Hermes);
@@ -1075,7 +1045,7 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
     let (_, _, start) = host.wait_started().await;
     host.wait_chunk(&conv).await;
     let restarts = host.snapshot.borrow().runtime.restart_count;
-    kill_container(&container(&host));
+    kill_runtime(&dir);
     let cut = host.finish(&conv, start, began).await;
     assert!(
         cut.turn_id.is_none(),
@@ -1100,13 +1070,13 @@ async fn killing_hermes_while_idle_and_mid_turn_keeps_history() {
 }
 
 /// (m) Only the ACP process dies mid-turn; the gateway keeps running the turn. The turn fails,
-/// supervision replaces the container (gracefully: a hard kill would leave the session behind a
+/// supervision replaces the gateway (gracefully: a hard kill would leave the session behind a
 /// stale lock), and the next prompt in the same chat answers quickly with the planted code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs the runtimes"]
 async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
     let dir = Dir::new();
-    let guard = ContainerGuard::new(&[&dir]);
+    let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -1122,15 +1092,12 @@ async fn killing_only_the_hermes_acp_process_mid_turn_keeps_history() {
     host.send_prompt(Some(&conv), &FX.long);
     let (_, _, start) = host.wait_started().await;
     host.wait_chunk(&conv).await;
-    let name = container(&host);
     let (restarts, started_at) = {
         let snap = host.snapshot.borrow();
         (snap.runtime.restart_count, snap.runtime.started_at_ms)
     };
-    eprintln!("processes before:\n{}", container_processes(&name));
-    kill_hermes_acp(&name);
-    let after = container_processes(&name);
-    eprintln!("processes after:\n{after}");
+    kill_hermes_acp(&dir);
+    let after = runtime_processes(&dir);
     assert!(
         after.contains(&FX.hermes_gateway),
         "the gateway should still be running: {after}"

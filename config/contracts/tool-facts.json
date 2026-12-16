@@ -20,26 +20,6 @@
       "bash": {
         "route": "shell",
         "command": "command"
-      },
-      "browser_open": {
-        "route": "browser",
-        "local": false
-      },
-      "browser_navigate": {
-        "route": "browser",
-        "local": false
-      },
-      "browser_click": {
-        "route": "browser",
-        "local": false
-      },
-      "browser_fill": {
-        "route": "browser",
-        "local": true
-      },
-      "browser_close": {
-        "route": "browser",
-        "local": true
       }
     },
     "hermes": {
@@ -79,6 +59,7 @@
   },
   "shell": {
     "nature": "workspace",
+    "unestablished": "unestablished",
     "read_only": [
       "pwd",
       "ls",
@@ -94,13 +75,274 @@
     "option_prefix": "-"
   },
   "browser": {
+    "tools": {
+      "mcp__chrome_devtools__click": {
+        "route": "browser",
+        "step": "page",
+        "effect": "submit",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__close_page": {
+        "route": "browser",
+        "step": "close",
+        "effect": "organize",
+        "page": "pageId",
+        "lists_pages": true
+      },
+      "mcp__chrome_devtools__drag": {
+        "route": "browser",
+        "step": "page",
+        "effect": "submit",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__emulate": {
+        "route": "browser",
+        "step": "page",
+        "effect": "run",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__evaluate_script": {
+        "route": "browser",
+        "step": "page",
+        "effect": "run",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__fill": {
+        "route": "browser",
+        "step": "page",
+        "effect": "submit",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__fill_form": {
+        "route": "browser",
+        "step": "page",
+        "effect": "submit",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__get_console_message": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__get_css_styles": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__get_devtools_comments": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__get_network_request": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__handle_dialog": {
+        "route": "browser",
+        "step": "page",
+        "effect": "submit",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__hover": {
+        "route": "browser",
+        "step": "page",
+        "effect": "run",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__lighthouse_audit": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__list_console_messages": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__list_network_requests": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__list_pages": {
+        "route": "browser",
+        "step": "list",
+        "effect": "read",
+        "lists_pages": true
+      },
+      "mcp__chrome_devtools__navigate_page": {
+        "route": "browser",
+        "step": "navigate",
+        "effect": "read",
+        "address": "url",
+        "page": "pageId",
+        "lists_pages": true
+      },
+      "mcp__chrome_devtools__new_page": {
+        "route": "browser",
+        "step": "navigate",
+        "effect": "read",
+        "address": "url",
+        "lists_pages": true
+      },
+      "mcp__chrome_devtools__open_devtools": {
+        "route": "browser",
+        "step": "page",
+        "effect": "run",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__performance_analyze_insight": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__performance_start_trace": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__performance_stop_trace": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__press_key": {
+        "route": "browser",
+        "step": "page",
+        "effect": "submit",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__resize_page": {
+        "route": "browser",
+        "step": "page",
+        "effect": "run",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__resolve_devtools_comment": {
+        "route": "browser",
+        "step": "page",
+        "effect": "run",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__reveal_in_devtools": {
+        "route": "browser",
+        "step": "page",
+        "effect": "run",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__screencast_start": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__screencast_stop": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__select_page": {
+        "route": "browser",
+        "step": "page",
+        "effect": "organize",
+        "page": "pageId",
+        "lists_pages": true
+      },
+      "mcp__chrome_devtools__set_logpoints": {
+        "route": "browser",
+        "step": "page",
+        "effect": "run",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__take_heapsnapshot": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__take_screenshot": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__take_snapshot": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__type_text": {
+        "route": "browser",
+        "step": "page",
+        "effect": "submit",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__upload_file": {
+        "route": "browser",
+        "step": "page",
+        "effect": "submit",
+        "page": "pageId"
+      },
+      "mcp__chrome_devtools__wait_for": {
+        "route": "browser",
+        "step": "page",
+        "effect": "read",
+        "page": "pageId"
+      }
+    },
     "schemes": [
       "http",
       "https"
     ],
-    "public_nature": "browsing",
-    "signed_in_nature": "profile",
-    "protected_origins": {}
+    "nature": "browsing",
+    "unestablished": "unestablished",
+    "subjects": {
+      "accounts": "profile",
+      "banking": "banking",
+      "browsing": "browsing",
+      "calendar": "calendar",
+      "contacts": "contacts",
+      "credentials": "credentials",
+      "dining": "dining",
+      "documents": "notes",
+      "education": "coursework",
+      "email": "correspondence",
+      "files": "owner_files",
+      "health": "medical_record",
+      "messaging": "discussion",
+      "photos": "album",
+      "shopping": "shopping",
+      "software": "software",
+      "taxes": "tax_return",
+      "travel": "itinerary",
+      "unknown": "unestablished"
+    },
+    "page_list": {
+      "heading": "## Pages",
+      "section_prefix": "## ",
+      "separator": ": ",
+      "address_open": " (",
+      "address_close": ")",
+      "selected": " [selected]",
+      "suffixes": [
+        " isolatedContext=",
+        " webauthn="
+      ]
+    }
   },
   "reasons": {
     "declined": "declined",

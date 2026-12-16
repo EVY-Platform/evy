@@ -4,7 +4,7 @@
 //!
 //! Run with
 //! `cargo test -p evy-host --test live_hermes_files -- --ignored --nocapture --test-threads=1`.
-//! The fixture check needs no Docker.
+//! The fixture check needs no install.
 //!
 //! The scripted model and waits match `live_tools`. Question wording is
 //! `config/contracts/approval-text.json` (`native.edit.question`, `native.read.question`).
@@ -14,9 +14,7 @@ use std::sync::{Arc, LazyLock};
 
 use evy_host::api::{
     ApprovalKey, AuditOutcome, Command, Event, HistoryRequest, LogLevel, LogLine, OwnerDecision,
-    RuntimeState,
 };
-use evy_host::config::HostConfig;
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::policy::ToolGroup;
@@ -26,7 +24,11 @@ use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ContainerGuard, Dir, fixture, inspect_store};
+use support::live::{
+    Dir, fixture, host_config, inspect_store, send_prompt, shut_down, wait_until_ready,
+};
+use support::permission_capture::Capture;
+use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
@@ -132,27 +134,25 @@ fn planted_edit_is_the_replacement_the_script_asks_for() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
+#[ignore = "installs Hermes"]
 async fn packaged_hermes_reads_then_edits_are_separate_questions() {
     let model = ModelFixture::start(Arc::new(FileScript)).await;
     let dir = Dir::new();
-    let containers = ContainerGuard::new(&[&dir]);
+    let runtimes = RuntimeGuard::new([&dir.path]);
     let settings = model
         .settings
         .clone()
         .with_native_tools(RuntimeKind::Hermes, &[ToolGroup::Files])
         .expect("the files group is available");
-    let mut config = HostConfig::new(&FX.host_name, &dir.path).with_settings(settings);
-    config.runtime = Some(RuntimeKind::Hermes);
-    config.no_relay = true;
+    let config = host_config(&FX.host_name, &dir.path, settings, RuntimeKind::Hermes);
     let workspace = config.layout().hermes_workspace();
     let inspect = config.clone();
     let mut host = Engine::start(config).unwrap();
     let store = inspect_store(&inspect);
-    wait_ready(&mut host).await;
+    wait_until_ready(&mut host, RuntimeKind::Hermes).await;
     plant(&workspace);
 
-    prompt(&host, &FX.prompt);
+    send_prompt(&host, None, &FX.prompt);
     let (conversation_id, turn_id, asked) = wait_turn(&mut host).await;
     eprintln!("[hermes] read then edits: {} questions", asked.len());
     assert_eq!(
@@ -209,14 +209,12 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
     assert!(turn.assistant_text.contains(&FX.other.path));
     assert!(turn.assistant_text.contains(&FX.denied));
 
-    host.commands.send(Command::Shutdown).unwrap();
-    timeout(TIMING.shutdown(), host.done)
-        .await
-        .expect("engine shutdown timed out")
-        .expect("engine dropped shutdown notification");
-    containers.assert_none_left().await;
+    shut_down(host).await;
+    runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();
+    let private = [&FX.marker, &FX.file.path, &FX.other.path];
+    Capture::engine(&inspect, &private.map(String::as_str)).save();
 }
 
 /// One owner question this turn already answered.
@@ -224,40 +222,6 @@ struct Asked {
     key: ApprovalKey,
     path: String,
     decision: OwnerDecision,
-}
-
-fn prompt(host: &EngineHandle, text: &str) {
-    host.commands
-        .send(Command::SendPrompt {
-            conversation_id: None,
-            text: text.to_owned(),
-        })
-        .unwrap();
-}
-
-async fn wait_ready(host: &mut EngineHandle) {
-    let state = timeout(
-        TIMING.live(),
-        host.snapshot.wait_for(|snapshot| {
-            snapshot.runtime.kind == RuntimeKind::Hermes
-                && snapshot.switch.is_none()
-                && matches!(
-                    snapshot.runtime.state,
-                    RuntimeState::Ready | RuntimeState::Failed { .. }
-                )
-        }),
-    )
-    .await
-    .map(|result| result.map(|snapshot| snapshot.runtime.state.clone()));
-    while let Ok(event) = host.events.try_recv() {
-        note(&event);
-    }
-    assert!(
-        state.is_ok(),
-        "hermes readiness timed out: {:?}",
-        host.snapshot.borrow()
-    );
-    assert_eq!(state.unwrap().unwrap(), RuntimeState::Ready);
 }
 
 async fn wait_turn(host: &mut EngineHandle) -> (String, String, Vec<Asked>) {
@@ -351,12 +315,6 @@ fn plant(workspace: &std::path::Path) {
     let path = workspace.join(&FX.file.path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &FX.file.content).unwrap();
-}
-
-fn note(event: &Event) {
-    if let Event::Log(line) = event {
-        note_log(line);
-    }
 }
 
 fn note_log(line: &LogLine) {

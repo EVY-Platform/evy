@@ -1,16 +1,16 @@
-//! Data dirs, container cleanup and the shared fixtures of the tests that start real runtime
-//! containers (`config/fixtures/host/{live,recall,live-adapters}.json`).
+//! Data dirs, engine helpers and the shared fixtures of the tests that start the real
+//! runtimes (`config/fixtures/host/{live,recall,live-adapters}.json`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use evy_host::acp::TurnEvent;
-use evy_host::api::{LogLevel, LogLine};
+use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
+use evy_host::api::{Command, LogLevel, LogLine, RuntimeState};
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
-use evy_host::contracts::ACP;
-use evy_host::runtime::docker::Docker;
-use evy_host::runtime::{RuntimeKind, container_name};
+use evy_host::contracts::{ACP, RUNTIMES};
+use evy_host::engine::EngineHandle;
+use evy_host::runtime::RuntimeKind;
 use evy_host::store::Store;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -51,7 +51,15 @@ pub fn refuse_approval_log(line: &LogLine) {
 pub struct Live {
     /// Name of the host data dir inside a test's temp dir.
     pub data_dir: String,
+    /// Below `target/tmp`: the runtime installs every live test shares, so each runtime is
+    /// downloaded and built once, not once per test.
+    pub installs_dir: String,
+    /// Below `target/tmp`: where the live suites write the classifier inputs they captured
+    /// (`support::permission_capture`).
+    pub permission_capture: String,
     pub pong: Pong,
+    /// How the benchmarks unload the model before timing a cold call.
+    pub unload: Unload,
 }
 
 /// A liveness prompt and the word its reply must contain (case-insensitive).
@@ -60,6 +68,14 @@ pub struct Live {
 pub struct Pong {
     pub prompt: String,
     pub reply: String,
+}
+
+/// An Ollama request that unloads a model at once.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unload {
+    pub path: String,
+    pub keep_alive: u64,
 }
 
 impl Pong {
@@ -122,9 +138,19 @@ pub fn live_settings() -> Settings {
     Settings::resolve(&Environment::from_process()).expect("the EVY_* environment is invalid")
 }
 
-/// A host config on [`live_settings`].
-pub fn live_config(name: &str, path: &std::path::Path) -> HostConfig {
-    HostConfig::new(name, path).with_settings(live_settings())
+/// A host config on [`live_settings`], with the shared runtime installs.
+pub fn live_config(name: &str, path: &Path) -> HostConfig {
+    shared_installs(HostConfig::new(name, path).with_settings(live_settings()))
+}
+
+/// `config` with the runtime installs every live test shares (never the owner's data folder),
+/// and the classifier library `scripts/fetch-classifier.sh` put in the repository's `target`.
+pub fn shared_installs(mut config: HostConfig) -> HostConfig {
+    config.runtime_installs = Some(Path::new(env!("CARGO_TARGET_TMPDIR")).join(&LIVE.installs_dir));
+    config.classifier_library = Some(evy_host::engine::fetched_library_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    ));
+    config
 }
 
 /// A second connection to the engine's database, for assertions only.
@@ -134,7 +160,7 @@ pub fn inspect_store(config: &HostConfig) -> Store {
 }
 
 /// A fresh data dir under `target/tmp` with its host key already created (so the test knows the
-/// host ID and container names before the engine starts).
+/// host ID before the engine starts).
 pub struct Dir {
     _tmp: Option<tempfile::TempDir>,
     pub path: PathBuf,
@@ -152,78 +178,137 @@ impl Dir {
             host_id,
         }
     }
+}
 
-    fn containers(&self) -> Vec<(RuntimeKind, String)> {
-        RuntimeKind::ALL
-            .iter()
-            .map(|k| (*k, container_name(&self.host_id, *k)))
-            .collect()
+/// A host config for `kind` on `settings`, with the shared runtime installs and relays off, so
+/// the test stays on this machine.
+pub fn host_config(name: &str, dir: &Path, settings: Settings, kind: RuntimeKind) -> HostConfig {
+    let mut config = shared_installs(HostConfig::new(name, dir).with_settings(settings));
+    config.runtime = Some(kind);
+    config.no_relay = true;
+    config
+}
+
+/// `kind`'s workspace: its working folder and every session's cwd.
+pub fn workspace(layout: &DataLayout, kind: RuntimeKind) -> PathBuf {
+    match kind {
+        RuntimeKind::Pi => layout.pi_workspace(),
+        RuntimeKind::Hermes => layout.hermes_workspace(),
     }
 }
 
-/// Removes every container of the given hosts on drop (also on panic): Hermes gets a graceful
-/// `docker stop` first so its gateway releases session locks.
-pub struct ContainerGuard {
-    containers: Vec<(RuntimeKind, String)>,
+/// Waits until `host` runs `kind`, ready, with no switch under way; fails at once when the
+/// runtime fails instead.
+pub async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind) {
+    let state = tokio::time::timeout(
+        TIMING.live(),
+        host.snapshot.wait_for(|snapshot| {
+            snapshot.runtime.kind == kind
+                && snapshot.switch.is_none()
+                && matches!(
+                    snapshot.runtime.state,
+                    RuntimeState::Ready | RuntimeState::Failed { .. }
+                )
+        }),
+    )
+    .await
+    .map(|result| result.map(|snapshot| snapshot.runtime.state.clone()));
+    assert!(
+        matches!(state, Ok(Ok(RuntimeState::Ready))),
+        "{kind} did not become ready ({state:?}): {:?}",
+        host.snapshot.borrow()
+    );
 }
 
-impl ContainerGuard {
-    pub fn new(dirs: &[&Dir]) -> ContainerGuard {
-        ContainerGuard {
-            containers: dirs.iter().flat_map(|d| d.containers()).collect(),
-        }
-    }
-
-    fn names(&self) -> impl Iterator<Item = &String> {
-        self.containers.iter().map(|(_, name)| name)
-    }
-
-    /// (g) None of this test's containers is left.
-    pub async fn assert_none_left(&self) {
-        let docker = Docker::locate(live_settings().docker()).expect("docker");
-        // `docker run --rm` (Pi) may still be removing a container for a moment.
-        let deadline = Instant::now() + TIMING.timeout();
-        loop {
-            let mut left = Vec::new();
-            for name in self.names() {
-                left.extend(
-                    docker
-                        .ps_names(name)
-                        .await
-                        .unwrap()
-                        .into_iter()
-                        .filter(|n| n == name),
-                );
-            }
-            if left.is_empty() {
-                eprintln!(
-                    "no container left of {:?}",
-                    self.names().collect::<Vec<_>>()
-                );
-                return;
-            }
-            assert!(Instant::now() < deadline, "containers left: {left:?}");
-            tokio::time::sleep(TIMING.poll()).await;
-        }
-    }
+/// Sends `text` as the owner's prompt, in `conversation_id` or in a new chat.
+pub fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
+    host.commands
+        .send(Command::SendPrompt {
+            conversation_id,
+            text: text.to_owned(),
+        })
+        .unwrap();
 }
 
-impl Drop for ContainerGuard {
-    fn drop(&mut self) {
-        let settings = live_settings();
-        let Ok(docker) = Docker::locate(settings.docker()) else {
-            return;
-        };
-        let stop_timeout = settings.hermes().stop_timeout_secs.to_string();
-        for (kind, name) in &self.containers {
-            if *kind == RuntimeKind::Hermes {
-                let _ = std::process::Command::new(docker.binary())
-                    .args(["stop", "-t", &stop_timeout, name])
-                    .output();
+/// Shuts `host`'s engine down gracefully, within the shutdown wait.
+pub async fn shut_down(host: EngineHandle) {
+    host.commands.send(Command::Shutdown).unwrap();
+    tokio::time::timeout(TIMING.shutdown(), host.done)
+        .await
+        .expect("engine shutdown timed out")
+        .expect("engine dropped shutdown notification");
+}
+
+/// A fresh session id, as the engine chooses one for an import.
+pub fn imported_session_id() -> String {
+    format!(
+        "{}{}",
+        RUNTIMES.imported_session_prefix,
+        uuid::Uuid::now_v7()
+    )
+}
+
+/// What a runtime sent back for one prompt.
+#[derive(Debug)]
+pub struct Reply {
+    pub text: String,
+    pub outcome: TurnOutcome,
+    /// From sending the prompt to the first message chunk.
+    pub first_chunk: Option<Duration>,
+    /// The last context usage reported: `(used, size)` tokens.
+    pub usage: Option<(u64, u64)>,
+}
+
+/// Sends `text` in `session_id` straight to a runtime and collects its reply until the turn
+/// ends. Fails on any permission request.
+pub async fn collect_reply(conn: &AcpConnection, session_id: &str, text: &str) -> Reply {
+    let started = Instant::now();
+    let mut rx = conn.prompt(session_id, text);
+    let mut reply = Reply {
+        text: String::new(),
+        outcome: TurnOutcome::Failed("stream ended without Done".into()),
+        first_chunk: None,
+        usage: None,
+    };
+    tokio::time::timeout(TIMING.live(), async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                TurnEvent::MessageChunk(chunk) => {
+                    reply.first_chunk.get_or_insert_with(|| started.elapsed());
+                    reply.text.push_str(&chunk);
+                }
+                TurnEvent::Usage { used, size } => reply.usage = Some((used, size)),
+                TurnEvent::Done(outcome) => {
+                    reply.outcome = outcome;
+                    return;
+                }
+                other => refuse_approval(&other),
             }
-            let _ = std::process::Command::new(docker.binary())
-                .args(["rm", "-f", name])
-                .output();
         }
-    }
+    })
+    .await
+    .expect("the prompt timed out");
+    eprintln!("  reply in {:.2?}: {reply:?}", started.elapsed());
+    reply
+}
+
+/// Unloads the agent's model from Ollama, so the next call measures a cold start.
+pub async fn unload_model(settings: &Settings) {
+    let unload = &LIVE.unload;
+    let model = settings.model();
+    let body = serde_json::json!({ "model": model.id(), "keep_alive": unload.keep_alive });
+    let _ = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}{}", model.ollama().base(), unload.path))
+        .json(&body)
+        .send()
+        .await;
+}
+
+/// The `p`th percentile of `sorted`; `None` when it is empty.
+pub fn percentile(sorted: &[Duration], p: usize) -> Option<Duration> {
+    let last = sorted.len().checked_sub(1)?;
+    Some(sorted[(sorted.len() * p / 100).min(last)])
 }

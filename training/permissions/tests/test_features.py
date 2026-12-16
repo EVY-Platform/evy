@@ -13,6 +13,7 @@ import features
 REPO = Path(__file__).resolve().parents[3]
 CONTRACT = REPO / "config/contracts/permission-features.json"
 FIXTURES = REPO / "config/fixtures/host/permission-features.json"
+PROJECTION = REPO / "config/contracts/permission-projection.json"
 ORDER = (
     "route", "operation", "resource_kind", "document_category",
     "workspace_relation", "authentication", "destination", "audience_change",
@@ -150,3 +151,30 @@ class FeatureContract(unittest.TestCase):
                 projected = features.project(row["features"])
                 self.assertEqual(projected, [row["features"][name] for name in features.COLUMNS])
                 self.assertTrue(all(" " not in value for value in projected))
+
+
+class HostProjection(unittest.TestCase):
+    """The host's projected features encode here as in Rust, and its evidence rule names only
+    words of the contract."""
+
+    def test_host_features_encode_to_the_hosts_vectors(self):
+        document = json.loads(FIXTURES.read_text(encoding="utf-8"))
+        self.assertTrue(document["projections"])
+        for row in document["projections"]:
+            with self.subTest(name=row["name"]):
+                self.assertEqual(list(row["features"]), list(features.COLUMNS))
+                self.assertEqual(features.project(row["features"]), row["vector"])
+
+    def test_projection_rejects_words_outside_the_contract(self):
+        features.load_projection()
+        document = json.loads(PROJECTION.read_text(encoding="utf-8"))
+        broken = json.loads(json.dumps(document))
+        broken["evidence"]["verified"] = "teleport"
+        unknown = json.loads(json.dumps(document))
+        unknown["evidence"]["requires"].append("button_caption")
+        for rules in (broken, unknown):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "permission-projection.json"
+                path.write_text(json.dumps(rules), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    features.load_projection(path)

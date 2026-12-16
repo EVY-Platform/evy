@@ -1,6 +1,6 @@
 """EVY's gate for Hermes' native tools, and the launcher of the gateway that runs them.
 
-The host stages this file read-only, outside both of Hermes' writable mounts, and launches the
+The host stages this file read-only, outside both of Hermes' writable folders, and launches the
 gateway through it only while a native tool group is on and the staged copy matches the digest
 EVY packaged:
 
@@ -15,15 +15,30 @@ This module replaces that method with one that, for each call:
 
 - passes EVY's own MCP tools through (EVY's tool server checks them itself);
 - refuses every other tool that is not an enabled native tool, without asking;
-- for an enabled tool, resolves the paths it touches to absolute workspace paths, refuses any
-  that leave the workspace or pass through a link, and asks EVY (``prepare``) with those
+- for an enabled file tool, resolves the paths it touches to absolute workspace paths, refuses
+  any that leave the workspace or pass through a link, and asks EVY (``prepare``) with those
   arguments, the working directory and, for a change, the exact version reviewed in the native question;
+- for a command (``terminal``), asks EVY with the call's own arguments and the workspace;
+- for a browser tool (when the browser group is on: the tools of the browser's own MCP server,
+  which the profile names only when this gate is launched), asks EVY with the call's own
+  arguments and claims those same arguments; its result is reported with the reply text of the
+  tools whose reply lists the open pages, so EVY knows each page's address, and a result saying
+  the server could not reach the browser gains the one step the owner takes, in plain words;
 - just before the handler runs, rebuilds the same arguments from the file as it is now, refuses
   if they differ (a stale diff), ``claim``s the operation and only then runs Hermes' handler on
   the resolved absolute paths, then reports the outcome (``complete``).
 
-Commands (``terminal``) would need an isolated executor the host does not provide: they are
-refused, as is ``process_manage``. Saved command exceptions are never consulted.
+A command runs as the owner, in the workspace: its environment has the owner's ``HOME`` and
+``PATH`` and none of Hermes' own variables or this gate's (``_make_run_env`` is wrapped, and so is
+the background runner's ``_spawn_env``). Every command, in the foreground or in the background,
+carries this launch's mark (``commands.mark``: one variable, and the mark file its shell holds
+open), and so does everything it starts: a background command keeps running after the turn and
+after Stop, and EVY ends every marked process when the runtime stops. If Hermes flags a command
+EVY already let through and asks about it, the gate gives Hermes' one-time answer ("once") for
+that exact command: nothing is saved for the session or for good. Hermes' own floor still refuses
+what it always refuses. ``process_manage`` stays refused, and saved command exceptions are emptied
+at every start and never consulted. In Phase 1 a command can reach whatever the owner can: EVY's
+check is information about what it touches, not a boundary.
 
 Fail closed: the gateway exists only through this launcher; an unreadable config stops the
 launch; a policy directory the gateway could write to turns every native tool off; an
@@ -32,12 +47,14 @@ unreachable, failing or malformed answer from EVY denies the call.
 Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON file
 the host writes beside it for this launch; ``EVY_GATE_CONFIG`` names that file.
 """
+from collections import Counter
 from contextvars import ContextVar
 import hashlib
 import json
 import os
 import stat
 import sys
+import threading
 import urllib.request
 import uuid
 
@@ -53,6 +70,7 @@ def load_config():
         # The gate and its credential must be out of reach of what the gate checks.
         print(f"{config['policy_dir']} is writable: EVY's gate keeps native tools off", file=sys.stderr)
         config["tools"] = []
+        config.pop("browser", None)
     return config
 
 
@@ -95,6 +113,11 @@ def canonical(value):
 
 
 def located(fd):
+    """Where an open descriptor really is: from /proc on Linux, from F_GETPATH on macOS."""
+    if sys.platform == "darwin":
+        import fcntl
+
+        return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
     return os.readlink(f"/proc/self/fd/{fd}")
 
 
@@ -234,12 +257,43 @@ def decided(config, name, args):
     # body, or a cross-profile write.
     if any(resolved.get(key) for key in config["refused_arguments"].get(name) or []):
         raise Refused(config["gate"]["messages"]["different"])
+    if name in config["command_tools"] or name in browser_tools(config):
+        return resolved
     path = resolve(config, resolved[keys["path"]])
     check_path(config, path)
     resolved[keys["path"]] = path
     if name in changes:
         resolved[keys["target"]] = version(config, path)
     return resolved
+
+
+def browser_tools(config):
+    """The browser tools the group turns on (none when it is off)."""
+    return set((config.get("browser") or {}).get("tools") or [])
+
+
+def browser_reply(config, result):
+    """What a browser tool's result as Hermes returns it (``{"result": ...}`` or ``{"error": ...}``)
+    says: its text, whether it failed, and the result to return, with the owner's one step added
+    when the server could not reach the browser."""
+    try:
+        parsed = json.loads(result) if isinstance(result, str) else result
+    except ValueError:
+        parsed = None
+    failed = isinstance(parsed, dict) and "error" in parsed
+    key = "error" if failed else "result"
+    if isinstance(parsed, dict):
+        value = parsed.get(key)
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+    else:
+        text = str(result)
+    server = config["browser"]["server"]
+    if not any(marker in text for marker in server["unreachable"]):
+        return text, failed, result
+    if isinstance(result, str) and isinstance(parsed, dict) and key in parsed:
+        parsed[key] = f"{parsed[key]}\n\n{server['first_step']}"
+        return text, failed, json.dumps(parsed, ensure_ascii=False)
+    return text, failed, f"{result}\n\n{server['first_step']}"
 
 
 def preview_matches(config, proposal, baseline):
@@ -254,75 +308,157 @@ def preview_matches(config, proposal, baseline):
     return hashlib.sha256(raw).hexdigest() == baseline["sha256"] and text == proposal.old_text
 
 
-def install(config):
-    """Put EVY's check in front of every registry handler."""
-    from tools.mcp.schema import mcp_prefixed_tool_name
-    from tools.registry import ToolRegistry, tool_error
+def command_environment(config, env):
+    """A command's environment: Hermes', without Hermes' own variables, with the owner's ``HOME``
+    and ``PATH`` and this launch's mark."""
+    commands = config["commands"]
+    prefixes = tuple(commands["unset_prefixes"])
+    kept = {name: value for name, value in env.items()
+            if name not in commands["unset"] and not name.startswith(prefixes)}
+    mark = commands.get("mark")
+    return {**kept, **commands["set"], **({mark["variable"]: mark["value"]} if mark else {})}
 
-    execute = ToolRegistry.dispatch
-    gate = config["gate"]
-    messages = gate["messages"]
-    keys = gate["argument_keys"]
-    protocol = config["protocol"]
-    enabled = set(config["tools"]) - set(config["blocked"])
-    changes = set(config["changes"])
-    probe = config["gate"]["argument_keys"]["path"]
-    sample = mcp_prefixed_tool_name(config["mcp_server"], probe)
-    evy_tools = sample[: len(sample) - len(probe)]  # Hermes' prefix of every tool of EVY's server
 
-    # The pinned tools.calls imports this guard inside each call. Keep the native
-    # approval local to that call, separate from EVY's prepare and claim.
-    from acp_adapter import edit_approval
-    from gateway.session_local_editor import request_editor_edit
+def marked_command(config, command):
+    """The shell text that runs ``command`` holding this launch's mark file open."""
+    mark = config["commands"].get("mark")
+    return (mark["prefix"] if mark else "") + command
 
-    require = edit_approval.maybe_require_edit_approval
-    reviewed = ContextVar("evy_reviewed_edit", default=None)
 
-    def review(name, args):
-        reviewed.set(None)
-        if name not in changes:
-            return require(name, args)
-        if name not in enabled:
-            return tool_error(messages["not_enabled"])
-        if edit_approval._EDIT_APPROVAL_REQUESTER.get() is not request_editor_edit:
-            return tool_error(messages["permissive_editor"])
+class Permitted:
+    """The commands EVY let through and that are running now: Hermes' own question about one of
+    them gets its one-time answer."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.commands = Counter()
+
+    def add(self, command):
+        with self.lock:
+            self.commands[command] += 1
+
+    def remove(self, command):
+        with self.lock:
+            self.commands[command] -= 1
+            if self.commands[command] <= 0:
+                del self.commands[command]
+
+    def __contains__(self, command):
+        with self.lock:
+            return self.commands[command] > 0
+
+
+def install_commands(config, permitted):
+    """Commands run as the owner, and Hermes' question about a command EVY let through is
+    answered once."""
+    from approval import gate as approvals
+    from terminal_backends import local
+    from terminal_backends.process_registry import ProcessRegistry
+
+    make_run_env = local._make_run_env
+    local._make_run_env = lambda env: command_environment(config, make_run_env(env))
+
+    # A foreground command: ``[bash, ..., "-c", script]``, with the environment built above.
+    scope_foreground = local._foreground_scope_argv
+
+    def marked_foreground(args, run_env):
+        mark = config["commands"].get("mark")
+        if mark and run_env.get(mark["variable"]) == mark["value"] and args:
+            args = [*args[:-1], marked_command(config, args[-1])]
+        return scope_foreground(args, run_env)
+
+    local._foreground_scope_argv = marked_foreground
+
+    # A background command: ``[shell, "-lic", "set +m; " + command]`` and its own environment.
+    spawn_env = ProcessRegistry._spawn_env
+    ProcessRegistry._spawn_env = staticmethod(lambda env_vars: command_environment(config, spawn_env(env_vars)))
+    scope_background = ProcessRegistry._scope_argv
+    ProcessRegistry._scope_argv = lambda self, session, command, *rest: scope_background(
+        self, session, marked_command(config, command), *rest)
+
+    ask_human = approvals._ask_human
+
+    def answered(spec, *, command, description, session_key, **rest):
+        if spec is approvals._COMMAND_GATE and command in permitted:
+            # What Hermes does for "once": nothing saved, the denial tally reset.
+            return approvals._user_approved(session_key, description)
+        return ask_human(spec, command=command, description=description, session_key=session_key, **rest)
+
+    approvals._ask_human = answered
+
+
+class Gate:
+    """EVY's check in front of Hermes' registry handlers, for one launch."""
+
+    def __init__(self, config, execute, tool_error, evy_tools):
+        self.config = config
+        self.execute = execute  # Hermes' own dispatch
+        self.tool_error = tool_error
+        self.evy_tools = evy_tools  # Hermes' prefix of every tool of EVY's server
+        self.messages = config["gate"]["messages"]
+        self.keys = config["gate"]["argument_keys"]
+        enabled = set(config["tools"]) - set(config["blocked"])
+        self.changes = set(config["changes"])
+        self.commands = set(config["command_tools"]) & enabled
+        self.browsing = browser_tools(config)
+        self.enabled = enabled | self.browsing
+        self.replies = set((config.get("browser") or {}).get("reply_tools") or []) & self.browsing
+        self.permitted = Permitted()
+        # The edit Hermes' own review approved in this call, as ``(name, canonical arguments)``.
+        self.reviewed = ContextVar("evy_reviewed_edit", default=None)
+
+    def guard_edits(self, edit_approval, request_editor_edit):
+        """Hermes' edit approval guard, with EVY's check in front."""
+        self.edit_approval = edit_approval
+        self.request_editor_edit = request_editor_edit
+        self.require = edit_approval.maybe_require_edit_approval
+        return self.review
+
+    def review(self, name, args):
+        self.reviewed.set(None)
+        if name not in self.changes:
+            return self.require(name, args)
+        if name not in self.enabled:
+            return self.tool_error(self.messages["not_enabled"])
+        if self.edit_approval._EDIT_APPROVAL_REQUESTER.get() is not self.request_editor_edit:
+            return self.tool_error(self.messages["permissive_editor"])
         try:
             # Resolve and confine the path before Hermes reads a preview. Build
             # the proposal from exactly the arguments the handler would receive.
-            checked = decided(config, name, args)
+            checked = decided(self.config, name, args)
             snapshot = canonical(checked)
-            baseline = checked.pop(keys["target"])
+            baseline = checked.pop(self.keys["target"])
 
             def ask_once(proposal):
-                if proposal.path != checked[keys["path"]] or proposal.paths:
+                if proposal.path != checked[self.keys["path"]] or proposal.paths:
                     return False
-                if not preview_matches(config, proposal, baseline):
+                if not preview_matches(self.config, proposal, baseline):
                     return False
-                if not request_editor_edit(proposal):
+                if not self.request_editor_edit(proposal):
                     return False
-                reviewed.set((name, snapshot))
+                self.reviewed.set((name, snapshot))
                 return True
 
             # Leave proposal construction, denial text and guard errors to the pinned
             # adapter. A guard returning without a real approval leaves no binding.
-            token = edit_approval.set_edit_approval_requester(ask_once)
+            token = self.edit_approval.set_edit_approval_requester(ask_once)
             try:
-                return require(name, checked)
+                return self.require(name, checked)
             finally:
-                edit_approval.reset_edit_approval_requester(token)
+                self.edit_approval.reset_edit_approval_requester(token)
         except Refused as refused:
-            return tool_error(str(refused))
+            return self.tool_error(str(refused))
         except Exception:
-            return tool_error(messages["unavailable"])
+            return self.tool_error(self.messages["unavailable"])
 
-    edit_approval.maybe_require_edit_approval = review
-
-    def gated(self, name, args, kwargs):
+    def gated(self, registry, name, args, kwargs):
+        config, gate, keys, messages = self.config, self.config["gate"], self.keys, self.messages
+        protocol = config["protocol"]
         args = args if isinstance(args, dict) else {}
-        approval = reviewed.get()
-        reviewed.set(None)
+        approval = self.reviewed.get()
+        self.reviewed.set(None)
         arguments = decided(config, name, args)
-        if name in changes and approval != (name, canonical(arguments)):
+        if name in self.changes and approval != (name, canonical(arguments)):
             raise Refused(messages["changed"])
         try:
             answer = ask(config, protocol["verbs"]["prepare"], {
@@ -355,33 +491,69 @@ def install(config):
 
         run = {name_: value for name_, value in final.items() if name_ != keys["target"]}
         outcome = protocol["outcomes"]["unknown"]
+        reply = None
         try:
             # A file can change while EVY commits the claim.
-            if name in changes and version(config, run[keys["path"]]) != final[keys["target"]]:
+            if name in self.changes and version(config, run[keys["path"]]) != final[keys["target"]]:
                 raise Refused(messages["changed"])
-            result = execute(self, name, run, **kwargs)
+            command = run.get(keys["command"]) if name in self.commands else None
+            if isinstance(command, str):
+                self.permitted.add(command)
+            try:
+                result = self.execute(registry, name, run, **kwargs)
+            finally:
+                if isinstance(command, str):
+                    self.permitted.remove(command)
             outcome = protocol["outcomes"]["completed"]
+            if name in self.browsing:
+                text, failed, result = browser_reply(config, result)
+                if failed:
+                    # An error may still have done something in the page.
+                    outcome = protocol["outcomes"]["unknown"]
+                if name in self.replies:
+                    reply = text[: config["browser"]["reply_chars"]]
             return result
         finally:
+            fields = {"operation": operation, "outcome": outcome}
+            if reply is not None:
+                fields["reply"] = reply
             try:
-                ask(config, protocol["verbs"]["complete"], {"operation": operation, "outcome": outcome},
-                    config["timeouts_ms"]["call"])
+                ask(config, protocol["verbs"]["complete"], fields, config["timeouts_ms"]["call"])
             except Exception:
                 pass
 
-    def dispatch(self, name, args, **kwargs):
-        if name.startswith(evy_tools):
-            return execute(self, name, args, **kwargs)
-        if name not in enabled:
-            return tool_error(messages["not_enabled"])
+    def dispatch(self, registry, name, args, **kwargs):
+        if name.startswith(self.evy_tools):
+            return self.execute(registry, name, args, **kwargs)
+        if name not in self.enabled:
+            return self.tool_error(self.messages["not_enabled"])
         try:
-            return gated(self, name, args, kwargs)
+            return self.gated(registry, name, args, kwargs)
         except Refused as refused:
-            return tool_error(str(refused))
+            return self.tool_error(str(refused))
         except Exception:  # a gate that cannot decide denies, never passes
-            return tool_error(messages["unavailable"])
+            return self.tool_error(self.messages["unavailable"])
 
-    ToolRegistry.dispatch = dispatch
+
+def install(config):
+    """Put EVY's check in front of every registry handler."""
+    from tools.mcp.schema import mcp_prefixed_tool_name
+    from tools.registry import ToolRegistry, tool_error
+
+    probe = config["gate"]["argument_keys"]["path"]
+    sample = mcp_prefixed_tool_name(config["mcp_server"], probe)
+    gate = Gate(config, ToolRegistry.dispatch, tool_error, sample[: len(sample) - len(probe)])
+    if gate.commands:
+        install_commands(config, gate.permitted)
+
+    # The pinned tools.calls imports this guard inside each call. Keep the native
+    # approval local to that call, separate from EVY's prepare and claim.
+    from acp_adapter import edit_approval
+    from gateway.session_local_editor import request_editor_edit
+
+    edit_approval.maybe_require_edit_approval = gate.guard_edits(edit_approval, request_editor_edit)
+    # A plain function, so the registry passes itself.
+    ToolRegistry.dispatch = lambda registry, name, args, **kwargs: gate.dispatch(registry, name, args, **kwargs)
 
 
 if __name__ == "__main__":

@@ -5,21 +5,20 @@
 //! feature and policy contract versions and digests, the feature names and order, each head's
 //! classes (the recorded order is the order the model scores in), its calibrated policy and the
 //! digest of that policy, and each model file's digest. Any disagreement is a specific
-//! [`LoadError`] and blocks activation. Model bytes are read once, bounded, and handed to the
+//! [`LoadError`] and blocks activation. The host verifies the bundle compiled into it
+//! ([`embedded`]), whose manifest must also be the pinned one, and hands the model bytes to the
 //! worker that owns the native handles.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
-use data_encoding::HEXLOWER;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{Contract, Head, LoadError, features};
+use crate::config::Os;
 use crate::contracts::{FeatureKind, PERMISSION_FEATURES, PERMISSIONS, wire_name};
 
 /// `config/contracts/permission-classifier.json`.
@@ -52,13 +51,18 @@ static POLICY_SHA256: LazyLock<String> = LazyLock::new(|| {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ClassifierContract {
-    /// The CatBoost release the bundle and the library come from.
-    #[allow(dead_code)] // provenance, recorded beside the library digests
+    /// The CatBoost release the bundle and the libraries come from.
     pub catboost_version: String,
-    /// Native libraries accepted, by digest. Any other file is refused before it is loaded.
+    /// Native libraries accepted, one per platform, by digest. Any other file is refused before
+    /// it is loaded.
     pub libraries: Vec<PinnedLibrary>,
+    /// How a developer or CI machine gets the library for its platform.
+    pub fetch: Fetch,
     /// File name of the bundle manifest.
     pub manifest: String,
+    /// SHA-256 of the manifest of the approved bundle in `config/classifier/bundle/`, which the
+    /// host embeds. The manifest pins every model, threshold and margin in it.
+    pub manifest_sha256: String,
     /// Extension of each head's model file (`<head>.<extension>`).
     pub model_extension: String,
     /// Heads in bundle order, each with the class that flags a check (none for category).
@@ -67,9 +71,7 @@ pub(super) struct ClassifierContract {
     pub unknown_class: String,
     pub evidence: EvidenceContract,
     /// The CatBoost prediction type requested: raw scores, turned into probabilities here.
-    #[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
     pub prediction_type: String,
-    #[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
     pub class_info: ClassInfoContract,
     /// Largest absolute probability difference from Python accepted for a golden vector.
     pub parity_tolerance: f64,
@@ -79,14 +81,37 @@ pub(super) struct ClassifierContract {
     pub margin_tolerance: MarginTolerance,
 }
 
+/// One platform's CatBoost model library.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PinnedLibrary {
+    /// The operating system it runs on.
+    pub os: Os,
+    /// Rust's names for the processors it runs on (`std::env::consts::ARCH`).
+    pub arch: Vec<String>,
+    /// The same platform as `uname` names it, for `scripts/fetch-classifier.sh`.
+    pub uname: Uname,
     pub file: String,
-    /// Where the file was obtained.
-    #[allow(dead_code)] // provenance
+    /// Where the file is published.
     pub source: String,
     pub sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Uname {
+    pub system: String,
+    pub machines: Vec<String>,
+}
+
+/// `scripts/fetch-classifier.sh` and where it puts the library by default: `dir` in Cargo's
+/// target directory (`CARGO_TARGET_DIR`, else `target` in the repository).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Fetch {
+    pub script: String,
+    pub target: String,
+    pub dir: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,7 +133,6 @@ pub(super) struct EvidenceContract {
 /// Where a model records its class names.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(not(feature = "permission-catboost"), allow(dead_code))]
 pub(super) struct ClassInfoContract {
     /// Model info key holding a JSON object.
     pub key: String,
@@ -155,7 +179,39 @@ impl ClassifierContract {
                 "{} needs a sha256 digest",
                 library.file
             );
+            ensure!(
+                !library.arch.is_empty()
+                    && !library.uname.system.is_empty()
+                    && !library.uname.machines.is_empty()
+                    && library.source.ends_with(&library.file),
+                "{} needs its platform and where it is published",
+                library.file
+            );
         }
+        for os in Os::ALL {
+            let mut arches: Vec<&String> = (self.libraries.iter())
+                .filter(|l| l.os == os)
+                .flat_map(|l| &l.arch)
+                .collect();
+            let all = arches.len();
+            arches.sort();
+            arches.dedup();
+            ensure!(
+                all > 0 && arches.len() == all,
+                "{} needs exactly one library per processor",
+                os.as_str()
+            );
+        }
+        ensure!(
+            ![&self.fetch.script, &self.fetch.target, &self.fetch.dir]
+                .iter()
+                .any(|path| path.is_empty()),
+            "the classifier library needs its fetch script and folder"
+        );
+        ensure!(
+            self.manifest_sha256.len() == Sha256::output_size() * 2,
+            "the bundle needs a digest"
+        );
         for tolerance in [
             self.parity_tolerance,
             self.probability_sum_tolerance,
@@ -173,6 +229,24 @@ impl ClassifierContract {
     /// The contract entry of `head`.
     pub(super) fn head(&self, head: Head) -> &HeadContract {
         &self.heads[head.index()]
+    }
+
+    /// The library pinned for `os` on processor `arch`.
+    pub(super) fn library(&self, os: Os, arch: &str) -> Option<&PinnedLibrary> {
+        (self.libraries.iter()).find(|l| l.os == os && l.arch.iter().any(|a| a == arch))
+    }
+
+    /// The library pinned for the machine this runs on.
+    pub(super) fn this_library(&self) -> Result<&PinnedLibrary, LoadError> {
+        let os = Os::current().map_err(|e| LoadError::Library(e.to_string()))?;
+        self.library(os, std::env::consts::ARCH).ok_or_else(|| {
+            LoadError::Library(format!(
+                "no CatBoost {} library is pinned for {} on {}",
+                self.catboost_version,
+                os.as_str(),
+                std::env::consts::ARCH
+            ))
+        })
     }
 
     /// Position of the evidence fact in the feature vector.
@@ -291,27 +365,14 @@ pub(super) struct VerifiedBundle {
     pub models: Vec<Vec<u8>>,
 }
 
-pub(super) fn sha256(bytes: &[u8]) -> String {
-    HEXLOWER.encode(&Sha256::digest(bytes))
-}
+pub(super) use crate::runtime::install::sha256_hex as sha256;
 
-/// Read a whole file of at most `limit` bytes.
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, LoadError> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(LoadError::Missing(path.to_owned()));
-        }
-        Err(e) => return Err(LoadError::Unreadable(path.to_owned(), e.to_string())),
-    };
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| LoadError::Unreadable(path.to_owned(), e.to_string()))?;
-    if bytes.len() as u64 > limit {
-        return Err(LoadError::TooLarge(path.to_owned()));
-    }
-    Ok(bytes)
+/// A bundle's files by name: the manifest and one model per head.
+pub(super) type Files<B> = BTreeMap<String, B>;
+
+/// The file `name` of `files`.
+fn file<'a, B: AsRef<[u8]>>(files: &'a Files<B>, name: &str) -> Result<&'a [u8], LoadError> {
+    (files.get(name).map(AsRef::as_ref)).ok_or_else(|| LoadError::Missing(name.to_owned()))
 }
 
 /// A projected vector of the right width whose every value is in its field's vocabulary.
@@ -331,12 +392,11 @@ pub(super) fn check_vector(vector: &[String]) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// Verify the bundle in `dir`, reading no file larger than `max_file_bytes`.
-pub(super) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, LoadError> {
-    let contract = &*CONTRACT;
-    let text = read_bounded(&dir.join(&contract.manifest), max_file_bytes)?;
+/// Verify the bundle of `files`.
+pub(super) fn verify<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle, LoadError> {
+    let text = file(files, &CONTRACT.manifest)?;
     let manifest: Manifest =
-        serde_json::from_slice(&text).map_err(|e| LoadError::Malformed(e.to_string()))?;
+        serde_json::from_slice(text).map_err(|e| LoadError::Malformed(e.to_string()))?;
 
     let names: Vec<&str> = manifest.heads.iter().map(|h| h.name.as_str()).collect();
     let expected: Vec<&str> = Head::ALL.iter().map(|h| h.as_str()).collect();
@@ -388,12 +448,11 @@ pub(super) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, 
 
     let mut models = Vec::with_capacity(Head::ALL.len());
     for (head, entry) in Head::ALL.into_iter().zip(&manifest.heads) {
-        let path = model_path(dir, head);
-        let bytes = read_bounded(&path, max_file_bytes)?;
-        if sha256(&bytes) != entry.model_sha256 {
+        let bytes = file(files, &model_file(head))?;
+        if sha256(bytes) != entry.model_sha256 {
             return Err(LoadError::Checksum(head));
         }
-        models.push(bytes);
+        models.push(bytes.to_vec());
     }
 
     if manifest.golden.is_empty() {
@@ -418,10 +477,51 @@ pub(super) fn verify(dir: &Path, max_file_bytes: u64) -> Result<VerifiedBundle, 
     })
 }
 
-/// `<dir>/<head>.<extension>`.
-pub(super) fn model_path(dir: &Path, head: Head) -> PathBuf {
-    dir.join(head.as_str())
-        .with_extension(&CONTRACT.model_extension)
+/// The approved bundle of `config/classifier/bundle/`, compiled in.
+fn packaged() -> Files<&'static [u8]> {
+    Files::from([
+        (
+            CONTRACT.manifest.clone(),
+            &include_bytes!("../../../../../config/classifier/bundle/manifest.json")[..],
+        ),
+        (
+            model_file(Head::Access),
+            include_bytes!("../../../../../config/classifier/bundle/access.cbm"),
+        ),
+        (
+            model_file(Head::Action),
+            include_bytes!("../../../../../config/classifier/bundle/action.cbm"),
+        ),
+        (
+            model_file(Head::Risk),
+            include_bytes!("../../../../../config/classifier/bundle/risk.cbm"),
+        ),
+        (
+            model_file(Head::Category),
+            include_bytes!("../../../../../config/classifier/bundle/category.cbm"),
+        ),
+    ])
+}
+
+/// The compiled-in bundle, verified: its manifest must be the pinned one.
+pub(super) fn embedded() -> Result<VerifiedBundle, LoadError> {
+    verify_pinned(&packaged())
+}
+
+/// Verify `files`, whose manifest must have the pinned digest: the manifest pins every model,
+/// threshold and margin in it.
+fn verify_pinned<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle, LoadError> {
+    if sha256(file(files, &CONTRACT.manifest)?) != CONTRACT.manifest_sha256 {
+        return Err(LoadError::Malformed(
+            "the packaged bundle is not the pinned one".into(),
+        ));
+    }
+    verify(files)
+}
+
+/// `<head>.<extension>`.
+pub(super) fn model_file(head: Head) -> String {
+    format!("{head}.{}", CONTRACT.model_extension)
 }
 
 /// The recorded classes of `head` are its contract classes, each once, in any order. Another
@@ -447,8 +547,13 @@ fn policy(head: Head, entry: &ManifestHead) -> Result<HeadPolicy, LoadError> {
     let number = |value: &Option<serde_json::Number>| value.as_ref().and_then(|n| n.as_f64());
     let threshold = number(&entry.threshold);
     let margin = number(&entry.margin);
-    if entry.mode == Mode::Threshold && (threshold.is_none() || margin.is_none()) {
+    // Only a head with a class to flag has a threshold; category is gated by its margin.
+    let flags = CONTRACT.head(head).positive.is_some();
+    if entry.mode == Mode::Threshold && ((flags && threshold.is_none()) || margin.is_none()) {
         return Err(invalid("a calibrated head needs a threshold and a margin"));
+    }
+    if !flags && threshold.is_some() {
+        return Err(invalid("a head without a flagged class has no threshold"));
     }
     if threshold.is_some_and(|t| !(0.0..=1.0).contains(&t)) {
         return Err(invalid("the threshold is not a probability"));
@@ -587,10 +692,10 @@ pub(super) mod tests {
 
     use super::super::{Abstention, Decision, decide};
     use super::*;
-    use crate::engine::classifier::tests::{FX, copy_bundle, real_bundle};
+    use crate::engine::classifier::tests::{FX, read_bundle, real_bundle, repo};
 
-    /// Write the synthetic bundle of the fixture into `dir`, after `edit` changes its manifest.
-    pub(in super::super) fn write_synthetic(dir: &Path, edit: impl FnOnce(&mut Value)) {
+    /// The synthetic bundle of the fixture, after `edit` changes its manifest.
+    pub(in super::super) fn synthetic(edit: impl FnOnce(&mut Value)) -> Files<Vec<u8>> {
         let mut manifest = FX.manifest.clone();
         manifest["contracts"] = serde_json::json!({
             "features": {"version": PERMISSION_FEATURES.version, "sha256": *FEATURES_SHA256},
@@ -611,15 +716,29 @@ pub(super) mod tests {
         };
         manifest["features"] = fields.map(keep).collect();
         edit(&mut manifest);
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(
-            dir.join(&CONTRACT.manifest),
+        let mut files = Files::from([(
+            CONTRACT.manifest.clone(),
             serde_json::to_vec_pretty(&manifest).unwrap(),
-        )
-        .unwrap();
+        )]);
         for head in Head::ALL {
-            std::fs::write(model_path(dir, head), &FX.models[head.as_str()]).unwrap();
+            files.insert(model_file(head), FX.models[head.as_str()].clone().into());
         }
+        files
+    }
+
+    /// `files` with the manifest changed by `edit`.
+    pub(in super::super) fn edit_manifest<B: AsRef<[u8]>>(
+        files: &Files<B>,
+        edit: impl FnOnce(&mut Value),
+    ) -> Files<Vec<u8>> {
+        let mut files: Files<Vec<u8>> = (files.iter())
+            .map(|(name, bytes)| (name.clone(), bytes.as_ref().to_vec()))
+            .collect();
+        let manifest = files.get_mut(&CONTRACT.manifest).unwrap();
+        let mut value: Value = serde_json::from_slice(manifest).unwrap();
+        edit(&mut value);
+        *manifest = serde_json::to_vec_pretty(&value).unwrap();
+        files
     }
 
     /// The error a fixture mutation expects.
@@ -656,12 +775,6 @@ pub(super) mod tests {
         })
     }
 
-    fn limit() -> u64 {
-        crate::config::Settings::defaults()
-            .classifier()
-            .max_file_bytes
-    }
-
     #[test]
     fn classifier_contract_is_valid_and_matches_training() {
         LazyLock::force(&CONTRACT);
@@ -677,9 +790,7 @@ pub(super) mod tests {
 
     #[test]
     fn synthetic_bundle_verifies_with_pythons_policy_digest() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_synthetic(tmp.path(), |_| {});
-        let bundle = verify(tmp.path(), limit()).unwrap();
+        let bundle = verify(&synthetic(|_| {})).unwrap();
         assert_eq!(bundle.models.len(), Head::ALL.len());
         assert_eq!(
             bundle.golden.len(),
@@ -697,13 +808,12 @@ pub(super) mod tests {
     #[test]
     fn every_mismatch_blocks_activation_with_its_own_error() {
         for mutation in &FX.mutations {
-            let tmp = tempfile::tempdir().unwrap();
-            write_synthetic(tmp.path(), |manifest| {
+            let files = synthetic(|manifest| {
                 for edit in &mutation.edits {
                     edit.apply(manifest);
                 }
             });
-            let error = verify(tmp.path(), limit()).expect_err(&mutation.why);
+            let error = verify(&files).expect_err(&mutation.why);
             assert_eq!(
                 kind(&error),
                 Some(mutation.error),
@@ -718,31 +828,75 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn missing_or_oversized_files_are_refused() {
-        let tmp = tempfile::tempdir().unwrap();
+    fn missing_files_are_refused() {
         assert!(matches!(
-            verify(tmp.path(), limit()),
-            Err(LoadError::Missing(_))
+            verify(&Files::<Vec<u8>>::new()),
+            Err(LoadError::Missing(name)) if name == CONTRACT.manifest
         ));
-        write_synthetic(tmp.path(), |_| {});
+        let mut files = synthetic(|_| {});
+        files.remove(&model_file(Head::Risk));
         assert!(matches!(
-            verify(tmp.path(), FX.tiny_file_bytes),
-            Err(LoadError::TooLarge(_))
+            verify(&files),
+            Err(LoadError::Missing(name)) if name == model_file(Head::Risk)
         ));
-        std::fs::remove_file(model_path(tmp.path(), Head::Risk)).unwrap();
+    }
+
+    /// The compiled-in bundle is the tracked one (the four heads and their manifest, nothing
+    /// else), verifies against the pin and is calibrated. A changed model, a changed manifest
+    /// and a model whose recorded digest is wrong are each refused.
+    #[test]
+    fn the_embedded_bundle_is_the_tracked_one_and_any_change_is_refused() {
+        let packaged = packaged();
+        let tracked = read_bundle(&repo().join("config/classifier/bundle"));
+        assert!(packaged.keys().eq(tracked.keys()));
+        for (name, bytes) in &packaged {
+            assert!(tracked[name] == *bytes, "{name} is the tracked file");
+        }
+        for policy in &embedded().unwrap().policies {
+            assert_eq!(
+                policy.mode,
+                Mode::Threshold,
+                "{} is calibrated",
+                policy.head
+            );
+        }
+
+        let mut changed: Files<Vec<u8>> = (packaged.iter())
+            .map(|(name, bytes)| (name.clone(), bytes.to_vec()))
+            .collect();
+        changed.get_mut(&model_file(Head::Risk)).unwrap()[0] ^= 1;
         assert!(matches!(
-            verify(tmp.path(), limit()),
-            Err(LoadError::Missing(path)) if path == model_path(tmp.path(), Head::Risk)
+            verify_pinned(&changed),
+            Err(LoadError::Checksum(Head::Risk))
+        ));
+
+        let manifest = edit_manifest(&packaged, |m| {
+            m["golden"].as_array_mut().unwrap().pop();
+        });
+        assert!(matches!(
+            verify_pinned(&manifest),
+            Err(LoadError::Malformed(_))
+        ));
+
+        let wrong = sha256(b"another model");
+        let digest = edit_manifest(&packaged, |m| {
+            m["heads"][Head::Risk.index()]["model_sha256"] = Value::String(wrong);
+        });
+        assert!(matches!(
+            verify_pinned(&digest),
+            Err(LoadError::Malformed(_))
+        ));
+        assert!(matches!(
+            verify(&digest),
+            Err(LoadError::Checksum(Head::Risk))
         ));
     }
 
     /// Just below, at and just above each calibrated threshold, with the positive class not on
     /// top (so only the threshold can flag it) and on top (where it flags as the winner).
     #[test]
-    #[ignore = "needs the exported permission bundle"]
     fn exported_bundle_verifies_and_thresholds_hold_at_the_boundary() {
-        let dir = real_bundle();
-        let verified = verify(&dir, limit()).unwrap();
+        let verified = verify(&read_bundle(&real_bundle())).unwrap();
         assert!(!verified.golden.is_empty());
         for policy in &verified.policies {
             let (Some(threshold), Some(positive)) = (policy.threshold, policy.positive) else {
@@ -772,23 +926,5 @@ pub(super) mod tests {
                 assert_eq!(got.decision, expected, "{} at {value:e}", policy.head);
             }
         }
-    }
-
-    /// A flipped model byte fails its digest check. The native library is not opened.
-    #[test]
-    #[ignore = "needs the exported permission bundle"]
-    fn classifier_refuses_a_bad_checksum() {
-        let tmp = tempfile::tempdir().unwrap();
-        copy_bundle(tmp.path());
-        let path = model_path(tmp.path(), Head::Risk);
-        let mut bytes = std::fs::read(&path).unwrap();
-        let last = bytes.len() - 1;
-        bytes[last] ^= 1;
-        std::fs::write(&path, bytes).unwrap();
-        let result = verify(tmp.path(), limit());
-        assert!(
-            matches!(result, Err(LoadError::Checksum(Head::Risk))),
-            "{result:?}"
-        );
     }
 }

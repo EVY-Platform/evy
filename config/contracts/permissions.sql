@@ -72,3 +72,10 @@ CREATE INDEX audit_by_time ON audit(ts_ms);
 -- version: 2
 -- Set once at issue. The store backfills legacy grants from their original issue time.
 ALTER TABLE grants ADD COLUMN expires_at_ms INTEGER;
+
+-- version: 3
+-- Which answer required each check (`check_sources` in permission-store.json): the decision
+-- table, the local classifier or both. Empty for events and authorities that concern no check,
+-- and for rows written before the classifier joined the table.
+ALTER TABLE audit ADD COLUMN check_source TEXT;
+ALTER TABLE authorities ADD COLUMN check_source TEXT;

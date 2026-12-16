@@ -1,5 +1,6 @@
 {
   "private_mode": "600",
   "private_dir_mode": "700",
+  "sealed_dir_mode": "500",
   "executable_bits": "111"
 }

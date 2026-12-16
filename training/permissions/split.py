@@ -9,6 +9,7 @@ from pathlib import Path
 import corpus
 import features
 import io_util
+import judge
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -77,6 +78,8 @@ def components(rows, pairs=None):
             _link(parent, owners, ("template", row["template"]), row["id"])
         if row.get("pair"):
             _link(parent, owners, ("pair", row["pair"]), row["id"])
+        if row.get("parent"):
+            _link(parent, owners, ("family", row["parent"]), row["id"])
         if "features" in row:
             vector = tuple(features.project(row["features"]))
             _link(parent, owners, ("vector", vector), row["id"])
@@ -296,11 +299,18 @@ def freeze(config_path=None, manifest_path=None):
         },
         "contract_sha256": io_util.file_sha256(features.CONTRACT),
         "rubric_sha256": io_util.file_sha256(RUBRIC),
+        "reviews_sha256": io_util.file_sha256(judge.REVIEWS),
+        # Labels a review left unresolved: they neither train, calibrate nor score.
+        "withheld": {
+            key: sorted(targets)
+            for key, targets in sorted(judge.withheld(judge.load_reviews(judge.REVIEWS)).items())
+        },
         "rows": {
             row["id"]: {
                 "split": row["split"],
                 "group": labels[row["id"]],
                 "family": row["family"],
+                **({"parent": row["parent"]} if row.get("parent") else {}),
                 "workflow": row["workflow"],
                 "origin": row["origin"],
             }

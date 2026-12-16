@@ -1,34 +1,16 @@
 {
   "questions": {
     "page": {
-      "question": "Can EVY open my signed-in page on {site}?",
+      "question": "Can EVY open a page with {subject} on {site}?",
       "explanation": "EVY wants to read this page to carry on with my request. Approving lets it read this page once.",
       "approve": "Allow this read",
-      "remembers": "Reading my signed-in pages on {site}"
+      "remembers": "Reading pages with {subject} on {site}"
     },
-    "submit": {
-      "question": "Can EVY submit this form on {site}?",
-      "explanation": "Nothing is submitted until I approve. Approving covers this one submission.",
-      "approve": "Submit",
-      "remembers": "Submitting forms on {site}"
-    },
-    "send": {
-      "question": "Can EVY send this form to {recipients} on {site}?",
-      "explanation": "Nothing is sent until I approve. Approving covers this one submission to these recipients.",
-      "approve": "Send",
-      "remembers": "Sending forms on {site}"
-    },
-    "pay": {
-      "question": "Can EVY pay {amount} {currency} on {site}?",
-      "explanation": "Nothing is paid until I approve. Approving covers this one payment of {amount} {currency}, {recurrence}.",
-      "approve": "Pay",
-      "remembers": "Payments on {site}"
-    },
-    "command": {
-      "question": "Can EVY run this command?",
-      "explanation": "EVY asks before each command like this. Approving covers this command once, in {folder}.",
-      "approve": "Run this command",
-      "remembers": "Running commands"
+    "page_action": {
+      "question": "Can EVY click, type or run something on a page with {subject} on {site}?",
+      "explanation": "Nothing happens on this page until I approve. Approving covers this one step.",
+      "approve": "Allow this step",
+      "remembers": "Acting on pages with {subject} on {site}"
     },
     "overwrite": {
       "question": "Can EVY overwrite {file}?",
@@ -85,24 +67,13 @@
   "clipped_explanation": "This step is too long to show in full, so it cannot be approved here.",
   "labels": {
     "site": "Site",
-    "receiver": "Receiver",
     "page": "Page",
-    "recipients": "Recipients",
-    "amount": "Amount",
-    "billing": "Billing",
     "command": "Command",
     "folder": "Folder",
     "file": "File",
     "step": "Step"
   },
   "details": "{runtime} asked to use {tool}.",
-  "recurrence": {
-    "once": "once",
-    "weekly": "every week",
-    "monthly": "every month",
-    "yearly": "every year"
-  },
-  "list_separator": ", ",
   "subjects": {
     "accounts": "my account",
     "banking": "my banking details",

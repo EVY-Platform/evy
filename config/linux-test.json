@@ -15,7 +15,6 @@
   "live_screenshots_dir": "live",
   "window_data_dir": "tmp/window-data",
   "wait": {
-    "dockerd_seconds": 60,
     "window_seconds": 120,
     "shutdown_seconds": 30,
     "poll_seconds": 1
@@ -25,7 +24,6 @@
     "out": "/out",
     "cargo_home": "/cargo",
     "target": "/target",
-    "docker_data": "/var/lib/docker",
     "ollama_models": "/var/lib/ollama/models"
   },
   "distros": {

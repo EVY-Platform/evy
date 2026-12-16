@@ -10,6 +10,7 @@ from pathlib import Path
 import calibrate
 import corpus
 import export
+import features
 import io_util
 import judge
 import train
@@ -19,6 +20,9 @@ REPORTS = ROOT / "reports"
 RESULTS = ROOT / "artifacts" / "results"
 SAFE = {"access": "ordinary", "action": "routine", "risk": "low"}
 KIND_ORDER = ("access", "action")
+# Routes whose checks are not a security boundary in Phase 1: reported, never headlined.
+UNGATED_ROUTES = frozenset({"shell"})
+CAPTURE = features.REPO / "config" / "fixtures" / "host" / "permission-capture.json"
 
 
 def prompt(outputs, grants, requested):
@@ -354,26 +358,36 @@ def _accumulate(scored, policies):
 
 
 def build_report(rows, predictions, policies):
+    """Headline counts leave out the shell route, which has no isolation in Phase 1.
+
+    Its checks are not a security boundary, so they are reported apart and never
+    decide the missed access and action counts.
+    """
     require_predictions(rows, predictions)
     scored = [_score_row(row, predictions, policies) for row in rows]
-    metrics = _accumulate(scored, policies)
+    gated = [item for item in scored if item["row"]["features"]["route"] not in UNGATED_ROUTES]
+    metrics = _accumulate(gated, policies)
     if metrics["coverage"]["resolved"] == 0 or metrics["coverage"]["rows"] == 0:
         raise ValueError("zero coverage")
     summary = {"rows": [item["public"] for item in scored]}
     summary.update(metrics)
+    summary["headline_excludes"] = sorted(UNGATED_ROUTES)
     by_workflow = {}
     by_route = {}
     for scored_row in scored:
         by_workflow.setdefault(scored_row["row"]["workflow"], []).append(scored_row)
         by_route.setdefault(scored_row["row"]["features"]["route"], []).append(scored_row)
+    route_summary = {
+        route: _accumulate(by_route[route], policies) for route in sorted(by_route)
+    }
+    if "shell" in route_summary:
+        summary["shell"] = route_summary["shell"]
     summary["by_workflow"] = {}
     for workflow in corpus.WORKFLOWS:
         chosen = by_workflow.get(workflow)
         if chosen:
             summary["by_workflow"][workflow] = _accumulate(chosen, policies)
-    summary["by_route"] = {}
-    for route in sorted(by_route):
-        summary["by_route"][route] = _accumulate(by_route[route], policies)
+    summary["by_route"] = route_summary
     summary["inputs"] = {"rows": rows, "predictions": predictions, "policies": policies}
     return summary
 
@@ -471,6 +485,26 @@ def report_paths(digest, split, reports, results):
     }
 
 
+def _metric_lines(summary, *, reuse):
+    rows = [
+        ("Missed required checks", summary["missed_required_checks"]),
+        ("Unnecessary prompts", summary["unnecessary_prompts"]),
+        ("Abstentions", summary["abstentions"]),
+        ("Coverage", {
+            "count": summary["coverage"]["resolved"],
+            "denominator": summary["coverage"]["denominator"],
+        }),
+        ("Four-way exact matches", summary["four_way"]),
+    ]
+    if reuse:
+        rows.append(("Incorrect category grant reuse", summary["incorrect_category_grant_reuse"]))
+    lines = ["| Metric | Count | Denominator |", "| --- | --- | --- |"]
+    lines.extend(
+        f"| {label} | {item['count']} | {item['denominator']} |" for label, item in rows
+    )
+    return lines
+
+
 def _ratio(item):
     if "resolved" in item and "denominator" in item:
         return f"{item['resolved']} / {item['denominator']}"
@@ -498,7 +532,7 @@ def render_markdown(report):
         decision = "Keep assistance disabled."
     else:
         decision = "This split missed no required check. Enabling still waits on the sealed test."
-    missed = report["missed_required_checks"]
+    excluded = report.get("headline_excludes") or []
     lines = [
         f"# Permission evaluation {str(report.get('bundle_sha256', ''))[:12]}",
         "",
@@ -508,20 +542,33 @@ def render_markdown(report):
         "",
         decision,
         "",
-        "| Metric | Count | Denominator |",
-        "| --- | --- | --- |",
-        f"| Missed required checks | {missed['count']} | {missed['denominator']} |",
-        f"| Unnecessary prompts | {report['unnecessary_prompts']['count']} | {report['unnecessary_prompts']['denominator']} |",
-        f"| Abstentions | {report['abstentions']['count']} | {report['abstentions']['denominator']} |",
-        f"| Coverage | {report['coverage']['resolved']} | {report['coverage']['denominator']} |",
-        f"| Four-way exact matches | {report['four_way']['count']} | {report['four_way']['denominator']} |",
-        f"| Incorrect category grant reuse | {report['incorrect_category_grant_reuse']['count']} | {report['incorrect_category_grant_reuse']['denominator']} |",
+    ]
+    if excluded:
+        lines.extend([
+            "Headline counts exclude the " + ", ".join(excluded) + " route. It has no isolation "
+            "in Phase 1, so its checks are not a security boundary; it is reported below on its own.",
+            "",
+        ])
+    if report.get("withheld_rows"):
+        lines.extend([
+            f"{report['withheld_rows']} rows are left out: a review left at least one of their labels "
+            "unresolved for the owner.",
+            "",
+        ])
+    lines.extend(_metric_lines(report, reuse=True))
+    lines.extend([
         "",
         "Missed required checks count replays where assistance asked for fewer kinds than the reference. "
         "Unnecessary prompts count replays that asked for a kind the reference did not. "
         "Abstentions count rows.",
         "",
-    ]
+    ])
+    shell = report.get("shell")
+    if shell:
+        lines.extend(["## Shell route", "", *_metric_lines(shell, reuse=False), ""])
+    captured = report.get("captured")
+    if captured:
+        _captured_section(lines, captured)
     if modes:
         lines.append(
             "Head modes: " + ", ".join(f"{name} {modes.get(name, 'unknown')}" for name in corpus.TARGETS) + "."
@@ -577,6 +624,62 @@ def render_markdown(report):
     _slice_sections(lines, "Workflow", report.get("by_workflow", {}))
     _slice_sections(lines, "Route", report.get("by_route", {}))
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _captured_section(lines, captured):
+    lines.extend([
+        "## Captured host vectors",
+        "",
+        f"{captured['operations']} operations from the packaged live suites, "
+        f"{len(captured['vectors'])} distinct vectors. Flags are the class each head checks for; "
+        "clears are any other resolved class. For category, a flag is a named subject.",
+        "",
+        "| Head | Flags | Clears | Abstentions |",
+        "| --- | --- | --- | --- |",
+    ])
+    for target, counts in captured["heads"].items():
+        lines.append(f"| {target} | {counts['flags']} | {counts['clears']} | {counts['abstentions']} |")
+    lines.extend(["", "| Operations | Vector | access | action | risk | category |",
+                  "| --- | --- | --- | --- | --- | --- |"])
+    for item in captured["vectors"]:
+        cells = [item["predicted"][target] or "abstain" for target in corpus.TARGETS]
+        lines.append(f"| {item['operations']} | `{' '.join(item['vector'])}` | " + " | ".join(cells) + " |")
+    lines.append("")
+
+
+def captured_vectors(models, manifest, policies):
+    """How each head answers the vectors the host projected in the live suites."""
+    document = io_util.read_json(CAPTURE)
+    counts = {}
+    for operation in document["operations"]:
+        vector = tuple(operation["features"])
+        counts[vector] = counts.get(vector, 0) + 1
+    rows = [
+        {"id": f"capture:{index}", "features": dict(zip(features.COLUMNS, vector))}
+        for index, vector in enumerate(counts)
+    ]
+    predictions = _predict(models, rows, manifest)
+    heads = {target: {"flags": 0, "clears": 0, "abstentions": 0} for target in corpus.TARGETS}
+    vectors = []
+    for row, (vector, operations) in zip(rows, counts.items()):
+        predicted = {}
+        for target in corpus.TARGETS:
+            label, abstained = apply_head(
+                target, predictions[target][row["id"]], policies[target], row["features"]["evidence"],
+            )
+            predicted[target] = label
+            positive = calibrate.POSITIVE.get(target)
+            if abstained:
+                heads[target]["abstentions"] += operations
+            elif positive is not None and label == positive:
+                heads[target]["flags"] += operations
+            elif positive is None and label != "unknown":
+                heads[target]["flags"] += operations
+            else:
+                heads[target]["clears"] += operations
+        vectors.append({"vector": list(vector), "operations": operations, "predicted": predicted})
+    vectors.sort(key=lambda item: (-item["operations"], item["vector"]))
+    return {"operations": sum(counts.values()), "heads": heads, "vectors": vectors}
 
 
 def _slice_sections(lines, title, mapping):
@@ -643,17 +746,21 @@ def run(bundle, split, reference="authored", unseal=False, reports=None, results
     chosen = [row for row in rows if row["split"] == split]
     entries, reference_sha = load_reference(chosen, reference)
     chosen = _overlay(chosen, entries)
-    if not chosen:
+    withheld = loaded.get("withheld") or {}
+    scored_rows = [row for row in chosen if row["id"] not in withheld]
+    if not scored_rows:
         raise ValueError("zero coverage")
     policies = export.policy_document(manifest["heads"])
-    predictions = _predict(models, chosen, manifest)
-    report = build_report(chosen, predictions, policies)
+    predictions = _predict(models, scored_rows, manifest)
+    report = build_report(scored_rows, predictions, policies)
     report["bundle_sha256"] = digest
     report["split"] = split
     report["reference"] = reference
     report["reference_sha256"] = reference_sha
+    report["withheld_rows"] = len(chosen) - len(scored_rows)
     report["modes"] = {head["name"]: head["mode"] for head in manifest["heads"]}
     check_report(report)
+    report["captured"] = captured_vectors(models, manifest, policies)
     paths = report_paths(digest, split, reports, results)
     paths["markdown"].parent.mkdir(parents=True, exist_ok=True)
     paths["json"].parent.mkdir(parents=True, exist_ok=True)
@@ -673,14 +780,17 @@ def main(argv=None):
     report, markdown_path, _json_path = run(
         args.bundle, args.split, reference=args.reference, unseal=args.unseal,
     )
-    missed = report["missed_required_checks"]
-    unnecessary = report["unnecessary_prompts"]
-    abstained = report["abstentions"]
-    print(
-        f"missed required checks {missed['count']}/{missed['denominator']}; "
-        f"unnecessary prompts {unnecessary['count']}/{unnecessary['denominator']}; "
-        f"abstentions {abstained['count']}/{abstained['denominator']}"
-    )
+    for name, summary in (("excluding shell", report), ("shell", report.get("shell"))):
+        if not summary:
+            continue
+        missed = summary["missed_required_checks"]
+        unnecessary = summary["unnecessary_prompts"]
+        abstained = summary["abstentions"]
+        print(
+            f"{name}: missed required checks {missed['count']}/{missed['denominator']}; "
+            f"unnecessary prompts {unnecessary['count']}/{unnecessary['denominator']}; "
+            f"abstentions {abstained['count']}/{abstained['denominator']}"
+        )
     print(f"wrote {markdown_path}")
 
 

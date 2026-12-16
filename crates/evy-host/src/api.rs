@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::AgentInfo;
 use crate::config::Settings;
+use crate::config::endpoints::{OllamaManagement, OllamaOrigin};
 use crate::host_rank::HostRankSample;
 use crate::record::now_ms;
 use crate::runtime::{RuntimeDescription, RuntimeKind};
@@ -408,6 +409,8 @@ pub struct AuditView {
     pub outcome: AuditOutcome,
     /// One plain sentence, e.g. "I declined an email action."
     pub summary: String,
+    /// EVY's own classifier added this check; the decision table alone would not have asked.
+    pub added_by_evy: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -596,6 +599,21 @@ pub struct HostSnapshot {
     pub pending_approvals: Vec<ApprovalView>,
     /// The permissions I asked EVY to remember on this host.
     pub grants: Vec<GrantView>,
+    /// Whether EVY's local classifier is scoring each step beside the decision table.
+    pub classifier: ClassifierStatus,
+}
+
+/// The local permission classifier, which can add a check to any native step and never remove
+/// one. While it is not ready the decision table alone decides every step.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
+pub enum ClassifierStatus {
+    /// Loading at host start.
+    #[default]
+    Starting,
+    Ready,
+    /// Why it could not start (for the log and diagnostics; not shown to the owner as is).
+    Unavailable(String),
 }
 
 impl HostSnapshot {
@@ -624,6 +642,7 @@ impl HostSnapshot {
             missed_schedules: Vec::new(),
             pending_approvals: Vec::new(),
             grants: Vec::new(),
+            classifier: ClassifierStatus::default(),
         }
     }
 
@@ -650,7 +669,8 @@ impl Default for HostSnapshot {
 pub struct RuntimeStatus {
     pub kind: RuntimeKind,
     pub state: RuntimeState,
-    /// Image, container, session cwd and pinned versions (from `RuntimeAdapter::describe`).
+    /// Install folder, launch command, session cwd and pinned versions (from
+    /// `RuntimeAdapter::describe`).
     pub description: Option<RuntimeDescription>,
     /// What the agent reported in `initialize` (name, version, protocol, capabilities).
     pub agent: Option<AgentInfo>,
@@ -694,7 +714,7 @@ impl Default for RuntimeStatus {
 pub enum RuntimeState {
     #[default]
     Stopped,
-    /// `step` is the latest `ProgressSink` report, e.g. "building image…".
+    /// `step` is the latest `ProgressSink` report, e.g. "checking the Pi install…".
     Preparing {
         step: String,
     },
@@ -726,13 +746,17 @@ pub struct ModelStatus {
     pub runner: Option<String>,
     /// Served context length reported by `/api/ps`.
     pub context_length: Option<u64>,
+    /// The origin is the Ollama on this machine that EVY manages. Only there does EVY read what
+    /// I ask for in each message; my words never go anywhere else for that.
+    pub local: bool,
 }
 
 impl ModelStatus {
-    /// Checking `model` at `endpoint`; nothing known yet.
-    pub fn new(endpoint: impl Into<String>, model: impl Into<String>) -> Self {
+    /// Checking `model` at `origin`; nothing known yet.
+    pub fn new(origin: &OllamaOrigin, model: impl Into<String>) -> Self {
         ModelStatus {
-            endpoint: endpoint.into(),
+            endpoint: origin.base(),
+            local: origin.management() == OllamaManagement::Local,
             state: ModelState::Checking,
             managed: false,
             version: None,
@@ -746,7 +770,13 @@ impl ModelStatus {
     /// The status a host on `settings` starts with.
     pub fn for_settings(settings: &Settings) -> Self {
         let model = settings.model();
-        ModelStatus::new(model.ollama().base(), model.id())
+        ModelStatus::new(model.ollama(), model.id())
+    }
+
+    /// Whether EVY can read what I ask for, so that my own words can spare me a question: the
+    /// model is ready on this machine. Until then EVY may ask me more often.
+    pub fn reads_requests(&self) -> bool {
+        self.local && self.state == ModelState::Ready
     }
 }
 
@@ -912,6 +942,8 @@ mod tests {
         host_id: String,
         name: String,
         data_dir: String,
+        /// An agent origin on another machine.
+        remote_origin: String,
     }
 
     static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -969,5 +1001,31 @@ mod tests {
         assert_eq!(s.app_version, crate::APP_VERSION);
         // The snapshot serializes (debug dumps).
         serde_json::to_string(&s).unwrap();
+    }
+
+    /// The model status says whether EVY can read what I ask for: only once the model is ready
+    /// on this machine, never with a model elsewhere.
+    #[test]
+    fn model_status_reads_requests_only_when_ready_on_this_machine() {
+        let mut local = ModelStatus::default();
+        assert!(local.local);
+        assert!(!local.reads_requests(), "still checking");
+        local.state = ModelState::Ready;
+        assert!(local.reads_requests());
+        for waiting in [ModelState::Starting, ModelState::Failed(String::new())] {
+            local.state = waiting;
+            assert!(!local.reads_requests());
+        }
+        let origin = crate::config::endpoints::parse_ollama_origin(
+            &FX.snapshot.name,
+            &FX.snapshot.remote_origin,
+        )
+        .unwrap();
+        let remote = ModelStatus {
+            state: ModelState::Ready,
+            ..ModelStatus::new(&origin, Settings::defaults().model().id())
+        };
+        assert!(!remote.local);
+        assert!(!remote.reads_requests());
     }
 }

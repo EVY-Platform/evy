@@ -144,6 +144,17 @@ class Rulings(unittest.TestCase):
         self.assertEqual(reloaded["resolution"], "keep")
         self.assertEqual(reloaded["reason"], kept["reason"])
 
+    def test_unresolved_fields_are_withheld(self):
+        records = {
+            "aaaaaaaaaaaa": {"resolution": None},
+            "bbbbbbbbbbbb": {"resolution": "keep"},
+            "cccccccccccc": {"resolution": {"reviewer": "model", "fields": {
+                "action": {"status": "unresolved", "label": None, "reason": "rubric is silent"},
+                "risk": {"status": "authored", "label": "low", "reason": "rubric example"},
+            }}},
+        }
+        self.assertEqual(judge.withheld(records), {"cccccccccccc": {"action"}})
+
     def test_compare_writes_disagreements_per_target(self):
         row = sample_rows(1)[0]
         record = {

@@ -78,7 +78,7 @@
       { "id": "g-docs", "kind": "access", "category": "documents", "account": null, "scope": "Trip planning folder", "granted_at_ms": 1797138425000, "expires_at_ms": 1799730425000 }
     ],
     "history": [
-      { "ts_ms": 1797224825000, "kind": "action", "category": "email", "outcome": "denied", "summary": "I declined an email action." },
+      { "ts_ms": 1797224825000, "kind": "action", "category": "email", "outcome": "denied", "summary": "I declined an email action.", "added_by_evy": true },
       { "ts_ms": 1797224725000, "kind": "action", "category": "payments", "outcome": "completed", "summary": "EVY paid for one restaurant booking." },
       { "ts_ms": 1797224625000, "kind": "action", "category": "email", "outcome": "unknown", "summary": "EVY isn't sure the email to Alice went out." }
     ]

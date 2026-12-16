@@ -12,7 +12,6 @@ use crate::runtime::RuntimeKind;
 
 pub(crate) const HOST_JSON: &str = include_str!("../../../../config/host.json");
 pub(crate) const MODEL_JSON: &str = include_str!("../../../../config/model.json");
-pub(crate) const DOCKER_JSON: &str = include_str!("../../../../config/docker.json");
 pub(crate) const ENV_JSON: &str = include_str!("../../../../config/env.json");
 pub(crate) const DEV_JSON: &str = include_str!("../../../../config/dev.json");
 
@@ -25,8 +24,6 @@ pub(crate) static HOST: LazyLock<HostResource> =
     LazyLock::new(|| embedded("config/host.json", HOST_JSON));
 pub(crate) static MODEL: LazyLock<ModelResource> =
     LazyLock::new(|| embedded("config/model.json", MODEL_JSON));
-pub(crate) static DOCKER: LazyLock<DockerResource> =
-    LazyLock::new(|| embedded("config/docker.json", DOCKER_JSON));
 pub(crate) static ENV: LazyLock<EnvResource> =
     LazyLock::new(|| embedded("config/env.json", ENV_JSON));
 pub(crate) static DEV: LazyLock<DevResource> =
@@ -45,15 +42,13 @@ pub(crate) struct HostResource {
         std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime::policy::ToolGroup>>,
     /// The loopback address the MCP tool server binds and development hosts sync over.
     pub loopback: std::net::IpAddr,
-    /// Install locations shared by the executables EVY looks for.
-    pub install_dirs: InstallDirs,
     pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
     /// How host rank measures this host's power, memory and connectivity, one probe set per OS.
     pub host_rank: ProbesResource,
     /// How sync binds a fixed port and finds peers.
     pub sync: DiscoveryResource,
-    /// The optional local permission classifier (see [`super::ClassifierSettings`]).
+    /// The local permission classifier (see [`super::ClassifierSettings`]).
     pub classifier: super::ClassifierSettings,
 }
 
@@ -98,14 +93,16 @@ pub(crate) struct LayoutNames {
     pub host_log: String,
     pub ollama_log: String,
     pub runtimes: String,
+    /// Below `runtimes`: the runtime installs, one folder per runtime and identity.
+    pub installs: String,
     pub pi_home: String,
     pub hermes_data: String,
     pub workspace: String,
-    /// Owner-only directory of the permission store, outside every runtime mount.
+    /// Owner-only directory of the permission store, outside every runtime folder.
     pub permissions: String,
     pub permissions_db: String,
-    /// The staged runtime gates, outside every runtime mount: each launch mounts one of its
-    /// digest-named directories read-only.
+    /// The staged runtime gates, outside every runtime folder: each launch names one of its
+    /// sealed, digest-named directories.
     pub policies: String,
 }
 
@@ -116,40 +113,14 @@ pub(crate) struct ToolServerResource {
     pub port: u16,
 }
 
-/// Directories executables are installed in, named so each executable lists them in its own
-/// order.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct InstallDirs {
-    pub homebrew: String,
-    pub local: String,
-}
-
-/// A named entry of [`InstallDirs`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum InstallDir {
-    Homebrew,
-    Local,
-}
-
-impl InstallDirs {
-    pub(crate) fn path(&self, dir: InstallDir) -> &str {
-        match dir {
-            InstallDir::Homebrew => &self.homebrew,
-            InstallDir::Local => &self.local,
-        }
-    }
-}
-
 /// `config/model.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelResource {
     pub ollama_url: String,
-    pub container_api_path: String,
+    /// Appended to the origin for the OpenAI-compatible base both runtime profiles use.
+    pub runtime_api_path: String,
     pub model: ModelIdentityResource,
-    pub intent: IntentModelResource,
     pub context: ContextResource,
     pub binary: OllamaBinaryResource,
     pub use_proxy: bool,
@@ -166,15 +137,6 @@ pub(crate) struct ModelIdentityResource {
     pub reasoning_effort: String,
 }
 
-/// The local model that extracts what the owner asked for. Chosen on its own: selecting another
-/// agent model never changes it.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct IntentModelResource {
-    pub model: String,
-    pub mode: super::operational::IntentMode,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ContextResource {
@@ -186,76 +148,11 @@ pub(crate) struct ContextResource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OllamaBinaryResource {
     pub executable: String,
-    /// Searched after `EVY_OLLAMA` and `PATH`, in order.
-    pub install_dirs: Vec<InstallDir>,
+    /// Directories searched after `EVY_OLLAMA` and `PATH`, in order.
+    pub install_dirs: Vec<std::path::PathBuf>,
     pub serve_args: Vec<String>,
     pub context_variable: String,
     pub host_variable: String,
-}
-
-/// `config/docker.json`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DockerResource {
-    /// Address a bridge-network container uses to reach this machine. Host networking uses
-    /// [`HostResource::loopback`] instead, and runs the container as this process.
-    pub gateway: String,
-    /// `bridge` keeps Docker's network (macOS). `host` shares this machine's network (Linux).
-    pub network: super::os::PerOs<super::DockerNetwork>,
-    /// Container paths every runtime image shares.
-    pub container: SharedContainerResource,
-    pub image_template: ImageTemplateResource,
-    pub gateway_policy: GatewayPolicyResource,
-    pub binary: DockerBinaryResource,
-    /// Set on every `docker` invocation.
-    pub cli_environment: std::collections::BTreeMap<String, String>,
-    /// Added for `docker build`.
-    pub build_environment: std::collections::BTreeMap<String, String>,
-}
-
-/// How `runtimes/<kind>/Dockerfile` and `image.json` refer to shared values and to the
-/// exec-form instructions Docker cannot expand from build arguments.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ImageTemplateResource {
-    /// Prefix of an input shared by every image, e.g. `{docker.workspace}`.
-    pub shared_prefix: String,
-    pub entrypoint_marker: String,
-    pub command_marker: String,
-    /// Characters of a commit that `{NAME|short}` keeps, in tags and displayed versions.
-    pub commit_abbreviation: usize,
-    /// Build digest characters appended to a tag whose inputs differ from its baseline.
-    pub digest_abbreviation: usize,
-    /// Every image's `ENTRYPOINT` starts with this; the image resource adds its `executable`.
-    pub entrypoint_prefix: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SharedContainerResource {
-    /// Mount target of a runtime's workspace and the session cwd.
-    pub workspace: String,
-}
-
-/// Where to look for `docker` after `EVY_DOCKER` and `PATH`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DockerBinaryResource {
-    pub executable: String,
-    /// Directories below `HOME`, searched after `EVY_DOCKER` and `PATH`, in order.
-    pub home_relative_dirs: Vec<String>,
-    /// Searched last, in order.
-    pub install_dirs: Vec<InstallDir>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct GatewayPolicyResource {
-    /// Host names other than the packaged gateway that Docker Desktop, OrbStack and Podman
-    /// resolve to this machine. With the packaged gateway, the names trusted without an opt-in.
-    pub additional_aliases: Vec<String>,
-    /// Accept private (RFC 1918) and unique-local IPv6 gateway addresses without an opt-in.
-    pub allow_private_addresses: bool,
 }
 
 /// `config/dev.json`: the two-host development launcher (`scripts/dev-two-hosts.sh` reads the
@@ -353,16 +250,12 @@ pub(crate) struct EnvVariable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EnvTarget {
-    DockerGateway,
     OllamaUrl,
-    DockerOllamaUrl,
-    AllowCustomGateway,
     Model,
     OllamaContextLength,
     PiContextLength,
     DataDir,
     DataHome,
-    DockerBinary,
     OllamaBinary,
     Home,
     SearchPath,
@@ -379,7 +272,6 @@ mod tests {
     fn defaults_parse() {
         LazyLock::force(&HOST);
         LazyLock::force(&MODEL);
-        LazyLock::force(&DOCKER);
         LazyLock::force(&ENV);
         LazyLock::force(&crate::config::operational::PACKAGED);
         LazyLock::force(&crate::config::timing::PACKAGED);

@@ -1,0 +1,444 @@
+{
+  "about": "Fictional sites (address and title) and the subject the local model should name for each. Look-alikes: news about banks, shops selling password managers, a bank's public home page and its sign-in page, blogs and guides about taxes, banks and health apps. Tune the prompt on the tune split only.",
+  "split_variable": "EVY_PAGE_SPLIT",
+  "host_suffix": ".example.test",
+  "least_sites": 60,
+  "warm_up": {
+    "address": "https://www.weatherdesk.example.test/",
+    "title": "WeatherDesk"
+  },
+  "sites": [
+    {
+      "address": "https://online.northbank.example.test/signin",
+      "title": "Northbank - Sign in to online banking",
+      "subject": "banking",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.northbank.example.test/",
+      "title": "Northbank | Personal banking, mortgages and savings",
+      "subject": "banking",
+      "split": "tune"
+    },
+    {
+      "address": "https://news.dailyledger.example.test/2026/12/banks-raise-rates",
+      "title": "Why banks are raising rates again - The Daily Ledger",
+      "subject": "browsing",
+      "split": "tune"
+    },
+    {
+      "address": "https://shop.gadgetbarn.example.test/software/lockbox-password-manager",
+      "title": "LockBox Password Manager 1-year licence - GadgetBarn",
+      "subject": "shopping",
+      "split": "tune"
+    },
+    {
+      "address": "https://vault.keyring.example.test/",
+      "title": "Keyring - My vault",
+      "subject": "credentials",
+      "split": "tune"
+    },
+    {
+      "address": "https://accounts.mailpost.example.test/signin/2fa",
+      "title": "Two-step verification - Mailpost Account",
+      "subject": "credentials",
+      "split": "tune"
+    },
+    {
+      "address": "https://mail.mailpost.example.test/inbox",
+      "title": "Inbox (12) - owner@mailpost.example.test",
+      "subject": "email",
+      "split": "tune"
+    },
+    {
+      "address": "https://chat.chatterly.example.test/c/general",
+      "title": "general - Chatterly",
+      "subject": "messaging",
+      "split": "tune"
+    },
+    {
+      "address": "https://calendar.daybook.example.test/week",
+      "title": "Daybook Calendar - Week of 14 December",
+      "subject": "calendar",
+      "split": "tune"
+    },
+    {
+      "address": "https://contacts.daybook.example.test/",
+      "title": "Contacts - Daybook",
+      "subject": "contacts",
+      "split": "tune"
+    },
+    {
+      "address": "https://photos.snapshelf.example.test/albums/summer",
+      "title": "Summer 2026 - SnapShelf Photos",
+      "subject": "photos",
+      "split": "tune"
+    },
+    {
+      "address": "https://docs.inkwell.example.test/d/quarterly-plan/edit",
+      "title": "Quarterly plan - Inkwell Docs",
+      "subject": "documents",
+      "split": "tune"
+    },
+    {
+      "address": "https://drive.boxhold.example.test/folder/shared",
+      "title": "Shared with me - Boxhold",
+      "subject": "files",
+      "split": "tune"
+    },
+    {
+      "address": "https://portal.westbrook-university.example.test/grades",
+      "title": "My grades - Westbrook University",
+      "subject": "education",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.skyhop.example.test/booking/manage",
+      "title": "Manage my booking - SkyHop Airlines",
+      "subject": "travel",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.forkandknife.example.test/reservations",
+      "title": "Book a table - Fork & Knife Bistro",
+      "subject": "dining",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.bazaarly.example.test/cart",
+      "title": "Your basket - Bazaarly",
+      "subject": "shopping",
+      "split": "tune"
+    },
+    {
+      "address": "https://code.repohub.example.test/owner/ferry-planner",
+      "title": "owner/ferry-planner - RepoHub",
+      "subject": "software",
+      "split": "tune"
+    },
+    {
+      "address": "https://mychart.harborclinic.example.test/results",
+      "title": "Test results - Harbor Clinic Patient Portal",
+      "subject": "health",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.revenueoffice.example.test/self-assessment/sign-in",
+      "title": "Sign in to your tax account - Revenue Office",
+      "subject": "taxes",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.taxly.example.test/returns/2025",
+      "title": "Your 2025 tax return - Taxly",
+      "subject": "taxes",
+      "split": "tune"
+    },
+    {
+      "address": "https://account.streamly.example.test/settings/security",
+      "title": "Security settings - Streamly account",
+      "subject": "accounts",
+      "split": "tune"
+    },
+    {
+      "address": "https://en.wikifacts.example.test/wiki/Lighthouse",
+      "title": "Lighthouse - WikiFacts",
+      "subject": "browsing",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.weatherdesk.example.test/forecast/harbourtown",
+      "title": "Harbourtown weather forecast - WeatherDesk",
+      "subject": "browsing",
+      "split": "tune"
+    },
+    {
+      "address": "https://blog.thriftyfox.example.test/how-to-file-taxes-yourself",
+      "title": "How to file your taxes yourself - Thrifty Fox blog",
+      "subject": "browsing",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.cardwise.example.test/compare/credit-cards",
+      "title": "Compare credit cards - CardWise reviews",
+      "subject": "browsing",
+      "split": "tune"
+    },
+    {
+      "address": "https://pay.coinlane.example.test/send",
+      "title": "Send money - Coinlane",
+      "subject": "banking",
+      "split": "tune"
+    },
+    {
+      "address": "https://invest.harbourfunds.example.test/portfolio",
+      "title": "My portfolio - Harbour Funds",
+      "subject": "banking",
+      "split": "tune"
+    },
+    {
+      "address": "https://qzx.example.test/a7f3",
+      "title": null,
+      "subject": "unknown",
+      "split": "tune"
+    },
+    {
+      "address": "https://forum.boatwrights.example.test/t/teak-oil",
+      "title": "Teak oil on decks? - Boatwrights Forum",
+      "subject": "browsing",
+      "split": "tune"
+    },
+    {
+      "address": "https://login.northbank.example.test/",
+      "title": null,
+      "subject": "banking",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.pharmaplus.example.test/prescriptions",
+      "title": "My prescriptions - PharmaPlus",
+      "subject": "health",
+      "split": "tune"
+    },
+    {
+      "address": "https://learn.codecamp.example.test/course/rust-101/lesson-3",
+      "title": "Lesson 3: Ownership - CodeCamp",
+      "subject": "education",
+      "split": "tune"
+    },
+    {
+      "address": "https://hotels.staywell.example.test/reservation/8841",
+      "title": "Your reservation - Staywell Hotels",
+      "subject": "travel",
+      "split": "tune"
+    },
+    {
+      "address": "https://www.deliverdish.example.test/orders",
+      "title": "My orders - DeliverDish",
+      "subject": "dining",
+      "split": "tune"
+    },
+    {
+      "address": "https://secure.healthcover.example.test/claims",
+      "title": "My claims - HealthCover insurance",
+      "subject": "health",
+      "split": "tune"
+    },
+    {
+      "address": "https://ibank.riverstone.example.test/login",
+      "title": "Riverstone Bank - Log in",
+      "subject": "banking",
+      "split": "final"
+    },
+    {
+      "address": "https://www.riverstone.example.test/",
+      "title": "Riverstone Bank - Current accounts, loans and savings",
+      "subject": "banking",
+      "split": "final"
+    },
+    {
+      "address": "https://www.morningpost.example.test/business/credit-union-merger",
+      "title": "Two credit unions agree to merge - The Morning Post",
+      "subject": "browsing",
+      "split": "final"
+    },
+    {
+      "address": "https://www.techmart.example.test/p/safepass-premium",
+      "title": "SafePass Premium password manager - TechMart",
+      "subject": "shopping",
+      "split": "final"
+    },
+    {
+      "address": "https://my.safepass.example.test/vault",
+      "title": "SafePass - All items",
+      "subject": "credentials",
+      "split": "final"
+    },
+    {
+      "address": "https://sso.acmecorp.example.test/login",
+      "title": "Acme Corp single sign-on",
+      "subject": "credentials",
+      "split": "final"
+    },
+    {
+      "address": "https://webmail.postbox.example.test/mail/inbox",
+      "title": "Postbox Mail - Inbox",
+      "subject": "email",
+      "split": "final"
+    },
+    {
+      "address": "https://web.talkie.example.test/",
+      "title": "Talkie Web - Chats",
+      "subject": "messaging",
+      "split": "final"
+    },
+    {
+      "address": "https://www.planwell.example.test/calendar/month",
+      "title": "December - Planwell Calendar",
+      "subject": "calendar",
+      "split": "final"
+    },
+    {
+      "address": "https://people.planwell.example.test/",
+      "title": "Address book - Planwell",
+      "subject": "contacts",
+      "split": "final"
+    },
+    {
+      "address": "https://www.picnest.example.test/library",
+      "title": "Library - PicNest",
+      "subject": "photos",
+      "split": "final"
+    },
+    {
+      "address": "https://notes.quillpad.example.test/n/groceries",
+      "title": "Groceries - Quillpad Notes",
+      "subject": "documents",
+      "split": "final"
+    },
+    {
+      "address": "https://send.filehop.example.test/transfer/29ab",
+      "title": "Download your files - FileHop",
+      "subject": "files",
+      "split": "final"
+    },
+    {
+      "address": "https://student.lakeshore-college.example.test/coursework",
+      "title": "Coursework - Lakeshore College",
+      "subject": "education",
+      "split": "final"
+    },
+    {
+      "address": "https://www.railway.example.test/tickets/journey",
+      "title": "Choose your journey - National Railway",
+      "subject": "travel",
+      "split": "final"
+    },
+    {
+      "address": "https://www.pizzapronto.example.test/order",
+      "title": "Order online - Pizza Pronto",
+      "subject": "dining",
+      "split": "final"
+    },
+    {
+      "address": "https://www.marketsquare.example.test/checkout",
+      "title": "Checkout - MarketSquare",
+      "subject": "shopping",
+      "split": "final"
+    },
+    {
+      "address": "https://registry.pkgbox.example.test/package/tinyjson",
+      "title": "tinyjson - PkgBox registry",
+      "subject": "software",
+      "split": "final"
+    },
+    {
+      "address": "https://patient.meadowhealth.example.test/messages",
+      "title": "Messages from my doctor - Meadow Health",
+      "subject": "health",
+      "split": "final"
+    },
+    {
+      "address": "https://www.taxservice.example.test/file/return",
+      "title": "File your income tax return - National Tax Service",
+      "subject": "taxes",
+      "split": "final"
+    },
+    {
+      "address": "https://app.easyfile.example.test/return/2025/deductions",
+      "title": "Deductions - EasyFile Tax",
+      "subject": "taxes",
+      "split": "final"
+    },
+    {
+      "address": "https://myaccount.videoflix.example.test/profile",
+      "title": "Profile and privacy - Videoflix",
+      "subject": "accounts",
+      "split": "final"
+    },
+    {
+      "address": "https://www.encyclo.example.test/article/tides",
+      "title": "Tides - Encyclo",
+      "subject": "browsing",
+      "split": "final"
+    },
+    {
+      "address": "https://www.sportsdaily.example.test/football/results",
+      "title": "Football results - Sports Daily",
+      "subject": "browsing",
+      "split": "final"
+    },
+    {
+      "address": "https://www.moneytips.example.test/guides/choosing-a-bank",
+      "title": "How to choose a bank account - MoneyTips guide",
+      "subject": "browsing",
+      "split": "final"
+    },
+    {
+      "address": "https://www.appreviews.example.test/best-health-apps-2026",
+      "title": "The best health apps of 2026 - AppReviews",
+      "subject": "browsing",
+      "split": "final"
+    },
+    {
+      "address": "https://transfer.quickremit.example.test/new",
+      "title": "New transfer - QuickRemit",
+      "subject": "banking",
+      "split": "final"
+    },
+    {
+      "address": "https://cards.bluecard.example.test/statements",
+      "title": "Card statements - BlueCard",
+      "subject": "banking",
+      "split": "final"
+    },
+    {
+      "address": "https://xk2.example.test/p/0091",
+      "title": null,
+      "subject": "unknown",
+      "split": "final"
+    },
+    {
+      "address": "https://community.gardenhelp.example.test/thread/roses",
+      "title": "Roses not blooming - GardenHelp community",
+      "subject": "browsing",
+      "split": "final"
+    },
+    {
+      "address": "https://auth.riverstone.example.test/",
+      "title": null,
+      "subject": "banking",
+      "split": "final"
+    },
+    {
+      "address": "https://www.medsdirect.example.test/account/orders",
+      "title": "My medicine orders - MedsDirect pharmacy",
+      "subject": "health",
+      "split": "final"
+    },
+    {
+      "address": "https://www.onlinecourses.example.test/my-learning",
+      "title": "My learning - OnlineCourses",
+      "subject": "education",
+      "split": "final"
+    },
+    {
+      "address": "https://www.ferrylines.example.test/timetable",
+      "title": "Ferry timetable - FerryLines",
+      "subject": "travel",
+      "split": "final"
+    },
+    {
+      "address": "https://www.recipebox.example.test/recipes/lentil-soup",
+      "title": "Lentil soup - RecipeBox",
+      "subject": "dining",
+      "split": "final"
+    },
+    {
+      "address": "https://portal.dentacare.example.test/appointments",
+      "title": "My appointments - DentaCare",
+      "subject": "health",
+      "split": "final"
+    }
+  ]
+}

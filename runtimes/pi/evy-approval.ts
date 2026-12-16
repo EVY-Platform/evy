@@ -1,6 +1,6 @@
 /**
  * EVY's gate for Pi's native tools. The host stages this file read-only, outside both of Pi's
- * writable mounts, and names it in the managed profile only while a native tool group is on and
+ * writable folders, and names it in the managed profile only while a native tool group is on and
  * the staged copy matches the digest EVY packaged.
  *
  * Fail closed by construction:
@@ -20,7 +20,23 @@
  *   target only after every byte is written and the version still matches, so a short write leaves
  *   the original in place. A refused claim, or arguments that differ from what EVY checked (a file
  *   that changed since `prepare`), stops the call before its effect. `complete` reports the outcome.
- * - Commands (`bash`) would need an isolated executor the host does not provide: they are refused.
+ * - Commands (`bash`) ask EVY the same way, with the command and the workspace as the working
+ *   directory. EVY's own copy of Pi's `bash` claims the command it is about to run, exactly as
+ *   checked, and only then starts it: in the workspace, as the owner (the owner's `HOME` and
+ *   `PATH`, none of Pi's own variables or this gate's), never in Pi's own home. Every command
+ *   carries this launch's mark (`commands.mark`: one variable, and the mark file its shell holds
+ *   open), and so does everything it starts. Stop ends the running command and what it started in
+ *   its group; a process it left running (a server started with `&`) keeps running until the
+ *   runtime stops, when EVY ends every marked process. In Phase 1 a command can reach whatever the
+ *   owner can: EVY's check is information about what it touches, not a boundary.
+ * - The browser tools (when their group is on) are the tools of the browser's own MCP server,
+ *   which this gate registers itself, after its hooks: without a usable gate there is no browser
+ *   server. Every call of one asks EVY (`prepare`, with the call's own arguments) and claims those
+ *   same arguments before the server runs it; a tool with the server's prefix that the group does
+ *   not list is blocked. When the result arrives the gate reports it (`complete`), with the reply
+ *   text of the tools whose reply lists the open pages, so EVY knows each page's address. When the
+ *   server could not reach the browser, the result gains the one step the owner takes, in plain
+ *   words, for the agent to pass on.
  *
  * Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON
  * file the host writes beside it for this launch; `EVY_GATE_CONFIG` names that file.
@@ -28,10 +44,13 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 
 import {
+	type BashOperations,
+	createBashToolDefinition,
 	createEditToolDefinition,
+	createLocalBashOperations,
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	type ExtensionAPI,
@@ -43,7 +62,6 @@ type Messages = Record<
 >;
 
 type Config = {
-	runtime: string;
 	url: string;
 	authorization: string;
 	protocol: {
@@ -58,7 +76,30 @@ type Config = {
 	workspace: string;
 	policy_dir: string;
 	tools: string[];
+	/** How a command runs: the owner's own variables, Pi's, which it does not see, and this
+	 * launch's mark: a variable, and shell text that holds the mark file open. */
+	commands: {
+		set: Record<string, string>;
+		unset: string[];
+		unset_prefixes: string[];
+		mark?: { variable: string; value: string; prefix: string };
+	};
 	blocked: string[];
+	/** The browser tools, when their group is on. */
+	browser?: {
+		server: {
+			name: string;
+			tools_prefix: string;
+			command: string;
+			args: string[];
+			env: Record<string, string>;
+			first_step: string;
+			unreachable: string[];
+		};
+		tools: string[];
+		reply_tools: string[];
+		reply_chars: number;
+	};
 	gate: {
 		decision_field: string;
 		proceed: string;
@@ -66,7 +107,7 @@ type Config = {
 		reason_field: string;
 		operation_field: string;
 		permit_field: string;
-		argument_keys: { path: string; cwd: string; target: string };
+		argument_keys: { path: string; command: string; target: string };
 		messages: Messages;
 	};
 };
@@ -154,9 +195,20 @@ function components(config: Config, absolute: string): string[] {
 	return path.slice(root.length + 1).split(sep);
 }
 
-/** Where an open descriptor really is. */
-function located(fd: number): string {
-	return fs.readlinkSync(`/proc/self/fd/${fd}`);
+/** macOS has no `/proc`: there a name is looked up in a directory through `/.vol/<dev>/<inode>`. */
+const darwin = process.platform === "darwin";
+
+/**
+ * Where an open descriptor really is. `expected` is the plain path it was reached by. On Linux
+ * `/proc` says where the descriptor is. On macOS, where Node cannot ask, the descriptor counts
+ * as at `expected` only while that path still names the same file; otherwise it is nowhere.
+ */
+function located(fd: number, expected: string): string {
+	if (!darwin) return fs.readlinkSync(`/proc/self/fd/${fd}`);
+	const actual = fs.fstatSync(fd, { bigint: true });
+	const named = fs.lstatSync(expected, { bigint: true, throwIfNoEntry: false });
+	if (!named || named.dev !== actual.dev || named.ino !== actual.ino) return "";
+	return fs.realpathSync.native(expected);
 }
 
 function insideRoot(config: Config, actual: string): boolean {
@@ -166,22 +218,26 @@ function insideRoot(config: Config, actual: string): boolean {
 
 /** `name` inside the open directory `dir`, never through a link in the last component. */
 function at(dir: number, name: string): string {
-	return `/proc/self/fd/${dir}/${name}`;
+	if (!darwin) return `/proc/self/fd/${dir}/${name}`;
+	const { dev, ino } = fs.fstatSync(dir, { bigint: true });
+	return `/.vol/${dev}/${ino}/${name}`;
 }
 
 /**
  * Opens the directory that holds `absolute` inside the workspace, walking one component at a time
  * without following links. With `create`, missing directories are made on the way.
- * Returns the directory and the last component, or `undefined` when a parent is missing.
+ * Returns the directory, its plain path and the last component, or `undefined` when a parent is
+ * missing.
  */
 function openParent(
 	config: Config,
 	absolute: string,
 	create: boolean,
-): { dir: number; leaf: string } | undefined {
+): { dir: number; path: string; leaf: string } | undefined {
 	const parts = components(config, absolute);
 	const leaf = parts.pop();
 	if (leaf === undefined) throw new Refused(config.gate.messages.outside);
+	const path = join(resolve(config.workspace), ...parts);
 	let dir = fs.openSync(config.workspace, C.O_RDONLY | C.O_DIRECTORY);
 	try {
 		for (const part of parts) {
@@ -204,8 +260,8 @@ function openParent(
 			fs.closeSync(dir);
 			dir = next;
 		}
-		if (!insideRoot(config, located(dir))) throw new Refused(config.gate.messages.outside);
-		return { dir, leaf };
+		if (!insideRoot(config, located(dir, path))) throw new Refused(config.gate.messages.outside);
+		return { dir, path, leaf };
 	} catch (error) {
 		try {
 			fs.closeSync(dir);
@@ -228,7 +284,7 @@ function openFile(config: Config, absolute: string, flags: number): number | und
 			if (code === "ELOOP") throw new Refused(config.gate.messages.outside);
 			throw error;
 		}
-		if (!fs.fstatSync(fd).isFile() || !insideRoot(config, located(fd))) {
+		if (!fs.fstatSync(fd).isFile() || !insideRoot(config, located(fd, join(parent.path, parent.leaf)))) {
 			fs.closeSync(fd);
 			throw new Refused(config.gate.messages.outside);
 		}
@@ -294,7 +350,7 @@ export function commitWorkspaceFile(
 	const messages = config.gate.messages;
 	const parent = openParent(config, absolute, !seen.exists);
 	if (!parent) throw new Refused(messages.changed);
-	const { dir, leaf } = parent;
+	const { dir, path, leaf } = parent;
 	let staging: string | undefined;
 	let temporary: string | undefined;
 	try {
@@ -303,7 +359,9 @@ export function commitWorkspaceFile(
 		const fd = fs.openSync(name, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
 		temporary = name;
 		try {
-			if (!insideRoot(config, located(fd))) throw new Refused(messages.outside);
+			if (!insideRoot(config, located(fd, join(path, basename(staging), "content")))) {
+				throw new Refused(messages.outside);
+			}
 			const bytes = Buffer.from(content, "utf8");
 			let offset = 0;
 			while (offset < bytes.length) {
@@ -327,7 +385,7 @@ export function commitWorkspaceFile(
 			try {
 				const stat = fs.fstatSync(original, { bigint: true });
 				if (!stat.isFile() || stat.nlink !== 1n || stat.uid !== staged.uid ||
-					stat.gid !== staged.gid || !insideRoot(config, located(original))) {
+					stat.gid !== staged.gid || !insideRoot(config, located(original, join(path, leaf)))) {
 					throw new Refused(messages.outside);
 				}
 				if (!same(versionOf(original), seen) || !unchanged(name, staged)) throw new Refused(messages.changed);
@@ -354,6 +412,23 @@ export function commitWorkspaceFile(
 			fs.closeSync(dir);
 		}
 	}
+}
+
+/** A command's environment: Pi's, without Pi's own variables, with the owner's `HOME` and `PATH`
+ * and this launch's mark. */
+export function commandEnvironment(config: Config, base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	const c = config.commands;
+	const env: NodeJS.ProcessEnv = {};
+	for (const [name, value] of Object.entries(base)) {
+		if (c.unset.includes(name) || c.unset_prefixes.some((prefix) => name.startsWith(prefix))) continue;
+		env[name] = value;
+	}
+	return { ...env, ...c.set, ...(c.mark ? { [c.mark.variable]: c.mark.value } : {}) };
+}
+
+/** The shell text that runs `command` holding this launch's mark file open. */
+function markedCommand(config: Config, command: string): string {
+	return (config.commands.mark?.prefix ?? "") + command;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -388,8 +463,9 @@ export default function (pi: ExtensionAPI) {
 		return args;
 	}
 
-	/** The call's own arguments, with its path resolved against `cwd`. */
+	/** The call's own arguments, with its path resolved against `cwd`. A command's are its own. */
 	function decided(tool: string, input: Record<string, unknown>, cwd: string): Record<string, unknown> {
+		if (tool === "bash") return { ...input };
 		const raw = input[keys.path];
 		if (typeof raw !== "string") throw new Refused(messages.outside);
 		const path = resolveLike(raw, cwd);
@@ -432,9 +508,9 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/** Reports the outcome; EVY records it even when the turn has ended. Never throws. */
-	async function complete(entry: Prepared, outcome: string, noEffect?: boolean): Promise<void> {
+	async function complete(entry: Prepared, outcome: string, reply?: string): Promise<void> {
 		const fields: Record<string, unknown> = { operation: entry.operation, outcome };
-		if (noEffect !== undefined) fields.no_effect = noEffect;
+		if (reply !== undefined) fields.reply = reply;
 		try {
 			await ask(config, config.protocol.verbs.complete, fields, config.timeouts_ms.call);
 		} catch {}
@@ -445,14 +521,16 @@ export default function (pi: ExtensionAPI) {
 		id: string,
 		tool: string,
 		args: Record<string, unknown>,
-		effect: () => T,
+		effect: () => T | Promise<T>,
+		signal?: AbortSignal,
 	): Promise<T> {
-		const entry = await claim(id, tool, args);
+		const entry = await claim(id, tool, args, signal);
 		const o = config.protocol.outcomes;
 		let result: T;
 		try {
-			result = effect();
+			result = await effect();
 		} catch (error) {
+			// Failed, stopped or timed out: it may still have done something.
 			await complete(entry, o.unknown);
 			throw error;
 		}
@@ -464,14 +542,16 @@ export default function (pi: ExtensionAPI) {
 	function operations(id: string, tool: string, input: Record<string, unknown>) {
 		const args = (path: string, overrides: Record<string, unknown> = {}) =>
 			argumentsFor(tool, input, path, overrides);
-		const access = async (path: string) => {
+		const openExisting = (path: string) => {
 			const fd = openFile(config, path, C.O_RDONLY);
 			if (fd === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
-			fs.closeSync(fd);
+			return fd;
+		};
+		const access = async (path: string) => {
+			fs.closeSync(openExisting(path));
 		};
 		const readExisting = (path: string) => {
-			const fd = openFile(config, path, C.O_RDONLY);
-			if (fd === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+			const fd = openExisting(path);
 			try {
 				return readAll(fd);
 			} finally {
@@ -514,10 +594,37 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	/** Pi's command runner for one call: it claims the command it is about to start, exactly as
+	 * EVY checked it, starts it with this launch's mark, and reports how it ended. */
+	function shell(id: string, input: Record<string, unknown>): BashOperations {
+		const local = createLocalBashOperations();
+		return {
+			exec: (command, cwd, options) =>
+				claimed(
+					id,
+					"bash",
+					{ ...input, [keys.command]: command },
+					() => local.exec(markedCommand(config, command), cwd, options),
+					options.signal,
+				),
+		};
+	}
+
+	/** Every command starts in the workspace, as the owner. */
+	const spawnHook = (context: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => ({
+		command: context.command,
+		cwd: config.workspace,
+		env: commandEnvironment(config, context.env),
+	});
+
+	const bash = (cwd: string, options?: { operations?: BashOperations }) =>
+		createBashToolDefinition(cwd, { operations: options?.operations, spawnHook, exposeSessionEnvironment: false });
+
 	const definitions = {
 		read: createReadToolDefinition,
 		write: createWriteToolDefinition,
 		edit: createEditToolDefinition,
+		bash,
 	} as const;
 
 	for (const tool of config.tools) {
@@ -529,7 +636,7 @@ export default function (pi: ExtensionAPI) {
 			defaultActive: false,
 			async execute(id, params, signal, onUpdate, ctx) {
 				const input = params as Record<string, unknown>;
-				const ops = operations(id, tool, input) as never;
+				const ops = (tool === "bash" ? shell(id, input) : operations(id, tool, input)) as never;
 				const own = create(config.workspace, { operations: ops });
 				try {
 					return await own.execute(id, params as never, signal, onUpdate as never, ctx);
@@ -540,30 +647,27 @@ export default function (pi: ExtensionAPI) {
 		} as never);
 	}
 
-	pi.on("tool_call", async (event, ctx) => {
-		const tool = event.toolName;
-		if (!enabled.has(tool) || !(tool in definitions)) {
-			return blocked.has(tool) || enabled.has(tool) ? { block: true, reason: messages.not_enabled } : undefined;
-		}
-		const input = event.input as Record<string, unknown>;
-		let args: Record<string, unknown>;
-		try {
-			args = decided(tool, input, ctx.cwd);
-		} catch (error) {
-			return { block: true, reason: error instanceof Refused ? error.message : messages.outside };
-		}
+	const browser = config.browser;
+	const browserTools = new Set(browser?.tools ?? []);
+	/** Browser calls EVY let through and claimed, until their result is reported. */
+	const browsing = new Map<string, Prepared>();
+	const isBrowserTool = (tool: string) => browser !== undefined && tool.startsWith(browser.server.tools_prefix);
+
+	/** Asks EVY whether call `id` of `tool` may run with `args` in `cwd`, and keeps its permit.
+	 * Returns the block, with why, unless it may. */
+	async function prepare(
+		id: string,
+		tool: string,
+		args: Record<string, unknown>,
+		cwd: string,
+		ctx: { signal?: AbortSignal; sessionManager: { getSessionId(): string } },
+	): Promise<{ block: true; reason: string } | undefined> {
 		let answer: Record<string, unknown>;
 		try {
 			answer = await ask(
 				config,
 				config.protocol.verbs.prepare,
-				{
-					session_id: ctx.sessionManager.getSessionId(),
-					tool_call_id: event.toolCallId,
-					tool,
-					arguments: args,
-					cwd: ctx.cwd,
-				},
+				{ session_id: ctx.sessionManager.getSessionId(), tool_call_id: id, tool, arguments: args, cwd },
 				config.timeouts_ms.prepare,
 				ctx.signal,
 			);
@@ -576,8 +680,62 @@ export default function (pi: ExtensionAPI) {
 		if (answer[g.decision_field] !== g.proceed || typeof operation !== "string" || typeof permit !== "string") {
 			return { block: true, reason: refusal(config, answer[g.reason_field]) };
 		}
-		prepared.set(event.toolCallId, { tool, arguments: args, operation, permit });
+		prepared.set(id, { tool, arguments: args, operation, permit });
 		return undefined;
+	}
+
+	/** Asks EVY before a browser tool runs, and claims the call's own arguments. Returns the block,
+	 * with why, unless it may. */
+	async function gateBrowser(
+		tool: string,
+		id: string,
+		input: Record<string, unknown>,
+		ctx: { cwd: string; signal?: AbortSignal; sessionManager: { getSessionId(): string } },
+	): Promise<{ block: true; reason: string } | undefined> {
+		if (!browserTools.has(tool)) return { block: true, reason: messages.not_enabled };
+		const refused = await prepare(id, tool, { ...input }, ctx.cwd, ctx);
+		if (refused) return refused;
+		try {
+			browsing.set(id, await claim(id, tool, { ...input }, ctx.signal));
+		} catch (error) {
+			return { block: true, reason: error instanceof Refused ? error.message : messages.unavailable };
+		}
+		return undefined;
+	}
+
+	pi.on("tool_result", async (event) => {
+		const entry = browsing.get(event.toolCallId);
+		if (!browser || !entry) return undefined;
+		browsing.delete(event.toolCallId);
+		const text = event.content
+			.flatMap((part) => (part.type === "text" ? [part.text] : []))
+			.join("\n");
+		const o = config.protocol.outcomes;
+		const reply = browser.reply_tools.includes(entry.tool) ? text.slice(0, browser.reply_chars) : undefined;
+		// An error may still have done something in the page.
+		await complete(entry, event.isError ? o.unknown : o.completed, reply);
+		if (!browser.server.unreachable.some((marker) => text.includes(marker))) return undefined;
+		return { content: [...event.content, { type: "text" as const, text: browser.server.first_step }] };
+	});
+
+	pi.on("tool_call", async (event, ctx) => {
+		const tool = event.toolName;
+		if (isBrowserTool(tool)) {
+			return await gateBrowser(tool, event.toolCallId, event.input as Record<string, unknown>, ctx);
+		}
+		if (!enabled.has(tool) || !(tool in definitions)) {
+			return blocked.has(tool) || enabled.has(tool) ? { block: true, reason: messages.not_enabled } : undefined;
+		}
+		const input = event.input as Record<string, unknown>;
+		// A command starts in the workspace whatever the session's folder.
+		const cwd = tool === "bash" ? config.workspace : ctx.cwd;
+		let args: Record<string, unknown>;
+		try {
+			args = decided(tool, input, cwd);
+		} catch (error) {
+			return { block: true, reason: error instanceof Refused ? error.message : messages.outside };
+		}
+		return await prepare(event.toolCallId, tool, args, cwd, ctx);
 	});
 
 	pi.on("session_start", async () => {
@@ -587,4 +745,15 @@ export default function (pi: ExtensionAPI) {
 		const gated = config.tools.filter((tool) => tool in definitions);
 		pi.setActiveTools([...new Set([...active, ...gated])]);
 	});
+
+	// The hooks above are in place: only now may the browser's server exist. Pi starts it on
+	// `session_start` and declares its tools directly.
+	if (browser) {
+		const { name, command, args, env } = browser.server;
+		try {
+			pi.registerMcpServer(name, { command, args, env, exposure: "direct" } as never);
+		} catch (error) {
+			console.error(`EVY's gate keeps the browser tools off: ${(error as Error).message}`);
+		}
+	}
 }

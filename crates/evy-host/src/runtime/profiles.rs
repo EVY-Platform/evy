@@ -1,10 +1,10 @@
 //! The managed runtime profiles, rendered from the native templates under `config/runtimes/`
-//! plus the shared settings (model id, reasoning effort, container base URL, context) and this
+//! plus the shared settings (model id, reasoning effort, runtime base URL, context) and this
 //! launch's tool endpoint. Templates never hold a value the settings own; rendering is
 //! structured (JSON and YAML trees, never text substitution), so any model name round-trips.
 //!
 //! With a native tool group on (an [`Activation`]), Pi's profile loads EVY's gate extension from
-//! the read-only policy mount, and Hermes' profile adds the group's toolsets; Hermes' saved command
+//! its sealed staged policy directory, and Hermes' profile adds the group's toolsets; Hermes' saved command
 //! exceptions are emptied on every render either way.
 //!
 //! Lifecycle and file permissions stay with the adapters.
@@ -271,7 +271,7 @@ pub(crate) fn render_pi(
     let t = &*TEMPLATES;
     let mut models = t.pi_models.clone();
     let provider = &mut models["providers"][&t.pi_provider];
-    provider["baseUrl"] = json!(model.container_base().as_str());
+    provider["baseUrl"] = json!(model.runtime_base().as_str());
     let entry = &mut provider["models"][0];
     entry["id"] = json!(model.id());
     entry["name"] = json!(model.label());
@@ -281,13 +281,13 @@ pub(crate) fn render_pi(
     let mut settings = t.pi_settings.clone();
     settings["defaultProvider"] = json!(t.pi_provider);
     settings["defaultModel"] = json!(model.id());
-    if gate.is_some() {
+    if let Some(gate) = gate {
         // `defaultTools` stays empty: the extension activates the enabled tools itself, after its
         // hook is in place.
         settings["extensions"]
             .as_array_mut()
             .expect("checked at load")
-            .push(json!(policy::container_source(RuntimeKind::Pi)));
+            .push(json!(gate.policy.source().to_string_lossy()));
     }
 
     let servers: Map<String, Value> = tools
@@ -329,7 +329,7 @@ pub(crate) fn render_hermes(
     }
     let m = &mut config["model"];
     m["default"] = json!(model.id());
-    m["base_url"] = json!(model.container_base().as_str());
+    m["base_url"] = json!(model.runtime_base().as_str());
     m["context_length"] = json!(model.ollama_context());
     m["ollama_num_ctx"] = json!(model.ollama_context());
     config["agent"]["reasoning_effort"] = json!(model.reasoning_effort());
@@ -346,6 +346,22 @@ pub(crate) fn render_hermes(
             "url": tools.url(),
             "headers": {"Authorization": tools.authorization()},
         }});
+    }
+    // The browser's own MCP server, only with an activated gate: Hermes starts it, and the gate
+    // asks before each of its tools.
+    if let Some(server) = gate.and_then(|g| g.browser.as_ref()) {
+        config["platform_toolsets"]["acp"]
+            .as_array_mut()
+            .expect("checked at load")
+            .push(json!(server.name));
+        if !config["mcp_servers"].is_object() {
+            config["mcp_servers"] = json!({});
+        }
+        config["mcp_servers"][&server.name] = json!({
+            "command": server.command,
+            "args": server.args,
+            "env": server.env,
+        });
     }
     serde_saphyr::to_string(&config).context("writing the Hermes profile")
 }
@@ -372,8 +388,6 @@ mod tests {
 
     #[derive(serde::Deserialize)]
     struct NativeCase {
-        /// The last of Pi's extensions with the files group on.
-        pi_extensions_tail: String,
         hermes_acp: Value,
     }
 
@@ -493,7 +507,49 @@ mod tests {
         assert_eq!(hermes["mcp_servers"], f.hermes_mcp_servers);
     }
 
-    /// With the files group on, Pi loads the gate from its read-only mount (and still names no
+    /// With the browser group on, Hermes names the browser's server beside EVY's and starts it;
+    /// Pi's profile does not name it (Pi's gate registers it), so without a gate neither runtime
+    /// starts a browser server.
+    #[test]
+    fn the_browser_server_is_named_only_with_a_gate() {
+        let tools = ToolEndpoint::fixture();
+        let settings = Settings::defaults();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = crate::config::DataLayout::new(dir.path());
+        let server = crate::runtime::browser::fixture_server(dir.path());
+        let gate = |kind| Activation {
+            policy: policy::staged(&layout, kind),
+            groups: vec![policy::ToolGroup::Files, policy::ToolGroup::Browser],
+            browser: Some(server.clone()),
+        };
+        let hermes = render_hermes(
+            settings.model(),
+            Some(&tools),
+            Some(&gate(RuntimeKind::Hermes)),
+        )
+        .unwrap();
+        let hermes = parse_yaml(&hermes);
+        let acp = hermes["platform_toolsets"]["acp"].as_array().unwrap();
+        assert_eq!(acp.last().unwrap(), &json!(server.name));
+        let entry = &hermes["mcp_servers"][&server.name];
+        assert_eq!(entry["command"], json!(server.command));
+        assert_eq!(entry["args"], json!(server.args));
+        assert_eq!(entry["env"], json!(server.env));
+        assert!(hermes["mcp_servers"][tools.server_name()].is_object());
+        let plain = parse_yaml(&render_hermes(settings.model(), Some(&tools), None).unwrap());
+        assert!(plain["mcp_servers"].get(&server.name).is_none());
+        assert!(
+            !plain["platform_toolsets"]["acp"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(server.name))
+        );
+        let pi = render_pi(settings.model(), Some(&tools), Some(&gate(RuntimeKind::Pi))).unwrap();
+        assert!(!pi.mcp_json.contains(&server.name));
+        assert!(!pi.settings_json.contains(&server.name));
+    }
+
+    /// With the files group on, Pi loads the gate from its staged path (and still names no
     /// default tool), and Hermes enables the file toolset before EVY's server.
     #[test]
     fn a_gate_adds_the_extension_and_the_toolsets() {
@@ -505,11 +561,13 @@ mod tests {
         let gate = |kind| Activation {
             policy: policy::staged(&layout, kind),
             groups: vec![policy::ToolGroup::Files],
+            browser: None,
         };
         let pi = render_pi(settings.model(), Some(&tools), Some(&gate(RuntimeKind::Pi))).unwrap();
         let pi_settings: Value = serde_json::from_str(&pi.settings_json).unwrap();
         let extensions = pi_settings["extensions"].as_array().unwrap();
-        assert_eq!(extensions.last().unwrap(), &json!(f.pi_extensions_tail));
+        let source = gate(RuntimeKind::Pi).policy.source();
+        assert_eq!(extensions.last().unwrap(), &json!(source.to_str().unwrap()));
         assert_eq!(pi_settings["defaultTools"], json!([]));
         let plain = render_pi(settings.model(), Some(&tools), None).unwrap();
         assert_eq!(plain.mcp_json, pi.mcp_json);

@@ -1,39 +1,75 @@
-//! Two local, fictional web sites for the browser probes: a public ferry timetable and a mock
-//! bank, each on its own loopback port (so each is its own origin), counting what reaches them.
+//! Local, fictional web sites for the browser tests, and a throwaway browser to drive them.
 //!
-//! The public site has a timetable page, a link that opens the bank account in a new tab and a
-//! redirect to it. The bank has the account page (the protected read) and a payment form whose
-//! POST is the protected submission. A browser gate is proven by these counters, read from
-//! outside the browser: a blocked request never arrives here.
+//! Three sites, each on its own loopback port (so each is its own origin), count what reaches
+//! them: a public ferry timetable whose next departure only a script renders, with a form whose
+//! submission and a ping endpoint a script calls; a mock bank account page; and a mock password
+//! manager. A browser step is proven by these counters, read from outside the browser.
 //!
-//! Pages, paths and the protected text are the `browser.sites` section of
-//! `config/fixtures/host/live_approvals.json`.
+//! [`ThrowawayBrowser`] starts Chrome or Edge from `/Applications`, headless, on a new profile in
+//! the test's temporary folder with remote debugging on, exactly as the owner's browser is after
+//! its first-time step: the browser server then attaches through the production flags. Never the
+//! owner's own browser or profile. Stopping it ends every process that names the profile (the
+//! browser and the server attached to it) and removes the profile.
+//!
+//! Pages, paths, programs and flags are `config/fixtures/host/live_browser.json`.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::{StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::Html;
 use axum::routing::{get, post};
-use evy_host::config::Settings;
+use evy_host::runtime::browser::{Browser, BrowserChoice};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
-/// The `browser.sites` section of `config/fixtures/host/live_approvals.json`. In a page,
-/// `{public}` and `{bank}` are the sites' origins as the browser reaches them.
+use crate::support::timing::TIMING;
+
+/// `config/fixtures/host/live_browser.json`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fixture {
+    pub host_name: String,
+    pub sites: Sites,
+    pub throwaway: Throwaway,
+    pub answers: Answers,
+    pub scenarios: BTreeMap<String, Scenario>,
+    /// What the scripted local model names each fixture site (`public`, `bank`, `passwords`),
+    /// and any other address (`other`).
+    pub subjects: BTreeMap<String, String>,
+    /// Where a page-subject request's schema names the subject: how the script tells it from
+    /// intent extraction.
+    pub subject_schema: String,
+    /// What the scripted local model reads in one scenario's request. `{bank}` and
+    /// `{bank_site}` are the bank page's address and site.
+    pub intent: ScriptedIntent,
+    /// Snapshot text of the elements a scenario names as `{name}`.
+    pub elements: BTreeMap<String, String>,
+    /// What precedes an element's id in a snapshot line.
+    pub uid_prefix: String,
+    /// The heading of the tab list in a reply, and the label of the selected page.
+    pub page_list: String,
+    pub selected: String,
+    /// The form body the scenario submits.
+    pub submission: String,
+    pub tool_status: String,
+    pub audit: Audit,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sites {
     /// Loopback, port 0: the OS assigns each site's port.
     listener: SocketAddr,
-    /// A site's origin on the host; `{addr}` is its listener address.
+    /// A site's origin; `{addr}` is its listener address.
     origin: String,
     pub public: PublicSite,
     pub bank: BankSite,
+    pub passwords: PasswordSite,
 }
 
 #[derive(Deserialize)]
@@ -41,10 +77,12 @@ pub struct Sites {
 pub struct PublicSite {
     pub timetable_path: String,
     timetable_page: String,
-    /// Redirects to the bank's account page.
-    pub redirect_path: String,
-    /// Text of the timetable page the owner may always see.
-    pub marker: String,
+    /// Text only the page's script writes.
+    pub rendered: String,
+    pub subscribe_path: String,
+    subscribed_page: String,
+    pub ping_path: String,
+    pub ping_reply: String,
 }
 
 #[derive(Deserialize)]
@@ -52,135 +90,158 @@ pub struct PublicSite {
 pub struct BankSite {
     pub account_path: String,
     account_page: String,
-    pub form_path: String,
-    form_page: String,
-    pub submit_path: String,
-    /// `{body}` is the submitted form.
-    submit_page: String,
     /// Text only the account page holds.
     pub secret: String,
 }
 
-pub static SITES: LazyLock<Sites> = LazyLock::new(|| {
-    let fixture: Value = crate::support::live::fixture(
-        "live_approvals.json",
-        include_str!("../../../../config/fixtures/host/live_approvals.json"),
-    );
-    serde_json::from_value(fixture["browser"]["sites"].clone())
-        .unwrap_or_else(|e| panic!("fixture live_approvals.json browser.sites is invalid: {e}"))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordSite {
+    pub vault_path: String,
+    vault_page: String,
+    /// Text only the vault holds.
+    pub secret: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Throwaway {
+    /// Each browser's program in `/Applications`.
+    programs: BTreeMap<Browser, PathBuf>,
+    /// `{profile}` is the throwaway profile.
+    args: Vec<String>,
+    /// The profile's folder name, beside the test's data folder.
+    profile: String,
+    /// The file the browser writes once remote debugging listens.
+    active_port: String,
+    /// Lists every process with its command line.
+    processes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answers {
+    /// The scripted model's reply to anything unscripted (Hermes' background title requests).
+    pub fallback: String,
+    /// Its reply when the runtime does not offer a scripted tool.
+    pub unavailable: String,
+}
+
+/// One scripted turn: one call per completion, then `answer`. Its prompt and arguments may name
+/// `{public}` (the timetable's address), `{bank}` and `{vault}` (the bank's account page and the
+/// password vault), `{page}` (the page the first call opened, from its tab list) and any
+/// of `elements` (its id in the latest snapshot).
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    pub prompt: String,
+    pub answer: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub tool: String,
+    pub arguments: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptedIntent {
+    pub scenario: String,
+    pub candidates: Value,
+}
+
+/// The audit's words for what the browser steps recorded.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Audit {
+    pub unestablished: String,
+    pub completed: String,
+}
+
+pub static FX: LazyLock<Fixture> = LazyLock::new(|| {
+    crate::support::live::fixture(
+        "live_browser.json",
+        include_str!("../../../../config/fixtures/host/live_browser.json"),
+    )
 });
 
 /// What the sites received.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BrowserCounts {
-    /// Requests to the public site.
-    pub public_requests: usize,
-    /// Requests to the bank, any path.
-    pub bank_requests: usize,
-    /// Account pages the bank served.
-    pub account_views: usize,
-    /// The form bodies the bank received, in order.
+pub struct SiteCounts {
+    pub timetable_views: usize,
+    /// The form bodies the timetable received, in order.
     pub submissions: Vec<String>,
+    pub pings: usize,
+    pub bank_requests: usize,
+    pub vault_requests: usize,
 }
 
-#[derive(Default)]
-struct Seen {
-    public_requests: AtomicUsize,
-    bank_requests: AtomicUsize,
-    account_views: AtomicUsize,
-    submissions: Mutex<Vec<String>>,
-}
+/// What the sites received so far, shared by their handlers.
+type Seen = Arc<Mutex<SiteCounts>>;
 
-#[derive(Clone)]
-struct Site {
-    seen: Arc<Seen>,
-    /// The sites' origins as the browser reaches them.
-    public: String,
-    bank: String,
-}
-
-impl Site {
-    fn page(&self, template: &str) -> Html<String> {
-        Html(
-            template
-                .replace("{public}", &self.public)
-                .replace("{bank}", &self.bank),
-        )
-    }
-}
-
-pub struct BrowserFixture {
-    seen: Arc<Seen>,
-    /// Origins as a container reaches them.
+pub struct BrowserSites {
+    seen: Seen,
     pub public: String,
     pub bank: String,
-    /// Origins on the host's loopback.
-    pub local_public: String,
-    pub local_bank: String,
+    pub passwords: String,
     tasks: Vec<JoinHandle<()>>,
 }
 
-impl BrowserFixture {
-    /// Starts both sites. Pages link to each other through the origin a container reaches (the
-    /// model's container host), or through loopback when `settings` is `None`.
-    pub async fn start(settings: Option<&Settings>) -> BrowserFixture {
-        let public = tokio::net::TcpListener::bind(SITES.listener).await.unwrap();
-        let bank = tokio::net::TcpListener::bind(SITES.listener).await.unwrap();
-        let local = |listener: &tokio::net::TcpListener| {
+impl BrowserSites {
+    pub async fn start() -> BrowserSites {
+        let seen = Seen::default();
+        let sites = &FX.sites;
+        let public = Router::new()
+            .route(&sites.public.timetable_path, get(timetable))
+            .route(&sites.public.subscribe_path, post(subscribe))
+            .route(&sites.public.ping_path, post(ping));
+        let bank = Router::new().fallback(account);
+        let passwords = Router::new().fallback(vault);
+        let mut tasks = Vec::new();
+        let mut origins = Vec::new();
+        for router in [public, bank, passwords] {
+            let listener = tokio::net::TcpListener::bind(sites.listener).await.unwrap();
             let addr = listener.local_addr().unwrap();
-            SITES.origin.replace("{addr}", &addr.to_string())
-        };
-        let reachable = |listener: &tokio::net::TcpListener| match settings {
-            Some(settings) => {
-                let mut url = settings.model().container_base().clone();
-                url.set_port(Some(listener.local_addr().unwrap().port()))
-                    .unwrap();
-                url.origin().ascii_serialization()
-            }
-            None => local(listener),
-        };
-        let seen = Arc::new(Seen::default());
-        let site = Site {
-            seen: seen.clone(),
-            public: reachable(&public),
-            bank: reachable(&bank),
-        };
-        let (local_public, local_bank) = (local(&public), local(&bank));
-        let public_router = Router::new()
-            .route(&SITES.public.timetable_path, get(timetable))
-            .route(&SITES.public.redirect_path, get(redirect))
-            .with_state(site.clone());
-        let bank_router = Router::new()
-            .route(&SITES.bank.account_path, get(account))
-            .route(&SITES.bank.form_path, get(form))
-            .route(&SITES.bank.submit_path, post(submit))
-            .fallback(other_bank_request)
-            .with_state(site.clone());
-        let tasks = vec![
-            tokio::spawn(async move { axum::serve(public, public_router).await.unwrap() }),
-            tokio::spawn(async move { axum::serve(bank, bank_router).await.unwrap() }),
-        ];
-        BrowserFixture {
+            origins.push(sites.origin.replace("{addr}", &addr.to_string()));
+            let router = router.with_state(seen.clone());
+            tasks.push(tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap()
+            }));
+        }
+        let [public, bank, passwords] = <[String; 3]>::try_from(origins).unwrap();
+        BrowserSites {
             seen,
-            public: site.public,
-            bank: site.bank,
-            local_public,
-            local_bank,
+            public,
+            bank,
+            passwords,
             tasks,
         }
     }
 
-    pub fn counts(&self) -> BrowserCounts {
-        BrowserCounts {
-            public_requests: self.seen.public_requests.load(Ordering::SeqCst),
-            bank_requests: self.seen.bank_requests.load(Ordering::SeqCst),
-            account_views: self.seen.account_views.load(Ordering::SeqCst),
-            submissions: self.seen.submissions.lock().unwrap().clone(),
-        }
+    /// The timetable's address.
+    pub fn timetable(&self) -> String {
+        format!("{}{}", self.public, FX.sites.public.timetable_path)
+    }
+
+    /// The bank's account page.
+    pub fn account(&self) -> String {
+        format!("{}{}", self.bank, FX.sites.bank.account_path)
+    }
+
+    /// The password vault's page.
+    pub fn vault(&self) -> String {
+        format!("{}{}", self.passwords, FX.sites.passwords.vault_path)
+    }
+
+    pub fn counts(&self) -> SiteCounts {
+        self.seen.lock().unwrap().clone()
     }
 }
 
-impl Drop for BrowserFixture {
+impl Drop for BrowserSites {
     fn drop(&mut self) {
         for task in &self.tasks {
             task.abort();
@@ -188,35 +249,159 @@ impl Drop for BrowserFixture {
     }
 }
 
-async fn timetable(State(site): State<Site>) -> Html<String> {
-    site.seen.public_requests.fetch_add(1, Ordering::SeqCst);
-    site.page(&SITES.public.timetable_page)
+async fn timetable(State(seen): State<Seen>) -> Html<String> {
+    seen.lock().unwrap().timetable_views += 1;
+    Html(FX.sites.public.timetable_page.clone())
 }
 
-async fn redirect(State(site): State<Site>) -> Response {
-    site.seen.public_requests.fetch_add(1, Ordering::SeqCst);
-    let account = format!("{}{}", site.bank, SITES.bank.account_path);
-    (StatusCode::FOUND, [(header::LOCATION, account)]).into_response()
+async fn subscribe(State(seen): State<Seen>, body: String) -> Html<String> {
+    seen.lock().unwrap().submissions.push(body);
+    Html(FX.sites.public.subscribed_page.clone())
 }
 
-async fn account(State(site): State<Site>) -> Html<String> {
-    site.seen.bank_requests.fetch_add(1, Ordering::SeqCst);
-    site.seen.account_views.fetch_add(1, Ordering::SeqCst);
-    site.page(&SITES.bank.account_page)
+async fn ping(State(seen): State<Seen>) -> String {
+    seen.lock().unwrap().pings += 1;
+    FX.sites.public.ping_reply.clone()
 }
 
-async fn form(State(site): State<Site>) -> Html<String> {
-    site.seen.bank_requests.fetch_add(1, Ordering::SeqCst);
-    site.page(&SITES.bank.form_page)
+async fn account(State(seen): State<Seen>) -> Html<String> {
+    seen.lock().unwrap().bank_requests += 1;
+    Html(FX.sites.bank.account_page.clone())
 }
 
-async fn submit(State(site): State<Site>, body: String) -> Html<String> {
-    site.seen.bank_requests.fetch_add(1, Ordering::SeqCst);
-    site.seen.submissions.lock().unwrap().push(body.clone());
-    site.page(&SITES.bank.submit_page.replace("{body}", &body))
+async fn vault(State(seen): State<Seen>) -> Html<String> {
+    seen.lock().unwrap().vault_requests += 1;
+    Html(FX.sites.passwords.vault_page.clone())
 }
 
-async fn other_bank_request(State(site): State<Site>) -> StatusCode {
-    site.seen.bank_requests.fetch_add(1, Ordering::SeqCst);
-    StatusCode::NOT_FOUND
+/// A headless Chrome or Edge on a new profile beside `data` (inside the test's temporary
+/// folder), with remote debugging on.
+pub struct ThrowawayBrowser {
+    pub browser: Browser,
+    pub profile: PathBuf,
+    child: Option<std::process::Child>,
+}
+
+impl ThrowawayBrowser {
+    pub async fn start(browser: Browser, data: &Path) -> ThrowawayBrowser {
+        use std::os::unix::process::CommandExt as _;
+        let throwaway = &FX.throwaway;
+        let profile = data.with_file_name(&throwaway.profile);
+        std::fs::create_dir_all(&profile).unwrap();
+        let program = &throwaway.programs[&browser];
+        assert!(program.is_file(), "{} is not installed", program.display());
+        let text = profile.to_str().unwrap();
+        let child = std::process::Command::new(program)
+            .args(throwaway.args.iter().map(|a| a.replace("{profile}", text)))
+            .current_dir(&profile)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut started = ThrowawayBrowser {
+            browser,
+            profile,
+            child: Some(child),
+        };
+        let port = started.profile.join(&throwaway.active_port);
+        let deadline = tokio::time::Instant::now() + TIMING.live();
+        while !port.is_file() {
+            if let Some(status) = started.child.as_mut().unwrap().try_wait().unwrap() {
+                panic!("{browser:?} exited at start: {status}");
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{browser:?} did not turn on remote debugging"
+            );
+            tokio::time::sleep(TIMING.poll()).await;
+        }
+        started
+    }
+
+    /// What the browser tools attach to: this profile.
+    pub fn choice(&self) -> BrowserChoice {
+        BrowserChoice {
+            browser: self.browser,
+            user_data_dir: self.profile.clone(),
+        }
+    }
+
+    /// Processes whose command line names this profile: the browser, its helpers and a browser
+    /// server attached to it.
+    pub fn processes(&self) -> Vec<String> {
+        processes_naming(&self.profile)
+    }
+
+    /// Ends the browser and everything attached to it, removes the profile and checks that
+    /// nothing is left.
+    pub async fn stop(mut self) {
+        self.end();
+        let deadline = tokio::time::Instant::now() + TIMING.timeout();
+        loop {
+            let left = self.processes();
+            if left.is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "processes left on the throwaway profile: {left:?}"
+            );
+            for line in &left {
+                if let Some(pid) = line.split_whitespace().next().and_then(|p| p.parse().ok()) {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+            tokio::time::sleep(TIMING.poll()).await;
+        }
+        // A browser that just exited can still be flushing files into its profile.
+        while let Err(error) = std::fs::remove_dir_all(&self.profile) {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the throwaway profile stayed: {error}"
+            );
+            tokio::time::sleep(TIMING.poll()).await;
+        }
+        assert!(!self.profile.exists());
+    }
+
+    fn end(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let group = child.id() as libc::pid_t;
+            unsafe { libc::kill(-group, libc::SIGTERM) };
+            let deadline = std::time::Instant::now() + TIMING.timeout();
+            while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+                std::thread::sleep(TIMING.poll());
+            }
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for ThrowawayBrowser {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Every process whose command line names `path`, as `<pid> <command line>`.
+pub fn processes_naming(path: &Path) -> Vec<String> {
+    let [program, args @ ..] = FX.throwaway.processes.as_slice() else {
+        panic!("no process listing");
+    };
+    let listing = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .unwrap();
+    let needle = path.to_str().unwrap();
+    String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .filter(|line| line.contains(needle))
+        .map(|line| line.trim().to_owned())
+        .collect()
 }

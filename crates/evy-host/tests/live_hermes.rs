@@ -1,34 +1,37 @@
-//! Live Hermes adapter tests (owner: Task 9). Every test is `#[ignore]` (needs Docker + Ollama):
+//! Live Hermes adapter tests (owner: Task 9). Every test is `#[ignore]` (needs Ollama, and
+//! downloads and installs Hermes on first use):
 //! `cargo test -p evy-host --test live_hermes -- --ignored --test-threads=1 --nocapture`.
 //!
-//! Each test uses its own temp data dir and a unique fake host id, so container names never
-//! collide, and stops its container gracefully (also when it panics).
+//! Each test uses its own temp data dir and ends its Hermes processes (also when it panics). The
+//! install is shared by every live test, under `target/tmp`.
 
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use evy_host::api::LogSink;
 use evy_host::config::{Environment, HostConfig, Settings};
-use evy_host::contracts::{ACP, RUNTIMES, fill};
-use evy_host::runtime::docker::Docker;
+use evy_host::contracts::{ACP, fill};
 use evy_host::runtime::{
     HermesAdapter, HistoryTurn, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime,
-    container_name,
 };
 use serde::Deserialize;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ADAPTERS, LIVE, RECALL, fixture, refuse_approval};
+use support::live::{
+    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, refuse_approval,
+    shared_installs,
+};
+use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_hermes.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    /// Temp dir prefix; the colon, comma and space check that the bind mounts take any valid
+    /// Temp dir prefix; the colon, comma and space check that the data folder may be any valid
     /// macOS path.
     dir_prefix: String,
     /// Expected `agentInfo.version` of the pinned Hermes.
@@ -76,34 +79,26 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 
 struct Harness {
     adapter: HermesAdapter,
-    container: String,
-    docker: Docker,
-    /// `docker stop -t` of the cleanup, as the adapter stops Hermes.
-    stop_timeout_secs: u32,
+    /// Dropped before `dir` is removed: ends Hermes even on a failed test.
+    _guard: RuntimeGuard,
     dir: tempfile::TempDir,
 }
 
 impl Harness {
     async fn new() -> Harness {
-        // Under target/ (not $TMPDIR), so Docker on macOS can bind-mount it. The colon, comma
-        // and space check that the bind mounts take any valid macOS path.
+        // The colon, comma and space check that the data folder may be any valid macOS path.
         let dir = tempfile::Builder::new()
             .prefix(&FX.dir_prefix)
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
-        let host_id = uuid::Uuid::new_v4().simple().to_string();
         let settings = Settings::resolve(&Environment::from_process()).expect("settings");
-        let stop_timeout_secs = settings.hermes().stop_timeout_secs;
-        let docker = Docker::locate(settings.docker()).expect("docker");
-        let config = HostConfig::new(&ADAPTERS.host_name, dir.path()).with_settings(settings);
-        let adapter = HermesAdapter::new(&config, &host_id);
-        let container = adapter.describe().container;
-        assert_eq!(container, container_name(&host_id, RuntimeKind::Hermes));
+        let config = shared_installs(
+            HostConfig::new(&ADAPTERS.host_name, dir.path()).with_settings(settings),
+        );
+        let adapter = HermesAdapter::new(&config);
         let harness = Harness {
             adapter,
-            container,
-            docker,
-            stop_timeout_secs,
+            _guard: RuntimeGuard::new([dir.path()]),
             dir,
         };
         let started = Instant::now();
@@ -146,7 +141,7 @@ impl Harness {
     }
 
     async fn import_and_load(&self, conn: &AcpConnection, turns: &[HistoryTurn]) -> String {
-        let session_id = fresh_session_id();
+        let session_id = imported_session_id();
         self.import(&session_id, turns).await;
         let started = Instant::now();
         conn.load_session(&session_id, &self.cwd())
@@ -156,7 +151,12 @@ impl Harness {
         session_id
     }
 
-    /// Graceful: close the ACP connection, then stop the container.
+    /// Hermes' processes: everything working inside this data folder.
+    fn processes(&self) -> Vec<(u32, String)> {
+        processes_under(&[self.dir.path().to_path_buf()])
+    }
+
+    /// Graceful: close the ACP connection, then stop the gateway.
     async fn stop(&self, conn: AcpConnection) {
         conn.shutdown(TIMING.short_timeout()).await;
         let started = Instant::now();
@@ -165,41 +165,8 @@ impl Harness {
             .await
             .unwrap_or_else(|e| panic!("stop: {e:#}"));
         eprintln!("stop: {:?}", started.elapsed());
-        assert!(
-            !self
-                .docker
-                .ps_names(&self.container)
-                .await
-                .unwrap()
-                .contains(&self.container),
-            "{} still exists after stop",
-            self.container
-        );
+        assert_eq!(self.processes(), vec![], "Hermes still runs after stop");
     }
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        // Graceful even on panic: `docker stop` lets the gateway release its session locks.
-        let stop_timeout = self.stop_timeout_secs.to_string();
-        for args in [
-            vec!["stop", "-t", stop_timeout.as_str(), self.container.as_str()],
-            vec!["rm", "-f", self.container.as_str()],
-        ] {
-            let _ = std::process::Command::new(self.docker.binary())
-                .args(args)
-                .output();
-        }
-    }
-}
-
-/// A fresh id as the engine chooses one for an import.
-fn fresh_session_id() -> String {
-    format!(
-        "{}{}",
-        RUNTIMES.imported_session_prefix,
-        uuid::Uuid::now_v7()
-    )
 }
 
 fn turn(user: &str, assistant: &str) -> HistoryTurn {
@@ -219,53 +186,20 @@ fn ferry_history() -> Vec<HistoryTurn> {
         .collect()
 }
 
-/// Collect a prompt's stream: (message text, outcome, first-chunk latency).
-async fn run_prompt(
-    conn: &AcpConnection,
-    session_id: &str,
-    text: &str,
-) -> (String, TurnOutcome, Duration) {
-    let started = Instant::now();
-    let mut rx = conn.prompt(session_id, text);
-    let mut reply = String::new();
-    let mut first = None;
-    let outcome = tokio::time::timeout(TIMING.live(), async {
-        while let Some(event) = rx.recv().await {
-            match event {
-                TurnEvent::MessageChunk(t) => {
-                    first.get_or_insert_with(|| started.elapsed());
-                    reply.push_str(&t);
-                }
-                TurnEvent::Done(outcome) => return outcome,
-                other => refuse_approval(&other),
-            }
-        }
-        TurnOutcome::Failed("stream ended without Done".into())
-    })
-    .await
-    .expect("prompt timed out");
-    eprintln!(
-        "prompt {text:?} → {outcome:?} in {:?} (first chunk {:?}): {reply:?}",
-        started.elapsed(),
-        first
-    );
-    (reply, outcome, first.unwrap_or_default())
-}
-
 async fn assert_pong(conn: &AcpConnection, session_id: &str) {
-    let (reply, outcome, _) = run_prompt(conn, session_id, &LIVE.pong.prompt).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(LIVE.pong.answered(&reply), "{reply:?}");
+    let reply = collect_reply(conn, session_id, &LIVE.pong.prompt).await;
+    assert_eq!(reply.outcome, TurnOutcome::EndTurn);
+    assert!(LIVE.pong.answered(&reply.text), "{reply:?}");
 }
 
 async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
-    let (reply, outcome, _) = run_prompt(conn, session_id, &RECALL.ask).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(reply.contains(&RECALL.code), "{reply:?}");
+    let reply = collect_reply(conn, session_id, &RECALL.ask).await;
+    assert_eq!(reply.outcome, TurnOutcome::EndTurn);
+    assert!(reply.text.contains(&RECALL.code), "{reply:?}");
     // Nothing from the history replayed by `session/load` leaks into the reply.
     for replayed in &FX.leak_markers {
         assert!(
-            !reply.contains(replayed.as_str()),
+            !reply.text.contains(replayed.as_str()),
             "replay leaked: {reply:?}"
         );
     }
@@ -276,7 +210,7 @@ async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
 /// (c) the same conversation imported twice in a row under fresh ids: both are listed, the import
 /// files are removed, and both load and recall the planted code (nothing from the replay leaks).
 #[tokio::test]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs Hermes"]
 async fn two_imports_of_the_same_conversation() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
@@ -306,11 +240,11 @@ async fn two_imports_of_the_same_conversation() {
 
 /// (d) an import that is never loaded, followed by another import that is.
 #[tokio::test]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs Hermes"]
 async fn unloaded_import_then_another_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
-    let orphan = fresh_session_id();
+    let orphan = imported_session_id();
     h.import(&orphan, &ferry_history()).await;
     let mut history = ferry_history();
     history.push(turn(&FX.extra_turn.user, &FX.extra_turn.assistant));
@@ -323,7 +257,7 @@ async fn unloaded_import_then_another_import() {
 
 /// (e) a long history (300 turns of ~1 KB each) imports and loads.
 #[tokio::test]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs Hermes"]
 async fn long_history_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
@@ -352,7 +286,7 @@ async fn long_history_import() {
 
 /// (f) cancel a long answer → `Done(Cancelled)`; then a freshly imported session answers.
 #[tokio::test]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs Hermes"]
 async fn cancel_then_prompt_a_fresh_import() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
@@ -389,10 +323,10 @@ async fn cancel_then_prompt_a_fresh_import() {
     h.stop(conn).await;
 }
 
-/// (g) graceful stop while idle leaves no container; a new start on the same data dir lists and
+/// (g) graceful stop while idle leaves no process; a new start on the same data dir lists and
 /// loads the earlier import without a blocked-session error.
 #[tokio::test]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs Hermes"]
 async fn stop_and_restart_keeps_sessions_unblocked() {
     let h = Harness::new().await;
     let StartedRuntime { conn, .. } = h.start().await;
@@ -408,15 +342,14 @@ async fn stop_and_restart_keeps_sessions_unblocked() {
     assert_recalls_code(&conn, &session).await;
     h.stop(conn).await;
 
-    // cleanup() on an already removed container is fine.
-    h.adapter.cleanup().await.unwrap();
+    // cleanup() after a stop is fine.
+    h.adapter.cleanup(LogSink::discard()).await.unwrap();
 }
 
 /// (h) `start` returns only once ACP works: `AgentInfo` is populated and a prompt right after it
-/// succeeds. Also: `start` replaces a leftover container of the same name, and `cleanup` removes
-/// a running one.
+/// succeeds. Also: `start` ends a leftover gateway first, and `cleanup` ends a running one.
 #[tokio::test]
-#[ignore = "needs Docker and Ollama"]
+#[ignore = "needs Ollama, and installs Hermes"]
 async fn ready_when_start_returns() {
     let h = Harness::new().await;
     let StartedRuntime { conn, info } = h.start().await;
@@ -447,12 +380,9 @@ async fn ready_when_start_returns() {
     );
 
     let session = conn.new_session(&h.cwd()).await.unwrap();
-    let (reply, outcome, first) = run_prompt(&conn, &session, &LIVE.pong.prompt).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    assert!(LIVE.pong.answered(&reply), "{reply:?}");
-    eprintln!("first reply chunk after start: {first:?}");
+    assert_pong(&conn, &session).await;
 
-    // A second start while the first container runs (crash leftover) replaces it.
+    // A second start while the first gateway runs (crash leftover) replaces it.
     drop(conn);
     let StartedRuntime { conn, .. } = h.start().await;
     let session = conn.new_session(&h.cwd()).await.unwrap();
@@ -460,7 +390,7 @@ async fn ready_when_start_returns() {
     conn.shutdown(TIMING.short_timeout()).await;
 
     let started = Instant::now();
-    h.adapter.cleanup().await.unwrap();
+    h.adapter.cleanup(LogSink::discard()).await.unwrap();
     eprintln!("cleanup: {:?}", started.elapsed());
-    assert!(h.docker.ps_names(&h.container).await.unwrap().is_empty());
+    assert_eq!(h.processes(), vec![]);
 }

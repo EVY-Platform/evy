@@ -16,7 +16,7 @@ use crate::api::AuditOutcome;
 use crate::engine::intent::Term;
 use crate::engine::operations::{Code, Source, State};
 use crate::engine::policy::{
-    AccessLabel, ActionLabel, Audience, EffectKind, Kind, Reason, Risk, Sensitivity,
+    AccessLabel, ActionLabel, Audience, CheckSource, EffectKind, Kind, Reason, Risk, Sensitivity,
 };
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Frequency, ScheduleStatus};
@@ -90,6 +90,12 @@ pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = La
 });
 pub(crate) static INTENT: LazyLock<IntentContract> =
     LazyLock::new(|| load(resource!("intent.json"), IntentContract::validate));
+pub(crate) static PAGE_SUBJECT: LazyLock<PageSubjectContract> = LazyLock::new(|| {
+    load(
+        resource!("page-subject.json"),
+        PageSubjectContract::validate,
+    )
+});
 
 /// `config/contracts/store.sql`: the local store schema, applied on every open.
 pub const STORE_SQL: &str = resource!("store.sql").1;
@@ -150,6 +156,9 @@ pub struct FilesContract {
     /// Mode of a directory only the owner may enter (the permission store).
     #[serde(deserialize_with = "octal")]
     pub private_dir_mode: u32,
+    /// Mode of a directory the owner may read but not change (a staged runtime gate).
+    #[serde(deserialize_with = "octal")]
+    pub sealed_dir_mode: u32,
     /// Any of these bits makes a file executable.
     #[serde(deserialize_with = "octal")]
     pub executable_bits: u32,
@@ -240,6 +249,9 @@ pub(crate) struct IntentRules {
     pub operations: BTreeMap<String, Vec<EffectKind>>,
     /// The effect a request for access asks for, whatever the operation then does.
     pub access_effect: EffectKind,
+    /// Verbs whose request also covers reading the resource they change: amending, editing
+    /// or filing the owner's own document reads it.
+    pub reading_verbs: BTreeSet<String>,
     /// Words that name nothing ("my", "the", "it").
     pub ignored_words: BTreeSet<String>,
     /// Opening and closing quotation marks: text between them is quoted, not said.
@@ -321,6 +333,11 @@ impl PermissionsContract {
             );
         }
         ensure!(
+            (self.intent.reading_verbs.iter())
+                .all(|verb| self.intent.operations.contains_key(verb)),
+            "every reading verb must be an intent operation"
+        );
+        ensure!(
             self.intent.access_effect != EffectKind::Unknown,
             "the access effect must be a known effect"
         );
@@ -346,6 +363,8 @@ pub(crate) struct PermissionStoreContract {
     pub side_files: Vec<String>,
     pub states: Vec<State>,
     pub sources: Vec<Source>,
+    /// Which answer required a check: the decision table, the local classifier or both.
+    pub check_sources: Vec<CheckSource>,
     pub outcomes: Vec<AuditOutcome>,
     /// The store's own reason codes, beside the policy's.
     pub reasons: Vec<Code>,
@@ -370,6 +389,9 @@ pub(crate) struct HistorySentence {
     pub outcome: AuditOutcome,
     pub source: Option<Source>,
     pub kind: Option<Kind>,
+    /// Which answer required the check; absent matches any.
+    #[serde(default)]
+    pub check: Option<CheckSource>,
     /// Mentions `{subject}`.
     pub text: String,
 }
@@ -416,6 +438,10 @@ impl PermissionStoreContract {
             "sources must list every source in order"
         );
         ensure!(
+            self.check_sources == CheckSource::ALL,
+            "check sources must list every check source in order"
+        );
+        ensure!(
             self.outcomes == AUDIT_OUTCOMES,
             "outcomes must list every audit outcome in order"
         );
@@ -435,10 +461,10 @@ impl PermissionStoreContract {
         }
         for outcome in AUDIT_OUTCOMES {
             ensure!(
-                self.history
-                    .sentences
-                    .iter()
-                    .any(|s| s.outcome == outcome && s.source.is_none() && s.kind.is_none()),
+                self.history.sentences.iter().any(|s| s.outcome == outcome
+                    && s.source.is_none()
+                    && s.kind.is_none()
+                    && s.check.is_none()),
                 "the {} outcome needs a sentence for any source and kind",
                 wire_name(&outcome)
             );
@@ -629,8 +655,6 @@ pub struct PreflightContract {
     pub verbs: Vec<String>,
     /// What a gate reports about an effect it was allowed to attempt.
     pub outcomes: Vec<String>,
-    /// How a browser came to load a page.
-    pub navigations: Vec<String>,
     pub reasons: PreflightReasons,
 }
 
@@ -656,7 +680,7 @@ pub struct PreflightReasons {
 
 impl PreflightContract {
     fn validate(&self) -> Result<()> {
-        use crate::tools::permissions::{Navigation, Outcome, Verb};
+        use crate::tools::permissions::{Outcome, Verb};
         ensure!(
             self.route.starts_with('/') && self.route != MCP.route,
             "the preflight route must be a path of its own"
@@ -667,7 +691,6 @@ impl PreflightContract {
         );
         every_name("verbs", &self.verbs, Verb::ALL)?;
         every_name("outcomes", &self.outcomes, Outcome::ALL)?;
-        every_name("navigations", &self.navigations, Navigation::ALL)?;
         let reasons = [
             &self.reasons.no_active_turn,
             &self.reasons.unavailable,
@@ -995,10 +1018,6 @@ pub struct RuntimesContract {
     pub imported_session_prefix: String,
     /// Separates a turn's reply from its recorded tool activity in imported history.
     pub tool_history_heading: String,
-    /// Container of a runtime on a host: `{host}` (shortened host id) and `{runtime}` (id).
-    pub container_name: String,
-    /// Leading host id characters in a container name, so two hosts on one Mac never collide.
-    pub container_host_chars: usize,
 }
 
 impl RuntimesContract {
@@ -1006,11 +1025,6 @@ impl RuntimesContract {
         for kind in RuntimeKind::ALL {
             ensure!(self.labels.contains_key(&kind), "no label for {kind:?}");
         }
-        placeholders(&self.container_name, &["host", "runtime"])?;
-        ensure!(
-            self.container_host_chars > 0,
-            "container_host_chars must be positive"
-        );
         Ok(())
     }
 }
@@ -1175,7 +1189,6 @@ impl HermesSessionContract {
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionFeaturesContract {
     /// Must equal the version recorded in an exported model bundle.
-    #[allow(dead_code)] // read when a bundle is loaded
     pub version: u32,
     pub fields: Vec<FeatureField>,
     pub targets: Vec<FeatureTarget>,
@@ -1187,7 +1200,6 @@ pub(crate) struct FeatureField {
     pub name: String,
     /// Only categorical inputs exist today; deserialising rejects any other type.
     #[serde(rename = "type")]
-    #[allow(dead_code)]
     pub kind: FeatureKind,
     /// Which trusted component supplies the fact.
     #[allow(dead_code)] // provenance, audited by the training pipeline
@@ -1291,40 +1303,73 @@ pub(crate) struct IntentUser {
     pub quoted_item: String,
     pub selections: String,
     pub selection: String,
+    /// A selected offer: its label and that its terms are settled, never the terms themselves.
+    /// Shown an amount, the model copies it into constraints as if the owner had set it.
     pub selection_terms: String,
     /// An empty list.
     pub none: String,
 }
 
-impl IntentContract {
-    /// The JSON-schema `enum` at `pointer`, as strings.
-    fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
-        let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
-        let Some(values) = values else {
-            bail!("the intent schema has no enum at {pointer}");
-        };
-        values
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned))
-            .collect::<Option<_>>()
-            .ok_or_else(|| anyhow::anyhow!("the intent schema enum at {pointer} is not strings"))
-    }
+/// What intent extraction and page naming each send the local model: a fresh, tool-free chat
+/// with the contract's system prompt and reply schema. The two contracts stay apart.
+pub(crate) struct Chat<'a> {
+    pub roles: &'a IntentRoles,
+    pub system: &'a [String],
+    pub stream: bool,
+    pub think: bool,
+    pub schema: &'a serde_json::Value,
+    pub options: &'a IntentOptions,
+}
 
-    fn validate(&self) -> Result<()> {
+impl Chat<'_> {
+    /// What both contracts hold to, with their `versions`; `task` names the call in errors.
+    fn validate(&self, task: &str, versions: [&str; 2]) -> Result<()> {
         ensure!(
-            !self.prompt_version.trim().is_empty() && !self.schema_version.trim().is_empty(),
+            versions.iter().all(|version| !version.trim().is_empty()),
             "the prompt and schema need versions"
         );
-        ensure!(!self.stream, "extraction must not stream");
+        ensure!(!self.stream, "{task} must not stream");
         ensure!(
             self.options.temperature == 0.0,
-            "extraction must run at temperature zero"
+            "{task} must run at temperature zero"
         );
         ensure!(
             self.options.num_predict > 0 && self.options.num_predict < self.options.num_ctx,
             "a reply must fit the context"
         );
         ensure!(!self.system.is_empty(), "no system prompt");
+        Ok(())
+    }
+
+    /// The JSON-schema `enum` at `pointer`, as strings.
+    fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
+        let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
+        let Some(values) = values else {
+            bail!("the schema has no enum at {pointer}");
+        };
+        values
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or_else(|| anyhow::anyhow!("the schema enum at {pointer} is not strings"))
+    }
+}
+
+impl IntentContract {
+    pub(crate) fn chat(&self) -> Chat<'_> {
+        Chat {
+            roles: &self.roles,
+            system: &self.system,
+            stream: self.stream,
+            think: self.think,
+            schema: &self.schema,
+            options: &self.options,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        let chat = self.chat();
+        chat.validate("extraction", [&self.prompt_version, &self.schema_version])?;
         ensure!(!self.over_budget.trim().is_empty(), "over_budget is empty");
         let u = &self.user;
         placeholders(&u.message, &["text"])?;
@@ -1332,25 +1377,98 @@ impl IntentContract {
         placeholders(&u.quoted, &["items"])?;
         placeholders(&u.selections, &["items"])?;
         placeholders(&u.selection, &["label"])?;
-        placeholders(
-            &u.selection_terms,
-            &["label", "amount", "currency", "recurrence"],
-        )?;
+        placeholders(&u.selection_terms, &["label"])?;
         let request = "/properties/requests/items/properties";
-        let kinds = self.schema_enum(&format!("{request}/kind/enum"))?;
+        let kinds = chat.schema_enum(&format!("{request}/kind/enum"))?;
         ensure!(
             kinds == Kind::ALL.iter().map(wire_name).collect(),
             "the intent schema must offer exactly the permission kinds"
         );
-        let verbs = self.schema_enum(&format!("{request}/operation/enum"))?;
+        let verbs = chat.schema_enum(&format!("{request}/operation/enum"))?;
         ensure!(
             verbs.iter().eq(PERMISSIONS.intent.operations.keys()),
             "the intent schema must offer exactly the verbs of permissions.json"
         );
-        let terms = self.schema_enum("/properties/constraints/items/properties/term/enum")?;
+        let terms = chat.schema_enum("/properties/constraints/items/properties/term/enum")?;
         ensure!(
             terms == Term::ALL.iter().map(wire_name).collect(),
             "the intent schema must offer exactly the constraint terms"
+        );
+        Ok(())
+    }
+}
+
+/// `config/contracts/page-subject.json`: the versioned prompt and response schema with which
+/// the local model names what a web page is about, from its address and title. The schema
+/// offers exactly the permission categories and the unknown word.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PageSubjectContract {
+    pub prompt_version: String,
+    pub schema_version: String,
+    pub stream: bool,
+    pub think: bool,
+    /// The context matches intent extraction's, so naming never reloads the shared model.
+    pub options: IntentOptions,
+    pub roles: IntentRoles,
+    /// The system prompt, one line per entry.
+    pub system: Vec<String>,
+    pub user: PageSubjectUser,
+    /// The JSON schema of a reply, sent as Ollama's `format`.
+    pub schema: serde_json::Value,
+}
+
+/// How the user turn is laid out: the address line, then the title line.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PageSubjectUser {
+    pub address: String,
+    pub title: String,
+    /// The title of a page whose title EVY does not know.
+    pub no_title: String,
+    pub separator: String,
+}
+
+/// One reply: the subject word.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PageSubjectReply {
+    pub subject: String,
+}
+
+impl PageSubjectContract {
+    pub(crate) fn chat(&self) -> Chat<'_> {
+        Chat {
+            roles: &self.roles,
+            system: &self.system,
+            stream: self.stream,
+            think: self.think,
+            schema: &self.schema,
+            options: &self.options,
+        }
+    }
+
+    /// Every word a reply may name: the categories, then the unknown word.
+    pub(crate) fn subjects(&self) -> BTreeSet<String> {
+        let vocabulary = &PERMISSIONS.vocabulary;
+        (vocabulary.categories.iter())
+            .chain([&vocabulary.unknown_category])
+            .cloned()
+            .collect()
+    }
+
+    fn validate(&self) -> Result<()> {
+        let chat = self.chat();
+        chat.validate("naming", [&self.prompt_version, &self.schema_version])?;
+        ensure!(
+            self.options.num_ctx == INTENT.options.num_ctx,
+            "naming must load the model with the context intent extraction uses"
+        );
+        placeholders(&self.user.address, &["address"])?;
+        placeholders(&self.user.title, &["title"])?;
+        ensure!(
+            chat.schema_enum("/properties/subject/enum")? == self.subjects(),
+            "the page subject schema must offer exactly the categories and the unknown word"
         );
         Ok(())
     }
@@ -1380,6 +1498,7 @@ mod tests {
         LazyLock::force(&PERMISSIONS);
         LazyLock::force(&PERMISSION_FEATURES);
         LazyLock::force(&INTENT);
+        LazyLock::force(&PAGE_SUBJECT);
         LazyLock::force(&PERMISSION_STORE);
     }
 

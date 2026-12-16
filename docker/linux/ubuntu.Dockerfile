@@ -42,7 +42,6 @@ RUN apt-get update \
         xauth \
         x11-utils \
         imagemagick \
-        docker.io \
         iproute2 \
     && rm -rf /var/lib/apt/lists/* \
     && if [ ! -e /usr/bin/cc ]; then ln -s gcc /usr/bin/cc; fi \
@@ -66,13 +65,15 @@ RUN curl -fsSL "${OLLAMA_INSTALL_URL}" -o /tmp/ollama-install.sh \
     && rm /tmp/ollama-install.sh \
     && command -v ollama
 
-# The engine package creates group docker; groupadd -f covers one that did not.
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://get.nexte.st/install.sh -o /tmp/nextest-install.sh \
+    && sh /tmp/nextest-install.sh --install-dir /usr/local/cargo/bin \
+    && rm /tmp/nextest-install.sh \
+    && chmod a+rX /usr/local/cargo/bin/cargo-nextest
+
 # useradd --create-home writes /home/$TEST_USER; runuser sets HOME from that.
-# Stay root: the inside script chowns volumes and starts dockerd, then drops
-# to this user.
+# Stay root: the inside script chowns volumes, then drops to this user.
 ARG TEST_USER
 ARG TEST_UID
-RUN groupadd -f docker \
-    && useradd --create-home --uid "${TEST_UID}" --groups docker --shell /bin/bash "${TEST_USER}"
+RUN useradd --create-home --uid "${TEST_UID}" --shell /bin/bash "${TEST_USER}"
 
 WORKDIR /src

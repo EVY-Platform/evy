@@ -1,20 +1,11 @@
 {
   "settings": {
     "valid": {
-      "mode": "shadow",
-      "bundle": "bundle",
-      "library": "native/libcatboostmodel.dylib",
+      "library": "native",
       "timeout_ms": 50,
-      "queue": 1,
-      "max_file_bytes": 65536
+      "queue": 1
     },
     "rejected": [
-      {
-        "why": "an empty bundle path",
-        "set": {
-          "bundle": ""
-        }
-      },
       {
         "why": "an empty library path",
         "set": {
@@ -32,19 +23,13 @@
         "set": {
           "queue": 0
         }
-      },
-      {
-        "why": "no file limit",
-        "set": {
-          "max_file_bytes": 0
-        }
       }
     ],
     "malformed": [
       {
-        "why": "an assisting mode is a separate decision",
+        "why": "the classifier has no mode: it always runs",
         "set": {
-          "mode": "assist"
+          "mode": "off"
         }
       },
       {
@@ -434,6 +419,17 @@
           "op": "set",
           "path": "/heads/2/threshold",
           "value": 1.5
+        }
+      ]
+    },
+    {
+      "why": "a threshold on a head that flags no class",
+      "error": "policy",
+      "edits": [
+        {
+          "op": "set",
+          "path": "/heads/3/threshold",
+          "value": 0.5
         }
       ]
     },
@@ -853,6 +849,5 @@
       "evidence": "verified",
       "label": null
     }
-  ],
-  "tiny_file_bytes": 16
+  ]
 }

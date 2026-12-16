@@ -10,8 +10,8 @@
 //!   verb or an unknown field is refused with an HTTP error and reaches nothing.
 //! - **Three calls** (`config/contracts/preflight.json`), each a JSON object naming the protocol
 //!   version and its verb beside its own fields:
-//!   1. `prepare` before the tool runs, with the runtime's own tool name and resolved arguments
-//!      and what only the gate can observe ([`Observed`]). The answer is proceed (with the
+//!   1. `prepare` before the tool runs, with the runtime's own tool name and resolved arguments.
+//!      The answer is proceed (with the
 //!      operation's id and a one-time permit), deny or pause. The owner may be answering a
 //!      question meanwhile, so the call stays open for up to
 //!      [`ToolSettings::prepare_wait`](crate::config::ToolSettings).
@@ -32,7 +32,7 @@
 //!   dropped: the engine sees `reply.is_closed()` (or awaits `reply.closed()`) and retires the
 //!   question. A `send` that fails means the same.
 //!
-//! The requests and replies keep their payloads out of `Debug`: arguments, observed pages and
+//! The requests and replies keep their payloads out of `Debug`: arguments, page replies and
 //! permits never reach a log through them.
 
 use std::fmt;
@@ -76,29 +76,15 @@ pub(crate) enum ExecutorRequest {
     /// After the attempt. Answer once the outcome is recorded; dropping the reply tells the gate
     /// it was not.
     Complete {
+        // The route tests assert these. Production records the request and answers the reply.
+        #[cfg_attr(not(test), allow(dead_code))]
         runtime: RuntimeKind,
         /// `None` when no turn was active any more: the outcome is recorded all the same.
+        #[cfg_attr(not(test), allow(dead_code))]
         generation: Option<u64>,
         request: CompleteRequest,
         reply: oneshot::Sender<()>,
     },
-}
-
-impl ExecutorRequest {
-    /// Answer without allowing anything, when the engine cannot decide this call.
-    pub(crate) fn refuse(self) {
-        let reason = || PREFLIGHT.reasons.unavailable.clone();
-        match self {
-            ExecutorRequest::Prepare { reply, .. } => {
-                let _ = reply.send(PrepareReply::Deny { reason: reason() });
-            }
-            ExecutorRequest::Claim { reply, .. } => {
-                let _ = reply.send(ClaimReply::Refused { reason: reason() });
-            }
-            // Dropping the reply says the outcome was not recorded.
-            ExecutorRequest::Complete { .. } => {}
-        }
-    }
 }
 
 /// What a gate may ask.
@@ -128,7 +114,6 @@ pub(crate) struct PreflightRequest {
     pub arguments: Value,
     /// The directory relative paths resolve against, as the runtime sees it.
     pub cwd: Option<String>,
-    pub observed: Option<Observed>,
 }
 
 impl fmt::Debug for PreflightRequest {
@@ -139,78 +124,6 @@ impl fmt::Debug for PreflightRequest {
             .field("tool", &self.tool)
             .finish_non_exhaustive()
     }
-}
-
-/// What only the gate can see and the host cannot derive from the arguments. The engine turns it
-/// into policy facts; nothing in it is trusted to name a category or a risk.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Observed {
-    pub browser: Option<BrowserObserved>,
-}
-
-/// A browser step as the gate saw it at navigation or submission.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct BrowserObserved {
-    /// Where the request finally goes, after every redirect.
-    pub final_url: Option<String>,
-    pub navigation: Option<Navigation>,
-    /// The form a submission would send.
-    pub form: Option<FormObserved>,
-    /// Whether the page is shown to a signed-in account.
-    pub authenticated: Option<bool>,
-    /// Stable principal verified by the adapter for this origin. Never a page label or URL.
-    /// Without it a signed-in operation cannot use or create a remembered grant.
-    pub account_id: Option<String>,
-}
-
-/// How a browser came to load a page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Navigation {
-    /// The tool call named this address.
-    Direct,
-    /// Another address sent the browser here.
-    Redirect,
-    /// The page opened a new window or tab.
-    Popup,
-}
-
-impl Navigation {
-    pub(crate) const ALL: [Navigation; 3] =
-        [Navigation::Direct, Navigation::Redirect, Navigation::Popup];
-}
-
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FormObserved {
-    /// The resolved address the form posts to.
-    pub action: String,
-    pub method: String,
-    /// The fields that say who receives the submission, with their current values.
-    #[serde(default)]
-    pub recipients: Vec<FormField>,
-    /// What submitting it charges, as the page states it at submission.
-    pub charge: Option<Box<ChargeObserved>>,
-}
-
-/// A charge a form commits the owner to: an exact amount, its currency and how often.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ChargeObserved {
-    /// A plain decimal, such as `15.00`.
-    pub amount: String,
-    /// ISO 4217 code.
-    pub currency: String,
-    pub recurrence: crate::engine::policy::Recurrence,
-}
-
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FormField {
-    pub name: String,
-    pub value: String,
 }
 
 /// `claim`: the gate is about to act on a permitted operation.
@@ -224,8 +137,6 @@ pub(crate) struct ClaimRequest {
     /// The arguments the effect will really use. Any difference from what was prepared is a
     /// different operation.
     pub arguments: Value,
-    /// Fresh adapter observations at dispatch. Must agree with prepare.
-    pub observed: Option<Observed>,
 }
 
 impl fmt::Debug for ClaimRequest {
@@ -237,7 +148,7 @@ impl fmt::Debug for ClaimRequest {
 }
 
 /// `complete`: what the gate observed after a claimed operation.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompleteRequest {
     pub operation: String,
@@ -246,6 +157,22 @@ pub(crate) struct CompleteRequest {
     pub no_effect: Option<bool>,
     /// The provider's own id of the result, for later reconciliation.
     pub provider_ref: Option<String>,
+    /// A browser step's reply text, for the tools whose reply lists the open pages: EVY learns
+    /// each page's address from it. Kept in memory only, never logged or recorded.
+    #[serde(default)]
+    pub reply: Option<String>,
+}
+
+/// The reply stays out of logs.
+impl fmt::Debug for CompleteRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompleteRequest")
+            .field("operation", &self.operation)
+            .field("outcome", &self.outcome)
+            .field("no_effect", &self.no_effect)
+            .field("reply", &self.reply.as_ref().map(String::len))
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a gate reports about an effect it was allowed to attempt.
@@ -618,16 +545,9 @@ mod tests {
             let settings = Settings::defaults();
             let mut tools = settings.tools();
             adjust(&mut tools);
-            let (server, tool_requests, engine) = ToolServer::bind(
-                settings.host().tool_bind(),
-                settings.docker().gateway().clone(),
-                tools,
-            )
-            .unwrap();
-            let url = server
-                .local_permission_endpoint(RuntimeKind::Pi)
-                .url()
-                .to_owned();
+            let (server, tool_requests, engine) =
+                ToolServer::bind(settings.host().tool_bind(), tools).unwrap();
+            let url = server.permission_endpoint(RuntimeKind::Pi).url().to_owned();
             Harness {
                 server,
                 tools: tool_requests,
@@ -643,9 +563,7 @@ mod tests {
         }
 
         fn authorization(&self, runtime: RuntimeKind) -> String {
-            self.server
-                .local_permission_endpoint(runtime)
-                .authorization()
+            self.server.permission_endpoint(runtime).authorization()
         }
 
         /// A request as `runtime`'s gate sends it.
@@ -717,17 +635,20 @@ mod tests {
     #[tokio::test]
     async fn each_route_has_its_own_address_and_credentials() {
         let h = Harness::start();
+        let loopback = Settings::defaults().host().tool_bind().ip();
         let mut credentials = Vec::new();
         for kind in RuntimeKind::ALL {
-            let local = h.server.local_permission_endpoint(kind);
-            let container = h.server.permission_endpoint(kind);
-            assert_eq!(local.authorization(), container.authorization());
-            assert!(local.url().ends_with(PREFLIGHT.route.as_str()));
-            assert!(container.url().ends_with(PREFLIGHT.route.as_str()));
-            assert_ne!(local.url(), h.server.local_endpoint(kind).url());
-            assert_ne!(container.url(), h.server.endpoint(kind).url());
-            credentials.push(local.authorization());
-            credentials.push(h.server.local_endpoint(kind).authorization());
+            let gate = h.server.permission_endpoint(kind);
+            let mcp = h.server.endpoint(kind);
+            assert!(gate.url().ends_with(PREFLIGHT.route.as_str()));
+            assert_ne!(gate.url(), mcp.url());
+            // Both routes are the loopback listener itself: nothing reaches it from elsewhere.
+            for url in [gate.url(), mcp.url()] {
+                let url = url::Url::parse(url).unwrap();
+                assert_eq!(url.host_str(), Some(loopback.to_string().as_str()));
+            }
+            credentials.push(gate.authorization());
+            credentials.push(h.server.endpoint(kind).authorization());
         }
         let distinct: std::collections::BTreeSet<_> = credentials.iter().collect();
         assert_eq!(distinct.len(), credentials.len());
@@ -744,7 +665,7 @@ mod tests {
 
         // The credential the model's MCP client holds does not open the private route.
         for kind in RuntimeKind::ALL {
-            let mcp = h.server.local_endpoint(kind).authorization();
+            let mcp = h.server.endpoint(kind).authorization();
             let (status, _) = answer(post().header(header::AUTHORIZATION, mcp)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
@@ -762,7 +683,7 @@ mod tests {
     #[tokio::test]
     async fn the_adapter_credential_does_not_open_mcp_and_mcp_does_not_know_the_route() {
         let mut h = Harness::start().in_turn();
-        let mcp_url = h.server.local_endpoint(RuntimeKind::Pi).url().to_owned();
+        let mcp_url = h.server.endpoint(RuntimeKind::Pi).url().to_owned();
         let list = json!({
             "jsonrpc": RPC.jsonrpc,
             "method": MCP.methods.tools_list,
@@ -784,7 +705,7 @@ mod tests {
                 .post(&mcp_url)
                 .header(
                     header::AUTHORIZATION,
-                    h.server.local_endpoint(RuntimeKind::Pi).authorization(),
+                    h.server.endpoint(RuntimeKind::Pi).authorization(),
                 )
                 .json(body)
         };
@@ -879,7 +800,7 @@ mod tests {
                 .header(
                     header::AUTHORIZATION,
                     h.server
-                        .local_permission_endpoint(RuntimeKind::Hermes)
+                        .permission_endpoint(RuntimeKind::Hermes)
                         .authorization(),
                 )
                 .body(fx().failed_complete.to_string()),
@@ -925,9 +846,7 @@ mod tests {
             ..
         } = h;
         drop(engine);
-        let authorization = server
-            .local_permission_endpoint(RuntimeKind::Pi)
-            .authorization();
+        let authorization = server.permission_endpoint(RuntimeKind::Pi).authorization();
         let send = |body: &Value| {
             answer(
                 client
@@ -1079,7 +998,7 @@ mod tests {
         let client = reqwest::Client::new();
         let authorization = h
             .server
-            .local_permission_endpoint(RuntimeKind::Hermes)
+            .permission_endpoint(RuntimeKind::Hermes)
             .authorization();
         let send = |body: &Value| {
             answer(
@@ -1102,20 +1021,6 @@ mod tests {
         assert_eq!(prepared.tool, sent["tool"]);
         assert_eq!(prepared.arguments, sent["arguments"]);
         assert_eq!(prepared.cwd.as_deref(), sent["cwd"].as_str());
-        let browser = prepared.observed.unwrap().browser.unwrap();
-        let seen = &sent["observed"]["browser"];
-        assert_eq!(browser.final_url.as_deref(), seen["final_url"].as_str());
-        assert_eq!(browser.navigation, Some(Navigation::Redirect));
-        assert_eq!(browser.authenticated, seen["authenticated"].as_bool());
-        let form = browser.form.unwrap();
-        assert_eq!(form.action, seen["form"]["action"]);
-        assert_eq!(form.method, seen["form"]["method"]);
-        let recipients: Vec<Value> = form
-            .recipients
-            .iter()
-            .map(|field| json!({"name": field.name, "value": field.value}))
-            .collect();
-        assert_eq!(json!(recipients), seen["form"]["recipients"]);
 
         assert_eq!(claim, parsed(&fx().claim));
         assert_eq!(claim.permit, replies.proceed["permit"]);
@@ -1140,7 +1045,7 @@ mod tests {
         });
         assert_eq!(send(&fx().minimal_prepare).await, ok(&replies.pause));
         let request = minimal.await.unwrap();
-        assert!(request.cwd.is_none() && request.observed.is_none());
+        assert!(request.cwd.is_none());
     }
 
     #[test]
@@ -1174,46 +1079,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_refused_call_allows_nothing() {
-        let (prepare, prepared) = oneshot::channel();
-        let (claim, claimed) = oneshot::channel();
-        let (complete, completed) = oneshot::channel();
-        let runtime = RuntimeKind::Pi;
-        let generation = fx().generation;
-        ExecutorRequest::Prepare {
-            runtime,
-            generation,
-            request: parsed(&fx().prepare),
-            reply: prepare,
-            deadline: tokio::time::Instant::now(),
-        }
-        .refuse();
-        ExecutorRequest::Claim {
-            runtime,
-            generation,
-            request: parsed(&fx().claim),
-            reply: claim,
-        }
-        .refuse();
-        ExecutorRequest::Complete {
-            runtime,
-            generation: Some(generation),
-            request: parsed(&fx().complete),
-            reply: complete,
-        }
-        .refuse();
-        let reason = PREFLIGHT.reasons.unavailable.clone();
-        assert_eq!(
-            prepared.await.unwrap(),
-            PrepareReply::Deny {
-                reason: reason.clone()
-            }
-        );
-        assert_eq!(claimed.await.unwrap(), ClaimReply::Refused { reason });
-        assert!(completed.await.is_err());
-    }
-
     #[test]
     fn payloads_stay_out_of_debug_output() {
         let prepare: PreflightRequest = parsed(&fx().prepare);
@@ -1222,8 +1087,6 @@ mod tests {
         let secret = |value: &Value| value.as_str().unwrap().to_owned();
         for hidden in [
             secret(&fx().prepare["arguments"]["url"]),
-            secret(&fx().prepare["observed"]["browser"]["final_url"]),
-            secret(&fx().prepare["observed"]["browser"]["form"]["recipients"][0]["value"]),
             secret(&fx().claim["permit"]),
         ] {
             assert!(!shown.contains(&hidden), "{hidden} is shown");

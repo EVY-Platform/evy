@@ -105,7 +105,8 @@ impl Term {
     ];
 }
 
-/// Something the owner said not to do, including a correction of an earlier request.
+/// Something the owner said not to do, including a correction of an earlier request and an
+/// effect the owner says they will see to themselves ("I'll send it myself").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Exclusion {
@@ -185,7 +186,7 @@ fn quoted_spans(text: &str) -> Vec<(usize, usize)> {
 /// the engine loop; neither runtime can supply or change its result.
 #[async_trait]
 pub(crate) trait IntentExtractor: Send + Sync {
-    async fn extract(&self, input: OwnerInput) -> Result<Candidates>;
+    async fn extract(&self, input: OwnerInput) -> Result<Candidates, ollama::Failure>;
 }
 
 /// No local extractor: every turn gets no candidates, so nothing is covered by inference.
@@ -194,8 +195,38 @@ pub(crate) struct Unavailable;
 
 #[async_trait]
 impl IntentExtractor for Unavailable {
-    async fn extract(&self, _input: OwnerInput) -> Result<Candidates> {
+    async fn extract(&self, _input: OwnerInput) -> Result<Candidates, ollama::Failure> {
         Ok(Candidates::default())
+    }
+}
+
+/// A web page whose subject EVY asks the local model for: its address (without query or
+/// fragment) and, when EVY knows it, its title. Neither is ever logged.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PageQuestion {
+    pub address: String,
+    pub title: Option<String>,
+}
+
+/// The address and title stay out of logs.
+impl std::fmt::Debug for PageQuestion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageQuestion").finish_non_exhaustive()
+    }
+}
+
+/// Names what a web page is about, once per site, off the engine loop. The answer is a word of
+/// `config/contracts/page-subject.json`'s schema; the decision table, not the model, decides
+/// what that means. Never an input to the classifier.
+#[async_trait]
+pub(crate) trait PageNamer: Send + Sync {
+    async fn name(&self, page: PageQuestion) -> Result<String, ollama::Failure>;
+}
+
+#[async_trait]
+impl PageNamer for Unavailable {
+    async fn name(&self, _page: PageQuestion) -> Result<String, ollama::Failure> {
+        Err(ollama::Failure::Unreachable)
     }
 }
 
@@ -213,17 +244,64 @@ pub mod benchmark {
 
     use super::ollama::OllamaExtractor;
     pub use super::ollama::{Failure, Probe};
-    use super::{Candidates, OwnerInput};
+    use super::{Candidates, OwnerInput, PageQuestion};
     use crate::config::Settings;
-    use crate::contracts::{INTENT, wire_name};
-    use crate::engine::policy::{Decision, Operation, assess, decide, match_intent};
+    use crate::contracts::{INTENT, PAGE_SUBJECT, PERMISSIONS, wire_name};
+    use crate::engine::facts;
+    use crate::engine::policy::{Decision, Operation, Sensitivity, assess, decide, match_intent};
 
     /// The prompt and schema versions every result is recorded with.
     pub fn versions() -> (String, String) {
         (INTENT.prompt_version.clone(), INTENT.schema_version.clone())
     }
 
-    /// Whether the configured intent model is installed and runnable here.
+    /// The page subject prompt and schema versions.
+    pub fn page_versions() -> (String, String) {
+        (
+            PAGE_SUBJECT.prompt_version.clone(),
+            PAGE_SUBJECT.schema_version.clone(),
+        )
+    }
+
+    /// One naming of a page's subject.
+    pub struct Naming {
+        /// The subject word, or why there is none.
+        pub subject: Result<String, Failure>,
+        /// From sending the request to the checked reply.
+        pub elapsed: Duration,
+    }
+
+    /// Ask the host's namer once what the page at `address` with `title` is about, exactly as a
+    /// browser step on a site not named yet does. Fails only when `address` is not a web page.
+    pub async fn name_page(
+        settings: &Settings,
+        address: &str,
+        title: Option<&str>,
+    ) -> Result<Naming> {
+        let (_, address) =
+            facts::page_question(address).context("the address is not a web page")?;
+        let question = PageQuestion {
+            address,
+            title: title.map(str::to_owned),
+        };
+        let namer = OllamaExtractor::new(settings);
+        let started = Instant::now();
+        let subject = namer.name_page(&question).await;
+        Ok(Naming {
+            subject,
+            elapsed: started.elapsed(),
+        })
+    }
+
+    /// Whether reading a page of `subject` asks first: the decision table rates the resource
+    /// the subject stands for as protected. `None` for a word the namer never answers.
+    pub fn asks_to_read(subject: &str) -> Option<bool> {
+        let nature = facts::TOOL_FACTS.browser.subjects.get(subject)?;
+        let rule = PERMISSIONS.resources.get(nature)?;
+        Some(rule.sensitivity > Sensitivity::None)
+    }
+
+    /// Whether the agent's model is installed and runnable on the host's Ollama.
     pub async fn probe(settings: &Settings) -> Probe {
         OllamaExtractor::new(settings).probe().await
     }
@@ -232,6 +310,9 @@ pub mod benchmark {
     pub struct Extraction {
         /// The validated candidates, as JSON, or why there are none.
         pub candidates: Result<Value, Failure>,
+        /// The model's reply text when it arrived and was rejected, for the benchmark's opt-in
+        /// debug capture. `None` for accepted replies and for calls that got no reply.
+        pub rejected_reply: Option<String>,
         /// From sending the request to the parsed reply.
         pub elapsed: Duration,
     }
@@ -246,11 +327,13 @@ pub mod benchmark {
         let input = owner_input(message, selections)?;
         let extractor = OllamaExtractor::new(settings);
         let started = Instant::now();
-        let result = extractor.run(&input).await;
+        let (result, reply) = extractor.run_keeping_reply(&input).await;
         let elapsed = started.elapsed();
+        let rejected_reply = reply.filter(|_| result.is_err());
         let candidates = result.map(|c| serde_json::to_value(c).expect("candidates serialize"));
         Ok(Extraction {
             candidates,
+            rejected_reply,
             elapsed,
         })
     }

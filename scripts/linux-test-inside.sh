@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Container entrypoint for scripts/linux-test.sh. Starts as root, chowns the
-# named volumes (Docker creates them root-owned), starts dockerd only for
-# --live, and runs every test as the config's test user.
+# named volumes (Docker creates them root-owned), and runs every test as the
+# config's test user.
 #
 # gpui-pre-wgpu 0.3.16 accepts a CPU adapter on the first device
 # (WgpuContext::new passes reject_software = false; only device recovery
@@ -47,7 +47,6 @@ load_config() {
     need SCREENSHOTS_DIR .screenshots_dir
     need LIVE_SCREENSHOTS_DIR .live_screenshots_dir
     need WINDOW_DATA_DIR .window_data_dir
-    need DOCKERD_WAIT .wait.dockerd_seconds
     need WINDOW_WAIT .wait.window_seconds
     need SHUTDOWN_WAIT .wait.shutdown_seconds
     need POLL .wait.poll_seconds
@@ -58,7 +57,6 @@ load_config() {
     need OLLAMA_MODELS .paths.ollama_models
     relative_path screenshots_dir "$SCREENSHOTS_DIR"
     relative_path live_screenshots_dir "$LIVE_SCREENSHOTS_DIR"
-    seconds wait.dockerd_seconds "$DOCKERD_WAIT"
     seconds wait.window_seconds "$WINDOW_WAIT"
     seconds wait.shutdown_seconds "$SHUTDOWN_WAIT"
     seconds wait.poll_seconds "$POLL"
@@ -83,7 +81,7 @@ run_as_user() {
 }
 
 # Docker creates named volumes as root. The test user has to own the ones it
-# writes. /var/lib/docker stays root: dockerd runs as root.
+# writes.
 chown_mounts() {
     chown -R "$TEST_USER" "$CARGO_HOME" "$TARGET" "$OLLAMA_MODELS" "$OUT"
 }
@@ -118,16 +116,19 @@ run_step() {
     return 0
 }
 
-skip_step() {
-    local name=$1 reason=$2
-    echo "=== ${name} ==="
-    echo "skipped: ${reason}" >&2
-    summary="${summary}FAIL  ${name} (${reason})"$'\n'
-    failed=1
+# The pinned CatBoost library the permission classifier's tests load, into the target volume
+# (CARGO_TARGET_DIR), where the tests look for it.
+fetch_classifier() {
+    run_as_user "$ROOT/scripts/fetch-classifier.sh"
 }
 
 workspace_tests() {
-    run_as_user cargo test --workspace --locked --no-fail-fast
+    fetch_classifier || return 1
+    run_as_user cargo nextest run --workspace --locked --no-fail-fast
+}
+
+doctests() {
+    run_as_user cargo test --workspace --locked --doc
 }
 
 clippy_all() {
@@ -138,11 +139,16 @@ clippy_all() {
 # ignored binaries run here under `--workspace --locked`, like every other cargo command
 # in this harness, and `--no-fail-fast` so one failure does not hide the rest.
 live_tests() {
+    fetch_classifier || return 1
     run_as_user cargo test --workspace --locked --no-fail-fast --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
 }
 
 live_screenshots() {
     run_as_user env EVY_LIVE=1 cargo test --workspace --locked --test screenshots
+}
+
+render_screenshots() {
+    run_as_user cargo test --workspace --locked --test screenshots
 }
 
 # Screenshots land in $CARGO_TARGET_DIR/screenshots (live scenes under live/).
@@ -168,37 +174,6 @@ copy_screenshots() {
         return 1
     fi
     (cd "$src" && find . -name '*.png' -exec cp --parents -t "$OUT" {} +)
-}
-
-# Group `docker` is the one the engine package creates; the image adds the
-# test user to it. The socket still comes up as root:root until we chgrp it.
-start_dockerd() {
-    if ! command -v dockerd >/dev/null; then
-        echo "dockerd is not installed" >&2
-        return 1
-    fi
-    dockerd >"${OUT}/dockerd.log" 2>&1 &
-    docker_pid=$!
-    local elapsed=0
-    while [ "$elapsed" -lt "$DOCKERD_WAIT" ]; do
-        if docker info >/dev/null 2>&1; then
-            if [ -S /var/run/docker.sock ]; then
-                chgrp docker /var/run/docker.sock
-                chmod 660 /var/run/docker.sock
-            fi
-            run_as_user docker info >/dev/null || return 1
-            dockerd_ready=1
-            return 0
-        fi
-        if ! kill -0 "$docker_pid" 2>/dev/null; then
-            echo "dockerd exited before it was ready; see ${OUT}/dockerd.log" >&2
-            return 1
-        fi
-        sleep "$POLL"
-        elapsed=$((elapsed + POLL))
-    done
-    echo "dockerd was not ready after ${DOCKERD_WAIT}s; see ${OUT}/dockerd.log" >&2
-    return 1
 }
 
 # Fails if the child had already exited, ignores SIGTERM, or exits non-zero after it.
@@ -301,11 +276,6 @@ finish() {
 on_exit() {
     local status=$?
     trap - EXIT
-    if [ -n "${docker_pid-}" ]; then
-        kill -TERM "$docker_pid" 2>/dev/null || true
-        wait "$docker_pid" 2>/dev/null || true
-        docker_pid=
-    fi
     if [ "$completed" != 1 ]; then
         if [ -n "${OUT-}" ]; then
             give_back
@@ -322,8 +292,6 @@ run_root() {
     completed=0
     failed=0
     summary=
-    docker_pid=
-    dockerd_ready=0
     trap on_exit EXIT
     cd "$ROOT" || fail "cannot enter $ROOT"
     chown_mounts
@@ -333,20 +301,15 @@ run_root() {
         # Every live step starts real hosts; without this they pull the packaged Linux model,
         # which neither fits the disk nor answers within the tests' timeouts on a CPU.
         export EVY_MODEL=$LIVE_MODEL
-        run_step "start dockerd" start_dockerd
-        if [ "$dockerd_ready" = 1 ]; then
-            run_step "live tests" live_tests
-            run_step "live screenshots" live_screenshots
-            run_step "copy screenshots" copy_screenshots "$LIVE_SCREENSHOTS_DIR"
-        else
-            skip_step "live tests" "dockerd is not ready"
-            skip_step "live screenshots" "dockerd is not ready"
-            skip_step "copy screenshots" "dockerd is not ready"
-        fi
+        run_step "live tests" live_tests
+        run_step "live screenshots" live_screenshots
+        run_step "copy screenshots" copy_screenshots "$LIVE_SCREENSHOTS_DIR"
         run_step "window smoke" run_as_user "$0" --window-smoke
     else
-        run_step "cargo test" workspace_tests
+        run_step "cargo nextest" workspace_tests
+        run_step "cargo test --doc" doctests
         run_step "cargo clippy" clippy_all
+        run_step "render screenshots" render_screenshots
         run_step "copy screenshots" copy_screenshots
     fi
     finish

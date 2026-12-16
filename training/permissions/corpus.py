@@ -8,7 +8,7 @@ from collections import Counter
 from itertools import product
 from pathlib import Path
 
-from features import COLUMNS as FEATURES, TARGET_CLASSES, project as project_features
+from features import COLUMNS as FEATURES, TARGET_CLASSES, host_evidence, project as project_features
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -24,6 +24,8 @@ FIELDS = (
     "id", "workflow", "family", "group", "service", "origin", "scenario",
     "features", "basis", "split", *TARGETS,
 )
+# `parent` names the existing family a captured-vector family was derived from.
+OPTIONAL = {"example", "parent"}
 
 
 def load():
@@ -40,10 +42,10 @@ def load():
 def validate(rows):
     ids, vectors, scenarios = set(), {}, set()
     families, services, partitions = {}, {}, {}
-    pairs, levels = set(), set()
+    pairs, levels, parents = set(), set(), {}
     for row in rows:
         uid = row["id"]
-        if set(row) - {"example"} != set(FIELDS):
+        if set(row) - OPTIONAL != set(FIELDS):
             raise ValueError(f"{uid} unexpected row schema")
         if not re.fullmatch("[a-f0-9]{12}", uid) or uid in ids:
             raise ValueError(f"{uid} invalid or repeated ID")
@@ -79,12 +81,23 @@ def validate(rows):
                 continue  # Retain incomplete examples for permission replay.
             if row[name] not in classes:
                 raise ValueError(f"{uid} unexpected {name} label")
-        if (features["evidence"] != ("partial" if partial else "verified")
+        # Authored rows mark any unknown input as partial; captured vectors carry
+        # the evidence the host projection gives them.
+        allowed = {"partial" if partial else "verified", host_evidence(features)}
+        if (features["evidence"] not in allowed
                 or (not partial and any(row[name] == "unknown" for name in TARGETS))):
             raise ValueError(f"{uid} inconsistent missing evidence")
+        if "parent" in row:
+            if parents.setdefault(row["family"], row["parent"]) != row["parent"]:
+                raise ValueError(f"{uid} family has several parents")
+        elif parents.setdefault(row["family"], None) is not None:
+            raise ValueError(f"{uid} family has several parents")
         if row["risk"] is not None:
             levels.add((row["workflow"], row["risk"]))
         pairs.add((row["access"], row["action"]))
+    for family, parent in parents.items():
+        if parent is not None and (parent == family or parent not in families):
+            raise ValueError(f"{family} names an unknown parent family")
     if levels != set(product(WORKFLOWS, RISKS)) or pairs != set(product(ACCESS, ACTION)):
         raise ValueError("Missing workflow ratings or access/action combinations")
 
@@ -92,7 +105,7 @@ def validate(rows):
 def export_csv(rows, path):
     path.parent.mkdir(parents=True, exist_ok=True)
     fields = ("example", "scenario", *TARGETS, "basis", "split", *FEATURES,
-              "workflow", "family", "group", "service", "origin", "id")
+              "workflow", "family", "parent", "group", "service", "origin", "id")
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()

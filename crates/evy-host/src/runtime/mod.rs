@@ -1,16 +1,17 @@
 //! Agent runtimes (Pi, Hermes, and a fake for tests) behind one [`RuntimeAdapter`] trait.
 //!
-//! An adapter owns everything runtime-specific: images, containers, config files, history import.
+//! An adapter owns everything runtime-specific: installs, processes, config files, history import.
 //! The engine owns the ACP connection it gets back from [`RuntimeAdapter::start`] and decides when
 //! to create, load or import native sessions (see the plan, section 3).
 
-pub mod docker;
+pub mod browser;
 pub mod fake;
 pub mod hermes;
-pub mod image;
+pub mod install;
 pub mod pi;
 pub mod pi_session;
 pub mod policy;
+pub mod process;
 pub mod profiles;
 
 use std::collections::BTreeMap;
@@ -25,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::api::LogSink;
-use crate::contracts::{RUNTIMES, fill, wire_names};
+use crate::contracts::{RUNTIMES, wire_names};
 use crate::record::TurnBody;
 
 pub use fake::FakeAdapter;
@@ -43,7 +44,7 @@ impl RuntimeKind {
     pub const ALL: [RuntimeKind; 2] = [RuntimeKind::Pi, RuntimeKind::Hermes];
 
     /// Stable lowercase id (the variant's serde name): settings values,
-    /// `runtime_sessions.runtime`, CLI `--runtime`, container suffix.
+    /// `runtime_sessions.runtime`, CLI `--runtime`, install folder prefix.
     pub fn as_str(self) -> &'static str {
         static NAMES: LazyLock<[(RuntimeKind, &str); 2]> =
             LazyLock::new(|| wire_names(RuntimeKind::ALL));
@@ -91,18 +92,10 @@ impl std::str::FromStr for RuntimeKind {
     }
 }
 
-/// Container name for a runtime on this host (`container_name` in
-/// `config/contracts/runtimes.json`), with a shortened host id so two hosts on one Mac never
-/// collide.
-pub fn container_name(host_id: &str, kind: RuntimeKind) -> String {
-    let short: String = host_id
-        .chars()
-        .take(RUNTIMES.container_host_chars)
-        .collect();
-    fill(
-        &RUNTIMES.container_name,
-        &[("host", &short), ("runtime", kind.as_str())],
-    )
+/// A path as the UTF-8 text a template takes.
+pub(crate) fn path_text(path: &Path) -> Result<&str> {
+    path.to_str()
+        .with_context(|| format!("{} is not valid UTF-8", path.display()))
 }
 
 /// Session ids become file names, so they must fit the runtime's limit and use a safe alphabet.
@@ -207,17 +200,18 @@ fn write_atomic_with(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeDescription {
     pub kind: RuntimeKind,
-    /// Docker image tag, e.g. `evy-runtime-pi:1.8.0-69377cb5` (empty for the fake adapter).
-    pub image: String,
-    /// Container name, e.g. `evy-1a2b3c4d-pi` (empty for the fake adapter).
-    pub container: String,
-    /// The `cwd` the engine passes to `session/new` and `session/load` (`/workspace` in containers).
+    /// The install folder in the data folder, e.g. `…/runtimes/installs/pi-1a2b3c4d5e6f7a8b`
+    /// (empty for the fake adapter).
+    pub install: String,
+    /// The command a start runs (empty for the fake adapter).
+    pub command: String,
+    /// The `cwd` the engine passes to `session/new` and `session/load`: the runtime's workspace.
     pub session_cwd: String,
     /// Pinned component versions, e.g. `{"pi": "1.8.0", "pi-acp": "69377cb5"}`.
     pub versions: BTreeMap<String, String>,
 }
 
-/// Reports human-readable progress steps while an adapter prepares ("building image…").
+/// Reports human-readable progress steps while an adapter prepares ("checking the Pi install…").
 /// The engine turns each step into `RuntimeState::Preparing { step }`. Cheap to clone.
 #[derive(Clone)]
 pub struct ProgressSink {
@@ -270,13 +264,14 @@ pub struct StartedRuntime {
 pub trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
 
-    /// Image tag, container name, session cwd, pinned versions.
+    /// Install folder, command, session cwd, pinned versions.
     fn describe(&self) -> RuntimeDescription;
 
-    /// Build the image if missing and write config files. Safe while another runtime is serving.
+    /// Install the runtime if missing and write config files. Safe while another runtime is
+    /// serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
-    /// Start containers/processes and return a connected, initialized ACP connection.
+    /// Start the runtime's processes and return a connected, initialized ACP connection.
     async fn start(&self, log: LogSink) -> Result<StartedRuntime>;
 
     /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
@@ -291,8 +286,9 @@ pub trait RuntimeAdapter: Send + Sync {
     /// Graceful stop. The caller has already cancelled any active turn and dropped the connection.
     async fn stop(&self) -> Result<()>;
 
-    /// Remove leftovers from a previous crash (named containers). Called at startup.
-    async fn cleanup(&self) -> Result<()>;
+    /// End what a previous crash left running (recorded runtime processes, and what their
+    /// commands left running). Called at startup; what it did goes to `log`.
+    async fn cleanup(&self, log: LogSink) -> Result<()>;
 }
 
 #[cfg(test)]
@@ -304,8 +300,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         kind_spellings: KindSpellings,
-        host_id: String,
-        container_names: BTreeMap<RuntimeKind, String>,
         atomic_write: AtomicWrite,
         progress: Progress,
     }
@@ -355,14 +349,6 @@ mod tests {
             RuntimeKind::Hermes
         );
         assert!(spellings.unknown.parse::<RuntimeKind>().is_err());
-    }
-
-    #[test]
-    fn container_names() {
-        assert_eq!(FX.container_names.len(), RuntimeKind::ALL.len());
-        for (kind, want) in &FX.container_names {
-            assert_eq!(&container_name(&FX.host_id, *kind), want);
-        }
     }
 
     #[test]

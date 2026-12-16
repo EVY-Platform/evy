@@ -2,12 +2,61 @@
   "catboost_version": "1.2.8",
   "libraries": [
     {
+      "os": "macos",
+      "arch": [
+        "aarch64",
+        "x86_64"
+      ],
+      "uname": {
+        "system": "Darwin",
+        "machines": [
+          "arm64",
+          "x86_64"
+        ]
+      },
       "file": "libcatboostmodel-darwin-universal2-1.2.8.dylib",
       "source": "https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-darwin-universal2-1.2.8.dylib",
       "sha256": "1b95b7a4523696f6dcf6fd4c009a86014a7cbb42e031912706be2020de111e67"
+    },
+    {
+      "os": "linux",
+      "arch": [
+        "x86_64"
+      ],
+      "uname": {
+        "system": "Linux",
+        "machines": [
+          "x86_64"
+        ]
+      },
+      "file": "libcatboostmodel-linux-x86_64-1.2.8.so",
+      "source": "https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-linux-x86_64-1.2.8.so",
+      "sha256": "5a0de49d0bc81e460fd983da0f0f9d819e804b4ae19c6c9451b31e4f57d06545"
+    },
+    {
+      "os": "linux",
+      "arch": [
+        "aarch64"
+      ],
+      "uname": {
+        "system": "Linux",
+        "machines": [
+          "aarch64",
+          "arm64"
+        ]
+      },
+      "file": "libcatboostmodel-linux-aarch64-1.2.8.so",
+      "source": "https://github.com/catboost/catboost/releases/download/v1.2.8/libcatboostmodel-linux-aarch64-1.2.8.so",
+      "sha256": "0f5f55286b805c30b719bd52fdf661dc94a694207ae1914facbd5018e09349f3"
     }
   ],
+  "fetch": {
+    "script": "scripts/fetch-classifier.sh",
+    "target": "target",
+    "dir": "classifier"
+  },
   "manifest": "manifest.json",
+  "manifest_sha256": "398f778d2dbaf8a2f70c7a8bff070b1cc07e15532329c2ac19fd190e6e0bbdfe",
   "model_extension": "cbm",
   "heads": [
     {
@@ -37,10 +86,10 @@
     "key": "class_params",
     "names": "class_names"
   },
-  "parity_tolerance": 1e-6,
-  "probability_sum_tolerance": 1e-3,
+  "parity_tolerance": 1e-06,
+  "probability_sum_tolerance": 0.001,
   "margin_tolerance": {
-    "relative": 1e-9,
-    "absolute": 1e-9
+    "relative": 1e-09,
+    "absolute": 1e-09
   }
 }

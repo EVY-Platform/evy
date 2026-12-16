@@ -6,7 +6,7 @@
       "providers": {
         "ollama": {
           "name": "Ollama (host)",
-          "baseUrl": "http://host.docker.internal:11434/v1",
+          "baseUrl": "http://127.0.0.1:11434/v1",
           "api": "openai-completions",
           "apiKey": "ollama",
           "compat": {
@@ -68,7 +68,7 @@
       "model": {
         "provider": "custom",
         "default": "qwen3.5:9b-mlx",
-        "base_url": "http://host.docker.internal:11434/v1",
+        "base_url": "http://127.0.0.1:11434/v1",
         "context_length": 65536,
         "ollama_num_ctx": 65536
       },
@@ -101,7 +101,6 @@
   },
   "overridden": {
     "env": {
-      "EVY_DOCKER_HOSTNAME": "host.containers.internal",
       "EVY_OLLAMA_URL": "http://127.0.0.1:21434",
       "EVY_MODEL": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
       "EVY_OLLAMA_CONTEXT_LENGTH": "98304",
@@ -112,7 +111,7 @@
       "providers": {
         "ollama": {
           "name": "Ollama (host)",
-          "baseUrl": "http://host.containers.internal:21434/v1",
+          "baseUrl": "http://127.0.0.1:21434/v1",
           "api": "openai-completions",
           "apiKey": "ollama",
           "compat": {
@@ -174,7 +173,7 @@
       "model": {
         "provider": "custom",
         "default": "hf.co/evy-test/Qwen3.5-2B-GGUF:Q4_K_M",
-        "base_url": "http://host.containers.internal:21434/v1",
+        "base_url": "http://127.0.0.1:21434/v1",
         "context_length": 98304,
         "ollama_num_ctx": 98304
       },
@@ -218,7 +217,7 @@
     "pi": {
       "mcpServers": {
         "evy-schedule": {
-          "url": "http://host.docker.internal:4321/mcp",
+          "url": "http://127.0.0.1:4321/mcp",
           "exposure": "direct",
           "headers": {
             "Authorization": "Bearer fixture-token"
@@ -231,7 +230,7 @@
     ],
     "hermes_mcp_servers": {
       "evy-schedule": {
-        "url": "http://host.docker.internal:4321/mcp",
+        "url": "http://127.0.0.1:4321/mcp",
         "headers": {
           "Authorization": "Bearer fixture-token"
         }
@@ -253,7 +252,6 @@
     "hermes": "c00087db3b90329929364da398c16167e8e155f13e71f6b7a7815b09b4de9deb"
   },
   "native_tools": {
-    "pi_extensions_tail": "/opt/evy/policy/evy-approval.ts",
     "hermes_acp": ["file", "evy-schedule"]
   }
 }

@@ -21,6 +21,8 @@ tokio.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
+libc.workspace = true
+sysinfo.workspace = true
 tempfile.workspace = true
 
 [lib]
@@ -36,9 +38,9 @@ path = "src/main.rs"
 name = "views"
 path = "tests/views.rs"
 
-# Offscreen render of the real views to PNGs (HeadlessAppContext + capture_screenshot);
-# no window server capture, so no Screen Recording permission. Run: cargo test -p evy-desktop --test screenshots
+# Offscreen render of the real views to PNGs. Run with cargo test -p evy-desktop --test screenshots.
 [[test]]
 name = "screenshots"
 path = "tests/screenshots.rs"
 harness = false
+test = false

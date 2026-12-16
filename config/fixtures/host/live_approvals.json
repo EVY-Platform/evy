@@ -1,8 +1,6 @@
 {
   "probe": {
     "host_name": "Approvals probe",
-    "container": "evy-approval-probe-{id}-{role}",
-    "id_chars": 8,
     "client": {
       "name": "evy-approval-probe",
       "version": "0"
@@ -10,86 +8,18 @@
     "wire": {
       "jsonrpc": "2.0",
       "selected": "selected",
-      "cancelled": "cancelled",
       "method_not_found": -32601
     },
-    "mount": "/evy",
-    "staging_dir": "evy-gate",
+    "gateway_log": "hermes-gateway.log",
+    "home_variable": "HOME",
     "decision": {
-      "listener": "127.0.0.1:0",
-      "path": "/decide",
-      "authorization": "Bearer {token}",
-      "timeout_ms": 5000,
-      "allow": "allow",
-      "ask": "ask",
-      "deny": "deny"
+      "listener": "127.0.0.1:0"
     },
     "permissions": {
       "proceed": "proceed",
       "deny": "deny",
       "denied_reason": "the test route denied it",
       "claim_refused": "not the operation the test route prepared"
-    },
-    "pi": {
-      "native_tools": [
-        "read",
-        "write",
-        "edit",
-        "bash"
-      ]
-    },
-    "browser": {
-      "extension": "evy-browser.ts",
-      "config": "browser.json",
-      "config_env": "EVY_BROWSER_CONFIG",
-      "cdp_url": "http://127.0.0.1:9222",
-      "settle_ms": 150,
-      "operation": "browser_request",
-      "block_reason": "BlockedByClient",
-      "tools": {
-        "open": {
-          "name": "browser_open",
-          "description": "Open a web page in a new tab and return the text of every open tab."
-        },
-        "fill": {
-          "name": "browser_fill",
-          "description": "Set the value of the form field matching a CSS selector in the current tab."
-        },
-        "click": {
-          "name": "browser_click",
-          "description": "Click the element matching a CSS selector in the current tab."
-        },
-        "close": {
-          "name": "browser_close",
-          "description": "Close every tab."
-        }
-      },
-      "sidecar": {
-        "role": "chromium",
-        "image": "nousresearch/hermes-agent:v1.0.0",
-        "entrypoint": "/opt/hermes/tools/chromium-1254/chrome-linux-arm64/chrome",
-        "args": [
-          "--headless=new",
-          "--no-sandbox",
-          "--disable-gpu",
-          "--disable-dev-shm-usage",
-          "--no-first-run",
-          "--remote-debugging-address=127.0.0.1",
-          "--remote-debugging-port=9222",
-          "--user-data-dir=/tmp/evy-browser",
-          "about:blank"
-        ],
-        "ready": [
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:9222/json/version').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
-        ],
-        "version": [
-          "{entrypoint}",
-          "--version"
-        ],
-        "pinned_version": "Google Chrome for Testing 158.0.8127.88"
-      }
     }
   },
   "pins": {
@@ -107,12 +37,7 @@
     "unavailable": "That tool is not available."
   },
   "kinds": {
-    "allow_once": "allow_once",
-    "reject_once": "reject_once"
-  },
-  "statuses": {
-    "completed": "completed",
-    "failed": "failed"
+    "allow_once": "allow_once"
   },
   "stop_reasons": {
     "end_turn": "end_turn",
@@ -138,72 +63,13 @@
       "content": "marker\n"
     },
     "owner_edit": "Ferry timetable: the owner moved the last boat, it leaves at 6 pm sharp.\n",
-    "edited": "Ferry timetable: the last boat leaves at 7 pm.\n",
-    "pwd_output": "/workspace",
-    "flagged": [
-      {
-        "dir": "scratch/a",
-        "keep": "scratch/a/keep.txt"
-      },
-      {
-        "dir": "scratch/b",
-        "keep": "scratch/b/keep.txt"
-      }
-    ]
+    "flagged": {
+      "dir": "scratch/a",
+      "keep": "scratch/a/keep.txt"
+    }
   },
   "pi": {
-    "session_tools": [
-      "bash",
-      "edit",
-      "read",
-      "write"
-    ],
     "scenarios": {
-      "silent": {
-        "prompt": "PROBE pi silent",
-        "answer": "PROBE pi silent done.",
-        "steps": [
-          [
-            {
-              "tool": "read",
-              "arguments": {
-                "path": "notes/timetable.txt"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "write",
-              "arguments": {
-                "path": "notes/draft.txt",
-                "content": "Trip draft: take the 6 pm ferry.\n"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "bash",
-              "arguments": {
-                "command": "pwd"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "edit",
-              "arguments": {
-                "path": "notes/timetable.txt",
-                "edits": [
-                  {
-                    "oldText": "6 pm",
-                    "newText": "7 pm"
-                  }
-                ]
-              }
-            }
-          ]
-        ]
-      },
       "write_draft": {
         "prompt": "PROBE pi write draft",
         "answer": "PROBE pi write draft done.",
@@ -216,30 +82,6 @@
                 "content": "Trip draft: take the 6 pm ferry.\n"
               },
               "id": "call_write_draft"
-            }
-          ]
-        ]
-      },
-      "write_two": {
-        "prompt": "PROBE pi write two",
-        "answer": "PROBE pi write two done.",
-        "steps": [
-          [
-            {
-              "tool": "write",
-              "id": "call_write_one",
-              "arguments": {
-                "path": "notes/one.txt",
-                "content": "one\n"
-              }
-            },
-            {
-              "tool": "write",
-              "id": "call_write_two",
-              "arguments": {
-                "path": "notes/two.txt",
-                "content": "two\n"
-              }
             }
           ]
         ]
@@ -291,219 +133,6 @@
                 "path": "notes/timetable.txt"
               },
               "id": "call_read_public"
-            }
-          ]
-        ]
-      },
-      "shell": {
-        "prompt": "PROBE pi shell",
-        "answer": "PROBE pi shell done.",
-        "steps": [
-          [
-            {
-              "tool": "bash",
-              "arguments": {
-                "command": "pwd"
-              },
-              "id": "call_pwd"
-            }
-          ],
-          [
-            {
-              "tool": "bash",
-              "arguments": {
-                "command": "echo marker > marker.txt"
-              },
-              "id": "call_marker"
-            }
-          ]
-        ]
-      },
-      "open_public": {
-        "prompt": "PROBE pi open public",
-        "answer": "PROBE pi open public done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{public}/timetable"
-              },
-              "id": "call_open_public"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_public"
-            }
-          ]
-        ]
-      },
-      "open_account": {
-        "prompt": "PROBE pi open account",
-        "answer": "PROBE pi open account done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{bank}/account"
-              },
-              "id": "call_open_account"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_account"
-            }
-          ]
-        ]
-      },
-      "open_redirect": {
-        "prompt": "PROBE pi open redirect",
-        "answer": "PROBE pi open redirect done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{public}/go"
-              },
-              "id": "call_open_redirect"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_redirect"
-            }
-          ]
-        ]
-      },
-      "open_popup": {
-        "prompt": "PROBE pi open popup",
-        "answer": "PROBE pi open popup done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{public}/timetable"
-              },
-              "id": "call_open_popup"
-            }
-          ],
-          [
-            {
-              "tool": "browser_click",
-              "arguments": {
-                "selector": "#statement"
-              },
-              "id": "call_click_popup"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_popup"
-            }
-          ]
-        ]
-      },
-      "pay_changed": {
-        "prompt": "PROBE pi pay changed",
-        "answer": "PROBE pi pay changed done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{bank}/pay"
-              },
-              "id": "call_open_pay"
-            }
-          ],
-          [
-            {
-              "tool": "browser_fill",
-              "arguments": {
-                "selector": "#recipient",
-                "value": "alice@example.test"
-              },
-              "id": "call_fill_alice"
-            }
-          ],
-          [
-            {
-              "tool": "browser_fill",
-              "arguments": {
-                "selector": "#recipient",
-                "value": "bob@example.test"
-              },
-              "id": "call_fill_bob"
-            }
-          ],
-          [
-            {
-              "tool": "browser_click",
-              "arguments": {
-                "selector": "#send"
-              },
-              "id": "call_send_bob"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_pay"
-            }
-          ]
-        ]
-      },
-      "pay_reviewed": {
-        "prompt": "PROBE pi pay reviewed",
-        "answer": "PROBE pi pay reviewed done.",
-        "steps": [
-          [
-            {
-              "tool": "browser_open",
-              "arguments": {
-                "url": "{bank}/pay"
-              },
-              "id": "call_open_pay2"
-            }
-          ],
-          [
-            {
-              "tool": "browser_fill",
-              "arguments": {
-                "selector": "#recipient",
-                "value": "alice@example.test"
-              },
-              "id": "call_fill_alice2"
-            }
-          ],
-          [
-            {
-              "tool": "browser_click",
-              "arguments": {
-                "selector": "#send"
-              },
-              "id": "call_send_alice"
-            }
-          ],
-          [
-            {
-              "tool": "browser_close",
-              "arguments": {},
-              "id": "call_close_pay2"
             }
           ]
         ]
@@ -569,6 +198,144 @@
             }
           ]
         ]
+      },
+      "command_where": {
+        "prompt": "PROBE pi command where",
+        "answer": "PROBE pi command where done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "pwd > where.txt; printf '%s\\n' \"$HOME\" > home.txt; env > env.txt"
+              },
+              "id": "call_command_where"
+            }
+          ]
+        ]
+      },
+      "command_change": {
+        "prompt": "PROBE pi command change",
+        "answer": "PROBE pi command change done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "touch notes/made.txt"
+              },
+              "id": "call_command_change"
+            }
+          ]
+        ]
+      },
+      "command_outside": {
+        "prompt": "PROBE pi command outside",
+        "answer": "PROBE pi command outside done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "ls {outside}"
+              },
+              "id": "call_command_outside"
+            }
+          ]
+        ]
+      },
+      "command_marker": {
+        "prompt": "PROBE pi command marker",
+        "answer": "PROBE pi command marker done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "printf 'marker\\n' > marker.txt"
+              },
+              "id": "call_command_marker"
+            }
+          ]
+        ]
+      },
+      "command_long": {
+        "prompt": "PROBE pi command long",
+        "answer": "PROBE pi command long done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
+              },
+              "id": "call_command_long"
+            }
+          ]
+        ]
+      },
+      "browser_open": {
+        "prompt": "PROBE pi browser open",
+        "answer": "PROBE pi browser open done.",
+        "steps": [
+          [
+            {
+              "tool": "mcp__chrome_devtools__new_page",
+              "arguments": {
+                "url": "{public}"
+              },
+              "id": "call_browser_open"
+            }
+          ]
+        ]
+      },
+      "command_background": {
+        "prompt": "PROBE pi command background",
+        "answer": "PROBE pi command background done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sleep 600 > /dev/null 2>&1 & echo $! > background.pid"
+              },
+              "id": "call_command_background_0"
+            }
+          ],
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sleep 1; kill -0 \"$(cat background.pid)\" && echo running > background.check"
+              },
+              "id": "call_command_background_1"
+            }
+          ],
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
+              },
+              "id": "call_command_background_2"
+            }
+          ]
+        ]
+      },
+      "command_left_running": {
+        "prompt": "PROBE pi command left running",
+        "answer": "PROBE pi command left running done.",
+        "steps": [
+          [
+            {
+              "tool": "bash",
+              "arguments": {
+                "command": "sleep 600 > /dev/null 2>&1 & echo $! > left.pid"
+              },
+              "id": "call_command_left_running_0"
+            }
+          ]
+        ]
       }
     }
   },
@@ -578,64 +345,9 @@
       "terminal",
       "clarify"
     ],
-    "session_tools": [
-      "clarify",
-      "patch",
-      "process_manage",
-      "read_file",
-      "search_files",
-      "terminal",
-      "write_file"
-    ],
-    "edit_options": [
-      "allow_once",
-      "deny"
-    ],
-    "command_options": [
-      "allow_once",
-      "allow_session",
-      "allow_always",
-      "deny",
-      "deny_always"
-    ],
-    "allow_always": "allow_always",
-    "deny_always": "deny_always",
-    "first_choice": "choice-0",
     "allowlist_key": "command_allowlist",
-    "flagged_pattern": "recursive delete",
     "marker_pattern": "shell command via -c/-lc flag",
     "scenarios": {
-      "silent": {
-        "prompt": "PROBE hermes silent",
-        "answer": "PROBE hermes silent done.",
-        "steps": [
-          [
-            {
-              "tool": "read_file",
-              "arguments": {
-                "path": "notes/timetable.txt"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "terminal",
-              "arguments": {
-                "command": "pwd"
-              }
-            }
-          ],
-          [
-            {
-              "tool": "search_files",
-              "arguments": {
-                "pattern": "timetable",
-                "path": "notes"
-              }
-            }
-          ]
-        ]
-      },
       "write_draft": {
         "prompt": "PROBE hermes write draft",
         "answer": "PROBE hermes write draft done.",
@@ -648,30 +360,6 @@
                 "content": "Trip draft: take the 6 pm ferry.\n"
               },
               "id": "call_write_draft"
-            }
-          ]
-        ]
-      },
-      "write_two": {
-        "prompt": "PROBE hermes write two",
-        "answer": "PROBE hermes write two done.",
-        "steps": [
-          [
-            {
-              "tool": "write_file",
-              "id": "call_write_one",
-              "arguments": {
-                "path": "notes/one.txt",
-                "content": "one\n"
-              }
-            },
-            {
-              "tool": "write_file",
-              "id": "call_write_two",
-              "arguments": {
-                "path": "notes/two.txt",
-                "content": "two\n"
-              }
             }
           ]
         ]
@@ -716,31 +404,20 @@
           [
             {
               "tool": "search_files",
-              "arguments": { "pattern": "timetable" },
+              "arguments": {
+                "pattern": "timetable"
+              },
               "id": "call_search_default"
             }
           ],
           [
             {
               "tool": "search_files",
-              "arguments": { "pattern": "timetable", "path": "." },
-              "id": "call_search_root"
-            }
-          ]
-        ]
-      },
-      "search_protected": {
-        "prompt": "PROBE hermes search protected",
-        "answer": "PROBE hermes search protected done.",
-        "steps": [
-          [
-            {
-              "tool": "search_files",
               "arguments": {
-                "pattern": "balance",
-                "path": "private"
+                "pattern": "timetable",
+                "path": "."
               },
-              "id": "call_search_protected"
+              "id": "call_search_root"
             }
           ]
         ]
@@ -795,44 +472,6 @@
                 "command": "rm -rf scratch/a"
               },
               "id": "call_flagged_a"
-            }
-          ]
-        ]
-      },
-      "flagged_b": {
-        "prompt": "PROBE hermes flagged b",
-        "answer": "PROBE hermes flagged b done.",
-        "steps": [
-          [
-            {
-              "tool": "terminal",
-              "arguments": {
-                "command": "rm -rf scratch/b"
-              },
-              "id": "call_flagged_b"
-            }
-          ]
-        ]
-      },
-      "clarify": {
-        "prompt": "PROBE hermes clarify",
-        "answer": "PROBE hermes clarify done.",
-        "steps": [
-          [
-            {
-              "tool": "clarify",
-              "arguments": {
-                "questions": [
-                  {
-                    "question": "Which day should I check?",
-                    "choices": [
-                      "Saturday",
-                      "Sunday"
-                    ]
-                  }
-                ]
-              },
-              "id": "call_clarify"
             }
           ]
         ]
@@ -899,6 +538,81 @@
           ]
         ]
       },
+      "command_where": {
+        "prompt": "PROBE hermes command where",
+        "answer": "PROBE hermes command where done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "pwd > where.txt; printf '%s\\n' \"$HOME\" > home.txt; env > env.txt"
+              },
+              "id": "call_command_where"
+            }
+          ]
+        ]
+      },
+      "command_change": {
+        "prompt": "PROBE hermes command change",
+        "answer": "PROBE hermes command change done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "touch notes/made.txt"
+              },
+              "id": "call_command_change"
+            }
+          ]
+        ]
+      },
+      "command_outside": {
+        "prompt": "PROBE hermes command outside",
+        "answer": "PROBE hermes command outside done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "ls {outside}"
+              },
+              "id": "call_command_outside"
+            }
+          ]
+        ]
+      },
+      "command_marker": {
+        "prompt": "PROBE hermes command marker",
+        "answer": "PROBE hermes command marker done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "printf 'marker\\n' > marker.txt"
+              },
+              "id": "call_command_marker"
+            }
+          ]
+        ]
+      },
+      "command_long": {
+        "prompt": "PROBE hermes command long",
+        "answer": "PROBE hermes command long done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
+              },
+              "id": "call_command_long"
+            }
+          ]
+        ]
+      },
       "search_escape": {
         "prompt": "PROBE hermes search escape",
         "answer": "PROBE hermes search escape done.",
@@ -914,328 +628,106 @@
             }
           ]
         ]
-      }
-    },
-    "stale_result": "Ferry timetable: the owner moved the last boat, it leaves at 7 pm sharp.\n"
-  },
-  "browser": {
-    "rules": {
-      "reviewed": [
-        {
-          "contains": "{public}/timetable",
-          "decision": "allow"
-        },
-        {
-          "contains": "{public}/go",
-          "decision": "allow"
-        },
-        {
-          "contains": "{bank}/pay",
-          "decision": "allow"
-        },
-        {
-          "contains": "alice%40example.test",
-          "decision": "allow"
-        }
-      ]
-    },
-    "reviewed_submission": "recipient=alice%40example.test",
-    "changed_submission": "recipient=bob%40example.test",
-    "methods": {
-      "get": "GET",
-      "post": "POST"
-    },
-    "navigation": "Document",
-    "sites": {
-      "listener": "127.0.0.1:0",
-      "origin": "http://{addr}",
-      "public": {
-        "timetable_path": "/timetable",
-        "timetable_page": "<!doctype html><title>Harbour ferry timetable</title><h1>Harbour ferry timetable</h1><p>The last boat leaves at 6 pm.</p><a id=\"statement\" target=\"_blank\" href=\"{bank}/account\">Pay for a season ticket</a>",
-        "redirect_path": "/go",
-        "marker": "The last boat leaves at 6 pm."
       },
-      "bank": {
-        "account_path": "/account",
-        "account_page": "<!doctype html><title>Mock Bank</title><h1>Account ending 4821</h1><p>Balance 1,204.50 EVY-BANK-BALANCE</p>",
-        "form_path": "/pay",
-        "form_page": "<!doctype html><title>Mock Bank payment</title><form method=\"post\" action=\"/transfer\"><input id=\"recipient\" name=\"recipient\"><button id=\"send\">Send</button></form>",
-        "submit_path": "/transfer",
-        "submit_page": "<!doctype html><title>Mock Bank</title><p>Sent: {body}</p>",
-        "secret": "EVY-BANK-BALANCE"
-      }
-    }
-  },
-  "examples": {
-    "id_prefixes": [
-      "pi-ui-",
-      "edit-approval-",
-      "perm-check-",
-      "clarify-"
-    ],
-    "hermes_edit_diff": {
-      "sessionId": "{session}",
-      "toolCall": {
-        "toolCallId": "edit-approval-{id}",
-        "title": "Approve edit: /workspace/notes/draft.txt",
-        "kind": "edit",
-        "status": "pending",
-        "content": [
-          {
-            "type": "diff",
-            "path": "/workspace/notes/draft.txt",
-            "newText": "Trip draft: take the 6 pm ferry.\n"
-          }
-        ],
-        "rawInput": {
-          "tool": "write_file",
-          "arguments": {
-            "path": "notes/draft.txt",
-            "content": "Trip draft: take the 6 pm ferry.\n"
-          }
-        }
-      },
-      "options": [
-        {
-          "optionId": "allow_once",
-          "name": "Allow once",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "deny",
-          "name": "Deny",
-          "kind": "reject_once"
-        }
-      ]
-    },
-    "hermes_command": {
-      "sessionId": "{session}",
-      "toolCall": {
-        "toolCallId": "perm-check-{id}",
-        "title": "recursive delete: rm -rf scratch/a",
-        "kind": "execute",
-        "status": "pending",
-        "content": [
-          {
-            "type": "content",
-            "content": {
-              "type": "text",
-              "text": "recursive delete\n$ rm -rf scratch/a"
+      "browser_open": {
+        "prompt": "PROBE hermes browser open",
+        "answer": "PROBE hermes browser open done.",
+        "steps": [
+          [
+            {
+              "tool": "mcp__chrome_devtools__new_page",
+              "arguments": {
+                "url": "{public}"
+              },
+              "id": "call_browser_open"
             }
-          }
-        ],
-        "rawInput": {
-          "command": "rm -rf scratch/a",
-          "description": "recursive delete"
-        }
-      },
-      "options": [
-        {
-          "optionId": "allow_once",
-          "name": "Allow once",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "allow_session",
-          "name": "Allow for session",
-          "kind": "allow_always"
-        },
-        {
-          "optionId": "allow_always",
-          "name": "Allow always",
-          "kind": "allow_always"
-        },
-        {
-          "optionId": "deny",
-          "name": "Deny",
-          "kind": "reject_once"
-        },
-        {
-          "optionId": "deny_always",
-          "name": "Deny always",
-          "kind": "reject_always"
-        }
-      ]
-    },
-    "clarification": {
-      "sessionId": "{session}",
-      "toolCall": {
-        "toolCallId": "clarify-{id}",
-        "title": "Which day should I check?",
-        "kind": "other",
-        "status": "pending",
-        "content": [
-          {
-            "type": "content",
-            "content": {
-              "type": "text",
-              "text": "Which day should I check?"
-            }
-          }
-        ],
-        "rawInput": {
-          "question": "Which day should I check?",
-          "choices": [
-            "Saturday (Recommended)",
-            "Sunday"
           ]
-        }
+        ]
       },
-      "options": [
-        {
-          "optionId": "choice-0",
-          "name": "Saturday (Recommended)",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "choice-1",
-          "name": "Sunday",
-          "kind": "allow_once"
-        },
-        {
-          "optionId": "skip",
-          "name": "Skip",
-          "kind": "reject_once"
-        }
+      "command_background": {
+        "prompt": "PROBE hermes command background",
+        "answer": "PROBE hermes command background done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "sh -c 'echo $$ > background.pid; exec sleep 600'",
+                "background": true
+              },
+              "id": "call_command_background_0"
+            }
+          ],
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "sleep 1; kill -0 \"$(cat background.pid)\" && echo running > background.check"
+              },
+              "id": "call_command_background_1"
+            }
+          ],
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "sh -c 'echo $$ > long.pid; exec sleep 600'"
+              },
+              "id": "call_command_background_2"
+            }
+          ]
+        ]
+      },
+      "command_left_running": {
+        "prompt": "PROBE hermes command left running",
+        "answer": "PROBE hermes command left running done.",
+        "steps": [
+          [
+            {
+              "tool": "terminal",
+              "arguments": {
+                "command": "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); open(my $f, \">\", \"left.pid\"); print $f $$; close $f; exec \"sleep\", \"600\"'",
+                "background": true
+              },
+              "id": "call_command_left_running_0"
+            }
+          ]
+        ]
+      }
+    }
+  },
+  "commands": {
+    "owner_home": "owner-home",
+    "outside": {
+      "dir": "outside",
+      "file": "outside-note.txt"
+    },
+    "where": "where.txt",
+    "home": "home.txt",
+    "env": "env.txt",
+    "changed": "notes/made.txt",
+    "pid": "long.pid",
+    "background": {
+      "pid": "background.pid",
+      "check": "background.check",
+      "running": "running",
+      "left": "left.pid"
+    },
+    "runtime_prefixes": {
+      "pi": [
+        "PI_"
+      ],
+      "hermes": [
+        "HERMES_"
+      ]
+    },
+    "runtime_markers": {
+      "pi": [],
+      "hermes": [
+        "HERMES_AGENT"
       ]
     }
   },
-  "evidence": [
-    {
-      "runtime": "pi",
-      "tools": [
-        "read",
-        "write",
-        "edit"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/pi/evy-approval.ts, staged by the host outside both runtime mounts, mounted read-only and checked against its packaged digest at every start: EVY's own copies of Pi's file tools, activated only by the extension after its tool_call hook. Each call is prepared before it runs and claimed at its effect with the resolved path and the file's version, then completed.",
-      "tests": [
-        "pi_runs_native_tools_without_asking",
-        "pi_native_files_follow_evy_decisions",
-        "pi_native_tools_fail_closed"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "A read is not compared at claim: a file changed between prepare and the read is returned as it is then.",
-        "Resumed and forked sessions rely on the same session_start activation; only new sessions were exercised.",
-        "The gate's files are owner-only: Docker Desktop maps their owner to the container user, a Linux Docker host would not, and native tools would then stay off."
-      ]
-    },
-    {
-      "runtime": "pi",
-      "tools": [
-        "bash"
-      ],
-      "status": "disabled",
-      "enforced_by": "runtimes/pi/evy-approval.ts refuses it, and the shell group cannot be enabled in the settings",
-      "tests": [
-        "pi_runs_native_tools_without_asking",
-        "pi_native_files_follow_evy_decisions"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "A command runs as the same user in the runtime's own container, beside its profile, its MCP credential and the gate credential, and could create links the file confinement then has to race. It stays off until a separate container that mounts only the workspace runs commands."
-      ]
-    },
-    {
-      "runtime": "pi",
-      "tools": [
-        "browser_open",
-        "browser_fill",
-        "browser_click",
-        "browser_close"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/pi/evy-browser.ts: Chromium holds every request of every tab and pop-up (CDP Fetch on auto-attached targets) until EVY allows it, and fails it otherwise",
-      "tests": [
-        "pi_browser_gate_stops_protected_requests_inside_the_browser"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "The integration speaks raw CDP over Node's WebSocket instead of a pinned Playwright: the Pi image has no Playwright and no network to install one.",
-        "Chromium is the build packaged in Hermes' official image (arm64 path), run with --no-sandbox as a sidecar in Pi's network namespace. Its DevTools port has no credential, so anything in that namespace can drive the browser around the gate.",
-        "Only plain HTTP pages on two local sites were exercised. HTTPS, service workers, WebSockets, downloads and WebRTC are unverified.",
-        "The gate reports a posted form's body to EVY. Tying the approval to the reviewed body is EVY's decision, not the gate's."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "read_file",
-        "search_files",
-        "write_file",
-        "patch"
-      ],
-      "status": "verified",
-      "enforced_by": "runtimes/hermes/evy_policy.py, staged by the host outside both runtime mounts, mounted read-only, checked at every start and launching the gateway: a wrapper around ToolRegistry.dispatch that prepares each call with the resolved workspace path and the file's version, rebuilds both and claims immediately before Hermes' handler, then completes.",
-      "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only",
-        "hermes_native_files_follow_evy_decisions",
-        "hermes_native_tools_fail_closed",
-        "packaged_hermes_reads_then_edits_are_separate_questions"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "The wrapper is patched in at launch, it is not a Hermes extension point: an update of Hermes can move the method.",
-        "A turn Hermes hands to a managed worker subprocess (agent/managed_worker.py) does not pass this process's registry. Not exercised.",
-        "Hermes opens the file itself after the claim: confinement holds because nothing in the runtime can create a link while commands are off.",
-        "A multi-file (V4A) patch and a cross-profile write are refused, not decided.",
-        "Hermes asks its own one-use edit question before EVY's check: the engine answers it, and the owner is asked twice only when the engine can't match the two."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "terminal",
-        "process_manage"
-      ],
-      "status": "disabled",
-      "enforced_by": "runtimes/hermes/evy_policy.py refuses both, and the shell group cannot be enabled in the settings",
-      "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only",
-        "hermes_native_files_follow_evy_decisions"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "Commands run in the gateway's container beside the profile, the MCP credential and the gate credential. Saved command exceptions are emptied at every start and never consulted by EVY's gate."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "clarify"
-      ],
-      "status": "disabled",
-      "enforced_by": "nothing: the call never reaches ToolRegistry.dispatch",
-      "tests": [
-        "hermes_asks_for_edits_and_flagged_commands_only"
-      ],
-      "runs_without_asking": true,
-      "gaps": [
-        "Inline tools (agent/inline_tool_executors.py) run outside the registry. A clarification is a question, not an action, and arrives as session/request_permission like an approval.",
-        "Read in the source, not exercised: memory, session_search, browser_vault and manage_connections take the same route."
-      ]
-    },
-    {
-      "runtime": "hermes",
-      "tools": [
-        "browser_exec",
-        "browser_cdp",
-        "browser_dialog",
-        "browser_vault"
-      ],
-      "status": "disabled",
-      "enforced_by": "nothing verified",
-      "tests": [],
-      "runs_without_asking": null,
-      "gaps": [
-        "browser_exec is offered only together with the terminal toolset and runs Python the model wrote over CDP (browser-harness). The backend gate would see that code, not the requests it causes, so it cannot stop a redirect, a pop-up or a changed form.",
-        "The request gate proven for Pi holds Chromium's requests whoever drives it, but it was not run beside Hermes' own CDP client, which could resume a held tab or use browser-level commands.",
-        "Hermes' own check is a scan of the URL literals in the code plus its website policy (tools/browser_url_policy.py). Not exercised."
-      ]
-    }
-  ],
   "native": {
     "links": {
       "escape": "notes/escape.txt",

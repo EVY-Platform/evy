@@ -91,3 +91,46 @@ def project(facts: dict) -> list[str]:
             raise ValueError(f"value outside allowed enum: {name}")
         vector.append(value)
     return vector
+
+
+PROJECTION = REPO / "config" / "contracts" / "permission-projection.json"
+
+
+def load_projection(path=None):
+    """The host's mapping to these inputs, its evidence rule checked against the contract."""
+    path = PROJECTION if path is None else Path(path)
+    rules = json.loads(path.read_text(encoding="utf-8"))
+    if rules.get("features_version") != _CONTRACT["version"]:
+        raise ValueError("projection written for another feature contract")
+
+    def word(field, value):
+        if field not in _FIELDS or value not in _FIELDS[field]["values"]:
+            raise ValueError(f"{value!r} is not a value of {field}")
+
+    evidence = rules["evidence"]
+    for name in evidence["requires"]:
+        if name not in _FIELDS:
+            raise ValueError(f"{name} is not an input")
+    for kind in evidence["unverified_resources"]:
+        word("resource_kind", kind)
+    for key in ("verified", "partial", "none"):
+        word("evidence", evidence[key])
+    return rules
+
+
+_PROJECTION = load_projection()
+
+
+def host_evidence(facts):
+    """The evidence value the host projection gives a vector with these other inputs."""
+    evidence = _PROJECTION["evidence"]
+    established = sum(
+        1 for name in evidence["requires"]
+        if facts.get(name, _FIELDS[name]["missing"]) != _FIELDS[name]["missing"]
+    )
+    if established == 0:
+        return evidence["none"]
+    kind = facts.get("resource_kind")
+    if established == len(evidence["requires"]) and kind not in evidence["unverified_resources"]:
+        return evidence["verified"]
+    return evidence["partial"]

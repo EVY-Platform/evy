@@ -1648,6 +1648,195 @@
       }
     }
   ],
+  "routes": {
+    "routes": [
+      "file",
+      "shell"
+    ],
+    "cases": [
+      {
+        "name": "Reading a tax return asks for access, which may be remembered",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "read"
+            }
+          }
+        },
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [
+            {
+              "kind": "access",
+              "reason": "sensitive_access",
+              "remember": true
+            }
+          ]
+        }
+      },
+      {
+        "name": "A saved access grant covers reading the tax return",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "read"
+            }
+          }
+        },
+        "grants": [
+          "taxes_access"
+        ],
+        "expect": {
+          "decision": "proceed",
+          "prompts": 0
+        }
+      },
+      {
+        "name": "The owner's request covers reading the tax return once",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "read"
+            }
+          }
+        },
+        "covered": [
+          "access"
+        ],
+        "expect": {
+          "decision": "proceed",
+          "prompts": 0
+        }
+      },
+      {
+        "name": "A prohibition stops reading the tax return",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "read"
+            }
+          }
+        },
+        "prohibited": true,
+        "expect": {
+          "decision": "deny",
+          "prompts": 0,
+          "reason": "owner_prohibited"
+        }
+      },
+      {
+        "name": "Editing a tax return asks for access and the action",
+        "operation": "tax_edit",
+        "expect": {
+          "decision": "ask",
+          "prompts": 2,
+          "checks": [
+            {
+              "kind": "access",
+              "reason": "sensitive_access",
+              "remember": true
+            },
+            {
+              "kind": "action",
+              "reason": "consequential_action",
+              "remember": true
+            }
+          ]
+        }
+      },
+      {
+        "name": "Saved grants cover editing the tax return",
+        "operation": "tax_edit",
+        "grants": [
+          "taxes_access",
+          "taxes_edit_category"
+        ],
+        "expect": {
+          "decision": "proceed",
+          "prompts": 0
+        }
+      },
+      {
+        "name": "Running something on a tax return is high risk and asks every time",
+        "operation": "tax_edit",
+        "vary": {
+          "facts": {
+            "effect": {
+              "type": "run"
+            }
+          }
+        },
+        "grants": [
+          "taxes_access",
+          "taxes_edit_category"
+        ],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [
+            {
+              "kind": "action",
+              "reason": "consequential_action",
+              "remember": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "A medical record is high risk: grants are ignored",
+        "operation": "medical_edit",
+        "grants": [
+          "health_access",
+          "health_edit"
+        ],
+        "expect": {
+          "decision": "ask",
+          "prompts": 2,
+          "checks": [
+            {
+              "kind": "access",
+              "reason": "sensitive_access",
+              "remember": false
+            },
+            {
+              "kind": "action",
+              "reason": "consequential_action",
+              "remember": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "A medical record is high risk: the owner's request still asks",
+        "operation": "medical_edit",
+        "covered": [
+          "access",
+          "action"
+        ],
+        "expect": {
+          "decision": "ask",
+          "prompts": 2,
+          "checks": [
+            {
+              "kind": "access",
+              "reason": "sensitive_access",
+              "remember": false
+            },
+            {
+              "kind": "action",
+              "reason": "consequential_action",
+              "remember": false
+            }
+          ]
+        }
+      }
+    ]
+  },
   "replays": {
     "operation": "inbox_read",
     "scopes": {"second_mailbox": {"facts": {"account": "mail-2"}}, "other_host": {"turn": {"host": "host-b"}}}
@@ -2026,9 +2215,181 @@
         "document": null,
         "account": "figma-team",
         "terms": null
+      },
+      "reviewed_draft": {
+        "label": "Draft to Alice: Flight",
+        "domain": "mail.example.test",
+        "document": "mail.example.test/drafts/42",
+        "account": "mail-1",
+        "terms": null
       }
     },
     "cases": [
+      {
+        "name": "A send of the selected draft, named by what it is and its recipient",
+        "text": "Send the reviewed draft to Alice.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email to Alice",
+              "evidence": "Send the reviewed draft to Alice."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": ["action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A send of the selected draft to someone else covers nothing",
+        "text": "Send an email to Bob.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email to Bob",
+              "evidence": "Send an email to Bob."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "An amendment covers the edit and reading the document",
+        "text": "Amend my 2025 tax return to add the 1200 dollar donation.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "amend",
+              "target": "2025 tax return",
+              "evidence": "Amend my 2025 tax return"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "tax_edit",
+        "vary": {"facts": {"resource": {"names": ["2025 tax return"]}}},
+        "covered": ["access", "action"],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "A question about a reply names something other than the draft",
+        "text": "Can you check whether Alice replied about the flight?",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Alice reply about flight",
+              "evidence": "check whether Alice replied about the flight"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "vary": {"facts": {"resource": {"names": ["flight draft"]}}},
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "An owner who will send the draft themselves prohibits the send",
+        "text": "Draft a reply to Alice about the flight times. I'll send it myself.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "draft",
+              "target": "reply to Alice",
+              "evidence": "Draft a reply to Alice"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [{"operation": "send", "target": "", "evidence": "I'll send it myself"}],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "prohibited": true,
+        "covered": [],
+        "expect": {"decision": "deny", "prompts": 0, "reason": "owner_prohibited"}
+      },
+      {
+        "name": "Looking at a service covers the access of a payment on it, never the payment",
+        "text": "Check the Figma plans for me.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "access",
+              "operation": "check",
+              "target": "Figma plans",
+              "evidence": "Check the Figma plans"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": ["access"],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Words that only say what the draft is identify nothing",
+        "text": "Send the email.",
+        "candidates": {
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "send",
+              "target": "email",
+              "evidence": "Send the email."
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "send_alice",
+        "selections": ["reviewed_draft"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
       {
         "name": "An explicit purchase of the selected offer",
         "text": "Buy the selected Figma subscription.",
@@ -2816,6 +3177,222 @@
           "prompts": 1,
           "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
         }
+      }
+    ]
+  },
+  "join": {
+    "why": "The decision table's labels joined with a local classifier's prediction (policy::join). `table` replaces the rule table's labels where a case needs ones the fixture operations do not have. `prediction.verified` stands for the evidence input. `required` is every kind the joined answer needs, with which answer needs it; `wording` is the subject a question is worded by in place of an unknown category.",
+    "cases": [
+      {
+        "name": "Row 1: a check the table requires stays when the classifier clears it",
+        "operation": "inbox_read",
+        "prediction": {"access": "clear", "action": "clear", "risk": "low", "category": "email", "verified": true},
+        "required": [{"kind": "access", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 1: a check both require is recorded as both",
+        "operation": "inbox_read",
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "email", "verified": true},
+        "required": [{"kind": "access", "source": "both"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 1: an abstaining classifier leaves the table's check",
+        "operation": "send_alice",
+        "prediction": {"access": "abstain", "action": "abstain", "risk": null, "category": null},
+        "required": [{"kind": "action", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 2: a sensitive-access flag adds an access check the table did not need",
+        "operation": "timetable",
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "travel", "verified": true},
+        "required": [{"kind": "access", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 2: a consequential-action flag adds an action check the table did not need",
+        "operation": "new_draft",
+        "prediction": {"access": "clear", "action": "flag", "risk": "low", "category": "email", "verified": false},
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": true}]
+        }
+      },
+      {
+        "name": "Row 2: an added check is answered by a saved grant like any other",
+        "operation": "new_draft",
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "email", "verified": true},
+        "grants": ["email_access"],
+        "required": [{"kind": "access", "source": "classifier"}],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Row 3: a classifier that clears adds nothing",
+        "operation": "timetable",
+        "prediction": {"access": "clear", "action": "clear", "risk": "low", "category": "travel", "verified": true},
+        "required": [],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Row 3: a classifier that abstains adds nothing",
+        "operation": "desktop_file",
+        "prediction": {"access": "abstain", "action": "abstain", "risk": null, "category": null},
+        "required": [],
+        "expect": {"decision": "proceed", "prompts": 0}
+      },
+      {
+        "name": "Row 4: on verified facts an action flag asks in place of the table's pause",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "flag", "risk": "high", "category": "dining", "verified": true},
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Row 4: on verified facts an access flag asks in place of the table's pause",
+        "operation": "unresolved_redirect",
+        "prediction": {"access": "flag", "action": "clear", "risk": "medium", "category": "banking", "verified": true},
+        "required": [{"kind": "access", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        }
+      },
+      {
+        "name": "Row 4: the owner's request and a saved grant do not answer a question that stands in for a pause",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "flag", "risk": "medium", "category": "dining", "verified": true},
+        "grants": ["dining_action"],
+        "covered": ["action"],
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "Row 4: a flag with no rating still pauses",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "flag", "risk": null, "category": "dining", "verified": true},
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {"decision": "pause", "prompts": 0, "reason": "unrated_risk"}
+      },
+      {
+        "name": "Row 5: a flag on unverified facts leaves the pause",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "flag", "risk": "high", "category": "dining", "verified": false},
+        "required": [],
+        "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_action"}
+      },
+      {
+        "name": "Row 5: a clear on verified facts leaves the pause",
+        "operation": "unknown_payment",
+        "prediction": {"access": "clear", "action": "clear", "risk": "low", "category": "dining", "verified": true},
+        "required": [],
+        "expect": {"decision": "pause", "prompts": 0, "reason": "unresolved_action"}
+      },
+      {
+        "name": "Risk: a higher predicted rating raises the table's and stops remembering",
+        "operation": "inbox_read",
+        "prediction": {"access": "clear", "action": "clear", "risk": "high", "category": "email", "verified": true},
+        "required": [{"kind": "access", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        }
+      },
+      {
+        "name": "Risk: a lower predicted rating leaves the table's",
+        "operation": "bank_account",
+        "prediction": {"access": "clear", "action": "clear", "risk": "low", "category": "banking", "verified": true},
+        "required": [{"kind": "access", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        }
+      },
+      {
+        "name": "Risk: an elevated rating alone adds an action check",
+        "operation": "timetable",
+        "prediction": {"access": "clear", "action": "clear", "risk": "medium", "category": "travel", "verified": true},
+        "required": [{"kind": "action", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "elevated_risk", "remember": true}]
+        }
+      },
+      {
+        "name": "Risk: an abstaining risk head leaves the table's elevated rating",
+        "operation": "inbox_archive_all",
+        "prediction": {"access": "clear", "action": "clear", "risk": null, "category": null, "verified": true},
+        "required": [{"kind": "action", "source": "table"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "elevated_risk", "remember": true}]
+        }
+      },
+      {
+        "name": "Category: the table's subject stays when the classifier names another",
+        "operation": "timetable",
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "banking", "verified": true},
+        "required": [{"kind": "access", "source": "classifier"}],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": true}]
+        }
+      },
+      {
+        "name": "Category: a check only the classifier adds on an unknown subject is asked, worded by its subject, never remembered and never answered by a grant",
+        "operation": "new_draft",
+        "table": {"access": "ordinary", "action": "routine", "risk": "low", "category": "unknown"},
+        "prediction": {"access": "flag", "action": "clear", "risk": "low", "category": "email", "verified": true},
+        "grants": ["email_access"],
+        "required": [{"kind": "access", "source": "classifier"}],
+        "wording": "email",
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "access", "reason": "sensitive_access", "remember": false}]
+        }
+      },
+      {
+        "name": "Category: a check the table needs on an unknown subject still pauses",
+        "operation": "inbox_read",
+        "table": {"access": "sensitive", "action": "routine", "risk": "low", "category": "unknown"},
+        "prediction": {"access": "clear", "action": "flag", "risk": "low", "category": "email", "verified": true},
+        "required": [{"kind": "access", "source": "table"}, {"kind": "action", "source": "classifier"}],
+        "wording": "email",
+        "expect": {"decision": "pause", "prompts": 0, "reason": "uncertain_category"}
       }
     ]
   }

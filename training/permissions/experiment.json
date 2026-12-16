@@ -1,9 +1,9 @@
 {
   "seed": 0,
   "families_per_workflow": {
-    "train": 15,
-    "validation": 3,
-    "calibration": 3,
+    "train": 17,
+    "validation": 5,
+    "calibration": 5,
     "test": 4
   },
   "catboost": {
@@ -16,6 +16,37 @@
   },
   "depth_search": [4, 5, 6],
   "probability_parity_tolerance": 1e-6,
-  "latency_budget": null,
-  "memory_budget": null
+  "latency_budget": {
+    "measured_on": "2026-12-15",
+    "platform": "macos-aarch64",
+    "path": "libcatboostmodel 1.2.8 C API, four heads scored one operation at a time, as the host worker calls them",
+    "bundle_manifest_sha256": "398f778d2dbaf8a2f70c7a8bff070b1cc07e15532329c2ac19fd190e6e0bbdfe",
+    "measured_ms_per_operation": { "p50": 0.025, "p95": 0.044, "max": 0.344, "calls": 2230, "runs": 3 },
+    "measured_load_ms": 7.0,
+    "budget_ms_per_operation": { "p95": 1, "max": 10 },
+    "budget_load_ms": 100,
+    "basis": "The worst of three runs over the 133 golden and 90 captured vectors, ten rounds each. The budget leaves twenty times headroom at p95 and stays far inside the host's 1000 ms classifier timeout."
+  },
+  "memory_budget": {
+    "measured_on": "2026-12-15",
+    "platform": "macos-aarch64",
+    "measured_resident_kib": { "library": 2224, "models": 11472, "after_scoring": 3584 },
+    "measured_bundle_bytes": 2258269,
+    "budget_resident_mib": 32,
+    "budget_bundle_bytes": 2500000,
+    "basis": "Resident set growth of one process loading the pinned library, then the four models, then scoring every vector, worst of three runs. The models dominate; category.cbm alone is 1.5 MB on disk."
+  },
+  "intent_latency": {
+    "measured_on": "2026-12-15",
+    "platform": "macos-aarch64",
+    "model": "qwen3.5:9b-mlx",
+    "ollama_version": "0.40.22",
+    "agent_first_token_ms": {
+      "alone": { "p50": 94, "p95": 126, "rounds": 8 },
+      "while_extracting": { "p50": 3701, "p95": 3875, "rounds": 8 }
+    },
+    "finding": "The shared model answers one request at a time, so an extraction started with the turn delays the agent's first token by the whole extraction.",
+    "extraction_starts": "first_native_operation",
+    "first_native_operation_wait_ms": { "cold": 6030, "p50": 2830, "p95": 5686, "calls": 219 }
+  }
 }

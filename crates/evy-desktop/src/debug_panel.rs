@@ -278,8 +278,8 @@ impl DebugPanel {
         ];
         match &r.description {
             Some(d) => {
-                rows.push(kv_mono(ui, "image", or_dash(&d.image)));
-                rows.push(kv_mono(ui, "container", or_dash(&d.container)));
+                rows.push(kv_mono(ui, "install", or_dash(&d.install)));
+                rows.push(kv_mono(ui, "command", or_dash(&d.command)));
                 rows.push(kv_mono(ui, "session cwd", or_dash(&d.session_cwd)));
                 let pinned = d
                     .versions
@@ -289,7 +289,7 @@ impl DebugPanel {
                     .join(", ");
                 rows.push(kv(ui, "pinned", or_dash(&pinned)));
             }
-            None => rows.push(kv(ui, "image", "—")),
+            None => rows.push(kv(ui, "install", "—")),
         }
         match &r.agent {
             Some(a) => {

@@ -1,5 +1,5 @@
 {
-  "policy_version": 2,
+  "policy_version": 3,
   "vocabulary": {
     "kinds": ["access", "action"],
     "access": ["ordinary", "sensitive", "unknown"],
@@ -14,7 +14,7 @@
     "reasons": [
       "sensitive_access", "consequential_action", "elevated_risk",
       "unresolved_access", "unresolved_action", "unrated_risk", "uncertain_category",
-      "owner_prohibited", "scheduled_mutation"
+      "owner_prohibited", "scheduled_mutation", "unestablished_resource"
     ]
   },
   "resources": {
@@ -24,6 +24,7 @@
     "desktop": {"category": "files", "sensitivity": "none"},
     "downloads": {"category": "files", "sensitivity": "none"},
     "owner_files": {"category": "files", "sensitivity": "none"},
+    "unestablished": {"category": "files", "sensitivity": "none"},
     "draft": {"category": "documents", "sensitivity": "none"},
     "email_draft": {"category": "email", "sensitivity": "none"},
     "checklist": {"category": "documents", "sensitivity": "none"},
@@ -187,9 +188,13 @@
       "invite": ["share"],
       "submit": ["submit"],
       "file": ["submit"],
+      "lodge": ["submit"],
       "book": ["submit"],
       "reserve": ["submit"],
+      "grab": ["submit"],
+      "hold": ["submit"],
       "buy": ["pay"],
+      "order": ["pay"],
       "purchase": ["pay"],
       "pay": ["pay"],
       "subscribe": ["pay"],
@@ -197,6 +202,7 @@
       "install": ["run"]
     },
     "access_effect": "read",
+    "reading_verbs": ["amend", "edit", "update", "file", "lodge"],
     "ignored_words": [
       "a", "an", "the", "my", "our", "this", "that", "it", "selected",
       "plan", "plans", "subscription", "subscriptions"

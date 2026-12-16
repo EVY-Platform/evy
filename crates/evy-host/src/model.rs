@@ -133,7 +133,7 @@ pub struct OllamaManager {
 
 impl OllamaManager {
     pub fn new(config: OllamaConfig) -> Self {
-        let status = ModelStatus::new(config.endpoint(), config.model.clone());
+        let status = ModelStatus::new(&config.origin, config.model.clone());
         OllamaManager {
             config,
             tx: watch::Sender::new(status),
@@ -731,7 +731,7 @@ impl NoopModelManager {
         let status = ModelStatus {
             state: ModelState::Ready,
             loaded: true,
-            ..ModelStatus::new(model.ollama().base(), model.id().to_owned())
+            ..ModelStatus::new(model.ollama(), model.id().to_owned())
         };
         NoopModelManager {
             tx: watch::Sender::new(status),

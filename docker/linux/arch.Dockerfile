@@ -49,7 +49,6 @@ RUN sed -i 's/^#DisableSandbox/DisableSandbox/' /etc/pacman.conf \
         xorg-xauth \
         xorg-xwininfo \
         imagemagick \
-        docker \
         iproute2 \
         ollama \
     && if [ ! -e /usr/bin/cc ]; then ln -s gcc /usr/bin/cc; fi \
@@ -67,13 +66,15 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-in
     && rm /tmp/rustup-init.sh \
     && chmod -R a+rX "${RUSTUP_HOME}" "${CARGO_HOME}"
 
-# The docker package's sysusers entry may not run without systemd. groupadd -f
-# creates the group either way. useradd --create-home writes /home/$TEST_USER;
-# runuser sets HOME from that. Stay root: the inside script chowns volumes
-# and starts dockerd, then drops to this user.
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://get.nexte.st/install.sh -o /tmp/nextest-install.sh \
+    && sh /tmp/nextest-install.sh --install-dir /usr/local/cargo/bin \
+    && rm /tmp/nextest-install.sh \
+    && chmod a+rX /usr/local/cargo/bin/cargo-nextest
+
+# useradd --create-home writes /home/$TEST_USER; runuser sets HOME from that.
+# Stay root: the inside script chowns volumes, then drops to this user.
 ARG TEST_USER
 ARG TEST_UID
-RUN groupadd -f docker \
-    && useradd --create-home --uid "${TEST_UID}" --groups docker --shell /bin/bash "${TEST_USER}"
+RUN useradd --create-home --uid "${TEST_UID}" --shell /bin/bash "${TEST_USER}"
 
 WORKDIR /src

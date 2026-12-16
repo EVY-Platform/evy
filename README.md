@@ -18,12 +18,10 @@ On macOS:
 
 - A Mac with Apple silicon.
 - Rust via `rustup`. The repository pins the toolchain.
-- Docker running with access to macOS loopback through `host.docker.internal` or [another gateway](#configuration).
 - Ollama (`brew install ollama`).
 
 On Linux:
 
-- Docker Engine running as the system service, with your user in the `docker` group.
 - Ollama.
 - Rust via `rustup`. The repository pins the toolchain.
 - The system libraries GPUI needs, and a Vulkan driver. Mesa is fine.
@@ -40,7 +38,17 @@ Arch:
 sudo pacman -S clang cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig freetype2 alsa-lib openssl vulkan-icd-loader vulkan-headers vulkan-swrast ttf-dejavu
 ```
 
-EVY starts Ollama, downloads the model for this computer and builds the runtime images as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+Both systems need an internet connection the first time EVY starts each runtime. EVY needs no Docker.
+
+EVY starts Ollama, downloads the model for this computer and installs Pi and Hermes as needed. On macOS that model is `qwen3.5:9b-mlx` (about 8.9 GB). On Linux it is `qwen3.5:9b` (about 6.6 GB). If you run Ollama yourself, use `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`: both runtimes use its full context.
+
+### How EVY runs Pi and Hermes
+
+EVY runs Pi and Hermes as ordinary programs on this computer. The first time each one starts, EVY downloads the pinned versions: Node.js 24.24.0 for Pi, uv 0.13.5 and Python 3.14.9 for Hermes, and each runtime at a pinned release or commit. It checks every download against its SHA-256, builds the runtime in `runtimes/installs/` in the data directory, and checks the versions before it uses it. A failed or interrupted install leaves nothing behind and starts again next time. When the pins change, EVY builds the new install and removes the old one. The pins are in [`config/runtimes/toolchain.json`](config/runtimes/toolchain.json) and `config/runtimes/<runtime>/install.json`.
+
+Each runtime keeps its profile, sessions and workspace in the data directory. EVY never reads or writes `~/.pi`, `~/.hermes`, `~/.npm` or `~/.local`. It starts each runtime with a short list of environment variables, such as `PATH`, the locale and proxy settings, so the API keys and tokens in your shell don't reach it. The runtimes reach EVY's tool server on `127.0.0.1` only.
+
+To stop a runtime, EVY asks its whole process group to quit, then ends it after a timeout. If EVY crashed, its next start ends what the last run left behind. It checks a recorded process's start time first, so it never signals an unrelated program that reused the process ID.
 
 ### Start the app
 
@@ -52,32 +60,44 @@ Wait for **Ready** before sending a message. Press ⌘D (Ctrl+D on Linux) to ins
 
 ### Configuration
 
-EVY works out of the box and never reads a `.env` file. To change the model (`EVY_MODEL`), Ollama address (`EVY_OLLAMA_URL`) or Docker gateway (`EVY_DOCKER_HOSTNAME`), export the variable in your shell and restart EVY from that shell. See [`.env.example`](.env.example) for all overrides and defaults.
-
-Only set `EVY_ALLOW_CUSTOM_GATEWAY=1` for a gateway you trust. Runtime containers send the MCP access token to it over plain HTTP.
+EVY works out of the box and never reads a `.env` file. To change the model (`EVY_MODEL`) or Ollama address (`EVY_OLLAMA_URL`), export the variable in your shell and restart EVY from that shell. Both runtimes use the same Ollama address as EVY. See [`.env.example`](.env.example) for all overrides and defaults.
 
 On macOS, EVY stores data in `~/Library/Application Support/EVY/default`. On Linux it uses `$XDG_DATA_HOME/EVY/default` when `XDG_DATA_HOME` is an absolute path, and `~/.local/share/EVY/default` otherwise. The `--data-dir` flag takes precedence over `EVY_DATA_DIR`. Run `cargo run -p evy-desktop -- --help` for all options.
 
 ### On Linux
 
-- Runtime containers use this computer's network and run as your user, so the data directory stays yours. The native file tools rely on this identity to read their owner-only credentials through a read-only mount. Use Docker Engine without user namespace remapping.
 - An Ollama that is already running as a system service keeps its own context length. Set `OLLAMA_CONTEXT_LENGTH=65536` for that service, or stop it and let EVY start Ollama.
 - If a firewall blocks local discovery, use the relay or pass `--peer-addr`.
-- Not supported yet: Docker Desktop for Linux, rootless Docker, Podman, and SELinux-enforcing hosts.
 
 ### Permissions
 
-Pi and Hermes start with EVY's time and schedule tools and their [native file tools](docs/architecture.html#native-tools), which run behind EVY's gate. `native_tools.pi` and `native_tools.hermes` in [config/host.json](config/host.json) are `["files"]` by default.
+Pi and Hermes start with EVY's time and schedule tools and their [native file and command tools](docs/architecture.html#native-tools), which run behind EVY's gate. `native_tools.pi` and `native_tools.hermes` in [config/host.json](config/host.json) are `["files", "shell"]` by default.
 
-Scheduled turns have read-only workspace access. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
+**Commands** run on this computer as you, in the runtime's workspace, with your `HOME` and `PATH`. In Phase 1 nothing isolates them: a command can reach your files, the network, the runtime's own profile and credentials, and the key EVY gives the runtime's gate. EVY never asks just because something is a command. It asks only when what the command touches needs access or an action you haven't allowed, as it does for a file. EVY reads that from the command's words. When it can't tell, for example for a path outside the workspace or a pipe, the command runs and EVY records that it couldn't tell what the command touched. This check tells you what happened. It is not a barrier. [Isolating commands](docs/architecture.html#native-tools) is Phase 2. When Hermes asks its own question about a command EVY already allowed, EVY answers "once" for that command, so Hermes saves nothing. **Stop** ends the command that is running. Something a command leaves running in the background, such as a web server started with `&` or a Hermes background command, keeps running so later steps can use it. EVY ends it when the runtime stops: when you switch runtimes, when you quit EVY, or the next time EVY starts after a crash. To recognise these processes, EVY gives every command one extra variable, `EVY_COMMAND_MARK`, and has its shell hold a small mark file open. EVY never ends a process that doesn't carry the mark. A process that drops both is left running, and EVY notes that in its log.
 
-Intent extraction is off by default. In `shadow` mode, neither inferred requests nor prohibitions affect permissions, and cancelling the turn cancels the extraction. Only [`enforce` mode](docs/architecture.html#intent) uses matched instructions from the current turn. Scheduled runs have no such instructions. The [permission classifier](docs/architecture.html#classifier) stays off and is never called during a turn.
+Scheduled turns have read-only workspace access and run no commands. During a chat, Pi can read and create files silently. It needs one-time approval to edit or replace an existing file. Hermes asks before each write or patch and rejects a change if the file changed during review. That ACP question and the gate's question are independent: EVY never answers one from the other, even when the tool-call ID matches. The gate still checks the edit separately, so an edit can ask twice. See [known limitations](docs/architecture.html#permission-limits).
+
+EVY's rules decide every step. Two helpers on this computer join them on every chat turn, and there is no setting to turn either one off:
+
+- **The agent's own model** (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux) reads what you asked for when a turn first uses a native tool, and the first time a step uses a website it names what the site is about from its address and title. A [matching request](docs/architecture.html#intent) can spare you a question below high risk, and a matching "don't" or "I'll do it myself" refuses that step without asking. The step waits up to 30 seconds for your message to be read and up to 5 seconds for a site's name. Nothing is sent off this computer. Scheduled runs are never read.
+- **A [permission classifier](docs/architecture.html#classifier)**, four small CatBoost models packaged with EVY, looks at every file, command and browser step. It can add a question and never removes one. It never sees your words, a path, an address or a page's name.
+
+**When one of them is missing.** If the model is missing, too slow or gives an answer EVY can't check, nothing you wrote counts as permission and the ordinary questions apply. A website it can't name goes ahead without a question and EVY records that it couldn't tell, so a bank or password page can open unasked. The first site after the model loads usually isn't named in time. Until the model is ready, or while it runs on another computer, the status line says EVY may ask you more often. If the classifier can't start, for example because its library is missing, the status line says EVY is checking each step with its rules alone and the rules decide as before. Neither one ever stops ordinary work. The [host replay report](training/permissions/reports/398f778d2dba-host-replay.md) lists what the tests measured, including where the classifier added questions and what each part costs.
 
 **When a question appears**, answer above the composer before the countdown ends. Each question has a two-minute limit, and the [time left in the gate's prepare budget](docs/architecture.html#permission-protocols) can end it sooner. A second question at once [fails closed](docs/architecture.html#questions). **Stop** declines the question, cancels approvals that haven't been claimed and cancels in-flight intent extraction. High-risk operations always require confirmation. Below high risk, **Allow and remember** takes effect when the runtime claims the approved operation. Saved permissions expire after 30 days by default. Hermes' own questions never offer it.
 
 **Permissions** in the chat header lists grants saved on this computer and up to 200 recorded events. A successful **Revoke** also blocks pending calls that rely on the grant. If the write fails, the grant stays visible so you can retry. If the withdrawal succeeds but the list fails to refresh, the panel confirms the withdrawal and shows a warning. You can also retry a failed history read. See [questions and their lifetime](docs/architecture.html#questions).
 
-**To turn file tools off**, quit EVY, set both lists to `[]` and restart with `cargo run -p evy-desktop`. [Disabling file tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
+**The browser** is off by default. To turn it on for a runtime, quit EVY, add `"browser"` to its list (for example `["files", "shell", "browser"]`) and restart. EVY then uses your own browser, with your sign-ins and open tabs, through the browser maker's own tool server:
+
+- **Which browser.** Your default browser when it is Chrome or Edge. Otherwise the first of Chrome and Edge that is installed. If neither is installed, the browser tools stay off and EVY's log says why. Firefox and Safari don't work yet.
+- **First time.** The browser has to let EVY connect once. EVY tells you in the chat when it can't reach it: in Chrome, open `chrome://inspect/#remote-debugging` and turn on remote debugging; in Edge, the same at `edge://inspect/#remote-debugging`. Then ask EVY again.
+- **What EVY installs.** The first time the browser is on, EVY downloads Google's `chrome-devtools-mcp` 1.16.0 with its own copy of Node.js (about 130 MB, in `runtimes/installs/`). It runs it unchanged, without the package's install scripts, with its usage statistics, performance lookups and update checks turned off. The runtime starts it. Pi and Hermes stay the same installs.
+- **What EVY checks.** Every browser step goes through EVY's gate, like a file or a command: EVY decides before the step runs and records it. It knows which page a step works on from the step itself and from the list of open tabs the browser reports. There is no list of sites: the first time a step uses a site, the model on your computer names what the page is about from its address and title, and nothing leaves your computer.
+- **When EVY asks.** On a bank, password or health page, EVY asks before reading it and before clicking or typing on it, every time, even when you asked for that page. On pages about taxes, email, messages, your calendar, contacts, documents, photos, school or an account, EVY asks once for that site and can remember your answer; if your request names the site, it doesn't ask. Other pages, like travel, shopping or news, go ahead without a question. A saved answer is for one site only. When nobody can answer, as in a scheduled task, the step waits for the question's time to run out and the task stops and says so.
+- **What EVY can't see.** If the model can't tell what a page is about, or isn't ready, the step goes ahead and EVY records that it couldn't tell. The model only sees the address and title, which the site chooses, so a misleading one can hide a bank or password page. In Phase 1 EVY can't see what happens inside the browser: redirects, pop-ups, form submissions and what a script does. Because it's your own browser, a step on a page where you're signed in acts as you. If the gate is missing or broken, the browser tools don't run and chat and EVY's own tools keep working. **Stop** ends a browser step.
+
+**To turn commands off**, quit EVY, remove `"shell"` from both lists and restart with `cargo run -p evy-desktop`. To turn file tools off too, set both lists to `[]`. [Disabling native tools](docs/architecture.html#permission-rollback) preserves saved grants and history.
 
 ### Try syncing two hosts
 
@@ -92,38 +112,66 @@ This starts two connected hosts on the same computer with separate data director
 [GitHub Actions](.github/workflows/ci.yml) checks every pull request and push to `dev`.
 Run the same checks from the repository root with Rust, Python 3 and `jq` installed.
 Activate the [Python 3.12 training environment](training/permissions/README.md) for
-the CatBoost tests. The default tests run without Docker or Ollama.
+the CatBoost tests. The default tests run without Ollama. The permission classifier's tests
+load the pinned CatBoost library, which `scripts/fetch-classifier.sh` downloads once into
+`target/classifier` and checks against its pinned SHA-256; without it they fail and name the
+script.
 
 ```sh
+scripts/fetch-classifier.sh
 cargo fmt --all -- --check
 python3 -m unittest discover -s training/permissions/tests
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked --no-fail-fast
+cargo nextest run --workspace --locked --no-fail-fast
+cargo test --workspace --locked --doc
 ```
+
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`.
 
 **EVY Formatting** and **EVY Permission tests** run on Ubuntu. CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
-run Clippy and the workspace tests. The desktop tests render seven scenes in
-`target/screenshots/` using Mesa on Ubuntu and Metal on macOS.
+fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
+doctests. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+on macOS. This command generates the PNGs locally.
+
+```sh
+cargo test --locked -p evy-desktop --test screenshots
+```
+
+The command writes seven desktop scenes in `target/screenshots/` and seven approval
+scenes in `training/permissions/artifacts/approvals/screenshots/`.
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-Run each live suite serially. The runtime and engine tests need Docker and Ollama serving the configured model for your platform.
+Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform.
 
 ```sh
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
 ```
 
-The tool and approval tests use a scripted model and need only Docker.
+The tool and approval tests use a scripted model and need no Ollama. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
 cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1
 ```
 
-The intent benchmark uses a separate Ollama model. Install it with `ollama pull qwen3.5:9b`. The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`. It fails if that model is missing, if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.
+The intent benchmark uses the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`). The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`. It fails if that model is missing, if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.
 
 ```sh
 cargo test --locked -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture
+```
+
+The page-subject test asks the same model to name 72 fictional sites from their address and title. `EVY_PAGE_SPLIT` picks the half: `tune` to work on the prompt, `final` for the held-out half. It prints every miss and the delays, and fails if a bank or password page would go ahead without a question.
+
+```sh
+EVY_PAGE_SPLIT=final cargo test --locked -p evy-host --test live_page_subject -- --ignored --nocapture
+```
+
+The host replay puts every operation in `config/fixtures/host/permissions.json` and `permission-capture.json` through the rules alone and through the rules with the classifier, and every step of `training/permissions/tests/permission_replays.json` through the rules with the classifier, and compares the counts with `config/fixtures/host/host-replay.json`. It runs with the default tests once `scripts/fetch-classifier.sh` has fetched the library. The cost measurement (time per step, first start, memory) is ignored by default and runs on its own:
+
+```sh
+cargo test --locked -p evy-host --lib classifier::replay
+cargo test --release --locked -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture
 ```
 
 `--no-fail-fast` runs every live binary even when one fails.
@@ -137,13 +185,13 @@ scripts/linux-test.sh ubuntu
 scripts/linux-test.sh arch
 ```
 
-The default run is `cargo test` and `cargo clippy` inside the container. It needs about 15 GB of disk per distro. Results land in `target/linux-test/<distro>/`. On Apple silicon, Arch runs under emulation, so it is slow.
+The default run executes Nextest, doctests, `cargo clippy` and the screenshot command inside the container. Nextest uses the logical CPUs the container gives its process. It needs about 15 GB of disk per distro. Results land in `target/linux-test/<distro>/`. On Apple silicon, Arch runs under emulation, so it is slow.
 
 ```sh
 scripts/linux-test.sh ubuntu --live
 ```
 
-`--live` also runs the live tests and checks that the window opens. It adds the runtime images and a 2 GB model.
+`--live` also runs the live tests and checks that the window opens. It adds the runtime installs and a 2 GB model.
 
 ```sh
 scripts/linux-test.sh ubuntu --clean
@@ -157,5 +205,5 @@ scripts/linux-test.sh ubuntu --clean
 - [Roadmap](docs/roadmap.md) sets out the seven milestones and how to tell when each is complete.
 - [Phase 1 user experience](docs/phase_1.md) walks through installation, device pairing and everyday requests.
 - [Phase 1 technical design](docs/phase_1_specs.md) describes how devices run tasks and keep conversations in sync.
-- [Desktop architecture](docs/architecture.html) explains how the desktop app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [optional classifier](docs/architecture.html#classifier).
+- [Desktop architecture](docs/architecture.html) explains how the desktop app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [permission classifier](docs/architecture.html#classifier).
 - [Tools and protocols](docs/tools.md) records the options under consideration and the questions still open.

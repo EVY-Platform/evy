@@ -20,7 +20,7 @@ pub(crate) static PACKAGED: LazyLock<Timing> =
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Timing {
-    /// Polling cadence: Pi's container removal check, model start checks, Hermes readiness
+    /// Polling cadence: runtime process stop checks, model start checks, Hermes readiness
     /// retries and the first sync reconnect delay. At most the grace, command, startup and
     /// background refresh durations.
     #[serde(rename = "poll_ms", deserialize_with = "millis")]
@@ -43,22 +43,26 @@ pub struct Timing {
     /// Model HTTP requests and SQLite's busy timeout.
     #[serde(rename = "request_timeout_ms", deserialize_with = "millis")]
     pub request_timeout: Duration,
-    /// Sync hello, tool and permission request bodies and Hermes `docker stop -t` (whole seconds).
+    /// Sync hello, tool and permission request bodies, and how long the Hermes gateway gets to
+    /// exit after SIGTERM.
     #[serde(rename = "bounded_wait_ms", deserialize_with = "millis")]
     pub bounded_wait: Duration,
-    /// Docker commands and stop margin, and the model's start deadline.
+    /// The model's start deadline.
     #[serde(rename = "command_timeout_ms", deserialize_with = "millis")]
     pub command_timeout: Duration,
     /// ACP `initialize` and how long an MCP tool call, or a gate's `claim` or `complete`, waits
     /// for the engine.
     #[serde(rename = "operation_timeout_ms", deserialize_with = "millis")]
     pub operation_timeout: Duration,
-    /// `docker run` and Hermes readiness, one deadline across run and retries.
+    /// Hermes readiness, one deadline across the gateway start and retries.
     #[serde(rename = "startup_timeout_ms", deserialize_with = "millis")]
     pub startup_timeout: Duration,
     /// A model pull's read inactivity and one Hermes import's total time.
     #[serde(rename = "long_operation_timeout_ms", deserialize_with = "millis")]
     pub long_operation_timeout: Duration,
+    /// One step of a runtime install: a download, an unpack or a command.
+    #[serde(rename = "install_timeout_ms", deserialize_with = "millis")]
+    pub install_timeout: Duration,
     /// Model status polling and the longest sync reconnect delay (sync starts at the poll and
     /// grows by the backoff multiplier).
     #[serde(rename = "background_refresh_ms", deserialize_with = "millis")]
@@ -81,6 +85,11 @@ pub struct Timing {
     /// timeout, so a question never expires while the request is still being read.
     #[serde(rename = "intent_timeout_ms", deserialize_with = "millis")]
     pub intent_timeout: Duration,
+    /// How long the local model may take to name one site's subject, during which the browser
+    /// step waits. Short: only the first step on a site waits, and a late answer leaves the page
+    /// not established. Shorter than the approval timeout.
+    #[serde(rename = "page_subject_timeout_ms", deserialize_with = "millis")]
+    pub page_subject_timeout: Duration,
     /// How long a saved grant stays in force, from `issued_at_ms`. The permission store uses it
     /// for the owner's list, for treating a repeat save as the grant already in force, and for
     /// the checks when an operation is begun and claimed.
@@ -93,11 +102,6 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// The bounded wait in whole seconds, as `docker stop -t` takes it.
-    pub fn bounded_wait_secs(&self) -> u32 {
-        u32::try_from(self.bounded_wait.as_secs()).unwrap_or(u32::MAX)
-    }
-
     /// The engine's restart delays: `tick × multiplier^attempt` for each zero-based attempt.
     /// `None` when a delay overflows.
     pub fn restart_delays(&self) -> Option<Vec<Duration>> {
@@ -110,7 +114,7 @@ impl Timing {
             .collect()
     }
 
-    /// Positive durations, whole Docker seconds, ordered polling bounds, restart delays that
+    /// Positive durations, ordered polling bounds, restart delays that
     /// fit and an intent timeout inside the approval timeout.
     pub(crate) fn validate(&self) -> Result<()> {
         let durations = [
@@ -125,23 +129,20 @@ impl Timing {
             ("operation timeout", self.operation_timeout),
             ("startup timeout", self.startup_timeout),
             ("long operation timeout", self.long_operation_timeout),
+            ("install timeout", self.install_timeout),
             ("background refresh", self.background_refresh),
             ("refresh interval", self.refresh_interval),
             ("offline gap", self.offline_gap),
             ("rank refresh", self.rank_refresh),
             ("approval timeout", self.approval_timeout),
             ("intent timeout", self.intent_timeout),
+            ("page subject timeout", self.page_subject_timeout),
             ("grant lifetime", self.grant_lifetime),
         ];
         for (what, value) in durations {
             if value.is_zero() {
                 bail!("the {what} must be positive");
             }
-        }
-        if self.bounded_wait.subsec_nanos() != 0
-            || u32::try_from(self.bounded_wait.as_secs()).is_err()
-        {
-            bail!("the bounded wait must be a whole number of seconds (Docker takes seconds)");
         }
         if self.backoff_multiplier == 0 {
             bail!("the backoff multiplier must be positive");
@@ -169,6 +170,9 @@ impl Timing {
         }
         if self.intent_timeout >= self.approval_timeout {
             bail!("the intent timeout must be shorter than the approval timeout");
+        }
+        if self.page_subject_timeout >= self.approval_timeout {
+            bail!("the page subject timeout must be shorter than the approval timeout");
         }
         Ok(())
     }

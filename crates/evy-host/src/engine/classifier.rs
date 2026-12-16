@@ -1,10 +1,9 @@
-//! Offline verification of four CatBoost heads for access, action, risk and category.
-//! Turns use [`super::policy`] and never call the classifier.
+//! Four CatBoost heads for access, action, risk and category, scoring every native operation.
 //!
-//! [`features`] projects verified facts in the order shared with Python. [`bundle`] checks
-//! the export before a worker loads the model bytes using the pinned native library.
-//! The worker owns all native handles. Without `permission-catboost`, loading reports
-//! `LoadError::Unavailable`.
+//! [`projection`] turns the facts the host verified into the inputs, in the order shared with
+//! Python. [`bundle`] checks the packaged export, which the host embeds, before a worker loads
+//! the model bytes with the pinned native library ([`native`]). The worker owns all native
+//! handles.
 //!
 //! The worker checks probability drift against the export, then applies the same Rust
 //! decision function to both sets of scores. Even drift within tolerance can change a
@@ -13,28 +12,38 @@
 //!
 //! The bounded queue rejects excess jobs immediately. The timeout includes queueing,
 //! and the worker skips queued jobs whose callers have gone away.
+//!
+//! Each prediction is turned into the decision table's terms ([`policy::Prediction`]) and
+//! joined with the table's answer by [`policy::join`]: it can add a check, never remove one. A
+//! classifier that cannot start, or a prediction that fails, leaves the table's answer.
 
 mod bundle;
 mod features;
-#[cfg(feature = "permission-catboost")]
 mod native;
+pub(crate) mod projection;
+#[cfg(test)]
+mod replay;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, mpsc};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+#[cfg(test)]
+use serde_json::Map;
+use serde_json::Value;
 use tokio::sync::oneshot;
 
-use crate::config::{ClassifierMode, ClassifierSettings};
+use super::policy::{self, Category, Opinion, Risk};
+use crate::config::ClassifierSettings;
 use bundle::{CONTRACT, Golden, HeadPolicy, Mode, VerifiedBundle};
 
 /// The four heads, in bundle order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Head {
+pub(crate) enum Head {
     Access,
     Action,
     Risk,
@@ -69,20 +78,16 @@ impl fmt::Display for Head {
 
 /// Which compiled-in contract a bundle disagrees with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Contract {
+pub(crate) enum Contract {
     Features,
     Policy,
 }
 
 /// Why the classifier is not active. Every variant blocks activation; none affects the rules.
 #[derive(Debug)]
-enum LoadError {
-    /// Built without the `permission-catboost` feature.
-    #[cfg(not(feature = "permission-catboost"))]
-    Unavailable,
-    Missing(PathBuf),
-    Unreadable(PathBuf, String),
-    TooLarge(PathBuf),
+pub(crate) enum LoadError {
+    /// The bundle has no file of this name.
+    Missing(String),
     Malformed(String),
     /// Heads, their classes or their model files belong to another head.
     SwappedHeads,
@@ -95,7 +100,6 @@ enum LoadError {
     FeatureOrder(usize),
     ClassOrder(Head),
     /// A model scores a different number of classes than its head records.
-    #[cfg(feature = "permission-catboost")]
     ModelDimension {
         head: Head,
         expected: usize,
@@ -128,13 +132,7 @@ enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            #[cfg(not(feature = "permission-catboost"))]
-            LoadError::Unavailable => {
-                f.write_str("this build has no permission classifier (permission-catboost)")
-            }
-            LoadError::Missing(path) => write!(f, "{} is missing", path.display()),
-            LoadError::Unreadable(path, e) => write!(f, "cannot read {}: {e}", path.display()),
-            LoadError::TooLarge(path) => write!(f, "{} exceeds the file limit", path.display()),
+            LoadError::Missing(name) => write!(f, "the bundle has no {name}"),
             LoadError::Malformed(e) => write!(f, "malformed bundle manifest: {e}"),
             LoadError::SwappedHeads => f.write_str("the bundle's heads are swapped"),
             LoadError::StaleContract(Contract::Features) => {
@@ -152,7 +150,6 @@ impl fmt::Display for LoadError {
             LoadError::ClassOrder(head) => {
                 write!(f, "the {head} classes differ from the contract")
             }
-            #[cfg(feature = "permission-catboost")]
             LoadError::ModelDimension {
                 head,
                 expected,
@@ -247,13 +244,7 @@ enum Decision {
 /// One head's probabilities and decision.
 #[derive(Clone, Debug, PartialEq)]
 struct HeadPrediction {
-    /// Recorded class order.
-    pub classes: Vec<String>,
     pub probabilities: Vec<f64>,
-    /// The most probable class (the first of equals).
-    pub top: String,
-    /// Its lead over the runner-up.
-    pub margin: f64,
     /// The label `apply_head` resolves: the flagged class at or above the threshold, else the
     /// top class. `None` when the head abstains for a reason other than being shadow only.
     /// A shadow-only head keeps this label and still abstains.
@@ -268,6 +259,8 @@ struct Predictions {
     pub action: HeadPrediction,
     pub risk: HeadPrediction,
     pub category: HeadPrediction,
+    /// The adapter verified the operation's target and effect (the evidence input).
+    pub verified: bool,
 }
 
 impl Predictions {
@@ -276,7 +269,7 @@ impl Predictions {
         policies: &[HeadPolicy],
         vector: Vec<String>,
     ) -> Result<Self, String> {
-        let verified = vector[CONTRACT.evidence_index()] == CONTRACT.evidence.verified;
+        let verified = verified(&vector);
         let batch = [vector];
         let mut score = |head: Head| -> Result<HeadPrediction, String> {
             let policy = &policies[head.index()];
@@ -292,9 +285,36 @@ impl Predictions {
             action: score(Head::Action)?,
             risk: score(Head::Risk)?,
             category: score(Head::Category)?,
+            verified,
         })
     }
 
+    /// The four answers in the decision table's terms.
+    fn prediction(&self) -> policy::Prediction {
+        let opinion = |p: &HeadPrediction| match p.decision {
+            Decision::Flag => Opinion::Flag,
+            Decision::Clear => Opinion::Clear,
+            Decision::Abstain(_) => Opinion::Abstain,
+        };
+        // A label counts only when the head resolved it; a shadow-only head's does not.
+        let resolved = |p: &HeadPrediction| {
+            matches!(p.decision, Decision::Flag | Decision::Clear)
+                .then(|| p.label.clone())
+                .flatten()
+        };
+        policy::Prediction {
+            access: opinion(&self.access),
+            action: opinion(&self.action),
+            risk: resolved(&self.risk)
+                .and_then(|label| serde_json::from_value::<Risk>(Value::String(label)).ok()),
+            category: resolved(&self.category)
+                .and_then(|label| Category::try_from(label).ok())
+                .filter(Category::is_known),
+            verified: self.verified,
+        }
+    }
+
+    #[cfg(test)]
     fn head(&self, head: Head) -> &HeadPrediction {
         match head {
             Head::Access => &self.access,
@@ -365,11 +385,8 @@ fn decide(policy: &HeadPolicy, probabilities: Vec<f64>, evidence_verified: bool)
         (None, Mode::Threshold) => Decision::Clear,
     };
     HeadPrediction {
-        top: policy.classes.get(top).cloned().unwrap_or_default(),
         label: resolved.map(|i| policy.classes[i].clone()),
-        classes: policy.classes.clone(),
         probabilities,
-        margin,
         decision,
     }
 }
@@ -407,7 +424,6 @@ struct ParityReport {
     pub max_drift: Vec<f64>,
 }
 
-#[cfg(all(test, feature = "permission-catboost"))]
 impl ParityReport {
     fn drift(&self, head: Head) -> f64 {
         self.max_drift[head.index()]
@@ -469,29 +485,24 @@ struct Job {
 /// A loaded, parity-checked classifier. Dropping it stops the worker once its current
 /// prediction ends. The worker owns the policies and returns each prediction itself.
 #[derive(Debug)]
-struct Classifier {
+pub(crate) struct Classifier {
     jobs: mpsc::SyncSender<Job>,
     timeout: Duration,
     parity: ParityReport,
 }
 
 impl Classifier {
-    /// Verify the configured bundle, load the native library and models on a new worker and
-    /// check parity. Blocking: call it from `spawn_blocking` or a startup thread.
-    fn load(settings: &ClassifierSettings, data_dir: &Path) -> Result<Self, LoadError> {
-        #[cfg(feature = "permission-catboost")]
-        {
-            let bundle = bundle::verify(&settings.bundle_dir(data_dir), settings.max_file_bytes)?;
-            let library = settings.library_path(data_dir);
-            Self::spawn(bundle, settings, move |bundle| {
-                native::Models::load(&library, bundle)
-            })
-        }
-        #[cfg(not(feature = "permission-catboost"))]
-        {
-            let _ = (settings, data_dir);
-            Err(LoadError::Unavailable)
-        }
+    /// Load the native `library` and the verified `bundle`'s models on a new worker and check
+    /// parity. Blocking: call it from `spawn_blocking` or a startup thread.
+    fn load(
+        settings: &ClassifierSettings,
+        bundle: VerifiedBundle,
+        library: &Path,
+    ) -> Result<Self, LoadError> {
+        let library = library.to_owned();
+        Self::spawn(bundle, settings, move |bundle| {
+            native::Models::load(&library, bundle)
+        })
     }
 
     /// Start the worker: `factory` builds the scorer on it from the verified bundle, and the
@@ -547,12 +558,28 @@ impl Classifier {
     }
 
     /// How closely the native scores matched the exported probabilities on the golden vectors.
+    #[cfg(test)]
     fn parity(&self) -> &ParityReport {
         &self.parity
     }
 
+    /// One line for the log: how many golden vectors matched, and the largest drift per head.
+    pub(crate) fn describe(&self) -> String {
+        let drift: Vec<String> = Head::ALL
+            .into_iter()
+            .map(|head| format!("{head} {:e}", self.parity.drift(head)))
+            .collect();
+        format!(
+            "{} golden vectors within {:e} ({})",
+            self.parity.vectors,
+            CONTRACT.parity_tolerance,
+            drift.join(", ")
+        )
+    }
+
     /// Encode verified facts and predict. Encoding checks keys, types and vocabulary; the queue
     /// does not check the vector again.
+    #[cfg(test)]
     async fn predict(&self, facts: &Map<String, Value>) -> Result<Predictions, PredictError> {
         let vector =
             features::encode(facts).map_err(|e| PredictError::Invalid(format!("{e:#}")))?;
@@ -582,35 +609,55 @@ impl Classifier {
     }
 }
 
-/// The classifier as configured at startup. The engine loop does not start it and does not
-/// score during turns.
-#[derive(Debug)]
-enum Startup {
-    Off,
-    Shadow(Classifier),
-    /// `shadow` was asked for but could not start: the host behaves as `off`.
-    Unavailable(LoadError),
+/// Verify the packaged bundle, load the pinned library for this platform from `library_dir` and
+/// check parity with the golden vectors. Blocking: the engine calls it on a blocking thread at
+/// every start. An error leaves the decision table alone in charge.
+pub(crate) fn start(
+    settings: &ClassifierSettings,
+    library_dir: &Path,
+) -> Result<Classifier, LoadError> {
+    let bundle = bundle::embedded()?;
+    let library = library_dir.join(&CONTRACT.this_library()?.file);
+    Classifier::load(settings, bundle, &library).map_err(|e| match e {
+        LoadError::Library(reason) if !library.exists() => {
+            LoadError::Library(format!("{reason}; {} downloads it", CONTRACT.fetch.script))
+        }
+        other => other,
+    })
 }
 
-impl Startup {
-    /// Start the configured mode. Never fails: an unavailable classifier leaves the rules
-    /// alone. Blocking, like [`Classifier::load`].
-    fn start(settings: &ClassifierSettings, data_dir: &Path) -> Self {
-        match settings.mode {
-            ClassifierMode::Off => Startup::Off,
-            ClassifierMode::Shadow => match Classifier::load(settings, data_dir) {
-                Ok(classifier) => Startup::Shadow(classifier),
-                Err(e) => Startup::Unavailable(e),
-            },
-        }
-    }
+/// Scores one operation's projected inputs, in the decision table's terms.
+#[async_trait]
+pub(crate) trait Score: Send + Sync {
+    /// An error is the reason there is no prediction, for the log only.
+    async fn score(&self, vector: Vec<String>) -> Result<policy::Prediction, String>;
+}
 
-    fn classifier(&self) -> Option<&Classifier> {
-        match self {
-            Startup::Shadow(classifier) => Some(classifier),
-            Startup::Off | Startup::Unavailable(_) => None,
-        }
+#[async_trait]
+impl Score for Classifier {
+    async fn score(&self, vector: Vec<String>) -> Result<policy::Prediction, String> {
+        let predictions = self
+            .predict_vector(vector)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(predictions.prediction())
     }
+}
+
+/// Whether projected inputs say the adapter verified the operation's target and effect.
+pub(crate) fn verified(vector: &[String]) -> bool {
+    vector
+        .get(CONTRACT.evidence_index())
+        .is_some_and(|evidence| *evidence == CONTRACT.evidence.verified)
+}
+
+/// Where `scripts/fetch-classifier.sh` puts the library by default for the repository at
+/// `root`: in Cargo's target directory, as the script finds it.
+pub fn fetched_library_dir(root: &Path) -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join(&CONTRACT.fetch.target));
+    target.join(&CONTRACT.fetch.dir)
 }
 
 #[cfg(test)]
@@ -618,7 +665,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, LazyLock};
 
-    use super::bundle::tests::{Kind, write_synthetic};
+    use super::bundle::Files;
+    use super::bundle::tests::{Kind, synthetic};
     use super::*;
 
     /// `config/fixtures/host/classifier.json`: a synthetic bundle, the mismatches it must
@@ -636,8 +684,6 @@ mod tests {
         pub scores: std::collections::BTreeMap<String, Vec<f64>>,
         pub predictions: Vec<Expected>,
         pub decisions: Vec<DecisionCase>,
-        /// A file limit below every bundle file.
-        pub tiny_file_bytes: u64,
     }
 
     #[derive(Deserialize)]
@@ -710,40 +756,57 @@ mod tests {
         serde_json::from_value(FX.settings["valid"].clone()).unwrap()
     }
 
-    fn repo() -> PathBuf {
+    pub(super) fn repo() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    /// The exported candidate: `EVY_TEST_PERMISSION_BUNDLE`, else the default artifacts path.
-    /// Artifact tests call this only when run explicitly; a missing manifest fails that run.
+    /// The pinned library for this platform: `EVY_TEST_CATBOOST_LIBRARY`, else where
+    /// `scripts/fetch-classifier.sh` puts it. Missing, the test fails and says how to get it.
+    pub(super) fn real_library() -> PathBuf {
+        let path = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let library = CONTRACT.this_library().unwrap();
+                fetched_library_dir(&repo()).join(&library.file)
+            });
+        assert!(
+            path.is_file(),
+            "no CatBoost library at {}: run {} (or set EVY_TEST_CATBOOST_LIBRARY)",
+            path.display(),
+            CONTRACT.fetch.script
+        );
+        path
+    }
+
+    /// The bundle under test: `EVY_TEST_PERMISSION_BUNDLE` (an exported candidate), else the
+    /// tracked bundle the host embeds.
     pub(super) fn real_bundle() -> PathBuf {
         let dir = std::env::var_os("EVY_TEST_PERMISSION_BUNDLE")
             .map(PathBuf::from)
-            .unwrap_or_else(|| repo().join("training/permissions/artifacts/candidate/bundle"));
+            .unwrap_or_else(|| repo().join("config/classifier/bundle"));
         let manifest = dir.join(&CONTRACT.manifest);
         assert!(
             manifest.is_file(),
-            "permission bundle manifest missing at {} (set EVY_TEST_PERMISSION_BUNDLE or run \
-             training/permissions/export.py)",
+            "permission bundle manifest missing at {}",
             manifest.display()
         );
         dir
     }
 
-    /// Work on a copy so a mutation test cannot change the exported candidate.
-    pub(super) fn copy_bundle(dir: &Path) {
-        std::fs::create_dir_all(dir).unwrap();
-        for entry in std::fs::read_dir(real_bundle()).unwrap() {
-            let entry = entry.unwrap();
-            std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
-        }
+    /// The files of the bundle folder `dir`, by name.
+    pub(super) fn read_bundle(dir: &Path) -> Files<Vec<u8>> {
+        (std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name() != ".DS_Store")
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (name, std::fs::read(entry.path()).unwrap())
+            })
+            .collect()
     }
 
-    fn synthetic() -> (tempfile::TempDir, VerifiedBundle) {
-        let tmp = tempfile::tempdir().unwrap();
-        write_synthetic(tmp.path(), |_| {});
-        let bundle = bundle::verify(tmp.path(), settings().max_file_bytes).unwrap();
-        (tmp, bundle)
+    fn verified_synthetic() -> VerifiedBundle {
+        bundle::verify(&synthetic(|_| {})).unwrap()
     }
 
     fn policy(bundle: &VerifiedBundle, head: Head) -> &HeadPolicy {
@@ -779,13 +842,12 @@ mod tests {
     }
 
     fn start(scorer: FakeScorer) -> Result<Classifier, LoadError> {
-        let (_tmp, bundle) = synthetic();
-        Classifier::spawn(bundle, &settings(), move |_| Ok(scorer))
+        Classifier::spawn(verified_synthetic(), &settings(), move |_| Ok(scorer))
     }
 
     #[test]
     fn boundary_labels_match_python_and_shadow_only_heads_abstain() {
-        let (_tmp, bundle) = synthetic();
+        let bundle = verified_synthetic();
         for case in &FX.decisions {
             let policy = policy(&bundle, case.head);
             let verified = case.evidence == CONTRACT.evidence.verified;
@@ -820,7 +882,7 @@ mod tests {
 
     #[test]
     fn non_finite_scores_abstain() {
-        let (_tmp, bundle) = synthetic();
+        let bundle = verified_synthetic();
         let policy = policy(&bundle, Head::Access);
         let mut nan = vec![0.0; policy.classes.len()];
         nan[0] = f64::NAN;
@@ -913,7 +975,7 @@ mod tests {
     async fn a_slow_worker_times_out_and_a_full_queue_is_refused() {
         let (open, gate) = mpsc::channel();
         let mut scorer = FakeScorer::new();
-        let (_tmp, bundle) = synthetic();
+        let bundle = verified_synthetic();
         // Let the golden check through, then hold every prediction at the gate.
         for _ in 0..Head::ALL.len() {
             open.send(()).unwrap();
@@ -948,47 +1010,56 @@ mod tests {
             row.reverse();
         }
         assert!(matches!(start(scorer), Err(LoadError::Parity { .. })));
-        let refused = Classifier::spawn(synthetic().1, &settings(), |_| {
+        let refused = Classifier::spawn(verified_synthetic(), &settings(), |_| {
             Err::<FakeScorer, _>(LoadError::Library(String::from("absent")))
         });
         assert!(matches!(refused, Err(LoadError::Library(_))));
     }
 
+    /// Without the library the classifier is unavailable, naming the script that downloads
+    /// it; the bundle still verifies, and nothing is written.
     #[test]
-    fn off_never_touches_the_bundle() {
-        let mut settings = settings();
-        settings.mode = ClassifierMode::Off;
+    fn a_start_without_the_library_is_unavailable_and_names_the_fetch_script() {
         let tmp = tempfile::tempdir().unwrap();
-        let startup = Startup::start(&settings, &tmp.path().join("absent"));
-        assert!(matches!(startup, Startup::Off));
-        assert!(startup.classifier().is_none());
+        let settings = crate::config::Settings::defaults().classifier().clone();
+        let result = super::start(&settings, &tmp.path().join("absent"));
+        let Err(error @ LoadError::Library(_)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(
+            error.to_string().contains(&CONTRACT.fetch.script),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
-    #[test]
-    fn shadow_without_a_bundle_behaves_as_off() {
-        let tmp = tempfile::tempdir().unwrap();
-        let startup = Startup::start(&settings(), tmp.path());
-        #[cfg(feature = "permission-catboost")]
-        assert!(matches!(
-            startup,
-            Startup::Unavailable(LoadError::Missing(_))
-        ));
-        #[cfg(not(feature = "permission-catboost"))]
-        assert!(matches!(
-            startup,
-            Startup::Unavailable(LoadError::Unavailable)
-        ));
-        assert!(startup.classifier().is_none());
-    }
-
-    #[cfg(not(feature = "permission-catboost"))]
-    #[test]
-    fn default_build_reports_the_classifier_unavailable() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_synthetic(&tmp.path().join(&settings().bundle), |_| {});
-        assert!(matches!(
-            Classifier::load(&settings(), tmp.path()),
-            Err(LoadError::Unavailable)
-        ));
+    /// Flags, clears and abstentions reach the decision table's terms; a label counts only
+    /// when its head resolved it.
+    #[tokio::test]
+    async fn predictions_reach_the_join_in_the_tables_terms() {
+        let classifier = start(FakeScorer::new()).unwrap();
+        for expected in &FX.predictions {
+            let got = classifier
+                .predict_vector(expected.vector.clone())
+                .await
+                .unwrap();
+            let verified = verified(&expected.vector);
+            let prediction = got.prediction();
+            assert_eq!(prediction.verified, verified);
+            let opinion = |head: Head| match got.head(head).decision {
+                Decision::Flag => Opinion::Flag,
+                Decision::Clear => Opinion::Clear,
+                Decision::Abstain(_) => Opinion::Abstain,
+            };
+            assert_eq!(prediction.access, opinion(Head::Access));
+            assert_eq!(prediction.action, opinion(Head::Action));
+            let risk = got.head(Head::Risk);
+            assert_eq!(
+                prediction.risk.is_some(),
+                !matches!(risk.decision, Decision::Abstain(_)) && risk.label.is_some()
+            );
+            // The synthetic category head is shadow only: its label never words anything.
+            assert_eq!(prediction.category, None);
+        }
     }
 }

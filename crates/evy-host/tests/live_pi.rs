@@ -1,9 +1,9 @@
-//! Live Pi adapter tests. Every test is `#[ignore]` (needs Docker, the Pi image and Ollama serving
-//! the packaged model for this OS):
+//! Live Pi adapter tests. Every test is `#[ignore]` (needs Ollama serving the packaged model for
+//! this OS, and downloads and installs Pi on first use):
 //! `cargo test -p evy-host --test live_pi -- --ignored --test-threads=1 --nocapture`.
 //!
-//! Each test uses its own data dir and a unique fake host id, so container names never collide,
-//! and removes its container even when it fails. Prompts are literal: the model is a 2B one.
+//! Each test uses its own data dir and ends its Pi processes even when it fails. The install is
+//! shared by every live test, under `target/tmp`. Prompts are literal: the model is a 2B one.
 
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -11,25 +11,27 @@ use std::time::Instant;
 use evy_host::acp::{AcpConnection, AgentInfo, TurnEvent, TurnOutcome};
 use evy_host::api::{LogLevel, LogSink};
 use evy_host::config::{Environment, HostConfig, Settings};
-use evy_host::contracts::{ACP, RUNTIMES, fill};
-use evy_host::runtime::docker::Docker;
+use evy_host::contracts::{ACP, fill};
 use evy_host::runtime::{HistoryTurn, PiAdapter, ProgressSink, RuntimeAdapter};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ADAPTERS, LIVE, RECALL, fixture, refuse_approval};
+use support::live::{
+    ADAPTERS, LIVE, RECALL, Reply, collect_reply, fixture, imported_session_id, refuse_approval,
+    shared_installs,
+};
+use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
 
 /// `config/fixtures/host/live_pi.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
-    /// Temp dir prefix; the colon, comma and space check that the bind mounts take any valid
+    /// Temp dir prefix; the colon, comma and space check that the data folder may be any valid
     /// macOS path.
     dir_prefix: String,
-    host_id: HostIdShape,
     /// Imported history; `{code}` is the recall code.
     history: Vec<PastTurn>,
     /// Replayed history text that must not appear in a reply.
@@ -56,14 +58,6 @@ struct BeyondWindow {
     ask: String,
     code: String,
     former_window_tokens: u64,
-}
-
-/// A unique fake host id: random hex characters, then a fixed suffix.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HostIdShape {
-    random_chars: usize,
-    suffix: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,8 +98,8 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 
 struct Harness {
     adapter: PiAdapter,
-    docker: Docker,
-    container: String,
+    /// Dropped before `dir` is removed: ends Pi even on a failed test.
+    _guard: RuntimeGuard,
     dir: tempfile::TempDir,
     /// Replay summaries (dropped update counts) of the current connection (see [`test_log`]).
     replays: tokio::sync::Mutex<mpsc::UnboundedReceiver<usize>>,
@@ -113,32 +107,20 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Harness {
-        // Under target/ (inside the home directory), which the Docker VM shares. The colon, comma
-        // and space check that the bind mounts take any valid macOS path.
+        // The colon, comma and space check that the data folder may be any valid macOS path.
         let dir = tempfile::Builder::new()
             .prefix(&FX.dir_prefix)
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
-        let host_id = format!(
-            "{}{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..FX.host_id.random_chars],
-            FX.host_id.suffix
+        let config = shared_installs(
+            HostConfig::new(&ADAPTERS.host_name, dir.path())
+                .with_settings(Settings::resolve(&Environment::from_process()).unwrap()),
         );
-        let config = HostConfig::new(&ADAPTERS.host_name, dir.path())
-            .with_settings(Settings::resolve(&Environment::from_process()).unwrap());
-        let adapter = PiAdapter::new(&config, &host_id);
-        let container = adapter.describe().container;
-        let docker = Docker::locate(
-            Settings::resolve(&Environment::from_process())
-                .expect("settings")
-                .docker(),
-        )
-        .expect("docker");
-        adapter.cleanup().await.unwrap();
+        let adapter = PiAdapter::new(&config);
+        adapter.cleanup(LogSink::discard()).await.unwrap();
         Harness {
             adapter,
-            docker,
-            container,
+            _guard: RuntimeGuard::new([dir.path()]),
             dir,
             replays: tokio::sync::Mutex::new(mpsc::unbounded_channel().1),
         }
@@ -162,12 +144,13 @@ impl Harness {
         let (log, replays) = test_log();
         *self.replays.lock().await = replays;
         let started = self.adapter.start(log).await.unwrap();
-        eprintln!("start (docker run + initialize): {:.2?}", t.elapsed());
+        eprintln!("start (launch + initialize): {:.2?}", t.elapsed());
         (started.conn, started.info)
     }
 
-    async fn container_names(&self) -> Vec<String> {
-        self.docker.ps_names(&self.container).await.unwrap()
+    /// Pi's processes: everything working inside this data folder.
+    fn processes(&self) -> Vec<(u32, String)> {
+        processes_under(&[self.dir.path().to_path_buf()])
     }
 
     /// Graceful shutdown as the engine does it, then `stop`; asserts nothing is left.
@@ -176,7 +159,7 @@ impl Harness {
         conn.shutdown(TIMING.short_timeout()).await;
         self.adapter.stop().await.unwrap();
         eprintln!("shutdown + stop: {:.2?}", t.elapsed());
-        assert!(self.container_names().await.is_empty());
+        assert_eq!(self.processes(), vec![]);
     }
 
     fn turns(&self) -> Vec<HistoryTurn> {
@@ -186,14 +169,6 @@ impl Harness {
     /// The session cwd the engine would use.
     fn cwd(&self) -> String {
         self.adapter.describe().session_cwd
-    }
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new(self.docker.binary())
-            .args(["rm", "-f", &self.container])
-            .output();
     }
 }
 
@@ -234,42 +209,10 @@ fn ferry_history() -> Vec<HistoryTurn> {
         .collect()
 }
 
-/// A fresh id as the engine chooses one for an import.
-fn new_session_id() -> String {
-    format!(
-        "{}{}",
-        RUNTIMES.imported_session_prefix,
-        uuid::Uuid::now_v7()
-    )
-}
-
 /// Sends a prompt and collects the reply text and the outcome.
 async fn ask(conn: &AcpConnection, session_id: &str, text: &str) -> (String, TurnOutcome) {
-    let t = Instant::now();
-    let mut rx = conn.prompt(session_id, text);
-    let mut reply = String::new();
-    let outcome = tokio::time::timeout(TIMING.live(), async {
-        while let Some(event) = rx.recv().await {
-            match event {
-                TurnEvent::MessageChunk(s) => reply.push_str(&s),
-                TurnEvent::Done(outcome) => return outcome,
-                TurnEvent::ThoughtChunk(_)
-                | TurnEvent::ToolActivity(_)
-                | TurnEvent::Usage { .. }
-                | TurnEvent::PermissionOverflow => {}
-                approval @ (TurnEvent::PermissionRequested(_)
-                | TurnEvent::PermissionWithdrawn(_)) => refuse_approval(&approval),
-            }
-        }
-        panic!("stream ended without Done");
-    })
-    .await
-    .expect("turn timed out");
-    eprintln!(
-        "  Q: {text:?}\n  A ({:.2?}, {outcome:?}): {reply:?}",
-        t.elapsed()
-    );
-    (reply, outcome)
+    let reply = collect_reply(conn, session_id, text).await;
+    (reply.text, reply.outcome)
 }
 
 async fn import_and_load(h: &Harness, conn: &AcpConnection, session_id: &str) {
@@ -307,7 +250,7 @@ fn assert_recalls_code(reply: &str) {
 }
 
 #[tokio::test]
-#[ignore = "needs Docker, the Pi image and Ollama"]
+#[ignore = "needs Ollama, and installs Pi"]
 async fn a_start_and_pong() {
     let h = Harness::new().await;
     let t = Instant::now();
@@ -317,7 +260,7 @@ async fn a_start_and_pong() {
     assert_eq!(info.protocol_version, u32::from(ACP.protocol_version));
     assert_eq!(info.capabilities["loadSession"], true);
     assert!(info.capabilities["sessionCapabilities"]["close"].is_object());
-    assert_eq!(h.container_names().await, vec![h.container.clone()]);
+    assert!(!h.processes().is_empty());
 
     let sid = conn.new_session(&h.cwd()).await.unwrap();
     let (reply, outcome) = ask(&conn, &sid, &LIVE.pong.prompt).await;
@@ -356,11 +299,11 @@ async fn a_start_and_pong() {
 }
 
 #[tokio::test]
-#[ignore = "needs Docker, the Pi image and Ollama"]
+#[ignore = "needs Ollama, and installs Pi"]
 async fn c_reimport_while_open_then_discard() {
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
-    let first = new_session_id();
+    let first = imported_session_id();
     import_and_load(&h, &conn, &first).await;
     assert!(conn.list_sessions().await.unwrap().contains(&first));
     let (reply, outcome) = ask(&conn, &first, &RECALL.ask).await;
@@ -371,7 +314,7 @@ async fn c_reimport_while_open_then_discard() {
     assert!(text.lines().count() > FX.imported_lines, "{text}");
 
     // `first` is still open: import the same conversation again under a new id.
-    let second = new_session_id();
+    let second = imported_session_id();
     import_and_load(&h, &conn, &second).await;
     let (reply, outcome) = ask(&conn, &second, &RECALL.ask).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
@@ -396,7 +339,7 @@ async fn c_reimport_while_open_then_discard() {
 }
 
 #[tokio::test]
-#[ignore = "needs Docker, the Pi image and Ollama"]
+#[ignore = "needs Ollama, and installs Pi"]
 async fn d_cancel_then_fresh_import() {
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
@@ -432,7 +375,7 @@ async fn d_cancel_then_fresh_import() {
     assert_eq!(outcome, TurnOutcome::Cancelled);
 
     // The engine re-imports after a cancelled turn; the fresh session works.
-    let fresh = new_session_id();
+    let fresh = imported_session_id();
     import_and_load(&h, &conn, &fresh).await;
     let (reply, outcome) = ask(&conn, &fresh, &RECALL.ask).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
@@ -442,7 +385,7 @@ async fn d_cancel_then_fresh_import() {
 }
 
 #[tokio::test]
-#[ignore = "needs Docker, the Pi image and Ollama"]
+#[ignore = "needs Ollama, and installs Pi"]
 async fn e_native_session_keeps_context() {
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
@@ -462,37 +405,19 @@ async fn e_native_session_keeps_context() {
 /// A prompt beyond Pi's former window is sent whole and answered: Pi plans for the window Ollama
 /// serves, and the model reads all of it. Fails under an explicit smaller `EVY_PI_CONTEXT_LENGTH`.
 #[tokio::test]
-#[ignore = "needs Docker, the Pi image and Ollama"]
+#[ignore = "needs Ollama, and installs Pi"]
 async fn g_prompt_beyond_the_former_window() {
     let b = &FX.beyond_window;
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
     let sid = conn.new_session(&h.cwd()).await.unwrap();
     let prompt = format!("{}\n\n{}\n\n{}", b.plant, b.filler.repeat(b.repeats), b.ask);
-    let t = Instant::now();
-    let mut rx = conn.prompt(&sid, &prompt);
-    let (mut reply, mut usage) = (String::new(), None);
-    let outcome = tokio::time::timeout(TIMING.live(), async {
-        while let Some(event) = rx.recv().await {
-            match event {
-                TurnEvent::MessageChunk(s) => reply.push_str(&s),
-                TurnEvent::Usage { used, size } => usage = Some((used, size)),
-                TurnEvent::Done(outcome) => return outcome,
-                TurnEvent::ThoughtChunk(_)
-                | TurnEvent::ToolActivity(_)
-                | TurnEvent::PermissionOverflow => {}
-                approval @ (TurnEvent::PermissionRequested(_)
-                | TurnEvent::PermissionWithdrawn(_)) => refuse_approval(&approval),
-            }
-        }
-        panic!("stream ended without Done");
-    })
-    .await
-    .expect("turn timed out");
-    eprintln!(
-        "  A ({:.2?}, {outcome:?}, usage {usage:?}): {reply:?}",
-        t.elapsed()
-    );
+    let Reply {
+        text: reply,
+        outcome,
+        usage,
+        ..
+    } = collect_reply(&conn, &sid, &prompt).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     let (used, size) = usage.expect("Pi reports context usage");
     assert!(used > b.former_window_tokens, "only {used} tokens used");
@@ -503,30 +428,27 @@ async fn g_prompt_beyond_the_former_window() {
 }
 
 #[tokio::test]
-#[ignore = "needs Docker, the Pi image and Ollama"]
-async fn f_stop_and_cleanup_leave_no_container() {
+#[ignore = "needs Ollama, and installs Pi"]
+async fn f_stop_and_cleanup_leave_no_process() {
     let h = Harness::new().await;
     let (conn, _) = h.prepare_and_start().await;
-    assert_eq!(h.container_names().await, vec![h.container.clone()]);
+    assert!(!h.processes().is_empty());
     // A crash: the client is killed without a graceful shutdown.
     drop(conn);
     tokio::time::sleep(TIMING.settle()).await;
-    eprintln!(
-        "after killing the client, containers: {:?}",
-        h.container_names().await
-    );
+    eprintln!("after killing the client, processes: {:?}", h.processes());
     let t = Instant::now();
-    h.adapter.cleanup().await.unwrap();
+    h.adapter.cleanup(LogSink::discard()).await.unwrap();
     eprintln!("cleanup: {:.2?}", t.elapsed());
-    assert!(h.container_names().await.is_empty());
+    assert_eq!(h.processes(), vec![]);
 
-    // Start again over a possibly leftover container, then stop gracefully.
+    // Start again over a possibly leftover process, then stop gracefully.
     let started = h.adapter.start(test_log().0).await.unwrap();
     let sid = started.conn.new_session(&h.cwd()).await.unwrap();
     assert!(!sid.is_empty());
     h.finish(started.conn).await;
     // Both are idempotent.
     h.adapter.stop().await.unwrap();
-    h.adapter.cleanup().await.unwrap();
-    assert!(h.container_names().await.is_empty());
+    h.adapter.cleanup(LogSink::discard()).await.unwrap();
+    assert_eq!(h.processes(), vec![]);
 }

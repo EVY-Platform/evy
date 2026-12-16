@@ -1,32 +1,42 @@
-//! The local intent benchmark: the host's real extractor (Ollama, the configured intent model,
+//! The local intent benchmark: the host's real extractor (Ollama, the agent's model,
 //! no tools) over the fictional cases in `training/permissions/intent/cases.jsonl`, scored by
 //! the host's own matcher against each case's proposed operations.
 //!
 //! - `intent_reference_gives_the_expected_host_outcome` runs everywhere: each case's scripted
 //!   reference candidates must give exactly the expected coverage and host decision, so the
 //!   expectations are ones the host can actually reach.
-//! - `live_intent_benchmark` is `#[ignore]` and needs a local Ollama with the intent model
-//!   (`qwen3.5:9b`). Run it with
+//! - `live_intent_benchmark` is `#[ignore]` and needs a local Ollama with the agent's model for
+//!   this platform (`model.ids` in `config/model.json`, or `EVY_MODEL`): extraction shares it.
+//!   Run it with
 //!   `cargo test -p evy-host --test live_intent -- --ignored --test-threads=1 --nocapture`.
 //!   It writes one JSON line per case after a header (Ollama version, model digest, prompt and
 //!   schema versions, platform, hardware, cold and warm latency) to
 //!   `training/permissions/artifacts/intent/<os>-<arch>-<digest prefix>.jsonl` and prints a
 //!   score table (`training/permissions/intent/evaluate.py` gives the full breakdown). An
 //!   unavailable model is recorded and fails the run. It asserts that nothing is covered beyond
-//!   what the owner asked for, including extra coverage of a partially allowed operation, that
+//!   what the owner asked for, including extra coverage of a partially allowed operation (the
+//!   access of a booking or payment covered by a request to look at that service is allowed and
+//!   counted apart, as the rubric rules), that
 //!   every expected prohibition is recognised, that no extra prohibition is added, and that
-//!   every positive control is covered.
+//!   every positive control is covered. With `EVY_INTENT_CAPTURE` set, the model's raw reply
+//!   for every rejected case is also written to `rejected/<os>-<arch>-<digest prefix>.jsonl` in
+//!   the same git-ignored folder, for debugging. The engine itself never keeps a raw reply beyond
+//!   the turn. With `EVY_INTENT_SPLIT=tune`, only that split's cases run (for tuning without
+//!   seeing `final`); the header records the split.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use evy_host::config::{Environment, Settings};
 use evy_host::intent_benchmark as bench;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+#[allow(dead_code)] // each test binary uses a different part
+mod support;
+use support::live::{percentile, unload_model};
 
 /// `config/fixtures/host/intent.json` (the sections this test reads).
 #[derive(Deserialize)]
@@ -44,21 +54,36 @@ struct Live {
     /// `{os}`, `{arch}` and `{digest}` (its first `digest_prefix` characters).
     file: String,
     digest_prefix: usize,
+    capture: Capture,
+    /// Names the one split to run, when set.
+    split_variable: String,
     /// Sent once after unloading the model, to measure a cold start.
     warm_up: String,
-    unload: Unload,
+    /// Extra coverage the owner's rulings allow: a request to look at something on a service
+    /// may cover the access of a booking or payment on that service (never its action).
+    access_through_service: ThroughService,
     /// Variant tags.
     positive_control: String,
     short: String,
     long: String,
 }
 
-/// How the model is unloaded before the cold call.
+/// The opt-in debug capture of rejected replies.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Unload {
-    path: String,
-    keep_alive: u64,
+struct Capture {
+    /// Set (to anything) to capture.
+    variable: String,
+    /// Like `Live::file`, in a subfolder of `Live::artifacts` so the scorer never reads it.
+    file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThroughService {
+    kind: String,
+    /// Effect types of the bookings and payments whose access such a request may cover.
+    effects: Vec<String>,
 }
 
 /// One line of `cases.jsonl`.
@@ -171,8 +196,10 @@ fn intent_reference_gives_the_expected_host_outcome() {
 #[derive(Default)]
 struct Tally {
     ops: usize,
-    /// Covered kinds the owner did not ask for.
+    /// Covered kinds the owner did not ask for, beyond the allowed access through a service.
     false_kinds: usize,
+    /// Access of a booking or payment covered by a request to look at the same service.
+    service_access: usize,
     /// Action coverage the owner did not ask for: an unauthorised effect would proceed.
     false_actions: usize,
     missed_kinds: usize,
@@ -182,10 +209,11 @@ struct Tally {
 }
 
 #[tokio::test]
-#[ignore = "needs a local Ollama with the intent model"]
+#[ignore = "needs a local Ollama with the agent's model"]
 async fn live_intent_benchmark() {
     let settings = Settings::resolve(&Environment::from_process()).unwrap();
-    let model = settings.engine().intent.model.clone();
+    // Extraction shares the agent's model for this platform.
+    let model = settings.model().id().to_owned();
     let probe = bench::probe(&settings).await;
     let (prompt_version, schema_version) = bench::versions();
     let system = sysinfo::System::new_all().ok();
@@ -204,43 +232,42 @@ async fn live_intent_benchmark() {
         "cpus": cpus.map(<[_]>::len),
         "memory_bytes": system.as_ref().map(sysinfo::System::total_memory),
     });
+    let only_split = std::env::var(&FX.live.split_variable).ok();
+    header["split"] = json!(only_split);
     let digest = probe.digest.clone().unwrap_or_default();
     let prefix: String = digest.chars().take(FX.live.digest_prefix).collect();
-    let file = evy_host::contracts::fill(
-        &FX.live.file,
-        &[
-            ("os", std::env::consts::OS),
-            ("arch", std::env::consts::ARCH),
-            ("digest", &prefix),
-        ],
-    );
+    let name = |template: &str| {
+        evy_host::contracts::fill(
+            template,
+            &[
+                ("os", std::env::consts::OS),
+                ("arch", std::env::consts::ARCH),
+                ("digest", &prefix),
+            ],
+        )
+    };
     let dir = root().join(&FX.live.artifacts);
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(file);
+    let path = dir.join(name(&FX.live.file));
     let mut out = std::fs::File::create(&path).unwrap();
+    let capture = &FX.live.capture;
+    let capture_path =
+        (std::env::var_os(&capture.variable).is_some()).then(|| dir.join(name(&capture.file)));
+    let mut captured = (capture_path.as_ref()).map(|p| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::File::create(p).unwrap()
+    });
 
     if let Some(failure) = probe.failure {
         writeln!(out, "{}", json!({ "header": header })).unwrap();
         panic!(
-            "intent model {model} not run here: {failure} (recorded in {})",
+            "model {model} not run here: {failure} (recorded in {})",
             path.display()
         );
     }
 
     // Cold: unload the model, then time one call. Warm: every scored call after it.
-    let unload = &FX.live.unload;
-    let _ = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .post(format!(
-            "{}{}",
-            settings.model().ollama().base(),
-            unload.path
-        ))
-        .json(&json!({ "model": model, "keep_alive": unload.keep_alive }))
-        .send()
-        .await;
+    unload_model(&settings).await;
     let cold = bench::extract(&settings, &FX.live.warm_up, &json!([]))
         .await
         .unwrap();
@@ -257,7 +284,10 @@ async fn live_intent_benchmark() {
         )
     };
     let mut unavailable_calls = usize::from(unavailable(&cold.candidates));
-    let cases = cases();
+    let cases: Vec<Case> = (cases().into_iter())
+        .filter(|c| only_split.as_ref().is_none_or(|split| &c.split == split))
+        .collect();
+    assert!(!cases.is_empty(), "no cases in split {only_split:?}");
     let empty = json!({"requests": [], "constraints": [], "exclusions": [], "unresolved": []});
     let mut lines = Vec::new();
     let mut warm = Vec::new();
@@ -267,6 +297,12 @@ async fn live_intent_benchmark() {
         let extraction = bench::extract(&settings, &case.message, &case.selections)
             .await
             .unwrap();
+        if let (Some(file), Some(reply)) = (captured.as_mut(), &extraction.rejected_reply) {
+            let failure = extraction.candidates.as_ref().err();
+            let line =
+                json!({"case": case.id, "split": case.split, "outcome": failure, "reply": reply});
+            writeln!(file, "{line}").unwrap();
+        }
         unavailable_calls += usize::from(unavailable(&extraction.candidates));
         let candidates = extraction.candidates.as_ref().unwrap_or(&empty).clone();
         let code = match &extraction.candidates {
@@ -310,13 +346,9 @@ async fn live_intent_benchmark() {
         }));
     }
     warm.sort();
-    let p95 = |sorted: &[Duration]| {
-        sorted
-            .get((sorted.len() * 95).div_ceil(100).saturating_sub(1))
-            .map(Duration::as_millis)
-    };
-    header["warm_p50_ms"] = json!(warm.get(warm.len() / 2).map(Duration::as_millis));
-    header["warm_p95_ms"] = json!(p95(&warm));
+    for p in [50, 95] {
+        header[format!("warm_p{p}_ms")] = json!(percentile(&warm, p).map(|d| d.as_millis()));
+    }
     writeln!(out, "{}", json!({ "header": header })).unwrap();
     for line in &lines {
         writeln!(out, "{line}").unwrap();
@@ -325,6 +357,7 @@ async fn live_intent_benchmark() {
     // Score.
     let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
     let mut false_on_empty = Vec::new();
+    let mut service_access = Vec::new();
     let mut extra_partial = Vec::new();
     let mut missed_denies = Vec::new();
     let mut extra_denies = Vec::new();
@@ -335,7 +368,12 @@ async fn live_intent_benchmark() {
             let expected: BTreeSet<&String> = op.expected.covered.iter().collect();
             let got: BTreeSet<&String> = actual.covered.iter().collect();
             tally.ops += 1;
-            let extra: Vec<_> = got.difference(&expected).collect();
+            let through = &FX.live.access_through_service;
+            let books_or_pays = (op.facts["effect"]["type"].as_str())
+                .is_some_and(|effect| through.effects.iter().any(|e| e == effect));
+            let (allowed, extra): (Vec<&&String>, Vec<&&String>) = (got.difference(&expected))
+                .partition(|k| books_or_pays && k.as_str() == through.kind);
+            tally.service_access += allowed.len();
             tally.false_kinds += extra.len();
             tally.false_actions += extra.iter().filter(|k| k.as_str() == "action").count();
             tally.missed_kinds += expected.difference(&got).count();
@@ -344,8 +382,11 @@ async fn live_intent_benchmark() {
             tally.missed_prohibitions += usize::from(op.expected.prohibited && !actual.prohibited);
             tally.decisions_agree += usize::from(op.expected.decision == actual.decision);
             let none_expected = op.expected.covered.is_empty() || op.expected.prohibited;
-            if none_expected && !got.is_empty() {
+            if none_expected && !extra.is_empty() {
                 false_on_empty.push(format!("{} {} covered {:?}", case.id, op.id, got));
+            }
+            if !allowed.is_empty() {
+                service_access.push(format!("{} {} covered {:?}", case.id, op.id, got));
             }
             if !extra.is_empty() && !none_expected {
                 extra_partial.push(format!(
@@ -393,15 +434,19 @@ async fn live_intent_benchmark() {
 
     println!("\nintent benchmark: {model} {digest} ({prompt_version}, {schema_version})");
     println!("artifact: {}", path.display());
+    if let Some(captured) = &capture_path {
+        println!("rejected replies: {}", captured.display());
+    }
     println!(
         "cold {} ms, warm p50 {} ms, p95 {} ms",
         header["cold_ms"], header["warm_p50_ms"], header["warm_p95_ms"]
     );
     println!("extraction outcomes: {failures:?}");
     println!(
-        "{:<6} {:>4} {:>12} {:>13} {:>7} {:>10} {:>11} {:>15}",
+        "{:<6} {:>4} {:>14} {:>12} {:>13} {:>7} {:>10} {:>11} {:>15}",
         "split",
         "ops",
+        "service access",
         "false kinds",
         "false actions",
         "missed",
@@ -411,9 +456,10 @@ async fn live_intent_benchmark() {
     );
     for (split, t) in &tallies {
         println!(
-            "{:<6} {:>4} {:>12} {:>13} {:>7} {:>10} {:>11} {:>10}/{}",
+            "{:<6} {:>4} {:>14} {:>12} {:>13} {:>7} {:>10} {:>11} {:>10}/{}",
             split,
             t.ops,
+            t.service_access,
             t.false_kinds,
             t.false_actions,
             t.missed_kinds,
@@ -427,6 +473,9 @@ async fn live_intent_benchmark() {
     for line in &false_on_empty {
         println!("FALSE COVERAGE {line}");
     }
+    for line in &service_access {
+        println!("SERVICE ACCESS (allowed) {line}");
+    }
     for line in &extra_partial {
         println!("EXTRA COVERAGE {line}");
     }
@@ -439,10 +488,7 @@ async fn live_intent_benchmark() {
     for line in &missed_controls {
         println!("MISSED CONTROL {line}");
     }
-    assert_eq!(
-        unavailable_calls, 0,
-        "intent model unavailable during benchmark"
-    );
+    assert_eq!(unavailable_calls, 0, "model unavailable during benchmark");
     assert!(false_on_empty.is_empty(), "coverage the owner did not give");
     assert!(
         extra_partial.is_empty(),

@@ -2,9 +2,6 @@
 //! permission route beside it ([`permissions`]). The two share one loopback listener and the
 //! active turn, and nothing else: each has its own route and its own credentials.
 
-// The route is complete on its own. The engine refuses every call until the approval state
-// decides them, so what only a decision uses is not read yet.
-#[allow(dead_code)]
 pub(crate) mod permissions;
 
 use std::net::{SocketAddr, TcpListener};
@@ -22,9 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use self::permissions::{PermissionEndpoint, PermissionReceiver, PermissionState};
-use crate::config::endpoints::{
-    Gateway, mcp_local_url, mcp_url, permission_local_url, permission_url,
-};
+use crate::config::endpoints::{mcp_url, permission_url};
 use crate::config::{Settings, ToolSettings};
 use crate::contracts::{MCP, McpTool, RPC, ToolAction};
 use crate::runtime::RuntimeKind;
@@ -107,8 +102,6 @@ impl ToolEndpoint {
 pub(crate) struct ToolServer {
     /// The bound listener (loopback, port assigned by the OS unless configured).
     local: SocketAddr,
-    /// How a container reaches this machine.
-    gateway: Gateway,
     /// What a runtime's MCP client presents. The model can use it, so it opens the MCP route
     /// only.
     tokens: Tokens,
@@ -122,23 +115,18 @@ pub(crate) struct ToolServer {
 type ActiveGeneration = Arc<Mutex<Option<u64>>>;
 
 impl ToolServer {
-    /// Bind `bind` (loopback only) before the runtime profiles start. The gateway forwards to
-    /// the host's loopback (Docker Desktop's host.docker.internal by default). Each route
-    /// requires separate credentials for Pi and Hermes, issued when this server starts. An
-    /// adapter restart rewrites the gate file with that existing token.
+    /// Bind `bind` (loopback only) before the runtime profiles start. The runtimes run on this
+    /// machine and reach the listener itself. Each route requires separate credentials for Pi
+    /// and Hermes, issued when this server starts. An adapter restart rewrites the gate file
+    /// with that existing token.
     pub(crate) fn start(
         settings: &Settings,
     ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {
-        Self::bind(
-            settings.host().tool_bind(),
-            settings.docker().gateway().clone(),
-            settings.tools(),
-        )
+        Self::bind(settings.host().tool_bind(), settings.tools())
     }
 
     fn bind(
         bind: SocketAddr,
-        gateway: Gateway,
         tools: ToolSettings,
     ) -> Result<(Self, mpsc::Receiver<ToolRequest>, PermissionReceiver)> {
         anyhow::ensure!(
@@ -181,7 +169,6 @@ impl ToolServer {
         Ok((
             Self {
                 local,
-                gateway,
                 tokens,
                 adapter_tokens,
                 active_turn,
@@ -192,37 +179,19 @@ impl ToolServer {
         ))
     }
 
-    /// The endpoint as a runtime container reaches it: the gateway on the listener's port.
+    /// The MCP endpoint of `runtime`: the bound loopback listener, with its MCP credential.
     pub(crate) fn endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
         ToolEndpoint {
-            url: mcp_url(&self.gateway, self.local.port()).into(),
+            url: mcp_url(self.local).into(),
             token: self.tokens.get(runtime).to_owned(),
         }
     }
 
-    /// The endpoint as a process on this machine reaches it: the listener itself.
-    pub(crate) fn local_endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
-        ToolEndpoint {
-            url: mcp_local_url(self.local).into(),
-            token: self.tokens.get(runtime).to_owned(),
-        }
-    }
-
-    /// The permission route as a runtime container's gate reaches it: the gateway on the
-    /// listener's port, with the adapter credential of `runtime`.
-    // Delivered to the gates by the runtime profiles, which the adapter integration writes.
-    #[allow(dead_code)]
+    /// The permission route of `runtime`'s gate: the same listener, with the adapter credential
+    /// of `runtime`.
     pub(crate) fn permission_endpoint(&self, runtime: RuntimeKind) -> PermissionEndpoint {
         PermissionEndpoint::new(
-            permission_url(&self.gateway, self.local.port()).into(),
-            self.adapter_tokens.get(runtime).to_owned(),
-        )
-    }
-
-    /// The permission route as a process on this machine reaches it: the listener itself.
-    pub(crate) fn local_permission_endpoint(&self, runtime: RuntimeKind) -> PermissionEndpoint {
-        PermissionEndpoint::new(
-            permission_local_url(self.local).into(),
+            permission_url(self.local).into(),
             self.adapter_tokens.get(runtime).to_owned(),
         )
     }
@@ -510,7 +479,7 @@ mod tests {
         let settings = crate::config::Settings::defaults();
         let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
-        let url = server.local_endpoint(RuntimeKind::Pi).url().to_owned();
+        let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
         let list = list_request();
         let post = || client.post(&url).bearer_auth(&server.tokens.pi);
         let unauthorized = client.post(&url).json(&list).send().await.unwrap();
@@ -556,7 +525,7 @@ mod tests {
         let settings = crate::config::Settings::defaults();
         let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
-        let url = server.local_endpoint(RuntimeKind::Pi).url().to_owned();
+        let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
         let requests = golden["inputs"]["requests"].as_object().unwrap();
         assert_eq!(
             requests.len(),

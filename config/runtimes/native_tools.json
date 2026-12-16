@@ -22,8 +22,67 @@
       ]
     }
   },
-  "unavailable": {
-    "shell": "Commands would run in the runtime's own container, beside its profile, its credentials and EVY's gate credential. EVY keeps them off until a separate container that sees only the workspace runs them."
+  "browser": {
+    "tools": [
+      "mcp__chrome_devtools__click",
+      "mcp__chrome_devtools__close_page",
+      "mcp__chrome_devtools__drag",
+      "mcp__chrome_devtools__emulate",
+      "mcp__chrome_devtools__evaluate_script",
+      "mcp__chrome_devtools__fill",
+      "mcp__chrome_devtools__fill_form",
+      "mcp__chrome_devtools__get_console_message",
+      "mcp__chrome_devtools__get_css_styles",
+      "mcp__chrome_devtools__get_devtools_comments",
+      "mcp__chrome_devtools__get_network_request",
+      "mcp__chrome_devtools__handle_dialog",
+      "mcp__chrome_devtools__hover",
+      "mcp__chrome_devtools__lighthouse_audit",
+      "mcp__chrome_devtools__list_console_messages",
+      "mcp__chrome_devtools__list_network_requests",
+      "mcp__chrome_devtools__list_pages",
+      "mcp__chrome_devtools__navigate_page",
+      "mcp__chrome_devtools__new_page",
+      "mcp__chrome_devtools__open_devtools",
+      "mcp__chrome_devtools__performance_analyze_insight",
+      "mcp__chrome_devtools__performance_start_trace",
+      "mcp__chrome_devtools__performance_stop_trace",
+      "mcp__chrome_devtools__press_key",
+      "mcp__chrome_devtools__resize_page",
+      "mcp__chrome_devtools__resolve_devtools_comment",
+      "mcp__chrome_devtools__reveal_in_devtools",
+      "mcp__chrome_devtools__screencast_start",
+      "mcp__chrome_devtools__screencast_stop",
+      "mcp__chrome_devtools__select_page",
+      "mcp__chrome_devtools__set_logpoints",
+      "mcp__chrome_devtools__take_heapsnapshot",
+      "mcp__chrome_devtools__take_screenshot",
+      "mcp__chrome_devtools__take_snapshot",
+      "mcp__chrome_devtools__type_text",
+      "mcp__chrome_devtools__upload_file",
+      "mcp__chrome_devtools__wait_for"
+    ],
+    "reply_chars": 65536
+  },
+  "commands": {
+    "owner_variables": [
+      "HOME",
+      "PATH"
+    ],
+    "runtime_prefixes": {
+      "pi": [
+        "PI_"
+      ],
+      "hermes": [
+        "HERMES_"
+      ]
+    },
+    "mark": {
+      "variable": "EVY_COMMAND_MARK",
+      "file": "commands.mark",
+      "descriptor": 9,
+      "macos_file_flavor": 1
+    }
   },
   "builtin_tools": {
     "pi": [
@@ -70,7 +129,6 @@
     "allowlist_key": "command_allowlist"
   },
   "staging": {
-    "mount": "/opt/evy/policy",
     "credential": "gate.json",
     "config_variable": "EVY_GATE_CONFIG",
     "digest_chars": 16,
@@ -89,7 +147,7 @@
     "permit_field": "permit",
     "argument_keys": {
       "path": "path",
-      "cwd": "cwd",
+      "command": "command",
       "target": "evy_target"
     },
     "messages": {

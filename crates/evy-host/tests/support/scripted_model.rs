@@ -56,6 +56,9 @@ struct Routes {
     show: String,
     models: String,
     completions: String,
+    /// Ollama's native chat, which EVY itself uses to read the owner's request and to name a
+    /// page's subject.
+    chat: String,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +133,12 @@ pub enum Reply {
 /// Decides every completion. Implementations hold their own scenario state.
 pub trait Script: Send + Sync + 'static {
     fn reply(&self, turn: &Turn<'_>) -> Reply;
+
+    /// The content of EVY's own `/api/chat` call (the whole request body in), or `None` to
+    /// answer as an Ollama without the model would.
+    fn chat(&self, _request: &Value) -> Option<String> {
+        None
+    }
 }
 
 /// What the fixture answers with (the model and context of the settings under test) and what it
@@ -189,6 +198,7 @@ impl ModelFixture {
             }))
             .route(&routes.models, get(|State(s): State<Arc<FixtureState>>| async move { Json(json!({"data": [{"id": s.model, "object": "model", "created": SERVER.ollama.created, "owned_by": SERVER.ollama.owned_by}]})) }))
             .route(&routes.completions, post(completion))
+            .route(&routes.chat, post(native_chat))
             .with_state(state.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
@@ -324,6 +334,22 @@ async fn completion(
         json!({"role": "assistant", "tool_calls": tool_calls}),
         "tool_calls",
     )
+}
+
+/// EVY's own call: answered from the script, as Ollama's native chat answers.
+async fn native_chat(
+    State(state): State<Arc<FixtureState>>,
+    Json(request): Json<Value>,
+) -> Response {
+    match state.script.chat(&request) {
+        Some(content) => Json(json!({
+            "model": state.model,
+            "message": {"role": "assistant", "content": content},
+            "done": true,
+        }))
+        .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn openai_reply(request: &Value, model: &str, message: Value, finish: &str) -> Response {

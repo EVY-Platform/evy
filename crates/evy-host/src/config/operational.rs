@@ -11,7 +11,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub use super::limits::Limits;
 use super::limits::{
-    AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, PermissionLimits, SchedulerLimits,
+    AcpLimits, ApprovalLimits, EngineLimits, IntentLimits, PageSubjectLimits, PermissionLimits,
+    SchedulerLimits,
 };
 use super::os::Os;
 pub use super::timing::Timing;
@@ -75,11 +76,6 @@ impl From<Component> for String {
 /// can describe their timings the same way.
 pub fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     u64::deserialize(d).map(Duration::from_millis)
-}
-
-/// Deserializes a list of whole milliseconds.
-pub fn millis_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Duration>, D::Error> {
-    Vec::<u64>::deserialize(d).map(|v| v.into_iter().map(Duration::from_millis).collect())
 }
 
 /// How this host's mains state is read. The macOS command was calibrated against `pmset`.
@@ -153,6 +149,7 @@ pub struct EngineSettings {
     pub approvals: ApprovalSettings,
     pub permissions: PermissionSettings,
     pub intent: IntentSettings,
+    pub page_subject: PageSubjectSettings,
 }
 
 /// How approval questions wait for the owner.
@@ -173,27 +170,22 @@ pub struct PermissionSettings {
     pub limits: PermissionLimits,
 }
 
-/// Whether the owner's extracted request may stand in for a question.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IntentMode {
-    /// No extraction: every protected step is decided without it. The default.
-    Off,
-    /// Extract and log aggregate counts only. Requests and prohibitions are both ignored.
-    Shadow,
-    /// A verified match covers the requested operation once. A matched prohibition denies it.
-    Enforce,
-}
-
-/// How the owner's request is extracted locally.
+/// How the owner's request is extracted on every interactive turn, with the agent's own model
+/// on the local Ollama.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntentSettings {
-    /// The Ollama model that extracts it: its own setting, whatever model the agent uses.
-    pub model: String,
-    pub mode: IntentMode,
-    /// Bound on one extraction. A later result is dropped.
+    /// Bound on one extraction, during which the turn's first step waits. A later result is
+    /// dropped.
     pub timeout: Duration,
     pub limits: IntentLimits,
+}
+
+/// How the agent's model on the local Ollama names what a web page is about, once per site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageSubjectSettings {
+    /// Bound on one naming, during which the browser step waits.
+    pub timeout: Duration,
+    pub limits: PageSubjectLimits,
 }
 
 /// What the scheduler reads.
@@ -261,21 +253,22 @@ pub struct SyncSettings {
     pub shutdown_grace: Duration,
 }
 
-/// How long `docker` invocations may take.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DockerTiming {
-    /// Bound for `docker ps` and `docker rm -f`.
-    pub command_timeout: Duration,
-    /// Bound for `docker run -d` of an image already built.
-    pub run_timeout: Duration,
-    /// Added to `docker stop -t`'s own grace period for the client-side bound.
-    pub stop_margin: Duration,
+/// How long a runtime install may take, and how much of a failed command it reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallSettings {
+    pub connect_timeout: Duration,
+    /// A download that receives nothing for this long fails.
+    pub read_timeout: Duration,
+    /// One step (a download, an unpack or a command) fails after this long.
+    pub step_timeout: Duration,
+    /// Lines of a failed command's output kept for its error.
+    pub output_tail_lines: usize,
 }
 
 /// What the Pi adapter reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PiLifecycle {
-    /// How long `stop` waits for `docker run --rm` to remove the container by itself.
+    /// How long `stop` waits for Pi's process group to exit after SIGTERM before SIGKILL.
     pub stop_wait: Duration,
     pub stop_poll: Duration,
     /// Longest session id accepted for a new import (it becomes a file name).
@@ -293,8 +286,9 @@ pub struct HermesLifecycle {
     pub ready_retry: Duration,
     /// How long a failed readiness attempt's ACP process gets to exit after stdin closes.
     pub probe_shutdown_grace: Duration,
-    /// `docker stop -t` (graceful: the gateway releases its session locks).
-    pub stop_timeout_secs: u32,
+    /// How long the gateway gets to exit after SIGTERM before SIGKILL (graceful: it releases its
+    /// session locks).
+    pub stop_timeout: Duration,
     /// Upper bound for one history import.
     pub import_timeout: Duration,
     /// Longest session id accepted (it becomes a file and variable value).
@@ -308,6 +302,7 @@ pub(crate) struct Views {
     pub sync: SyncSettings,
     pub pi: PiLifecycle,
     pub hermes: HermesLifecycle,
+    pub install: InstallSettings,
 }
 
 impl Operational {
@@ -361,10 +356,12 @@ impl Operational {
                     limits: l.permissions,
                 },
                 intent: IntentSettings {
-                    model: super::defaults::MODEL.intent.model.clone(),
-                    mode: super::defaults::MODEL.intent.mode,
                     timeout: t.intent_timeout,
                     limits: l.intent,
+                },
+                page_subject: PageSubjectSettings {
+                    timeout: t.page_subject_timeout,
+                    limits: l.page_subject,
                 },
             },
             sync: SyncSettings {
@@ -389,9 +386,15 @@ impl Operational {
                 ready_timeout: t.startup_timeout,
                 ready_retry: t.poll,
                 probe_shutdown_grace: t.cleanup_retry,
-                stop_timeout_secs: t.bounded_wait_secs(),
+                stop_timeout: t.bounded_wait,
                 import_timeout: t.long_operation_timeout,
                 session_id_bytes: l.session_id_bytes,
+            },
+            install: InstallSettings {
+                connect_timeout: t.connect_timeout,
+                read_timeout: t.long_operation_timeout,
+                step_timeout: t.install_timeout,
+                output_tail_lines: l.install.output_tail_lines,
             },
         }
     }
@@ -426,9 +429,6 @@ mod tests {
         odd_memory: OddMemory,
         /// Enough levels whose half leaves no lower level.
         memory_without_lower_level: Vec<u64>,
-        /// A bounded wait Docker cannot take (not whole seconds).
-        #[serde(rename = "fractional_bounded_wait_ms", deserialize_with = "millis")]
-        fractional_bounded_wait: Duration,
     }
 
     /// Small limits, each accepted.
@@ -480,6 +480,7 @@ mod tests {
         assert_eq!(engine.permissions.busy_timeout, timing.request_timeout);
         assert_eq!(engine.permissions.grant_lifetime, timing.grant_lifetime);
         assert_eq!(engine.intent.timeout, timing.intent_timeout);
+        assert_eq!(engine.page_subject.timeout, timing.page_subject_timeout);
         assert_eq!(
             Some(engine.restart_backoff.clone()),
             timing.restart_delays()
@@ -508,10 +509,10 @@ mod tests {
         assert_eq!(model.poll_interval, timing.background_refresh);
         assert_eq!(model.start_timeout, timing.command_timeout);
 
-        let docker = &settings.docker().cli().timing;
-        assert_eq!(docker.command_timeout, timing.command_timeout);
-        assert_eq!(docker.run_timeout, timing.startup_timeout);
-        assert_eq!(docker.stop_margin, timing.command_timeout);
+        let install = settings.install();
+        assert_eq!(install.connect_timeout, timing.connect_timeout);
+        assert_eq!(install.read_timeout, timing.long_operation_timeout);
+        assert_eq!(install.step_timeout, timing.install_timeout);
         assert_eq!(settings.pi().stop_wait, timing.grace);
         assert_eq!(settings.pi().stop_poll, timing.poll);
 
@@ -520,10 +521,7 @@ mod tests {
         assert_eq!(hermes.ready_retry, timing.poll);
         assert_eq!(hermes.probe_shutdown_grace, timing.cleanup_retry);
         assert_eq!(hermes.import_timeout, timing.long_operation_timeout);
-        assert_eq!(
-            u64::from(hermes.stop_timeout_secs),
-            timing.bounded_wait.as_secs()
-        );
+        assert_eq!(hermes.stop_timeout, timing.bounded_wait);
     }
 
     #[test]
@@ -576,8 +574,12 @@ mod tests {
         );
         assert_eq!(s.sync().page, count("sync_page"));
         assert_eq!(
-            s.hermes().stop_timeout_secs as usize,
-            count("hermes_stop_timeout_secs")
+            s.hermes().stop_timeout.as_millis() as usize,
+            count("hermes_stop_timeout_ms")
+        );
+        assert_eq!(
+            s.install().output_tail_lines,
+            count("install_output_tail_lines")
         );
         let approvals = s.engine().approvals.limits;
         assert_eq!(approvals.max_pending, count("approval_max_pending"));
@@ -586,8 +588,6 @@ mod tests {
         assert_eq!(permissions.audit_rows, count("permission_audit_rows"));
         assert_eq!(permissions.history_rows, count("permission_history_rows"));
         let intent = &s.engine().intent;
-        assert_eq!(intent.model, want["intent_model"]);
-        assert_eq!(intent.mode, IntentMode::Off);
         assert_eq!(
             intent.limits.max_request_bytes,
             count("intent_max_request_bytes")
@@ -643,7 +643,6 @@ mod tests {
     #[test]
     fn invalid_values_are_refused_with_the_setting_named() {
         let overshoot = CASES.overshoot;
-        let fractional = CASES.fractional_bounded_wait;
         let cases: Vec<(&str, Adjust)> = vec![
             ("tick", Box::new(|o| o.timing.tick = Duration::ZERO)),
             (
@@ -653,10 +652,6 @@ mod tests {
             (
                 "startup timeout",
                 Box::new(|o| o.timing.startup_timeout = Duration::ZERO),
-            ),
-            (
-                "whole number of seconds",
-                Box::new(move |o| o.timing.bounded_wait = fractional),
             ),
             (
                 "store subscriber capacity",
@@ -706,6 +701,14 @@ mod tests {
             (
                 "intent timeout must be shorter than the approval timeout",
                 Box::new(|o| o.timing.intent_timeout = o.timing.approval_timeout),
+            ),
+            (
+                "page subject timeout must be shorter than the approval timeout",
+                Box::new(|o| o.timing.page_subject_timeout = o.timing.approval_timeout),
+            ),
+            (
+                "page subject request limit",
+                Box::new(|o| o.limits.page_subject.max_request_bytes = 0),
             ),
             (
                 "pending approval limit",

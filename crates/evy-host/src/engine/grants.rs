@@ -433,6 +433,7 @@ impl Ended<'_> {
                 source: Source::OwnerRequest,
                 reason: Some(AuditReason::Store(self.code)),
                 outcome: AuditOutcome::Revoked,
+                check: None,
             },
         )?;
         operations::invalidate_by_grant(tx, self.id, self.code, now_ms)
@@ -816,6 +817,9 @@ pub(super) mod tests {
         pub source: Source,
         pub verdict: operations::Verdict,
         pub text: String,
+        /// Which answer required the check.
+        #[serde(default)]
+        pub check: Option<crate::engine::policy::CheckSource>,
     }
 
     #[derive(Deserialize)]
@@ -1349,7 +1353,7 @@ pub(super) mod tests {
         let chat = crate::store::Store::open(&layout.db(), &chat_settings).unwrap();
         assert_eq!(chat.counts().unwrap(), counts);
         assert_ne!(layout.permissions_db(), layout.db());
-        for mount in layout.runtime_mounts() {
+        for mount in layout.runtime_folders() {
             assert!(!layout.permissions_db().starts_with(mount));
         }
     }

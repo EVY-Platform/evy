@@ -12,7 +12,7 @@ use crate::api::{
     ApprovalChoice, ApprovalFact, ApprovalKey, ApprovalKind, ApprovalRisk, ApprovalView,
     OwnerDecision,
 };
-use crate::contracts::{fill, wire_name};
+use crate::contracts::fill;
 use crate::record::now_ms;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -32,8 +32,6 @@ pub(super) struct ApprovalText {
     pub labels: FactLabels,
     /// The first line of a question's details: which runtime asked with which tool.
     pub details: String,
-    pub recurrence: BTreeMap<String, String>,
-    pub list_separator: String,
     /// What each category is about, as the owner would say it.
     pub subjects: BTreeMap<String, String>,
     pub revoke_failed: String,
@@ -44,11 +42,10 @@ pub(super) struct ApprovalText {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Questions {
+    /// Reading a web page whose subject is protected.
     pub page: QuestionText,
-    pub submit: QuestionText,
-    pub send: QuestionText,
-    pub pay: QuestionText,
-    pub command: QuestionText,
+    /// Acting on one.
+    pub page_action: QuestionText,
     pub overwrite: QuestionText,
     pub access: QuestionText,
     pub action: QuestionText,
@@ -93,11 +90,7 @@ pub(super) struct ChoiceLabels {
 #[serde(deny_unknown_fields)]
 pub(super) struct FactLabels {
     pub site: String,
-    pub receiver: String,
     pub page: String,
-    pub recipients: String,
-    pub amount: String,
-    pub billing: String,
     pub command: String,
     pub folder: String,
     pub file: String,
@@ -176,7 +169,9 @@ impl Core {
     ) -> ApprovalView {
         let text = &*TEXT;
         let labels = &text.labels;
-        let subject = (text.subjects.get(check.category.as_str()))
+        // An unknown subject is worded by the one the classifier predicted, where it named one.
+        let worded = check.wording.as_ref().unwrap_or(&check.category);
+        let subject = (text.subjects.get(worded.as_str()))
             .or_else(|| text.subjects.get(Category::unknown().as_str()))
             .cloned()
             .unwrap_or_default();
@@ -184,73 +179,19 @@ impl Core {
             label: label.to_owned(),
             value,
         };
-        let sites = |site: &str, receiver: &str| {
-            let mut facts = vec![fact(&labels.site, site.to_owned())];
-            if receiver != site {
-                facts.push(fact(&labels.receiver, receiver.to_owned()));
-            }
-            facts
-        };
         let (template, values, effect): (&QuestionText, Vec<(&str, String)>, Vec<ApprovalFact>) =
             match (&gate.shown, check.kind) {
-                (Shown::Page { site, url }, Kind::Access) => (
-                    &text.questions.page,
-                    vec![("site", site.clone())],
+                // A page names its subject and its site; the step itself is in the details.
+                (Shown::Page { site, url }, kind) => (
+                    match kind {
+                        Kind::Access => &text.questions.page,
+                        Kind::Action => &text.questions.page_action,
+                    },
+                    vec![("subject", subject.clone()), ("site", site.clone())],
                     vec![
                         fact(&labels.site, site.clone()),
                         fact(&labels.page, url.clone()),
                     ],
-                ),
-                (
-                    Shown::Payment {
-                        site,
-                        receiver,
-                        terms,
-                    },
-                    _,
-                ) => {
-                    let amount = String::from(terms.amount.clone());
-                    let recurrence = (text.recurrence.get(&wire_name(&terms.recurrence)))
-                        .cloned()
-                        .unwrap_or_else(|| wire_name(&terms.recurrence));
-                    let mut effect = sites(site, receiver);
-                    effect.push(fact(&labels.amount, format!("{amount} {}", terms.currency)));
-                    effect.push(fact(&labels.billing, recurrence.clone()));
-                    (
-                        &text.questions.pay,
-                        vec![
-                            ("site", receiver.clone()),
-                            ("amount", amount.clone()),
-                            ("currency", terms.currency.clone()),
-                            ("recurrence", recurrence),
-                        ],
-                        effect,
-                    )
-                }
-                (
-                    Shown::Form {
-                        site,
-                        receiver,
-                        recipients,
-                    },
-                    Kind::Action,
-                ) => {
-                    let mut effect = sites(site, receiver);
-                    let mut values = vec![("site", receiver.clone())];
-                    let template = if recipients.is_empty() {
-                        &text.questions.submit
-                    } else {
-                        let list = recipients.join(&text.list_separator);
-                        effect.push(fact(&labels.recipients, list.clone()));
-                        values.push(("recipients", list));
-                        &text.questions.send
-                    };
-                    (template, values, effect)
-                }
-                (Shown::Form { site, .. }, Kind::Access) => (
-                    &text.questions.page,
-                    vec![("site", site.clone())],
-                    vec![fact(&labels.site, site.clone())],
                 ),
                 (Shown::File { path }, Kind::Action) if gate.op.target_version().is_some() => {
                     let file = file_name(path).to_owned();
@@ -260,9 +201,14 @@ impl Core {
                         vec![fact(&labels.file, path.clone())],
                     )
                 }
-                (Shown::Command { command, folder }, _) => (
-                    &text.questions.command,
-                    vec![("folder", folder.clone())],
+                // A command asks only what its resource needs, in the same words as any other
+                // tool, with the exact command and folder beside the question.
+                (Shown::Command { command, folder }, kind) => (
+                    match kind {
+                        Kind::Access => &text.questions.access,
+                        Kind::Action => &text.questions.action,
+                    },
+                    vec![("subject", subject.clone())],
                     vec![
                         fact(&labels.command, command.clone()),
                         fact(&labels.folder, folder.clone()),
@@ -271,10 +217,6 @@ impl Core {
                 (shown, kind) => {
                     let effect = match shown {
                         Shown::File { path } => vec![fact(&labels.file, path.clone())],
-                        Shown::Page { site, url } => vec![
-                            fact(&labels.site, site.clone()),
-                            fact(&labels.page, url.clone()),
-                        ],
                         _ => Vec::new(),
                     };
                     let template = match kind {

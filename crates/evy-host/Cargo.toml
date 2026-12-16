@@ -44,12 +44,6 @@ proc-macro2.workspace = true
 quote.workspace = true
 serde.workspace = true
 
-[features]
-# The CatBoost permission classifier. Off by default: the default build never needs the native
-# library. With it on, the pinned CatBoost model library is loaded at runtime from a configured
-# path, so the binary still links and starts without it.
-permission-catboost = []
-
 [lib]
 path = "src/lib.rs"
 
@@ -74,7 +68,8 @@ path = "tests/engine.rs"
 name = "sync"
 path = "tests/sync.rs"
 
-# Live tests: every test is #[ignore] and needs Docker and/or Ollama.
+# Live tests: every test is #[ignore]; they need Ollama and install the runtimes on first use
+# (shared under target/tmp).
 # Run with: cargo test -p evy-host --test live_<name> -- --ignored --test-threads=1
 [[test]]
 name = "live_pi"

@@ -1,6 +1,7 @@
 //! Packaged Pi/Hermes MCP check with deterministic OpenAI responses from a fixture Ollama on an
 //! ephemeral loopback port, injected through `EVY_OLLAMA_URL` (ambient Ollama and model
-//! overrides are ignored). Requires Docker; no model, accounts or free port needed.
+//! overrides are ignored). Installs the runtimes on first use; no model, accounts or free port
+//! needed.
 //! Run with `cargo test -p evy-host --test live_tools -- --ignored --nocapture`.
 //!
 //! Prompts and scripted model answers live in `config/fixtures/host/live_tools.json`; the
@@ -9,8 +10,7 @@
 
 use std::sync::{Arc, LazyLock, Mutex};
 
-use evy_host::api::{Command, Event, LogLevel, RuntimeState};
-use evy_host::config::HostConfig;
+use evy_host::api::{Command, Event, LogLevel};
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
@@ -23,7 +23,10 @@ use tokio::time::timeout;
 
 #[allow(dead_code)] // each test binary uses a different part
 mod support;
-use support::live::{ContainerGuard, Dir, inspect_store, refuse_approval_log};
+use support::live::{
+    Dir, host_config, inspect_store, refuse_approval_log, send_prompt, shut_down, wait_until_ready,
+};
+use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
@@ -87,16 +90,18 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 });
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Docker"]
+#[ignore = "installs the runtimes"]
 async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     let script = Arc::new(ScheduleScript::default());
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
-    let containers = ContainerGuard::new(&[&dir]);
-    let mut config =
-        HostConfig::new(&FX.host_name, &dir.path).with_settings(model.settings.clone());
-    config.runtime = Some(RuntimeKind::Pi);
-    config.no_relay = true;
+    let runtimes = RuntimeGuard::new([&dir.path]);
+    let config = host_config(
+        &FX.host_name,
+        &dir.path,
+        model.settings.clone(),
+        RuntimeKind::Pi,
+    );
     let inspect = config.clone();
     let mut host = Engine::start(config).unwrap();
     // A second connection to the engine's database, for assertions only.
@@ -108,14 +113,14 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         expected.ollama().base()
     );
     assert_eq!(host.snapshot.borrow().model.model, expected.id());
-    wait_ready(&mut host, RuntimeKind::Pi).await;
-    // Both managed profiles point at the fixture through the resolved container URL.
-    let base = expected.container_base().as_str();
+    wait_until_ready(&mut host, RuntimeKind::Pi).await;
+    // Both managed profiles point at the fixture through the resolved runtime URL.
+    let base = expected.runtime_base().as_str();
     let pi_models = dir.path.join(&FX.profiles.pi_models);
     let pi_models: Value = serde_json::from_slice(&std::fs::read(pi_models).unwrap()).unwrap();
     assert_eq!(pi_models["providers"]["ollama"]["baseUrl"], base);
 
-    prompt(&host, None, &FX.prompts.create);
+    send_prompt(&host, None, &FX.prompts.create);
     let created = wait_turn(&mut host, &store, false).await;
     assert_eq!(created.runtime, RuntimeKind::Pi);
     assert_eq!(created.assistant_text.trim(), FX.answers.created);
@@ -130,11 +135,11 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     host.commands
         .send(Command::SwitchRuntime(RuntimeKind::Hermes))
         .unwrap();
-    wait_ready(&mut host, RuntimeKind::Hermes).await;
+    wait_until_ready(&mut host, RuntimeKind::Hermes).await;
     let hermes = std::fs::read_to_string(dir.path.join(&FX.profiles.hermes_config)).unwrap();
     assert!(hermes.contains(base), "{hermes}");
 
-    prompt(
+    send_prompt(
         &host,
         Some(created.conversation_id.clone()),
         &FX.prompts.run,
@@ -171,46 +176,10 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         }
     );
 
-    host.commands.send(Command::Shutdown).unwrap();
-    timeout(TIMING.shutdown(), host.done)
-        .await
-        .expect("engine shutdown timed out")
-        .expect("engine dropped shutdown notification");
-    containers.assert_none_left().await;
+    shut_down(host).await;
+    runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();
-}
-
-fn prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
-    host.commands
-        .send(Command::SendPrompt {
-            conversation_id,
-            text: text.to_owned(),
-        })
-        .unwrap();
-}
-
-async fn wait_ready(host: &mut EngineHandle, runtime: RuntimeKind) {
-    let state = timeout(
-        TIMING.live(),
-        host.snapshot.wait_for(|snapshot| {
-            snapshot.runtime.kind == runtime
-                && snapshot.switch.is_none()
-                && matches!(
-                    snapshot.runtime.state,
-                    RuntimeState::Ready | RuntimeState::Failed { .. }
-                )
-        }),
-    )
-    .await
-    .map(|result| result.map(|snapshot| snapshot.runtime.state.clone()));
-    drain_logs(host);
-    assert!(
-        state.is_ok(),
-        "{runtime} readiness timed out: {:?}",
-        host.snapshot.borrow()
-    );
-    assert_eq!(state.unwrap().unwrap(), RuntimeState::Ready);
 }
 
 /// The next turn to finish, as `store` holds it.
@@ -246,12 +215,6 @@ async fn wait_turn(host: &mut EngineHandle, store: &Store, scheduled: bool) -> T
     })
     .await;
     turn.unwrap_or_else(|_| panic!("packaged turn timed out: {:?}", host.snapshot.borrow()))
-}
-
-fn drain_logs(host: &mut EngineHandle) {
-    while let Ok(event) = host.events.try_recv() {
-        log_warnings(event);
-    }
 }
 
 fn log_warnings(event: Event) {

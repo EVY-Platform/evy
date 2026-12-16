@@ -10,14 +10,10 @@
   },
   "runtime_fallback": "pi",
   "native_tools": {
-    "pi": ["files"],
-    "hermes": ["files"]
+    "pi": ["files", "shell"],
+    "hermes": ["files", "shell"]
   },
   "loopback": "127.0.0.1",
-  "install_dirs": {
-    "homebrew": "/opt/homebrew/bin",
-    "local": "/usr/local/bin"
-  },
   "layout": {
     "lock": "host.lock",
     "secret_key": "secret.key",
@@ -27,6 +23,7 @@
     "host_log": "host.log",
     "ollama_log": "ollama.log",
     "runtimes": "runtimes",
+    "installs": "installs",
     "pi_home": "home",
     "hermes_data": "data",
     "workspace": "workspace",
@@ -87,11 +84,8 @@
     "mdns_service": "evy-host"
   },
   "classifier": {
-    "mode": "off",
-    "bundle": "classifier/bundle",
-    "library": "classifier/libcatboostmodel-darwin-universal2-1.2.8.dylib",
+    "library": "classifier",
     "timeout_ms": 1000,
-    "queue": 4,
-    "max_file_bytes": 16777216
+    "queue": 4
   }
 }

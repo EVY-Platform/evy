@@ -1,11 +1,13 @@
-// Run with node --test in the Pi image, mounting this directory at /usr/local/lib/evy-test.
+// Run with node --test beside evy-approval.ts and a node_modules link to the installed Pi's packages
+// (live_approvals' pi_publishes_only_complete_writes does this).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { commitWorkspaceFile } from "./evy-approval.ts";
+import gate, { commandEnvironment, commitWorkspaceFile } from "./evy-approval.ts";
 
 const original = "owner's draft";
 const replacement = "A longer replacement with a multibyte character 📝";
@@ -67,4 +69,215 @@ test("refuses links and vanished replacements without creating a file", t => {
 	assert.throws(() => write(existing), /outside/);
 	assert.equal(fs.readFileSync(owner, "utf8"), original);
 	assert.equal(fs.readFileSync(path, "utf8"), original);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------------------------
+
+test("a command's environment is the owner's, without Pi's own variables, with the launch's mark", () => {
+	const commands = { set: { HOME: "/owner", PATH: "/owner/bin" }, unset: ["EVY_GATE_CONFIG", "NODE_ENV"], unset_prefixes: ["PI_"] };
+	const base = { HOME: "/evy/pi", PATH: "/pi/bin", LANG: "C", PI_OFFLINE: "1", NODE_ENV: "production", EVY_GATE_CONFIG: "/gate.json" };
+	assert.deepEqual(commandEnvironment({ commands }, base), { HOME: "/owner", PATH: "/owner/bin", LANG: "C" });
+	const mark = { variable: "EVY_COMMAND_MARK", value: "launch", prefix: "" };
+	assert.deepEqual(commandEnvironment({ commands: { ...commands, mark } }, base),
+		{ HOME: "/owner", PATH: "/owner/bin", LANG: "C", EVY_COMMAND_MARK: "launch" });
+});
+
+/** The real gate against a stand-in for EVY that lets everything through and records each verb.
+ * `extra` adds to the gate file. */
+async function startGate(t, extra = {}) {
+	const root = fs.mkdtempSync(join(tmpdir(), "evy-shell-"));
+	const workspace = join(root, "workspace");
+	const home = join(root, "home");
+	const policy = join(root, "policy");
+	for (const dir of [workspace, home, policy]) fs.mkdirSync(dir);
+	const markFile = join(root, "commands.mark");
+	fs.writeFileSync(markFile, "launch");
+	const mark = { variable: "EVY_COMMAND_MARK", value: "launch", prefix: `exec 9<'${markFile}' || exit 126\n` };
+	const verbs = [];
+	const server = createServer((request, response) => {
+		let body = "";
+		request.on("data", (chunk) => (body += chunk));
+		request.on("end", () => {
+			const message = JSON.parse(body);
+			verbs.push(message);
+			const answer = message.verb === "prepare" ? { decision: "proceed", operation: "op", permit: "permit" }
+				: message.verb === "claim" ? { ok: true } : {};
+			response.setHeader("content-type", "application/json");
+			response.end(JSON.stringify(answer));
+		});
+	});
+	await new Promise((done) => server.listen(0, "127.0.0.1", done));
+	const config = {
+		url: `http://127.0.0.1:${server.address().port}/`,
+		authorization: "Bearer test",
+		protocol: {
+			version: 1, version_field: "version", verb_field: "verb",
+			verbs: { prepare: "prepare", claim: "claim", complete: "complete" },
+			outcomes: { completed: "completed", failed: "failed", unknown: "unknown" },
+			unavailable_reasons: ["unavailable"],
+		},
+		timeouts_ms: { prepare: 5000, call: 5000 },
+		workspace,
+		policy_dir: policy,
+		tools: ["bash"],
+		commands: { set: { HOME: home, PATH: process.env.PATH }, unset: ["EVY_GATE_CONFIG"], unset_prefixes: ["PI_"], mark },
+		blocked: [],
+		gate: {
+			decision_field: "decision", proceed: "proceed", claimed_field: "ok", reason_field: "reason",
+			operation_field: "operation", permit_field: "permit",
+			argument_keys: { path: "path", command: "command", target: "evy_target" },
+			messages: { denied: "denied", unavailable: "unavailable", outside: "outside", changed: "changed", different: "different", not_enabled: "not_enabled" },
+		},
+		...extra,
+	};
+	const file = join(policy, "gate.json");
+	fs.writeFileSync(file, JSON.stringify(config));
+	fs.chmodSync(policy, 0o500);
+	const previous = process.env.EVY_GATE_CONFIG;
+	process.env.EVY_GATE_CONFIG = file;
+	process.env.PI_RUNTIME_ONLY = "1";
+	const tools = new Map();
+	const hooks = new Map();
+	const servers = [];
+	gate({
+		registerTool: (tool) => tools.set(tool.name, tool),
+		on: (event, handler) => hooks.set(event, handler),
+		getActiveTools: () => [],
+		setActiveTools: () => {},
+		// Records which hooks were in place when the server was registered.
+		registerMcpServer: (name, server) => servers.push({ name, server, hooks: [...hooks.keys()] }),
+	});
+	t.after(() => {
+		server.close();
+		process.env.EVY_GATE_CONFIG = previous;
+		delete process.env.PI_RUNTIME_ONLY;
+		fs.chmodSync(policy, 0o700);
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+	const ctx = { cwd: root, signal: undefined, sessionManager: { getSessionId: () => "session" } };
+	return { workspace, home, verbs, tools, hooks, servers, ctx, markFile };
+}
+
+async function shellGate(t) {
+	const { workspace, home, verbs, tools, hooks, ctx, markFile } = await startGate(t);
+	/** Pi's order: the `tool_call` hook with what the model asked, then the tool with `params`. */
+	const call = async (id, asked, params = asked) => {
+		const blocked = await hooks.get("tool_call")({ toolName: "bash", toolCallId: id, input: asked }, ctx);
+		if (blocked) return { blocked };
+		try {
+			return { result: await tools.get("bash").execute(id, params, undefined, undefined, ctx) };
+		} catch (error) {
+			return { error: error.message };
+		}
+	};
+	return { workspace, home, verbs, call, markFile };
+}
+
+test("a command EVY checked runs in the workspace as the owner, and is claimed first", async (t) => {
+	const { workspace, home, verbs, call } = await shellGate(t);
+	const { result } = await call("c1", { command: "pwd; echo \"$HOME\"; env > env.txt" });
+	const [cwd, seenHome] = result.content[0].text.trim().split("\n");
+	assert.equal(fs.realpathSync(cwd), fs.realpathSync(workspace));
+	assert.equal(seenHome, home);
+	const env = fs.readFileSync(join(workspace, "env.txt"), "utf8");
+	assert.doesNotMatch(env, /^(PI_|EVY_GATE_CONFIG=)/m);
+	assert.deepEqual(verbs.map((v) => v.verb), ["prepare", "claim", "complete"]);
+	assert.equal(verbs[0].cwd, workspace);
+	assert.equal(verbs[2].outcome, "completed");
+});
+
+test("a command carries the launch's mark, which EVY does not claim", async (t) => {
+	const { workspace, verbs, call, markFile } = await shellGate(t);
+	const command = "printf '%s' \"$EVY_COMMAND_MARK\" > mark.txt; ls /dev/fd > fds.txt";
+	await call("c3", { command });
+	assert.equal(fs.readFileSync(join(workspace, "mark.txt"), "utf8"), "launch");
+	assert.ok(fs.readFileSync(join(workspace, "fds.txt"), "utf8").split("\n").includes("9"));
+	assert.equal(verbs[1].arguments.command, command);
+	// Without its mark file a command does not run.
+	fs.rmSync(markFile);
+	await call("c4", { command: "touch unmarked" });
+	assert.equal(fs.existsSync(join(workspace, "unmarked")), false);
+});
+
+test("a command that differs from the one EVY checked does not run", async (t) => {
+	const { workspace, verbs, call } = await shellGate(t);
+	const { error } = await call("c2", { command: "echo checked > marker" }, { command: "echo other > marker" });
+	assert.match(error, /different/);
+	assert.equal(fs.existsSync(join(workspace, "marker")), false);
+	assert.deepEqual(verbs.map((v) => v.verb), ["prepare"]);
+});
+
+const BROWSER = "mcp__chrome_devtools__";
+const browserSection = {
+	server: {
+		name: "chrome-devtools", tools_prefix: BROWSER, command: "/node", args: ["server.js", "--autoConnect"],
+		env: { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" }, first_step: "first step", unreachable: ["Could not connect"],
+	},
+	tools: [`${BROWSER}list_pages`, `${BROWSER}evaluate_script`],
+	reply_tools: [`${BROWSER}list_pages`],
+	reply_chars: 16,
+};
+
+/** Pi's order for an MCP tool: the `tool_call` hook, the server's result, the `tool_result` hook. */
+async function browserGate(t) {
+	const gate = await startGate(t, { tools: [], browser: browserSection });
+	const call = async (id, tool, input, content, isError = false) => {
+		const blocked = await gate.hooks.get("tool_call")({ toolName: tool, toolCallId: id, input }, gate.ctx);
+		if (blocked) return { blocked };
+		const changed = await gate.hooks.get("tool_result")({ toolName: tool, toolCallId: id, input, content, isError }, gate.ctx);
+		return { content: changed?.content ?? content };
+	};
+	return { ...gate, call };
+}
+
+test("the gate starts the browser's server itself, after its hooks", async (t) => {
+	const { servers } = await browserGate(t);
+	assert.equal(servers.length, 1);
+	const { name, server, hooks } = servers[0];
+	assert.equal(name, browserSection.server.name);
+	assert.deepEqual(server, { command: "/node", args: ["server.js", "--autoConnect"], env: browserSection.server.env, exposure: "direct" });
+	assert.ok(hooks.includes("tool_call") && hooks.includes("tool_result"));
+});
+
+test("without a browser section no server is started", async (t) => {
+	const { servers } = await startGate(t);
+	assert.deepEqual(servers, []);
+});
+
+test("a browser tool is asked about and claimed before it runs, and its page list reported", async (t) => {
+	const { verbs, call } = await browserGate(t);
+	const list = "## Pages\n1: about:blank [selected]";
+	const { blocked, content } = await call("b1", `${BROWSER}list_pages`, {}, [{ type: "text", text: list }]);
+	assert.equal(blocked, undefined);
+	assert.deepEqual(content, [{ type: "text", text: list }]);
+	assert.deepEqual(verbs.map((v) => v.verb), ["prepare", "claim", "complete"]);
+	assert.equal(verbs[0].tool, `${BROWSER}list_pages`);
+	assert.deepEqual(verbs[1].arguments, {});
+	assert.equal(verbs[2].outcome, "completed");
+	assert.equal(verbs[2].reply, list.slice(0, 16));
+});
+
+test("a browser step whose reply lists no pages reports no reply", async (t) => {
+	const { verbs, call } = await browserGate(t);
+	const input = { pageId: 1, function: "() => document.title" };
+	await call("b2", `${BROWSER}evaluate_script`, input, [{ type: "text", text: "Script ran" }]);
+	assert.deepEqual(verbs[0].arguments, input);
+	assert.equal("reply" in verbs[2], false);
+});
+
+test("a browser tool the group does not list is blocked without asking", async (t) => {
+	const { verbs, call } = await browserGate(t);
+	const { blocked } = await call("b3", `${BROWSER}unlisted`, {}, []);
+	assert.deepEqual(blocked, { block: true, reason: "not_enabled" });
+	assert.deepEqual(verbs, []);
+});
+
+test("an unreachable browser gains the owner's first step", async (t) => {
+	const { verbs, call } = await browserGate(t);
+	const error = [{ type: "text", text: "Could not connect to Chrome in /profile." }];
+	const { content } = await call("b4", `${BROWSER}list_pages`, {}, error, true);
+	assert.deepEqual(content, [...error, { type: "text", text: "first step" }]);
+	assert.equal(verbs[2].outcome, "unknown");
 });
