@@ -438,13 +438,9 @@ impl Fakes {
     }
 
     fn adapters(&self) -> HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> {
-        HashMap::from([
-            (RuntimeKind::Pi, self.pi.clone() as Arc<dyn RuntimeAdapter>),
-            (
-                RuntimeKind::Hermes,
-                self.hermes.clone() as Arc<dyn RuntimeAdapter>,
-            ),
-        ])
+        let pi: Arc<dyn RuntimeAdapter> = self.pi.clone();
+        let hermes: Arc<dyn RuntimeAdapter> = self.hermes.clone();
+        HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)])
     }
 }
 
@@ -672,8 +668,8 @@ impl Host {
         match waited {
             Ok(Ok(s)) => s,
             Ok(Err(_)) => panic!("snapshot closed while waiting for {what}"),
-            Err(_) => panic!(
-                "timed out waiting for {what}; snapshot: {:#?}; events: {:#?}",
+            Err(elapsed) => panic!(
+                "timed out waiting for {what} ({elapsed}); snapshot: {:#?}; events: {:#?}",
                 self.snapshot.borrow(),
                 self.tail()
             ),
@@ -3717,6 +3713,21 @@ async fn approval_remember_then_decline_saves_nothing() {
 
 #[tokio::test]
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
+    use evy_host::api::RevokeOutcome;
+    async fn revoke(host: &mut Host, id: &str) -> RevokeOutcome {
+        host.send(Command::RevokeGrant {
+            grant: id.to_owned(),
+        });
+        let Event::GrantRevoked { grant, outcome } = host
+            .wait_event(|e| matches!(e, Event::GrantRevoked { .. }))
+            .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(grant, id);
+        outcome
+    }
+
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
     gate.list_pages().await;
@@ -3748,20 +3759,6 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(proceeds(&covered), "{covered}");
     assert!(host.snap().pending_approvals.is_empty());
 
-    use evy_host::api::RevokeOutcome;
-    async fn revoke(host: &mut Host, id: &str) -> RevokeOutcome {
-        host.send(Command::RevokeGrant {
-            grant: id.to_owned(),
-        });
-        let Event::GrantRevoked { grant, outcome } = host
-            .wait_event(|e| matches!(e, Event::GrantRevoked { .. }))
-            .await
-        else {
-            unreachable!()
-        };
-        assert_eq!(grant, id);
-        outcome
-    }
     let grants = host.snap().grants;
     let (first, second) = (&grants[0].id, &grants[1].id);
     let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();

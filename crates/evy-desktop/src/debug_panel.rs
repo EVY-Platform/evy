@@ -126,6 +126,10 @@ impl DebugPanel {
         cx.notify();
     }
 
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "`_copied_reset` only keeps the task alive"
+    )]
     fn copy_host_id(&mut self, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.snapshot.host_id.clone()));
         self.copied = true;
@@ -315,17 +319,14 @@ impl DebugPanel {
         rows.push(kv(
             ui,
             "last turn",
-            r.last_turn_ms
-                .map(duration_ms)
-                .unwrap_or_else(|| "—".into()),
+            r.last_turn_ms.map_or_else(|| "—".into(), duration_ms),
         ));
         rows.push(kv(ui, "restarts", r.restart_count.to_string()));
         rows.push(kv(
             ui,
             "started",
             r.started_at_ms
-                .map(|t| timestamp(t, now))
-                .unwrap_or_else(|| "—".into()),
+                .map_or_else(|| "—".into(), |t| timestamp(t, now)),
         ));
         section(ui, "Runtime", rows)
             .child(
@@ -391,9 +392,7 @@ impl DebugPanel {
                 kv(
                     ui,
                     "context",
-                    m.context_length
-                        .map(thousands)
-                        .unwrap_or_else(|| "—".into()),
+                    m.context_length.map_or_else(|| "—".into(), thousands),
                 ),
             ],
         )
@@ -409,17 +408,16 @@ impl DebugPanel {
                 PeerState::Connecting => ("connecting", t.palette.yellow),
                 PeerState::Disconnected => ("disconnected", t.palette.subtle_foreground),
             };
-            let path = p
-                .path
-                .as_ref()
-                .map(|path| {
+            let path = p.path.as_ref().map_or_else(
+                || "—".into(),
+                |path| {
                     let kind = match path.kind {
                         PeerPathKind::Direct => "direct",
                         PeerPathKind::Relay => "relay",
                     };
                     format!("{kind} {}", path.addr)
-                })
-                .unwrap_or_else(|| "—".into());
+                },
+            );
             let id = p.id.clone();
             v_flex()
                 .gap(t.spacing.xxs)
@@ -468,8 +466,7 @@ impl DebugPanel {
                     ui,
                     "last sync",
                     p.last_sync_ms
-                        .map(|t| timestamp(t, now))
-                        .unwrap_or_else(|| "—".into()),
+                        .map_or_else(|| "—".into(), |t| timestamp(t, now)),
                 ))
                 .child(kv(
                     ui,

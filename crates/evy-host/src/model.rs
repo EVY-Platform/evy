@@ -1679,6 +1679,7 @@ mod tests {
 
     /// Write an executable fake `ollama` that records how it was started into `<dir>/spawned`.
     fn fake_binary(dir: &Path, tail: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
         let serve = &FX.serve;
         let path = dir.join(&serve.binary);
         let model = defaults();
@@ -1693,7 +1694,6 @@ mod tests {
             ],
         );
         std::fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
         let mode = u32::from_str_radix(&serve.mode, 8).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         path

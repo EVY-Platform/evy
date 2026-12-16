@@ -515,6 +515,10 @@ mod tests {
             #[serde(flatten)]
             fixture: ToolsFixture,
             #[serde(flatten)]
+            #[expect(
+                clippy::zero_sized_map_values,
+                reason = "serde flatten sink that accepts the fixture's other keys"
+            )]
             _rest: std::collections::BTreeMap<String, IgnoredAny>,
         }
         let checked: Checked =

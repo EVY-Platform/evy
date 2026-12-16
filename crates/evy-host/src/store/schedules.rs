@@ -366,7 +366,7 @@ impl Store {
                 return Ok((schedule, vec![]));
             }
             schedule.recurrence = recurrence;
-            schedule.prompt = prompt.to_owned();
+            prompt.clone_into(&mut schedule.prompt);
             save_revision(tx, origin, schedule, now)
         })?;
         Ok(schedule)

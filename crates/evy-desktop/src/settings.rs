@@ -956,7 +956,7 @@ mod tests {
     fn colors_parse_with_and_without_alpha() {
         assert_eq!(
             parse_color("#0f1011").unwrap(),
-            Hsla::from(gpui::rgb(0x0f1011))
+            Hsla::from(gpui::rgb(0x0f_10_11))
         );
         assert_eq!(parse_color("#00000000").unwrap(), gpui::transparent_black());
         for bad in ["0f1011", "#0f101", "#0f10111", "#gggggg", ""] {

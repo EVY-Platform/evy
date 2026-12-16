@@ -61,6 +61,7 @@ pub use history::HistoryGate;
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::Write as _;
@@ -252,24 +253,17 @@ impl Engine {
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
         start_inner(config, |config, tools| {
-            let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
-                (
-                    RuntimeKind::Pi,
-                    Arc::new(
-                        PiAdapter::new(config)
-                            .with_tools(tools.endpoint(RuntimeKind::Pi))
-                            .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
-                    ) as Arc<dyn RuntimeAdapter>,
-                ),
-                (
-                    RuntimeKind::Hermes,
-                    Arc::new(
-                        HermesAdapter::new(config)
-                            .with_tools(tools.endpoint(RuntimeKind::Hermes))
-                            .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
-                    ) as Arc<dyn RuntimeAdapter>,
-                ),
-            ]);
+            let pi: Arc<dyn RuntimeAdapter> = Arc::new(
+                PiAdapter::new(config)
+                    .with_tools(tools.endpoint(RuntimeKind::Pi))
+                    .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
+            );
+            let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
+                HermesAdapter::new(config)
+                    .with_tools(tools.endpoint(RuntimeKind::Hermes))
+                    .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
+            );
+            let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
             EngineParts::new(
                 adapters,
                 Arc::new(OllamaManager::new(OllamaConfig::for_host(
@@ -751,7 +745,10 @@ impl Core {
                 Ok(sync) => {
                     let addrs = sync.bound_addrs();
                     if !addrs.is_empty() {
-                        let text: String = addrs.iter().map(|a| format!("{a}\n")).collect();
+                        let mut text = String::new();
+                        for a in &addrs {
+                            let _ = writeln!(text, "{a}");
+                        }
                         let path = self.config.layout().sync_addr();
                         if let Err(e) = std::fs::write(&path, text) {
                             self.log.warn(
@@ -761,7 +758,7 @@ impl Core {
                         }
                     }
                     let mut peers = sync.peers();
-                    self.snap.peers = peers.borrow_and_update().clone();
+                    self.snap.peers.clone_from(&peers.borrow_and_update());
                     self.peers_rx = Some(peers);
                     self.sync = Some(sync);
                 }
@@ -1379,7 +1376,7 @@ impl Core {
             self.snap.cursors = cursors;
         }
         if let Some(rx) = &mut self.peers_rx {
-            self.snap.peers = rx.borrow_and_update().clone();
+            self.snap.peers.clone_from(&rx.borrow_and_update());
         }
     }
 

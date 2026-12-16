@@ -165,7 +165,7 @@ impl AppView {
             }
             // The engine is gone: a prompt in flight will never be answered.
             let _ = this.update(cx, |view, cx| {
-                view.chat.update(cx, |chat, cx| chat.engine_stopped(cx))
+                view.chat.update(cx, ChatView::engine_stopped);
             });
         })
     }
@@ -218,7 +218,7 @@ impl AppView {
                 self.debug.update(cx, |d, cx| d.push_log(line, cx));
             }
             Event::StoreChanged | Event::TurnFinished { .. } => {
-                self.sidebar.update(cx, |s, cx| s.reload(cx));
+                self.sidebar.update(cx, Sidebar::reload);
                 self.chat
                     .update(cx, |chat, cx| chat.apply_event(&event, cx));
             }
@@ -230,7 +230,7 @@ impl AppView {
 
     pub fn apply_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
         self.sidebar.update(cx, |s, cx| {
-            s.set_host(&snapshot.host_id, &snapshot.name, cx)
+            s.set_host(&snapshot.host_id, &snapshot.name, cx);
         });
         self.debug
             .update(cx, |d, cx| d.set_snapshot(snapshot.clone(), cx));
@@ -247,14 +247,18 @@ impl AppView {
 
     /// Send `Shutdown` once, show "Closing…", and quit when `done` resolves or after
     /// the settings' shutdown cap. Safe to call repeatedly.
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "`_tasks` only keeps the tasks alive"
+    )]
     pub fn begin_shutdown(&mut self, cx: &mut Context<Self>) {
         if self.shutdown != ShutdownState::Running {
             return;
         }
         self.shutdown = ShutdownState::Closing;
         let _ = self.commands.send(Command::Shutdown);
-        self.chat.update(cx, |chat, cx| chat.set_closing(cx));
-        self.sidebar.update(cx, |s, cx| s.set_closing(cx));
+        self.chat.update(cx, ChatView::set_closing);
+        self.sidebar.update(cx, Sidebar::set_closing);
         let done = self.done.take();
         let cap = cx.background_executor().timer(desktop().shutdown.cap);
         self._tasks.push(cx.spawn(async move |this, cx| {
@@ -262,7 +266,7 @@ impl AppView {
                 tokio::select! {
                     biased;
                     _ = done => {}
-                    _ = cap => {}
+                    () = cap => {}
                 }
             }
             let _ = this.update(cx, |this, cx| {

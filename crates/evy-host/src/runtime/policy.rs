@@ -456,6 +456,10 @@ impl StagedPolicy {
 
     /// The directory is a real directory holding only the gate source and the credential, as
     /// regular files, and the source is the packaged one.
+    #[expect(
+        clippy::unnecessary_debug_formatting,
+        reason = "the quoted form shows the exact unexpected file name"
+    )]
     pub(crate) fn verify(&self) -> Result<()> {
         let staging = &CATALOG.staging;
         let meta = self

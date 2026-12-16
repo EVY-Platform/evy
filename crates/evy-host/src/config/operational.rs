@@ -692,7 +692,7 @@ mod tests {
             (
                 "poll must not exceed the command timeout",
                 Box::new(move |o| {
-                    o.timing.command_timeout = o.timing.poll.checked_sub(overshoot).unwrap()
+                    o.timing.command_timeout = o.timing.poll.checked_sub(overshoot).unwrap();
                 }),
             ),
             (

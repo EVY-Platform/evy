@@ -127,8 +127,7 @@ pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
     normalise_localhost(&mut url);
     let management = match (local, url.scheme()) {
         (true, "http") => OllamaManagement::Local,
-        (true, _) => OllamaManagement::External,
-        (false, "https") => OllamaManagement::External,
+        (true, _) | (false, "https") => OllamaManagement::External,
         (false, _) => bail!("{name} must use https for a host other than this machine ({shape})"),
     };
     Ok(OllamaOrigin { url, management })

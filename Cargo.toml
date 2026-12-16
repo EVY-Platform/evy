@@ -78,6 +78,9 @@ cast_possible_truncation = "allow"
 cast_sign_loss = "allow"
 cast_possible_wrap = "allow"
 cast_precision_loss = "allow"
+# Its hits are contract accessors, GPUI action handlers and harness helpers: as associated
+# functions their call sites read worse.
+unused_self = "allow"
 unwrap_used = "warn"
 undocumented_unsafe_blocks = "warn"
 dbg_macro = "warn"

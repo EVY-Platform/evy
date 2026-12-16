@@ -137,7 +137,7 @@ impl fmt::Debug for SyncService {
         f.debug_struct("SyncService")
             .field("host_id", &self.host_id())
             .field("enabled", &self.shared.net.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

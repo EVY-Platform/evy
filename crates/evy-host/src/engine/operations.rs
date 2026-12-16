@@ -809,9 +809,8 @@ impl PermissionStore {
                 return Ok(Err(Code::UnknownOperation));
             };
             match record.state {
-                State::Dispatching => {}
                 State::Unknown if outcome == Outcome::Unknown => return Ok(Ok(())),
-                State::Unknown => {}
+                State::Dispatching | State::Unknown => {}
                 State::Completed | State::Failed => return Ok(Err(Code::NotRecordable)),
                 _ => return Ok(Err(Code::NotDispatched)),
             }

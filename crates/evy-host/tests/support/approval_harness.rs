@@ -219,7 +219,7 @@ impl Scripted {
     pub(super) fn new(scenarios: &BTreeMap<String, Scenario>) -> Arc<Scripted> {
         Arc::new(Scripted {
             scenarios: scenarios.values().cloned().collect(),
-            values: Default::default(),
+            values: Mutex::default(),
         })
     }
 }

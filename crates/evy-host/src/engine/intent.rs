@@ -235,6 +235,7 @@ impl PageNamer for Unavailable {
 /// benchmark measures exactly what the host runs without making the engine's types public. Not
 /// for anything else.
 pub mod benchmark {
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
     use anyhow::{Context as _, Result};
@@ -382,7 +383,7 @@ pub mod benchmark {
             serde_json::from_value(facts.clone()).context("facts")?,
             parameters.clone(),
         )?;
-        let coverage = match_intent(&candidates, &input, &op, &Default::default());
+        let coverage = match_intent(&candidates, &input, &op, &BTreeSet::new());
         let assessment = assess(&op);
         let decision = decide(&op, &assessment, &coverage, &[]).decision;
         let (decided, asks) = match &decision {

@@ -37,6 +37,10 @@ fn load<T: DeserializeOwned>((name, text): (&str, &str), validate: fn(&T) -> Res
     value
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "has the validator signature `load` takes"
+)]
 fn valid<T>(_: &T) -> Result<()> {
     Ok(())
 }
@@ -1510,6 +1514,7 @@ mod tests {
     /// vocabulary, an unknown word and a renamed reason code are all build defects.
     #[test]
     fn contracts_permissions_table_is_complete_and_strict() {
+        type Change<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
         let edit = |change: &dyn Fn(&mut serde_json::Value)| -> Result<()> {
             let mut v = permissions_json();
             change(&mut v);
@@ -1520,7 +1525,6 @@ mod tests {
         let unknown = PERMISSIONS.vocabulary.unknown_category.clone();
         let resource = PERMISSIONS.resources.keys().next().unwrap().clone();
         let reason = wire_name(&Reason::OwnerProhibited);
-        type Change<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
         let cases: Vec<(&str, Change)> = vec![
             (
                 "missing effect",

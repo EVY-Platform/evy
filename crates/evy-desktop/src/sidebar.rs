@@ -136,7 +136,7 @@ impl Sidebar {
             cx.notify();
         }
         if self.host_id != host_id {
-            self.host_id = host_id.to_owned();
+            host_id.clone_into(&mut self.host_id);
             let generation = self.requests.retarget(true);
             self.dispatch(generation, cx);
         }

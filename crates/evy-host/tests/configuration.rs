@@ -151,8 +151,8 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
     if let Some(rel) = &expect.data_dir_under_home {
         assert!(
             host.data_dir().ends_with(rel),
-            "{why}: {:?}",
-            host.data_dir()
+            "{why}: {}",
+            host.data_dir().display()
         );
     }
 }
@@ -284,16 +284,16 @@ async fn invalid_config_creates_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("host");
     let agent = env!("CARGO_BIN_EXE_evy-fake-agent");
-    let adapters = RuntimeKind::ALL
-        .into_iter()
-        .map(|kind| {
-            let fake = FakeAdapter::new(kind, tmp.path().join(kind.as_str()), agent);
-            (
-                kind,
-                std::sync::Arc::new(fake) as std::sync::Arc<dyn RuntimeAdapter>,
-            )
-        })
-        .collect();
+    let adapters =
+        RuntimeKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let fake: std::sync::Arc<dyn RuntimeAdapter> = std::sync::Arc::new(
+                    FakeAdapter::new(kind, tmp.path().join(kind.as_str()), agent),
+                );
+                (kind, fake)
+            })
+            .collect();
     let parts = EngineParts::new(
         adapters,
         std::sync::Arc::new(NoopModelManager::new()),

@@ -80,6 +80,10 @@ where
 
 /// One view's request bookkeeping (see the module docs).
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent request flags, not one state"
+)]
 pub struct Requests {
     generation: u64,
     in_flight: bool,

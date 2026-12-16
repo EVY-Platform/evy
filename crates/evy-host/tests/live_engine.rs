@@ -13,6 +13,7 @@
 //! 2B model with thinking off.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -142,16 +143,10 @@ impl Host {
         let handle: EngineHandle = match build {
             Build::App => Engine::start(config).expect("engine start"),
             Build::Parts(sync) => {
-                let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
-                    (
-                        RuntimeKind::Pi,
-                        Arc::new(PiAdapter::new(&config)) as Arc<dyn RuntimeAdapter>,
-                    ),
-                    (
-                        RuntimeKind::Hermes,
-                        Arc::new(HermesAdapter::new(&config)) as Arc<dyn RuntimeAdapter>,
-                    ),
-                ]);
+                let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::new(&config));
+                let hermes: Arc<dyn RuntimeAdapter> = Arc::new(HermesAdapter::new(&config));
+                let adapters =
+                    HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
                 let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(
                     &config.settings,
                     &config.layout(),
@@ -214,8 +209,8 @@ impl Host {
             match tokio::time::timeout_at(deadline, self.events.recv()).await {
                 Ok(Some(e)) => self.record(e),
                 Ok(None) => panic!("[{}] event channel closed waiting for {what}", self.name),
-                Err(_) => panic!(
-                    "[{}] timed out after {limit:?} waiting for {what}; snapshot: {:#?}; last \
+                Err(elapsed) => panic!(
+                    "[{}] timed out after {limit:?} waiting for {what} ({elapsed}); snapshot: {:#?}; last \
                      events: {:#?}",
                     self.name,
                     self.snapshot.borrow(),
@@ -732,10 +727,11 @@ fn kill_runtime(dir: &Dir) {
 
 /// `pid: command line` of every runtime process of the host.
 fn runtime_processes(dir: &Dir) -> String {
-    processes_under(std::slice::from_ref(&dir.path))
-        .into_iter()
-        .map(|(pid, cmd)| format!("{pid}: {cmd}\n"))
-        .collect()
+    let mut text = String::new();
+    for (pid, cmd) in processes_under(std::slice::from_ref(&dir.path)) {
+        writeln!(text, "{pid}: {cmd}").unwrap();
+    }
+    text
 }
 
 /// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps

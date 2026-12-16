@@ -1165,17 +1165,16 @@ pub(crate) fn assess(op: &Operation) -> Assessment {
     let reached = op.destination().place() != Place::Unknown;
     let action = match (effect, audience) {
         (Some(effect), Some(audience)) if reached => {
-            let by_effect = match sensitivity {
-                Some(sensitivity) => effect.outcome(sensitivity).action,
+            let by_effect = if let Some(sensitivity) = sensitivity {
+                effect.outcome(sensitivity).action
+            } else {
                 // With the resource unresolved, only an effect rated the same whatever it
                 // touches has a known label.
-                None => {
-                    let all = Sensitivity::ALL.map(|s| effect.outcome(s).action);
-                    if all.iter().all(|label| *label == all[0]) {
-                        all[0]
-                    } else {
-                        ActionLabel::Unknown
-                    }
+                let all = Sensitivity::ALL.map(|s| effect.outcome(s).action);
+                if all.iter().all(|label| *label == all[0]) {
+                    all[0]
+                } else {
+                    ActionLabel::Unknown
                 }
             };
             match (by_effect, audience.action) {
@@ -1422,9 +1421,8 @@ fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
     let mut named = PathBuf::new();
     for part in Path::new(&target).components() {
         match part {
-            Component::CurDir => (),
             Component::ParentDir if !named.pop() => return Some(true),
-            Component::ParentDir => (),
+            Component::CurDir | Component::ParentDir => (),
             _ => named.push(part),
         }
     }
@@ -2740,8 +2738,8 @@ pub(crate) mod tests {
             case.runtime,
             &request,
             &gate.workspace,
-            &Default::default(),
-            &Default::default(),
+            &crate::engine::facts::Pages::default(),
+            &crate::engine::facts::Subjects::default(),
         );
         Operation::new(
             case.name.as_str(),

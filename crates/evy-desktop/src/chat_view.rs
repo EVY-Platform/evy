@@ -33,7 +33,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariants},
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
     message_scroller::{MessageScroller, MessageScrollerState},
@@ -126,6 +126,10 @@ struct OpenRead {
     pending_count: usize,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent view flags, not one state"
+)]
 pub struct ChatView {
     settings: &'static DesktopSettings,
     commands: UnboundedSender<Command>,
@@ -215,7 +219,7 @@ impl ChatView {
             engine_gone: false,
             debug_open: false,
             rows: Vec::new(),
-            approvals: Default::default(),
+            approvals: approval::Approvals::default(),
             scroller,
             composer,
             _subscriptions: subscriptions,
@@ -1256,7 +1260,7 @@ impl ChatView {
                             .hover(|s| s.text_color(t.palette.secondary_foreground))
                     })
                     .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ToggleDebugPanel), cx)
+                        window.dispatch_action(Box::new(ToggleDebugPanel), cx);
                     })
                     .child(format!("Debug {}", debug_hint(self.settings)))
                     .test_support(),
@@ -1290,7 +1294,7 @@ impl ChatView {
             Button::new("show-reply")
                 .small()
                 .label(if asking { "Answer EVY" } else { "Show reply" })
-                .when(asking, |b| b.primary())
+                .when(asking, ButtonVariants::primary)
                 .on_click(cx.listener(|this, _, window, cx| this.show_hidden_reply(window, cx)))
         });
         let send = (!stop && link.is_none()).then(|| {

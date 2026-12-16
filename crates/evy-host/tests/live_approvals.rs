@@ -763,6 +763,26 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
+    /// Until the turn ends; whether it was cancelled.
+    async fn turn_end(host: &mut EngineHandle) -> bool {
+        tokio::time::timeout(TIMING.live(), async {
+            loop {
+                match host.events.recv().await.expect("engine closed") {
+                    Event::TurnFinished { .. } => return false,
+                    Event::TurnFailed {
+                        cancelled, error, ..
+                    } => {
+                        assert!(cancelled, "the turn failed: {error}");
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the turn ended")
+    }
+
     let script = Scripted::new(scenarios(kind));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
@@ -790,25 +810,6 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     let prompt = |host: &EngineHandle, name: &str| {
         send_prompt(host, None, &scenarios(kind)[name].prompt);
     };
-    /// Until the turn ends; whether it was cancelled.
-    async fn turn_end(host: &mut EngineHandle) -> bool {
-        tokio::time::timeout(TIMING.live(), async {
-            loop {
-                match host.events.recv().await.expect("engine closed") {
-                    Event::TurnFinished { .. } => return false,
-                    Event::TurnFailed {
-                        cancelled, error, ..
-                    } => {
-                        assert!(cancelled, "the turn failed: {error}");
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        })
-        .await
-        .expect("the turn ended")
-    }
     let gone = |pid: String| async move {
         let deadline = std::time::Instant::now() + TIMING.timeout();
         while alive(&pid) && std::time::Instant::now() < deadline {

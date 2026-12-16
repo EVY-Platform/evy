@@ -7,6 +7,7 @@
 //! overrides are cleared, and the packaged default Ollama port is held while it is free so a
 //! request that ignored the override would be counted.
 
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -182,9 +183,9 @@ impl ModelFixture {
         let state = Arc::new(FixtureState {
             model: settings.model().id().to_owned(),
             context: settings.model().ollama_context(),
-            completions: Default::default(),
-            advertised: Default::default(),
-            bodies: Default::default(),
+            completions: AtomicUsize::default(),
+            advertised: Mutex::default(),
+            bodies: Mutex::default(),
             script,
         });
         let routes = &SERVER.ollama.routes;
@@ -368,7 +369,7 @@ fn openai_reply(request: &Value, model: &str, message: Value, finish: &str) -> R
             "id": completion.id, "object": "chat.completion.chunk", "created": ollama.created, "model": model,
             "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
         });
-        body.push_str(&format!("data: {event}\n\n"));
+        write!(body, "data: {event}\n\n").unwrap();
     }
     body.push_str("data: [DONE]\n\n");
     ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
