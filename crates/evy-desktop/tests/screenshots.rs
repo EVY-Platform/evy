@@ -13,6 +13,8 @@
 //! Hermes on this machine, the shared Ollama, real sync on loopback) into `target/screenshots/live/`;
 //! see the `live` module.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -304,8 +306,8 @@ impl Scene {
             app.update(cx, |a, cx| {
                 a.chat()
                     .clone()
-                    .update(cx, |chat, cx| chat.open(Some(id), window, cx))
-            })
+                    .update(cx, |chat, cx| chat.open(Some(id), window, cx));
+            });
         })?;
         self.cx.run_until_parked();
         Ok(())
@@ -384,7 +386,7 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Default::default(),
+                    origin: gpui::Point::default(),
                     size: size(px(w), px(h)),
                 })),
                 focus: false,
@@ -535,7 +537,10 @@ fn add_conversation(store: &Store, origin: &str, id: &str, title: &str, at: i64)
         .expect("append conversation");
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a test helper that spells out every column of a turn"
+)]
 fn add_turn(
     store: &Store,
     origin: &str,
@@ -701,6 +706,10 @@ fn log_lines(scene: &Scene) {
 // ---- scenes -------------------------------------------------------------------------------------
 
 /// First launch: no chats, runtime ready, the empty state.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "has the signature every scene function shares"
+)]
 fn scene_empty(_scene: &mut Scene) -> Result<()> {
     Ok(())
 }
@@ -880,13 +889,13 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
     scene.cx.update_window(scene.window, |_, window, cx| {
         let composer = app.read(cx).chat().read(cx).composer().clone();
         composer.update(cx, |state, cx| {
-            state.set_value("Remind me of the code on Friday morning", window, cx)
+            state.set_value("Remind me of the code on Friday morning", window, cx);
         });
     })?;
     Ok(())
 }
 
-/// Native full screen on a 16" MacBook Pro (1728×1117) with the debug panel open.
+/// Native full screen on a 16" `MacBook` Pro (1728×1117) with the debug panel open.
 fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 4);
     let snapshot = rich_snapshot(&scene.store);
@@ -1430,7 +1439,7 @@ mod live {
                             } => Some(Reply {
                                 text: text.to_string(),
                                 runtime: *runtime,
-                                from: from.as_ref().map(|f| f.to_string()),
+                                from: from.as_ref().map(ToString::to_string),
                             }),
                             _ => None,
                         })
@@ -1464,7 +1473,7 @@ mod live {
                     "debug-sections",
                     gpui::ScrollDelta::Pixels(gpui::point(Pixels::ZERO, px(-by))),
                     cx,
-                )
+                );
             })?;
             cx.run_until_parked();
             Ok(())
@@ -1518,7 +1527,7 @@ mod live {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
+                        origin: gpui::Point::default(),
                         size: size(px(FX.windows.default.width), px(FX.windows.default.height)),
                     })),
                     focus: false,
@@ -1590,7 +1599,7 @@ mod live {
                 snapshot,
             });
         }
-        let [a, b] = <[Live; 2]>::try_from(hosts).map_err(|_| anyhow!("two hosts"))?;
+        let [a, b] = <[Live; 2]>::try_from(hosts).map_err(|_hosts| anyhow!("two hosts"))?;
 
         let result = scenes(&mut cx, &a, &b, out);
 
@@ -1598,7 +1607,7 @@ mod live {
         // runtime process is left.
         for host in [&a, &b] {
             let app = host.app.clone();
-            cx.update(|cx| app.update(cx, |a, cx| a.begin_shutdown(cx)));
+            cx.update(|cx| app.update(cx, AppView::begin_shutdown));
         }
         let finished = |cx: &mut HeadlessAppContext| {
             [&a, &b].iter().all(|h| {
