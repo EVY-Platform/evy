@@ -190,6 +190,7 @@ impl HermesAdapter {
     }
 
     /// The permission route the gate asks (the engine passes Hermes' adapter credential).
+    #[must_use]
     pub fn with_gate(mut self, gate: GateEndpoint) -> Self {
         self.gate = Some(gate);
         self
@@ -197,6 +198,7 @@ impl HermesAdapter {
 
     /// The same adapter with another host environment: what the runtime inherits and the owner's
     /// own `HOME` and `PATH` a command gets (tests that give commands a stand-in home).
+    #[must_use]
     pub fn with_host(mut self, host: install::HostEnvironment) -> Self {
         self.installer = self.installer.with_host(host);
         self
@@ -382,7 +384,7 @@ impl HermesAdapter {
 
     /// Starts the gateway in its own process group, its output appended to its log, and records
     /// it.
-    async fn run_gateway(&self, spec: &LaunchSpec, installed: &Installed) -> Result<Gateway> {
+    fn run_gateway(&self, spec: &LaunchSpec, installed: &Installed) -> Result<Gateway> {
         let log_path = self.layout.logs_dir().join(&LAUNCH.log);
         std::fs::create_dir_all(self.layout.logs_dir())
             .with_context(|| format!("creating {}", self.layout.logs_dir().display()))?;
@@ -594,7 +596,7 @@ impl RuntimeAdapter for HermesAdapter {
         // (such as a command exception) and checks the gate again.
         let specs = self.launch_from(&installed, &log)?;
         let started = Instant::now();
-        let gateway = self.run_gateway(&specs.gateway, &installed).await?;
+        let gateway = self.run_gateway(&specs.gateway, &installed)?;
         let group = gateway.group;
         *self.gateway.lock().await = Some(gateway);
         log.info(
@@ -1371,10 +1373,7 @@ mod tests {
         let specs = crashed
             .launch_from(&installed, &LogSink::discard())
             .unwrap();
-        let mut gateway = crashed
-            .run_gateway(&specs.gateway, &installed)
-            .await
-            .unwrap();
+        let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
         let group = gateway.group;
         tokio::spawn(async move {
             let _ = gateway.child.wait().await;

@@ -130,6 +130,7 @@ impl PiAdapter {
     }
 
     /// The permission route the gate asks (the engine passes Pi's adapter credential).
+    #[must_use]
     pub fn with_gate(mut self, gate: GateEndpoint) -> Self {
         self.gate = Some(gate);
         self
@@ -137,6 +138,7 @@ impl PiAdapter {
 
     /// The same adapter with another host environment: what the runtime inherits and the owner's
     /// own `HOME` and `PATH` a command gets (tests that give commands a stand-in home).
+    #[must_use]
     pub fn with_host(mut self, host: install::HostEnvironment) -> Self {
         self.installer = self.installer.with_host(host);
         self

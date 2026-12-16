@@ -60,6 +60,7 @@ impl RuntimeKind {
     }
 
     /// The other runtime.
+    #[must_use]
     pub fn other(self) -> RuntimeKind {
         match self {
             RuntimeKind::Pi => RuntimeKind::Hermes,

@@ -167,6 +167,7 @@ impl EngineParts {
 
     /// Load the packaged classifier at startup, as [`Engine::start`] does. The library comes
     /// from `HostConfig::classifier_library`, else the data directory.
+    #[must_use]
     pub fn with_packaged_classifier(mut self) -> Self {
         self.classifier = ClassifierSource::Packaged;
         self
@@ -175,6 +176,7 @@ impl EngineParts {
     /// Answer the classifier from a script instead of the native models, for tests: an
     /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
     /// table's answer stands).
+    #[must_use]
     pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
         self.classifier = ClassifierSource::Ready(Arc::new(approval::ScriptedClassifier(script)));
         self
@@ -188,6 +190,7 @@ impl EngineParts {
     /// Answer what each web page is about from a script instead of a model, for tests: the
     /// page's address (without query or fragment) and title in, a subject word out (`None`: the
     /// naming fails, so the page is not established).
+    #[must_use]
     pub fn with_page_script(self, script: PageScript) -> Self {
         self.with_page_namer(Arc::new(approval::ScriptedPages(script)))
     }
@@ -203,6 +206,7 @@ impl EngineParts {
 
     /// Answer intent extraction from a script instead of a model, for tests: the owner's text
     /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
+    #[must_use]
     pub fn with_intent_script(self, script: IntentScript) -> Self {
         self.with_intent(Arc::new(approval::Scripted(script)))
     }

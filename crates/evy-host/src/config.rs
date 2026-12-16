@@ -115,6 +115,7 @@ impl HostConfig {
     }
 
     /// Use a resolved snapshot (from [`Settings::resolve`]).
+    #[must_use]
     pub fn with_settings(mut self, settings: Settings) -> Self {
         self.settings = Arc::new(settings);
         self

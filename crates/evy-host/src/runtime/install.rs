@@ -638,6 +638,7 @@ impl Installer {
     }
 
     /// The same installer with another host environment (tests).
+    #[must_use]
     pub fn with_host(mut self, host: HostEnvironment) -> Installer {
         self.host = host;
         self

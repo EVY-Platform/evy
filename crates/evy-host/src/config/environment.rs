@@ -48,6 +48,7 @@ impl Environment {
     }
 
     /// This environment plus one more variable (ignored unless allowlisted).
+    #[must_use]
     pub fn with(mut self, name: impl AsRef<str>, value: impl Into<OsString>) -> Self {
         let name = name.as_ref();
         if ENV.variables.iter().any(|v| v.name == name) {
@@ -57,6 +58,7 @@ impl Environment {
     }
 
     /// This environment without one variable.
+    #[must_use]
     pub fn without(mut self, name: impl AsRef<str>) -> Self {
         self.values.remove(name.as_ref());
         self
