@@ -695,12 +695,11 @@ impl PsResponse {
         self.models
             .iter()
             .find(|m| same_model(&m.name, model) || same_model(&m.model, model))
-            .map(|m| PsStatus {
+            .map_or_default(|m| PsStatus {
                 loaded: true,
                 runner: m.runner.clone(),
                 context_length: m.context_length,
             })
-            .unwrap_or_default()
     }
 }
 
@@ -1132,10 +1131,7 @@ mod tests {
         let real = tmp.path().join(&FX.serve.binary);
         std::fs::write(&real, "").unwrap();
         let missing = tmp.path().join(&FX.serve.missing[0]);
-        assert_eq!(
-            locate_binary(&[missing.clone(), real.clone()]),
-            Some(real.clone())
-        );
+        assert_eq!(locate_binary(&[missing.clone(), real.clone()]), Some(real));
         assert_eq!(locate_binary(&[missing]), None);
         // A directory named `ollama` is not a binary.
         assert_eq!(locate_binary(&[tmp.path().to_path_buf()]), None);

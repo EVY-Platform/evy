@@ -224,7 +224,7 @@ impl PermissionServer {
             .route(&PREFLIGHT.route, post(permission))
             .with_state(self.state.clone());
         self.task = Some(tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap()
+            axum::serve(listener, router).await.unwrap();
         }));
     }
 
@@ -346,9 +346,10 @@ async fn permission(
             let text = request.to_string();
             let decision = {
                 let rules = state.rules.lock().unwrap();
-                ordered_rule(&rules, &request, &text)
-                    .map(|rule| rule.decision.clone())
-                    .unwrap_or_else(|| state.fallback.lock().unwrap().clone())
+                ordered_rule(&rules, &request, &text).map_or_else(
+                    || state.fallback.lock().unwrap().clone(),
+                    |rule| rule.decision.clone(),
+                )
             };
             if decision != words.proceed {
                 state.log.lock().unwrap().calls.push(RouteCall::Prepare {

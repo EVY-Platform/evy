@@ -335,8 +335,7 @@ impl Host {
             reply
                 .error
                 .as_deref()
-                .map(|e| format!(" (failed: {e})"))
-                .unwrap_or_default()
+                .map_or_default(|e| format!(" (failed: {e})"))
         );
         reply
     }
@@ -462,7 +461,7 @@ async fn wait_turns(host: &mut Host, conversation_id: &str, n: usize) {
     let conv = conversation_id.to_owned();
     let store = host.store.clone();
     host.wait_snap(&format!("{n} turns in {conv}"), TIMING.sync(), |_| {
-        store.turns(&conv).map(|t| t.len()).unwrap_or(0) >= n
+        store.turns(&conv).map_or(0, |t| t.len()) >= n
     })
     .await;
     eprintln!(

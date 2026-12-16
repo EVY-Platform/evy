@@ -12,7 +12,7 @@ use crate::schedule::{Occurrence, Recurrence, Run, RunEvent, RunState, Schedule,
 
 pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Result<()> {
     ensure!(
-        schedule.revision > 0 && schedule.revision <= i64::MAX as u64,
+        schedule.revision > 0 && i64::try_from(schedule.revision).is_ok(),
         "invalid schedule revision"
     );
     ensure!(

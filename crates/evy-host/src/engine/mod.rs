@@ -832,7 +832,7 @@ impl Core {
             Some(line) = self.log_rx.recv() => Input::Log(line),
             ok = watch_changed(self.peers_rx.as_mut()) => Input::Peers(ok),
             ok = watch_changed(self.model_rx.as_mut()) => Input::Model(ok),
-            _ = sleep_until(deadline) => Input::Timer,
+            () = sleep_until(deadline) => Input::Timer,
         }
     }
 
@@ -884,7 +884,7 @@ impl Core {
                     .into_iter()
                     .filter_map(approval::selection)
                     .collect();
-                self.admit_prompt(conversation_id, text, selections, None)
+                self.admit_prompt(conversation_id, text, selections, None);
             }
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
@@ -893,7 +893,7 @@ impl Core {
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
             Command::ResolvePermission { request, decision } => {
-                self.resolve_permission(request, decision)
+                self.resolve_permission(request, decision);
             }
             Command::RevokeGrant { grant } => self.revoke_grant(grant),
             Command::Shutdown => {
@@ -1238,33 +1238,30 @@ impl Core {
     fn schedule_restart(&mut self, error: String) {
         let delays = self.backoff();
         let kind = self.kind;
-        match delays.get(self.restart_failures) {
-            Some(delay) => {
-                self.log.info(
-                    Component::Engine,
-                    format!(
-                        "restarting {kind} in {} ms (attempt {} of {})",
-                        delay.as_millis(),
-                        self.restart_failures + 1,
-                        delays.len()
-                    ),
-                );
-                self.runtime = Runtime::Backoff {
-                    until: Instant::now() + *delay,
-                };
-            }
-            None => {
-                self.log.error(
-                    Component::Engine,
-                    format!(
-                        "{kind} could not be restarted after {} attempts",
-                        delays.len()
-                    ),
-                );
-                self.runtime = Runtime::Failed {
-                    error: format!("{kind} keeps stopping: {error}"),
-                };
-            }
+        if let Some(delay) = delays.get(self.restart_failures) {
+            self.log.info(
+                Component::Engine,
+                format!(
+                    "restarting {kind} in {} ms (attempt {} of {})",
+                    delay.as_millis(),
+                    self.restart_failures + 1,
+                    delays.len()
+                ),
+            );
+            self.runtime = Runtime::Backoff {
+                until: Instant::now() + *delay,
+            };
+        } else {
+            self.log.error(
+                Component::Engine,
+                format!(
+                    "{kind} could not be restarted after {} attempts",
+                    delays.len()
+                ),
+            );
+            self.runtime = Runtime::Failed {
+                error: format!("{kind} keeps stopping: {error}"),
+            };
         }
     }
 
@@ -1349,11 +1346,7 @@ impl Core {
             cancelling: t.cancelling,
             scheduled: t.scheduled.is_some(),
         });
-        self.snap.pending_approvals = self
-            .turn
-            .as_ref()
-            .map(|t| t.approvals.views())
-            .unwrap_or_default();
+        self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
         }
@@ -1628,7 +1621,7 @@ async fn sleep_until(deadline: Option<Instant>) {
 fn panic_message(panic: &(dyn Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "unknown panic".to_owned())
 }

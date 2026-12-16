@@ -401,8 +401,7 @@ impl Agent {
             };
             let cwd = open
                 .get(id)
-                .map(|s| s.cwd.clone())
-                .unwrap_or_else(|| self.args.state_dir.clone());
+                .map_or_else(|| self.args.state_dir.clone(), |s| s.cwd.clone());
             sessions.push(SessionInfo::new(id.to_owned(), cwd));
         }
         Ok(to_value(&ListSessionsResponse::new(sessions)))
@@ -775,8 +774,7 @@ impl Agent {
         let sessions = self.sessions.lock().unwrap();
         let messages = sessions
             .get(session_id)
-            .map(|s| s.messages.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|s| s.messages.as_slice());
         let needle = fill(&replies.recall_needle, &[("key", &key.to_lowercase())]);
         let user = &FAKE.session_files.user_role;
         let trim: Vec<char> = replies.recall_trim.chars().collect();

@@ -164,7 +164,7 @@ async fn server() -> Server {
     let app = Router::new()
         .route("/{name}", get(handler))
         .with_state((Arc::new(files), served.clone()));
-    let loopback = crate::config::Settings::defaults().host().tool_bind().ip();
+    let loopback = Settings::defaults().host().tool_bind().ip();
     let listener = tokio::net::TcpListener::bind((loopback, 0)).await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {

@@ -217,7 +217,7 @@ async fn live_intent_benchmark() {
     let probe = bench::probe(&settings).await;
     let (prompt_version, schema_version) = bench::versions();
     let system = sysinfo::System::new_all().ok();
-    let cpus = system.as_ref().map(|s| s.cpus());
+    let cpus = system.as_ref().map(sysinfo::System::cpus);
     let cpu = cpus.and_then(|c| c.first()).map(|c| c.brand().to_owned());
     let mut header = json!({
         "model": model,

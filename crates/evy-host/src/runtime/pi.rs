@@ -174,7 +174,7 @@ impl PiAdapter {
             self.gate.as_ref(),
             self.timing,
             &GateLaunch {
-                workspace: workspace.clone(),
+                workspace,
                 program: None,
                 commands: CommandEnvironment::owner(
                     RuntimeKind::Pi,
@@ -294,7 +294,10 @@ impl PiAdapter {
     }
 
     fn log(&self) -> LogSink {
-        self.log.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Write the EVY-managed config files and create Pi's folders.
@@ -331,7 +334,11 @@ impl PiAdapter {
 
     /// Ends the running pi-acp's process group: SIGTERM, the stop wait, then SIGKILL.
     async fn end_group(&self) {
-        let group = self.group.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let group = self
+            .group
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(group) = group
             && !process::stop_group(group, self.lifecycle.stop_wait, self.lifecycle.stop_poll).await
         {
@@ -396,8 +403,8 @@ impl RuntimeAdapter for PiAdapter {
             .and_then(|installed| self.spec(&installed, None).ok());
         RuntimeDescription {
             kind: RuntimeKind::Pi,
-            install: dir.map(|d| d.display().to_string()).unwrap_or_default(),
-            command: command.map(|spec| spec.describe()).unwrap_or_default(),
+            install: dir.map_or_default(|d| d.display().to_string()),
+            command: command.map_or_default(|spec| spec.describe()),
             session_cwd: self.workspace().display().to_string(),
             versions: plan
                 .and_then(|plan| plan.versions().ok())
@@ -421,7 +428,10 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
-        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log.clone();
+        *self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = log.clone();
         // A pi-acp an earlier start (or a crashed host) left running.
         self.stop().await?;
         // Verified before anything runs from it.
@@ -432,11 +442,14 @@ impl RuntimeAdapter for PiAdapter {
             RuntimeKind::Pi.as_str(),
             format!("starting {}", spec.describe()),
         );
-        let (conn, info) = crate::acp::AcpConnection::spawn(spec.command(), log.clone(), &self.acp)
+        let (conn, info) = AcpConnection::spawn(spec.command(), log.clone(), &self.acp)
             .await
             .context("starting Pi")?;
         if let Some(pid) = conn.pid() {
-            *self.group.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+            *self
+                .group
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pid);
             let marker = path_text(installed.dir())?;
             if let Err(e) =
                 ProcessRecord::new(pid, marker).and_then(|r| r.write(&self.record_path()))
@@ -524,7 +537,10 @@ impl RuntimeAdapter for PiAdapter {
     }
 
     async fn cleanup(&self, log: LogSink) -> Result<()> {
-        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log;
+        *self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
         self.end_recorded().await
     }
 }

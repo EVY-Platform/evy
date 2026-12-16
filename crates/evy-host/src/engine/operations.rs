@@ -1695,7 +1695,7 @@ mod tests {
                 &send,
                 &Event {
                     kind: Some(Kind::Action),
-                    category: category.clone(),
+                    category,
                     source: Source::Policy,
                     verdict: Verdict::Requested,
                     reason: Some(AuditReason::Policy(Reason::ConsequentialAction)),
@@ -1761,7 +1761,7 @@ mod tests {
         }
         // Every outcome and source reads as a sentence about the subject.
         let subject = &PERMISSION_STORE.history.subjects[category(&op("x", "send")).as_str()];
-        for outcome in crate::contracts::PERMISSION_STORE.outcomes.iter() {
+        for outcome in &PERMISSION_STORE.outcomes {
             for source in Source::ALL {
                 for kind in [None, Some(Kind::Access), Some(Kind::Action)] {
                     let checks = CheckSource::ALL.map(Some);

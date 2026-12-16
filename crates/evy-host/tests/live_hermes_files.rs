@@ -278,9 +278,11 @@ fn answer_new(host: &EngineHandle, asked: &mut Vec<Asked>) {
             .collect::<Vec<_>>()
     );
     for question in fresh {
-        if question.question == QUESTIONS.read {
-            panic!("a read asked the owner: {}", question.details);
-        }
+        assert!(
+            question.question != QUESTIONS.read,
+            "a read asked the owner: {}",
+            question.details
+        );
         assert_eq!(
             question.question, QUESTIONS.edit,
             "unexpected question: {}",

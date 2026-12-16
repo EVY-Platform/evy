@@ -111,14 +111,11 @@ impl Environment {
 
     /// A `PATH`-style list, in order; empty entries are skipped (they would mean the cwd).
     pub(crate) fn search_path(&self, target: EnvTarget) -> Vec<PathBuf> {
-        self.raw(target)
-            .1
-            .map(|v| {
-                std::env::split_paths(v)
-                    .filter(|dir| !dir.as_os_str().is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.raw(target).1.map_or_default(|v| {
+            std::env::split_paths(v)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .collect()
+        })
     }
 }
 

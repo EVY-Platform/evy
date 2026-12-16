@@ -93,7 +93,7 @@ pub struct AgentInfo {
     pub version: String,
     pub protocol_version: u32,
     /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
-    pub capabilities: serde_json::Value,
+    pub capabilities: Value,
 }
 
 /// One ordered stream per prompt. `Done` is always last; nothing follows it, and the stream always
@@ -640,7 +640,12 @@ impl AcpConnection {
     }
 
     fn kill_child(&self) {
-        if let Some(kill) = self.kill.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(kill) = self
+            .kill
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
             let _ = kill.send(());
         }
     }
@@ -708,7 +713,9 @@ impl Shared {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -885,7 +892,7 @@ impl Dispatcher {
                         .as_mut()
                         .reset(tokio::time::Instant::now() + self.shared.settings.drain_after_exit);
                 }
-                _ = &mut drain_deadline => break, // exited but stdout held open elsewhere
+                () = &mut drain_deadline => break, // exited but stdout held open elsewhere
             }
         }
         let reason = match exit_reason {
@@ -933,24 +940,23 @@ impl Dispatcher {
         if line.is_empty() {
             return;
         }
-        let message: Value = match serde_json::from_str(line) {
-            Ok(Value::Object(map)) => Value::Object(map),
-            _ => {
-                self.log.warn(
-                    Component::Acp,
-                    format!(
-                        "agent stdout line is not JSON-RPC, skipped: {}",
-                        clip(line, self.shared.settings.limits.clip_bytes)
-                    ),
-                );
-                return;
-            }
+        let message: Value = if let Ok(Value::Object(map)) = serde_json::from_str(line) {
+            Value::Object(map)
+        } else {
+            self.log.warn(
+                Component::Acp,
+                format!(
+                    "agent stdout line is not JSON-RPC, skipped: {}",
+                    clip(line, self.shared.settings.limits.clip_bytes)
+                ),
+            );
+            return;
         };
         let method = message.get("method").and_then(Value::as_str);
         let id = message.get("id").filter(|id| !id.is_null());
         match (method, id) {
             (Some(method), Some(id)) => {
-                self.handle_request(method, id.clone(), &message, line.len())
+                self.handle_request(method, id.clone(), &message, line.len());
             }
             (Some(method), None) => self.handle_notification(method, &message),
             (None, Some(id)) => self.handle_response(id, &message),
@@ -1303,19 +1309,20 @@ impl Dispatcher {
                     }
                 }
             }
-            "usage_update" => match (
-                update.get("used").and_then(Value::as_u64),
-                update.get("size").and_then(Value::as_u64),
-            ) {
-                (Some(used), Some(size)) => Some(TurnEvent::Usage { used, size }),
-                _ => {
+            "usage_update" => {
+                if let (Some(used), Some(size)) = (
+                    update.get("used").and_then(Value::as_u64),
+                    update.get("size").and_then(Value::as_u64),
+                ) {
+                    Some(TurnEvent::Usage { used, size })
+                } else {
                     self.log.warn(
                         Component::Acp,
                         format!("malformed usage_update ignored: {update}"),
                     );
                     None
                 }
-            },
+            }
             _ => {
                 // Known variants we do not stream (plans, user chunks, …) are
                 // routine; anything the v1 schema does not know is worth a warning.
@@ -1349,7 +1356,7 @@ async fn watch_reader(
     ended: oneshot::Receiver<()>,
 ) {
     tokio::select! {
-        _ = stream.closed() => {}
+        () = stream.closed() => {}
         _ = ended => return,
     }
     // Not kept past this point: the stream ends when its last sender is dropped.
@@ -1910,7 +1917,7 @@ mod tests {
         assert_eq!(
             seen(&mut rx),
             [
-                TurnEvent::PermissionWithdrawn(request.key.clone()),
+                TurnEvent::PermissionWithdrawn(request.key),
                 TurnEvent::Done(TurnOutcome::EndTurn)
             ]
         );
@@ -1958,10 +1965,7 @@ mod tests {
         w.ask(&p.ids.number, &p.request);
         let first = asked(&mut rx);
         w.ask(&p.ids.number, &p.request);
-        assert_eq!(
-            seen(&mut rx),
-            [TurnEvent::PermissionWithdrawn(first.key.clone())]
-        );
+        assert_eq!(seen(&mut rx), [TurnEvent::PermissionWithdrawn(first.key)]);
         let written = w.written();
         assert_eq!(written.len(), 2, "{written:?}");
         assert!(is_cancel_of(&written[0], &p.session), "{written:?}");

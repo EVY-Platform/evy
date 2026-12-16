@@ -675,7 +675,7 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
-    let script = harness::Scripted::new(scenarios(kind));
+    let script = Scripted::new(scenarios(kind));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
     let runtimes = RuntimeGuard::new([&dir.path]);
@@ -763,7 +763,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
-    let script = harness::Scripted::new(scenarios(kind));
+    let script = Scripted::new(scenarios(kind));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
     let runtimes = RuntimeGuard::new([&dir.path]);

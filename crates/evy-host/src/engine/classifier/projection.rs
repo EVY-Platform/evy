@@ -390,12 +390,11 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
     let place_key = wire_name(&facts.destination.place());
     let place = pick(&route.places, &rules.places, &place_key, kind)
         .ok_or_else(|| named("place", &place_key))?;
-    let audience = match &place.audience_change {
-        Some(audience) => audience,
-        None => {
-            let key = wire_name(&facts.audience);
-            (rules.audiences.get(&key)).ok_or_else(|| named("audience", &key))?
-        }
+    let audience = if let Some(audience) = &place.audience_change {
+        audience
+    } else {
+        let key = wire_name(&facts.audience);
+        (rules.audiences.get(&key)).ok_or_else(|| named("audience", &key))?
     };
     let visibility = wire_name(&facts.resource.visibility);
     let authentication = (route.visibility.get(&visibility))
@@ -771,7 +770,7 @@ mod tests {
                 "an override's kind",
                 Box::new(|v| {
                     v["routes"]["browser"]["places"]["owner@teleport"] =
-                        v["places"]["owner"].clone()
+                        v["places"]["owner"].clone();
                 }),
             ),
             (
@@ -885,7 +884,7 @@ mod tests {
             case("a form submission").vector
         );
         assert_eq!(
-            super::super::features::columns().count(),
+            features::columns().count(),
             case("a form submission").vector.len()
         );
         assert!(capture::check(&["file".to_owned()]).is_err());
@@ -914,9 +913,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             captured.features,
-            super::super::features::columns()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
+            features::columns().map(str::to_owned).collect::<Vec<_>>()
         );
         assert!(!captured.operations.is_empty());
         for operation in &captured.operations {

@@ -483,7 +483,7 @@ mod tests {
         }
     }
 
-    /// PyYAML reads YAML 1.1, where a bare `off` is false: string values must stay quoted.
+    /// `PyYAML` reads YAML 1.1, where a bare `off` is false: string values must stay quoted.
     #[test]
     fn hermes_strings_stay_strings_for_yaml_1_1_readers() {
         let text = render_hermes(Settings::defaults().model(), None, None).unwrap();

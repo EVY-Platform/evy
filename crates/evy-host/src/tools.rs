@@ -86,7 +86,7 @@ impl ToolEndpoint {
 
     #[cfg(test)]
     fn from_fixture(which: &str) -> Self {
-        let f: serde_json::Value =
+        let f: Value =
             serde_json::from_str(include_str!("../../../config/fixtures/host/tools.json"))
                 .expect("tools fixture");
         Self {
@@ -476,7 +476,7 @@ mod tests {
     // Routing a call to the engine during a turn is covered by the engine tests.
     #[tokio::test]
     async fn lists_tools_only_for_an_authenticated_native_client() {
-        let settings = crate::config::Settings::defaults();
+        let settings = Settings::defaults();
         let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
         let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
@@ -522,7 +522,7 @@ mod tests {
             "../../../config/fixtures/host/compat/mcp.json"
         ))
         .unwrap();
-        let settings = crate::config::Settings::defaults();
+        let settings = Settings::defaults();
         let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
         let url = server.endpoint(RuntimeKind::Pi).url().to_owned();

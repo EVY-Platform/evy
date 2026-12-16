@@ -355,8 +355,7 @@ fn every_resource_and_fixture_has_a_reader() {
             .to_owned();
         let by_macro = file
             .strip_prefix(&contracts)
-            .ok()
-            .is_some_and(|name| readers.contains(&format!("resource!({name:?})")));
+            .is_ok_and(|name| readers.contains(&format!("resource!({name:?})")));
         if !by_macro && !readers.contains(&rel) {
             unread.push(rel);
         }

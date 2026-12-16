@@ -1190,10 +1190,7 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
 
     // Add peer: a bad ID is refused with a reason; a good one is sent and the input clears.
     cx.update(|window, cx| {
-        let delta = gpui::ScrollDelta::Pixels(gpui::point(
-            gpui::px(FX.debug_scroll.x),
-            gpui::px(FX.debug_scroll.y),
-        ));
+        let delta = gpui::ScrollDelta::Pixels(point(px(FX.debug_scroll.x), px(FX.debug_scroll.y)));
         window.scroll("debug-sections", delta, cx);
     });
     click(cx, "add-peer-input");
@@ -2037,7 +2034,7 @@ fn a_theme_override_restyles_every_view(
     custom: &mut TestAppContext,
 ) {
     let settings = settings_with(Os::current().unwrap(), |doc| {
-        merge(&mut doc["theme"], &FX.theme_override)
+        merge(&mut doc["theme"], &FX.theme_override);
     });
     let (_, packaged_cx, _fx) = open_app(packaged, ready_snapshot());
     packaged_cx.simulate_keystrokes(binding(desktop(), AppAction::ToggleDebugPanel));
@@ -2091,7 +2088,7 @@ fn remapped_bindings_trigger_their_actions_and_relabel_the_hints(
 }
 
 fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
-    let platform = cx.read(|cx| cx.platform_info());
+    let platform = cx.read(gpui::App::platform_info);
     cx.set_platform_info(gpui::PlatformInfo {
         os: match os {
             Os::Macos => gpui::OperatingSystem::Mac,
@@ -2645,7 +2642,7 @@ fn focus(cx: &mut VisualTestContext, id: &str) {
         if focused {
             return;
         }
-        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(Window::focus_next);
     }
     panic!("keyboard focus never reached {id}");
 }
@@ -2842,7 +2839,7 @@ fn approval_escapes_control_characters_visibly(cx: &mut TestAppContext) {
     assert_eq!(shown.facts[0].1, c.value_shown);
     assert_eq!(shown.details.as_deref(), Some(c.details_shown.as_str()));
     for text in [&shown.question, &shown.facts[0].1] {
-        assert!(!text.chars().any(|ch| ch.is_control()), "{text:?}");
+        assert!(!text.chars().any(char::is_control), "{text:?}");
     }
 }
 
@@ -3054,7 +3051,7 @@ fn approval_revoke_failure_can_be_retried(cx: &mut TestAppContext) {
         }]
     );
     fx.send(Event::GrantRevoked {
-        grant: grant.clone(),
+        grant,
         outcome: RevokeOutcome::Revoked,
     });
     cx.run_until_parked();
@@ -3165,7 +3162,7 @@ fn load_error(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Option<Strin
 }
 
 fn has_pending(app: &Entity<AppView>, cx: &mut VisualTestContext) -> bool {
-    chat(app, cx, |c| c.has_pending())
+    chat(app, cx, evy_desktop::chat_view::ChatView::has_pending)
 }
 
 fn open(id: &str) -> Asked {
@@ -3279,7 +3276,11 @@ fn a_peer_turn_and_then_my_commit_each_replace_nothing_twice(cx: &mut TestAppCon
         "streaming: Let me check",
     ];
     assert_eq!(summary(&rows(&app, cx)), shown, "once, above the stream");
-    assert!(chat(&app, cx, |c| c.is_replying()));
+    assert!(chat(
+        &app,
+        cx,
+        evy_desktop::chat_view::ChatView::is_replying
+    ));
 
     // My commit's StoreChanged comes before TurnFinished.
     add_turn(
@@ -3298,7 +3299,11 @@ fn a_peer_turn_and_then_my_commit_each_replace_nothing_twice(cx: &mut TestAppCon
     cx.run_until_parked();
     shown[5] = "evy[Pi]: Let me check.";
     assert_eq!(summary(&rows(&app, cx)), shown);
-    assert!(!chat(&app, cx, |c| c.is_replying()));
+    assert!(!chat(
+        &app,
+        cx,
+        evy_desktop::chat_view::ChatView::is_replying
+    ));
     assert!(!has_pending(&app, cx));
 }
 

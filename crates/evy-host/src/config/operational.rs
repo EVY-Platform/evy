@@ -61,8 +61,7 @@ impl Component {
         NAMES
             .iter()
             .find(|(c, _)| *c == self)
-            .map(|(_, name)| *name)
-            .unwrap_or_default()
+            .map_or_default(|(_, name)| *name)
     }
 }
 
@@ -626,7 +625,7 @@ mod tests {
     fn the_low_memory_level_is_half_the_enough_level() {
         let odd = &CASES.odd_memory;
         let s = Settings::defaults_with(|o| {
-            o.limits.host_rank.enough_memory_bytes = odd.enough_memory_bytes
+            o.limits.host_rank.enough_memory_bytes = odd.enough_memory_bytes;
         })
         .unwrap();
         assert_eq!(s.engine().host_rank.low_memory_bytes, odd.low_memory_bytes);
@@ -688,11 +687,13 @@ mod tests {
             ),
             (
                 "poll must not exceed the grace",
-                Box::new(move |o| o.timing.grace = o.timing.poll - overshoot),
+                Box::new(move |o| o.timing.grace = o.timing.poll.checked_sub(overshoot).unwrap()),
             ),
             (
                 "poll must not exceed the command timeout",
-                Box::new(move |o| o.timing.command_timeout = o.timing.poll - overshoot),
+                Box::new(move |o| {
+                    o.timing.command_timeout = o.timing.poll.checked_sub(overshoot).unwrap()
+                }),
             ),
             (
                 "approval timeout",

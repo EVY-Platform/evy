@@ -178,8 +178,7 @@ pub fn new_id() -> String {
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Conversation title derived from its first prompt: first non-empty line, whitespace collapsed,

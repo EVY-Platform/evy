@@ -334,7 +334,10 @@ impl HermesAdapter {
     }
 
     fn log(&self) -> LogSink {
-        self.log.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Write the EVY-managed profile config and create Hermes' folders. Overwrites the config
@@ -548,10 +551,8 @@ impl RuntimeAdapter for HermesAdapter {
             .and_then(|installed| self.specs(&installed, None).ok());
         RuntimeDescription {
             kind: RuntimeKind::Hermes,
-            install: dir.map(|d| d.display().to_string()).unwrap_or_default(),
-            command: command
-                .map(|specs| specs.gateway.describe())
-                .unwrap_or_default(),
+            install: dir.map_or_default(|d| d.display().to_string()),
+            command: command.map_or_default(|specs| specs.gateway.describe()),
             session_cwd: self.workspace().display().to_string(),
             versions: plan
                 .and_then(|plan| plan.versions().ok())
@@ -575,7 +576,10 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
-        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log.clone();
+        *self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = log.clone();
         // A supervised restart can find the gateway still running a turn (only the ACP process
         // died): stop it gracefully so it releases its session locks.
         self.stop_gateway().await?;
@@ -658,7 +662,10 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn cleanup(&self, log: LogSink) -> Result<()> {
-        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log;
+        *self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
         self.stop_gateway().await
     }
 }
@@ -1250,7 +1257,7 @@ mod tests {
             } else {
                 tokio::select! {
                     _ = &mut import => panic!("the stalled import finished"),
-                    _ = async {
+                    () = async {
                         while !staging.exists() {
                             tokio::time::sleep(TIMING.poll()).await;
                         }
@@ -1520,7 +1527,7 @@ mod tests {
                 .contains(&json!(t))
         }));
 
-        crate::runtime::install::remove_path(staged.dir()).unwrap();
+        install::remove_path(staged.dir()).unwrap();
         let specs = a.launch_from(&installed, &log).unwrap();
         assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
         assert_eq!(specs.gateway.env_value(&variable), None);

@@ -2592,12 +2592,11 @@ async fn synced_pair(
         },
     )
     .await;
-    let addrs: Vec<std::net::SocketAddr> =
-        std::fs::read_to_string(DataLayout::new(&dir_a).sync_addr())
-            .expect("sync.addr written")
-            .lines()
-            .map(|l| l.parse().unwrap())
-            .collect();
+    let addrs: Vec<SocketAddr> = std::fs::read_to_string(DataLayout::new(&dir_a).sync_addr())
+        .expect("sync.addr written")
+        .lines()
+        .map(|l| l.parse().unwrap())
+        .collect();
     assert!(!addrs.is_empty());
 
     let mut sync_b = SyncConfig::local_test(&FX.hosts.b);

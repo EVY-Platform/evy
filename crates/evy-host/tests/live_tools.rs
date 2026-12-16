@@ -1,4 +1,4 @@
-//! Packaged Pi/Hermes MCP check with deterministic OpenAI responses from a fixture Ollama on an
+//! Packaged Pi/Hermes MCP check with deterministic `OpenAI` responses from a fixture Ollama on an
 //! ephemeral loopback port, injected through `EVY_OLLAMA_URL` (ambient Ollama and model
 //! overrides are ignored). Installs the runtimes on first use; no model, accounts or free port
 //! needed.

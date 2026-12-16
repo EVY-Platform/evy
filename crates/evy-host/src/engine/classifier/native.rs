@@ -1,4 +1,4 @@
-//! The CatBoost 1.2.8 model library (`catboost/libs/model_interface/c_api.h`), bound by hand and
+//! The `CatBoost` 1.2.8 model library (`catboost/libs/model_interface/c_api.h`), bound by hand and
 //! loaded at runtime from a configured path, so the binary links and starts without it.
 //!
 //! The file's digest must be one the classifier contract pins before it is opened. Only the
@@ -308,7 +308,7 @@ impl Scorer for Models {
             .iter()
             .map(|row| row.iter().map(|v| v.as_ptr()).collect())
             .collect();
-        let cats: Vec<*const *const c_char> = rows.iter().map(|row| row.as_ptr()).collect();
+        let cats: Vec<*const *const c_char> = rows.iter().map(Vec::as_ptr).collect();
         // No float features: each document's float row is empty, never read.
         let floats: Vec<*const f32> = vec![NonNull::<f32>::dangling().as_ptr(); batch.len()];
         let mut out = vec![0.0_f64; batch.len() * calcer.classes];
@@ -440,11 +440,10 @@ mod tests {
     async fn classifier_starts_offline_from_the_data_directory() {
         let settings = crate::config::Settings::defaults().classifier().clone();
         let libraries = real_library().parent().unwrap().to_owned();
-        let classifier =
-            tokio::task::spawn_blocking(move || super::super::start(&settings, &libraries))
-                .await
-                .unwrap()
-                .unwrap_or_else(|e| panic!("{e}"));
+        let classifier = tokio::task::spawn_blocking(move || start(&settings, &libraries))
+            .await
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{e}"));
         let vector = FX.predictions[0].vector.clone();
         let got = classifier.predict_vector(vector).await.unwrap();
         for head in Head::ALL {

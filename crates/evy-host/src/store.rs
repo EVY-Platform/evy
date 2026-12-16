@@ -168,7 +168,9 @@ impl Store {
     fn lock(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave a half-applied transaction (it rolls back
         // on drop), so a poisoned lock is still safe to use.
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Run `f` in one immediate transaction; on success commit, then announce the records it
@@ -236,7 +238,7 @@ impl Store {
                 turn.conversation_id
             );
         }
-        let (_, records) = self.write(|tx| {
+        let ((), records) = self.write(|tx| {
             let mut records = Vec::with_capacity(2);
             if let Some(c) = conversation {
                 records.extend(append_conversation_if_absent(tx, origin, c)?);
@@ -607,7 +609,7 @@ fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {
             s.runtime.as_str(),
             s.session_id,
             s.seen_hash,
-            s.dirty as i64
+            i64::from(s.dirty)
         ],
     )?;
     Ok(())

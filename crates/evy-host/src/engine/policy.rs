@@ -1336,11 +1336,7 @@ fn rule(op: &Operation, joined: &Joined, coverage: &Coverage, grants: &[Grant]) 
     let known = assessment.category.is_known();
     let remember = risk < Risk::High && known;
     if risk < Risk::High {
-        if !known {
-            if required.iter().any(|r| r.source != CheckSource::Classifier) {
-                return Decision::Pause(Reason::UncertainCategory).into();
-            }
-        } else {
+        if known {
             required.retain(|r| {
                 let grant = (grants.iter())
                     .position(|g| !r.resolved && g.covers(op, &assessment.category, r.kind));
@@ -1353,6 +1349,8 @@ fn rule(op: &Operation, joined: &Joined, coverage: &Coverage, grants: &[Grant]) 
                     met,
                 };
             }
+        } else if required.iter().any(|r| r.source != CheckSource::Classifier) {
+            return Decision::Pause(Reason::UncertainCategory).into();
         }
     }
     let checks = (required.into_iter())
@@ -1533,8 +1531,7 @@ pub(crate) fn match_intent(
     // Words naming the verified kind of resource, which say nothing about which one it is.
     let kind = (op.resource().nature.as_deref())
         .filter(|nature| PERMISSIONS.resources.contains_key(*nature))
-        .map(words)
-        .unwrap_or_default();
+        .map_or_default(words);
     let labelled = |target: &BTreeSet<String>, wanted: fn(Relation) -> bool| {
         related
             .iter()
@@ -2134,7 +2131,10 @@ pub(crate) mod tests {
                                         }
                                         match &alone.decision {
                                             Decision::Deny(_) => {
-                                                assert_eq!(ruling.decision, alone.decision, "{why}")
+                                                assert_eq!(
+                                                    ruling.decision, alone.decision,
+                                                    "{why}"
+                                                );
                                             }
                                             Decision::Pause(_) => assert!(
                                                 matches!(
@@ -2650,7 +2650,7 @@ pub(crate) mod tests {
                 intent
                     .cases
                     .iter()
-                    .any(|c| { !c.covered.is_empty() == covers && c.prohibited == prohibits })
+                    .any(|c| { c.covered.is_empty() != covers && c.prohibited == prohibits })
             );
         }
         for case in &intent.cases {
@@ -2750,7 +2750,7 @@ pub(crate) mod tests {
                 ..gate.turn
             },
             derived.facts,
-            request.arguments.clone(),
+            request.arguments,
         )
         .unwrap()
     }

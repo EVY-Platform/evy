@@ -140,7 +140,7 @@ impl Core {
             && !self
                 .switch
                 .as_ref()
-                .is_some_and(|switch| switch.admission_closed())
+                .is_some_and(super::switch::Switch::admission_closed)
     }
 
     /// The local and remote hosts make the same choice from their current live offers. Wait for
@@ -149,7 +149,7 @@ impl Core {
         let peers = self
             .sync
             .as_ref()
-            .map_or_else(Vec::new, |sync| sync.scheduler_peers());
+            .map_or_else(Vec::new, super::super::sync::SyncService::scheduler_peers);
         let rank = self.can_dispatch_schedules().then(|| {
             self.host_rank
                 .borrow()
@@ -453,7 +453,7 @@ impl Core {
                 return Ok(json!({
                     "utc": format_utc_ms(now),
                     "local": local,
-                    "time_zone": zone.map(|zone| zone.name()),
+                    "time_zone": zone.map(Tz::name),
                 }));
             }
             Tool::List => {

@@ -384,7 +384,7 @@ pub(super) fn open_permissions(
             log.error(
                 Component::Engine,
                 format!("opening permissions failed, protected steps pause: {e}"),
-            )
+            );
         })
         .ok()?;
     let recovered = store
@@ -393,7 +393,7 @@ pub(super) fn open_permissions(
             log.error(
                 Component::Engine,
                 format!("recovering permissions failed, protected steps pause: {e}"),
-            )
+            );
         })
         .ok()?;
     if recovered.expired != 0 || recovered.unknown != 0 {
@@ -711,8 +711,8 @@ impl Core {
             return;
         };
         let mut named = Vec::new();
-        for gate in turn.approvals.ops.iter_mut() {
-            if !(gate.naming.as_ref()).is_some_and(|query| query.site == site) {
+        for gate in &mut turn.approvals.ops {
+            if (gate.naming.as_ref()).is_none_or(|query| query.site != site) {
                 continue;
             }
             gate.naming = None;
@@ -858,7 +858,7 @@ impl Core {
                         ),
                     );
                 }
-                self.begin_operation(id, authority, store_ok)
+                self.begin_operation(id, authority, store_ok);
             }
             Decision::Ask(_) if !store_ok => self.close_operation(
                 id,
@@ -1319,7 +1319,7 @@ impl Core {
         let question = approvals.questions.remove(at);
         match question.asks {
             Asks::Check { op, check } => {
-                self.answer_check(&op, check, decision, question.view.expires_at_ms)
+                self.answer_check(&op, check, decision, question.view.expires_at_ms);
             }
             Asks::Native {
                 key,
@@ -1786,21 +1786,15 @@ impl Core {
 
     /// Gates that hung up while waiting: their operations end, and their questions with them.
     pub(super) fn on_gate_left(&mut self) {
-        let left: Vec<String> = self
-            .turn
-            .as_ref()
-            .map(|turn| {
-                (turn.approvals.ops.iter())
-                    .filter(|g| match &g.state {
-                        OpState::Held { reply } | OpState::Asking { reply, .. } => {
-                            reply.is_closed()
-                        }
-                        _ => false,
-                    })
-                    .map(|g| g.op.id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
+            (turn.approvals.ops.iter())
+                .filter(|g| match &g.state {
+                    OpState::Held { reply } | OpState::Asking { reply, .. } => reply.is_closed(),
+                    _ => false,
+                })
+                .map(|g| g.op.id().to_owned())
+                .collect()
+        });
         for id in left {
             if let Some(turn) = self.turn.as_mut()
                 && turn
@@ -1845,7 +1839,7 @@ impl Core {
         // Cancel the calls and discard any result already queued.
         approvals.extraction = None;
         approvals.intent = Intent::None;
-        for gate in approvals.ops.iter_mut() {
+        for gate in &mut approvals.ops {
             gate.scoring = None;
         }
         if !approvals.questions.is_empty() {

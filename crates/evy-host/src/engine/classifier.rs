@@ -1,4 +1,4 @@
-//! Four CatBoost heads for access, action, risk and category, scoring every native operation.
+//! Four `CatBoost` heads for access, action, risk and category, scoring every native operation.
 //!
 //! [`projection`] turns the facts the host verified into the inputs, in the order shared with
 //! Python. [`bundle`] checks the packaged export, which the host embeds, before a worker loads
@@ -60,8 +60,7 @@ impl Head {
         NAMES
             .iter()
             .find(|(h, _)| *h == self)
-            .map(|(_, name)| *name)
-            .unwrap_or_default()
+            .map_or_default(|(_, name)| *name)
     }
 
     /// Position in [`Head::ALL`].
@@ -347,7 +346,7 @@ fn decide(policy: &HeadPolicy, probabilities: Vec<f64>, evidence_verified: bool)
     order.sort_by(|&a, &b| p[b].partial_cmp(&p[a]).unwrap_or(std::cmp::Ordering::Equal));
     let top = order.first().copied().unwrap_or_default();
     let best = p.get(top).copied().unwrap_or(f64::NAN);
-    let second = order.get(1).map(|&i| p[i]).unwrap_or_default();
+    let second = order.get(1).map_or_default(|&i| p[i]);
     let margin = best - second;
     let finite = !p.is_empty()
         && p.len() == policy.classes.len()
@@ -655,8 +654,7 @@ pub(crate) fn verified(vector: &[String]) -> bool {
 /// `root`: in Cargo's target directory, as the script finds it.
 pub fn fetched_library_dir(root: &Path) -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join(&CONTRACT.fetch.target));
+        .map_or_else(|| root.join(&CONTRACT.fetch.target), PathBuf::from);
     target.join(&CONTRACT.fetch.dir)
 }
 
@@ -763,12 +761,13 @@ mod tests {
     /// The pinned library for this platform: `EVY_TEST_CATBOOST_LIBRARY`, else where
     /// `scripts/fetch-classifier.sh` puts it. Missing, the test fails and says how to get it.
     pub(super) fn real_library() -> PathBuf {
-        let path = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
+        let path = std::env::var_os("EVY_TEST_CATBOOST_LIBRARY").map_or_else(
+            || {
                 let library = CONTRACT.this_library().unwrap();
                 fetched_library_dir(&repo()).join(&library.file)
-            });
+            },
+            PathBuf::from,
+        );
         assert!(
             path.is_file(),
             "no CatBoost library at {}: run {} (or set EVY_TEST_CATBOOST_LIBRARY)",
@@ -782,8 +781,7 @@ mod tests {
     /// tracked bundle the host embeds.
     pub(super) fn real_bundle() -> PathBuf {
         let dir = std::env::var_os("EVY_TEST_PERMISSION_BUNDLE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| repo().join("config/classifier/bundle"));
+            .map_or_else(|| repo().join("config/classifier/bundle"), PathBuf::from);
         let manifest = dir.join(&CONTRACT.manifest);
         assert!(
             manifest.is_file(),

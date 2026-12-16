@@ -357,7 +357,9 @@ impl FakeAdapter {
     }
 
     fn knobs(&self) -> MutexGuard<'_, Knobs> {
-        self.knobs.lock().unwrap_or_else(|e| e.into_inner())
+        self.knobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// `agentInfo.name` of the agents this adapter starts.

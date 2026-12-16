@@ -752,7 +752,7 @@ mod tests {
     });
 
     fn row(session: &str, ids: &[&str], dirty: bool) -> RuntimeSession {
-        let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+        let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
         RuntimeSession {
             conversation_id: FX.conversation.clone(),
             runtime: RuntimeKind::Pi,

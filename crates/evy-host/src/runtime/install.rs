@@ -321,18 +321,17 @@ impl Plan {
             let Step::Unpack { unpack: wanted, .. } = step else {
                 continue;
             };
-            let (archive, platform_name) = match recipe.archives.get(wanted) {
-                Some(archive) => (archive, None),
-                None => {
-                    let archive = toolchain
-                        .archives
-                        .get(wanted)
-                        .with_context(|| format!("{name} unpacks an unknown archive {wanted}"))?;
-                    let platform_name = names
-                        .get(wanted)
-                        .with_context(|| format!("{wanted} is not available for {platform}"))?;
-                    (archive, Some(platform_name.as_str()))
-                }
+            let (archive, platform_name) = if let Some(archive) = recipe.archives.get(wanted) {
+                (archive, None)
+            } else {
+                let archive = toolchain
+                    .archives
+                    .get(wanted)
+                    .with_context(|| format!("{name} unpacks an unknown archive {wanted}"))?;
+                let platform_name = names
+                    .get(wanted)
+                    .with_context(|| format!("{wanted} is not available for {platform}"))?;
+                (archive, Some(platform_name.as_str()))
             };
             let sha256 = match (&archive.sha256, platform_name) {
                 (Pinned::One(hash), _) => hash.clone(),
@@ -732,19 +731,17 @@ impl Installer {
             ..self.clone()
         };
         let _lock = lock(&this.installs.join(&TOOLCHAIN.layout.lock)).await?;
-        let installed = match this.locate(plan) {
-            Ok(installed) => installed,
-            Err(_) => {
-                let dir = plan.dir(&this.installs);
-                remove_path(&dir)?;
-                std::fs::create_dir_all(&dir)
-                    .with_context(|| format!("creating {}", dir.display()))?;
-                if let Err(error) = this.build(plan, &dir, progress).await {
-                    let _ = remove_path(&dir);
-                    return Err(error.context(format!("installing {}", plan.label)));
-                }
-                this.locate(plan)?
+        let installed = if let Ok(installed) = this.locate(plan) {
+            installed
+        } else {
+            let dir = plan.dir(&this.installs);
+            remove_path(&dir)?;
+            std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+            if let Err(error) = this.build(plan, &dir, progress).await {
+                let _ = remove_path(&dir);
+                return Err(error.context(format!("installing {}", plan.label)));
             }
+            this.locate(plan)?
         };
         this.tidy(plan, installed.dir())?;
         Ok(installed)
@@ -971,14 +968,13 @@ async fn command_output(
         .spawn()
         .with_context(|| format!("starting {program}"))?;
     let group = child.id();
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(output) => output.with_context(|| format!("running {program}")),
-        Err(_) => {
-            if let Some(group) = group {
-                super::process::signal_group(group, libc::SIGKILL);
-            }
-            bail!("{} took longer than {timeout:?}", argv.join(" "))
+    if let Ok(output) = tokio::time::timeout(timeout, child.wait_with_output()).await {
+        output.with_context(|| format!("running {program}"))
+    } else {
+        if let Some(group) = group {
+            super::process::signal_group(group, libc::SIGKILL);
         }
+        bail!("{} took longer than {timeout:?}", argv.join(" "))
     }
 }
 

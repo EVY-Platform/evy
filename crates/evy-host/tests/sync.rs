@@ -182,7 +182,7 @@ impl Host {
     async fn start(&mut self, peers: &[&str]) {
         assert!(self.sync.is_none(), "{} already started", self.name);
         let mut config = SyncConfig::local_test(self.name.clone());
-        config.peers = peers.iter().map(|p| p.to_string()).collect();
+        config.peers = peers.iter().map(ToString::to_string).collect();
         config.bind_addr = Some(FX.bind);
         config.settings = self.settings.clone();
         let log = if std::env::var_os(&FX.log_env).is_some() {
@@ -341,9 +341,10 @@ async fn wait_until_every(
         if done() {
             return;
         }
-        if Instant::now() > deadline {
-            panic!("timed out after {timeout:?} waiting for: {what}");
-        }
+        assert!(
+            Instant::now() <= deadline,
+            "timed out after {timeout:?} waiting for: {what}"
+        );
         tokio::time::sleep(poll).await;
     }
 }

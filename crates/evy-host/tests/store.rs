@@ -166,7 +166,7 @@ fn session(conversation: &str, runtime: RuntimeKind, session_id: &str) -> Runtim
 }
 
 fn ids(v: &[&str]) -> Vec<String> {
-    v.iter().map(|s| s.to_string()).collect()
+    v.iter().map(ToString::to_string).collect()
 }
 
 #[test]
@@ -670,7 +670,7 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     assert_eq!(records[0], conv_record(a(), 1, &c));
     assert_eq!(records[1], turn_record(a(), 2, &t1));
     assert_eq!(s.conversation("c1").unwrap().unwrap().updated_at_ms, 110);
-    assert_eq!(s.turns("c1").unwrap(), vec![t1.clone()]);
+    assert_eq!(s.turns("c1").unwrap(), vec![t1]);
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
     assert_eq!(
         row,

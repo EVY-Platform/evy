@@ -91,7 +91,7 @@ pub struct HostConfig {
     /// The browser the browser tools attach to, when not the owner's own (tests attach to a
     /// throwaway browser profile).
     pub browser: Option<crate::runtime::browser::BrowserChoice>,
-    /// The folder holding the pinned CatBoost library, when not the data folder's own
+    /// The folder holding the pinned `CatBoost` library, when not the data folder's own
     /// (`classifier.library`). Tests share the one `scripts/fetch-classifier.sh` downloads.
     pub classifier_library: Option<PathBuf>,
 }
@@ -156,14 +156,14 @@ pub struct Settings {
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
 }
 
-/// The `classifier` section of `config/host.json`: the CatBoost permission classifier, which
+/// The `classifier` section of `config/host.json`: the `CatBoost` permission classifier, which
 /// scores every native operation. Relative paths are inside the data directory. A missing native
 /// library or a bundle that fails its checks leaves the decision table alone in charge; nothing
 /// turns the classifier off.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClassifierSettings {
-    /// The folder holding the pinned CatBoost model library for this platform, loaded at
+    /// The folder holding the pinned `CatBoost` model library for this platform, loaded at
     /// runtime ([`HostConfig::classifier_library`] can name another).
     pub library: PathBuf,
     /// Bound on one prediction, queueing included. A later result is dropped.

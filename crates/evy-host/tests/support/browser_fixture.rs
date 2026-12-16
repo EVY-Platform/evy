@@ -208,7 +208,7 @@ impl BrowserSites {
             origins.push(sites.origin.replace("{addr}", &addr.to_string()));
             let router = router.with_state(seen.clone());
             tasks.push(tokio::spawn(async move {
-                axum::serve(listener, router).await.unwrap()
+                axum::serve(listener, router).await.unwrap();
             }));
         }
         let [public, bank, passwords] = <[String; 3]>::try_from(origins).unwrap();
