@@ -176,6 +176,22 @@ cargo llvm-cov nextest --workspace --locked --html \
   --ignore-filename-regex '(/tests/|/test-support/|/src/bin/|evy-desktop/src/main\.rs)'
 ```
 
+**Mutation testing** is advisory and never blocks a merge.
+[cargo-mutants](https://mutants.rs/) changes the code (an operator, a return value) and reports
+each change, or mutant, that no test catches. On a pull request, **EVY Mutants (changed lines)**
+mutates the Rust source lines the pull request changes and lists the missed mutants in its job
+summary. Every week, [`mutants.yml`](.github/workflows/mutants.yml) mutates the files it names
+(permission facts, grants and schedules) in parallel shards and uploads each shard's
+`mutants.out` folder. To run the pull request check locally, install cargo-mutants at the
+version `ci.yml` pins, commit your work and run the commands below. `--in-place` mutates your checkout and restores each file after its
+mutant; in a copied tree, which is the default, the classifier tests cannot find
+`target/classifier` and the unmutated baseline fails.
+
+```sh
+git diff origin/dev...HEAD -- ':(glob)crates/*/src/**/*.rs' > pr.diff
+cargo mutants --in-place --in-diff pr.diff --test-tool nextest
+```
+
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
 Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform.
