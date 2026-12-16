@@ -303,7 +303,7 @@ jobs:
           status=0
           timeout --signal=INT 30m cargo mutants --in-place --in-diff pr.diff --test-tool nextest \
             --cargo-arg=--locked --timeout-multiplier 2 --build-timeout 600 || status=$?
-          count() { awk 'END { print NR }' "mutants.out/$1.txt" 2>/dev/null || echo 0; }
+          count() { if [ -f "mutants.out/$1.txt" ]; then awk 'END { print NR }' "mutants.out/$1.txt"; else echo 0; fi; }
           {
             echo "### Mutants on changed lines"
             echo "Caught $(count caught), missed $(count missed), timed out $(count timeout), unviable $(count unviable)."
