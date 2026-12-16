@@ -693,8 +693,8 @@ impl PreflightContract {
             self.envelope.version != self.envelope.verb,
             "the envelope fields must differ"
         );
-        every_name("verbs", &self.verbs, Verb::ALL)?;
-        every_name("outcomes", &self.outcomes, Outcome::ALL)?;
+        every_name("verbs", &self.verbs, &Verb::ALL)?;
+        every_name("outcomes", &self.outcomes, &Outcome::ALL)?;
         let reasons = [
             &self.reasons.no_active_turn,
             &self.reasons.unavailable,
@@ -710,7 +710,7 @@ impl PreflightContract {
 }
 
 /// A contract's list of words is exactly the wire names of `all`, in order.
-fn every_name<T: Serialize, const N: usize>(what: &str, got: &[String], all: [T; N]) -> Result<()> {
+fn every_name<T: Serialize>(what: &str, got: &[String], all: &[T]) -> Result<()> {
     let want: Vec<String> = all.iter().map(wire_name).collect();
     ensure!(got == want, "{what} must list every wire name in order");
     Ok(())

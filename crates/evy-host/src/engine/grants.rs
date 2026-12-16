@@ -1341,7 +1341,7 @@ pub(super) mod tests {
         store
             .record_outcome(
                 permit.operation(),
-                Outcome::Completed { provider_ref: None },
+                &Outcome::Completed { provider_ref: None },
                 FX.now_ms,
             )
             .unwrap();

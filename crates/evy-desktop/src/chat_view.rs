@@ -789,6 +789,10 @@ impl ChatView {
     }
 
     /// Apply an answer for the current generation; drop a stale one. Returns the follow-up.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the callback history::spawn_reads hands each read to"
+    )]
     fn apply_history(
         &mut self,
         read: OpenRead,
@@ -798,7 +802,7 @@ impl ChatView {
         let done = self.requests.complete(read.generation);
         if done.current {
             match reply {
-                Ok(history) => self.show_saved(read, history, cx),
+                Ok(history) => self.show_saved(&read, history, cx),
                 // The rows I had for this chat stay; the error says they may be stale.
                 Err(e) => {
                     self.load_error = Some(e);
@@ -810,7 +814,12 @@ impl ChatView {
     }
 
     /// Replace the saved rows with a fresh read of the open chat.
-    fn show_saved(&mut self, read: OpenRead, history: ConversationHistory, cx: &mut Context<Self>) {
+    fn show_saved(
+        &mut self,
+        read: &OpenRead,
+        history: ConversationHistory,
+        cx: &mut Context<Self>,
+    ) {
         let saved: HashSet<&str> = history.turns.iter().map(|t| t.id.as_str()).collect();
         // This answer supersedes replies pending when it was asked; later ones need their own id.
         drop(self.pending.drain(..read.pending_count));

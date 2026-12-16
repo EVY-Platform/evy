@@ -858,7 +858,7 @@ impl Core {
             Input::Tool(request) => self.on_tool_request(request),
             Input::Permission(request) => self.on_permission(request),
             Input::GateLeft => self.on_gate_left(),
-            Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, reason),
+            Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, &reason),
             Input::StoreChanged => {
                 self.store_changed = true;
                 self.schedule_refresh();
@@ -906,7 +906,7 @@ impl Core {
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
             Command::ResolvePermission { request, decision } => {
-                self.resolve_permission(request, decision);
+                self.resolve_permission(&request, decision);
             }
             Command::RevokeGrant { grant } => self.revoke_grant(grant),
             Command::Shutdown => {
@@ -955,7 +955,7 @@ impl Core {
                 conn_id,
                 result,
             } => self.on_intent(generation, conn_id, result),
-            TaskMsg::PageSubject { site, result } => self.on_page_subject(site, result),
+            TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
             TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
             TaskMsg::Classified {
                 generation,
@@ -1179,7 +1179,7 @@ impl Core {
                 Err(e) if why == StartReason::Supervised => {
                     self.restart_failures += 1;
                     self.log.warn(Component::Engine, format!("{e:#}"));
-                    self.schedule_restart(format!("{e:#}"));
+                    self.schedule_restart(&format!("{e:#}"));
                 }
                 Err(e) => {
                     self.log.error(Component::Engine, format!("{e:#}"));
@@ -1216,7 +1216,7 @@ impl Core {
 
     /// The current connection exited. Only the connection in `Running` is watched, so this is
     /// never a planned stop.
-    fn on_conn_closed(&mut self, conn_id: u64, reason: String) {
+    fn on_conn_closed(&mut self, conn_id: u64, reason: &str) {
         if self.running().is_none_or(|r| r.conn.id() != conn_id) {
             return;
         }
@@ -1230,7 +1230,7 @@ impl Core {
         if self.closing.is_some() {
             self.runtime = Runtime::Stopped;
         } else {
-            self.schedule_restart(reason.clone());
+            self.schedule_restart(reason);
         }
         if self.turn.is_some() {
             self.finish_turn(turn::TurnEnd::Failed {
@@ -1248,7 +1248,7 @@ impl Core {
     }
 
     /// Next supervised restart after `restart_failures` consecutive failures, or `Failed`.
-    fn schedule_restart(&mut self, error: String) {
+    fn schedule_restart(&mut self, error: &str) {
         let delays = self.backoff();
         let kind = self.kind;
         if let Some(delay) = delays.get(self.restart_failures) {

@@ -549,6 +549,10 @@ impl AcpConnection {
     /// Answer the permission request `key` names: once, with one of the options it offers or
     /// with the ACP `cancelled` outcome. Never blocks. Fails, sending nothing, if the request is
     /// not waiting any more (see [`ResolveError`]); a second call for one key always fails.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API: each reply is given once, so the caller hands it over"
+    )]
     pub fn resolve_permission(
         &self,
         key: &RequestKey,
@@ -668,9 +672,9 @@ impl AcpConnection {
             state.pending.insert(id, pending);
             id
         };
-        self.send_line(
-            json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method, "params": params}),
-        );
+        let mut request = json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method});
+        request["params"] = params;
+        self.send_line(&request);
         Ok(())
     }
 
@@ -680,7 +684,7 @@ impl AcpConnection {
         finish_call(method, rx.await, &self.shared)
     }
 
-    fn send_line(&self, message: Value) {
+    fn send_line(&self, message: &Value) {
         // Fails only after stdin was closed; the dispatcher then fails whatever is pending.
         let _ = self.out.send(Outgoing::Line(message.to_string()));
     }
@@ -956,7 +960,7 @@ impl Dispatcher {
         let id = message.get("id").filter(|id| !id.is_null());
         match (method, id) {
             (Some(method), Some(id)) => {
-                self.handle_request(method, id.clone(), &message, line.len());
+                self.handle_request(method, id, &message, line.len());
             }
             (Some(method), None) => self.handle_notification(method, &message),
             (None, Some(id)) => self.handle_response(id, &message),
@@ -1054,7 +1058,7 @@ impl Dispatcher {
         }
     }
 
-    fn handle_request(&self, method: &str, id: Value, message: &Value, wire_bytes: usize) {
+    fn handle_request(&self, method: &str, id: &Value, message: &Value, wire_bytes: usize) {
         if method == ACP.methods.request_permission {
             return self.handle_permission(id, message, wire_bytes);
         }
@@ -1074,7 +1078,7 @@ impl Dispatcher {
     /// it `cancelled` at once. Never waits: the answer comes later through
     /// [`AcpConnection::resolve_permission`]. Only the session id, the request key and the tool
     /// kind are logged.
-    fn handle_permission(&self, id: Value, message: &Value, wire_bytes: usize) {
+    fn handle_permission(&self, id: &Value, message: &Value, wire_bytes: usize) {
         let limits = &self.shared.settings.limits;
         let method = &ACP.methods.request_permission;
         let params = message.get("params").unwrap_or(&Value::Null);
@@ -1085,7 +1089,7 @@ impl Dispatcher {
         let refuse = || {
             let _ = self
                 .out
-                .send(Outgoing::Line(permission::cancelled(&id).to_string()));
+                .send(Outgoing::Line(permission::cancelled(id).to_string()));
         };
 
         // Registration, the stream event and retirement share this lock and the prompt's stream.
@@ -1102,7 +1106,7 @@ impl Dispatcher {
             );
             return;
         };
-        let Some(wire_id) = WireId::from_value(&id, limits.clip_bytes) else {
+        let Some(wire_id) = WireId::from_value(id, limits.clip_bytes) else {
             drop(state);
             refuse();
             self.log.warn(
@@ -1670,7 +1674,7 @@ mod tests {
 
     impl Wire {
         /// The agent says `message`.
-        fn feed(&self, message: Value) {
+        fn feed(&self, message: &Value) {
             self.dispatcher.handle_line(&message.to_string());
         }
 
@@ -1701,7 +1705,7 @@ mod tests {
 
         /// The agent asks for permission under `id`.
         fn ask(&self, id: &Value, params: &Value) {
-            self.feed(json!({
+            self.feed(&json!({
                 "jsonrpc": RPC.jsonrpc,
                 "id": id,
                 "method": ACP.methods.request_permission,
@@ -1711,7 +1715,7 @@ mod tests {
 
         /// The agent answers the client's request `id`.
         fn respond(&self, id: &Value, result: &Value) {
-            self.feed(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result}));
+            self.feed(&json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result}));
         }
 
         fn log_text(&mut self) -> String {

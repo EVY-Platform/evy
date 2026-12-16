@@ -157,7 +157,7 @@ impl AppView {
                 }
                 let applied = this.update(cx, |view, cx| {
                     for event in batch {
-                        view.apply_event(event, cx);
+                        view.apply_event(&event, cx);
                     }
                 });
                 if applied.is_err() {
@@ -212,20 +212,17 @@ impl AppView {
 
     // ---- inputs ---------------------------------------------------------------------------------
 
-    pub fn apply_event(&mut self, event: Event, cx: &mut Context<Self>) {
-        match &event {
+    pub fn apply_event(&mut self, event: &Event, cx: &mut Context<Self>) {
+        match event {
             Event::Log(line) => {
                 let line = line.clone();
                 self.debug.update(cx, |d, cx| d.push_log(line, cx));
             }
             Event::StoreChanged | Event::TurnFinished { .. } => {
                 self.sidebar.update(cx, Sidebar::reload);
-                self.chat
-                    .update(cx, |chat, cx| chat.apply_event(&event, cx));
+                self.chat.update(cx, |chat, cx| chat.apply_event(event, cx));
             }
-            _ => self
-                .chat
-                .update(cx, |chat, cx| chat.apply_event(&event, cx)),
+            _ => self.chat.update(cx, |chat, cx| chat.apply_event(event, cx)),
         }
     }
 

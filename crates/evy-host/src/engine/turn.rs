@@ -552,7 +552,7 @@ impl Core {
             }
             Some(TurnEvent::PermissionRequested(request)) => self.on_native_request(request),
             Some(TurnEvent::PermissionOverflow) => self.overflow(),
-            Some(TurnEvent::PermissionWithdrawn(key)) => self.on_native_withdrawn(key),
+            Some(TurnEvent::PermissionWithdrawn(key)) => self.on_native_withdrawn(&key),
             Some(TurnEvent::Done(TurnOutcome::EndTurn)) => {
                 if hook_set(&self.hooks.die_before_commit) {
                     return Some(Exit::Abort("test hook: dying before the commit"));
