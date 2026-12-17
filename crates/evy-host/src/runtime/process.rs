@@ -143,8 +143,24 @@ pub(crate) struct ProcessRecord {
     pub marker: String,
 }
 
+/// What one look at a process shows: its start time and command line, if it runs.
+type Inspected = Option<(u64, Vec<String>)>;
+
+/// What one look at a recorded pid says about the recorded process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// Started at the recorded time, and its command line contains the marker.
+    Recorded,
+    /// Gone, started at another time, or running something else.
+    Other,
+    /// Started at the recorded time, but its command line reads empty: it may be replacing
+    /// itself with another program (macOS `/bin/sh` re-executes itself as bash just after it
+    /// starts, and shows no command line meanwhile).
+    Unreadable,
+}
+
 /// `pid`'s start time and command line, if it runs.
-fn inspect(pid: u32) -> Option<(u64, Vec<String>)> {
+fn inspect(pid: u32) -> Inspected {
     let mut system = System::new().ok()?;
     let target = Pid::from_u32(pid);
     system.refresh_processes_specifics(
@@ -197,22 +213,77 @@ impl ProcessRecord {
         serde_json::from_str(&text).ok()
     }
 
-    /// The recorded process still runs: the pid started at the recorded time, its command line
-    /// contains the marker, and it still leads its process group.
-    fn is_running(&self) -> bool {
-        inspect(self.pid).is_some_and(|(start_time, command)| {
-            start_time == self.start_time && command.iter().any(|arg| arg.contains(&self.marker))
-        }) && leads_group(self.pid)
+    /// What `inspected` (a look at the recorded pid) says about the recorded process.
+    fn look(&self, inspected: Inspected) -> Look {
+        match inspected {
+            Some((start_time, _)) if start_time != self.start_time => Look::Other,
+            Some((_, command)) if command.is_empty() => Look::Unreadable,
+            Some((_, command)) if command.iter().any(|arg| arg.contains(&self.marker)) => {
+                Look::Recorded
+            }
+            Some(_) | None => Look::Other,
+        }
+    }
+
+    /// [`ProcessRecord::is_running_by`], looking at the pid the system's way.
+    #[cfg(test)]
+    async fn is_running(&self, settle: Duration, poll: Duration) -> bool {
+        self.is_running_by(settle, poll, inspect).await
+    }
+
+    /// The recorded process still runs, as `inspect` shows the pid: it started at the recorded
+    /// time, its command line contains the marker, and it still leads its process group. A pid
+    /// that started at the recorded time but shows no command line is read again every `poll`
+    /// for up to `settle`; still unreadable then, it is not taken for the recorded process. Any
+    /// other answer is final at once.
+    async fn is_running_by(
+        &self,
+        settle: Duration,
+        poll: Duration,
+        mut inspect: impl FnMut(u32) -> Inspected,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + settle;
+        loop {
+            match self.look(inspect(self.pid)) {
+                Look::Recorded => return leads_group(self.pid),
+                Look::Other => return false,
+                Look::Unreadable => {
+                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if left.is_zero() {
+                        return false;
+                    }
+                    tokio::time::sleep(poll.min(left)).await;
+                }
+            }
+        }
     }
 }
 
 /// Ends the process group recorded at `path` if its leader is still the recorded process, and
-/// removes the record. True if something was ended.
-pub(crate) async fn end_recorded(path: &Path, grace: Duration, poll: Duration) -> Result<bool> {
+/// removes the record. True if something was ended. The group gets up to `grace` to stop after
+/// each signal; a leader that shows no command line is read again every `poll` for up to
+/// `settle`, and is never signalled if it still shows none.
+pub(crate) async fn end_recorded(
+    path: &Path,
+    grace: Duration,
+    settle: Duration,
+    poll: Duration,
+) -> Result<bool> {
+    end_recorded_by(path, grace, settle, poll, inspect).await
+}
+
+/// [`end_recorded`], looking at the recorded pid with `inspect`.
+async fn end_recorded_by(
+    path: &Path,
+    grace: Duration,
+    settle: Duration,
+    poll: Duration,
+    inspect: impl FnMut(u32) -> Inspected,
+) -> Result<bool> {
     let Some(record) = ProcessRecord::read(path) else {
         return remove_record(path).map(|()| false);
     };
-    let ended = if record.is_running() {
+    let ended = if record.is_running_by(settle, poll, inspect).await {
         stop_group(record.pid, grace, poll).await;
         true
     } else {
@@ -563,6 +634,11 @@ mod tests {
         grace_ms: u64,
         short_grace_ms: u64,
         poll_ms: u64,
+        /// How long a recorded process that shows no command line is read again.
+        settle_ms: u64,
+        /// How many looks show a process with no command line before it shows one again (fewer
+        /// than the settle wait holds).
+        unreadable_looks: usize,
         record: String,
         mark: MarkFixture,
         /// How long a marked child sleeps (longer than any test).
@@ -599,6 +675,10 @@ mod tests {
 
     fn poll() -> Duration {
         Duration::from_millis(F.poll_ms)
+    }
+
+    fn settle() -> Duration {
+        Duration::from_millis(F.settle_ms)
     }
 
     /// Starts `script` in its own process group; the child is reaped in the background.
@@ -645,14 +725,99 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(&F.record);
         let pid = start(&F.stops_on_term);
+        let _leftovers = Leftovers(vec![pid]);
         recorded(pid, &F.stops_on_term).await.write(&path).unwrap();
         // The host that started it is gone; the next one finds the record.
-        assert!(ProcessRecord::read(&path).unwrap().is_running());
-        assert!(end_recorded(&path, grace(), poll()).await.unwrap());
+        assert!(
+            ProcessRecord::read(&path)
+                .unwrap()
+                .is_running(settle(), poll())
+                .await
+        );
+        assert!(
+            end_recorded(&path, grace(), settle(), poll())
+                .await
+                .unwrap()
+        );
         assert!(!group_alive(pid));
         assert!(!path.exists());
         // Nothing recorded: nothing to do.
-        assert!(!end_recorded(&path, grace(), poll()).await.unwrap());
+        assert!(
+            !end_recorded(&path, grace(), settle(), poll())
+                .await
+                .unwrap()
+        );
+    }
+
+    /// A recorded process that shows no command line for a moment, as macOS `/bin/sh` does while
+    /// it re-executes itself as bash, is read again and found.
+    #[tokio::test]
+    async fn a_command_line_unreadable_for_a_moment_is_read_again() {
+        let pid = start(&F.unrelated);
+        let _leftovers = Leftovers(vec![pid]);
+        let record = recorded(pid, &F.unrelated).await;
+        let mut looks = 0;
+        let mid_exec = |_| {
+            looks += 1;
+            let command = if looks > F.unreadable_looks {
+                vec![F.shell.clone(), F.unrelated.clone()]
+            } else {
+                Vec::new()
+            };
+            Some((record.start_time, command))
+        };
+        assert!(record.is_running_by(settle(), poll(), mid_exec).await);
+        assert_eq!(looks, F.unreadable_looks + 1);
+    }
+
+    /// A recorded process whose command line stays unreadable for the whole settle wait is not
+    /// taken for the recorded one: it is never signalled, and the record is removed.
+    #[tokio::test]
+    async fn a_process_that_stays_unreadable_is_never_signalled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(&F.record);
+        let pid = start(&F.unrelated);
+        let _leftovers = Leftovers(vec![pid]);
+        let record = recorded(pid, &F.unrelated).await;
+        record.write(&path).unwrap();
+        let mut looks = 0;
+        let unreadable = |_| {
+            looks += 1;
+            Some((record.start_time, Vec::new()))
+        };
+        let began = tokio::time::Instant::now();
+        assert!(
+            !end_recorded_by(&path, grace(), settle(), poll(), unreadable)
+                .await
+                .unwrap()
+        );
+        assert!(began.elapsed() >= settle());
+        assert!(looks > 1, "read again");
+        assert!(group_alive(pid), "never signalled");
+        assert!(!path.exists());
+    }
+
+    /// Only an unreadable command line is read again: a pid that is gone, started at another
+    /// time, or runs something else is decided on the first look.
+    #[tokio::test]
+    async fn any_other_look_is_final_at_once() {
+        let record = ProcessRecord::new(std::process::id(), F.stops_on_term.clone()).unwrap();
+        for seen in [
+            None,
+            Some((record.start_time.saturating_sub(1), Vec::new())),
+            Some((
+                record.start_time,
+                vec![F.shell.clone(), F.unrelated.clone()],
+            )),
+        ] {
+            let mut looks = 0;
+            let look = |_| {
+                looks += 1;
+                seen.clone()
+            };
+            assert!(!record.is_running_by(settle(), poll(), look).await);
+            assert_eq!(looks, 1, "{seen:?}");
+        }
     }
 
     #[tokio::test]
@@ -674,8 +839,12 @@ mod tests {
             },
         ] {
             record.write(&path).unwrap();
-            assert!(!record.is_running());
-            assert!(!end_recorded(&path, grace(), poll()).await.unwrap());
+            assert!(!record.is_running(settle(), poll()).await);
+            assert!(
+                !end_recorded(&path, grace(), settle(), poll())
+                    .await
+                    .unwrap()
+            );
             assert!(group_alive(unrelated), "the unrelated process still runs");
             assert!(!path.exists());
         }

@@ -180,14 +180,8 @@ jobs:
       # their paths. Only the workspace crates are instrumented, which Cargo does not track:
       # `clean --workspace` rebuilds them, and every later cargo step on Linux needs the same
       # environment. The assignment fails the step if show-env fails; `eval "$(...)"` would not.
-      # macOS only: a test that fails is run again, up to twice, and one that then passes is
-      # listed as FLAKY in the log instead of failing the job. Several process tests in
-      # runtime::process and runtime::hermes read another process's state just after it starts,
-      # and fail by turns when the hosted macOS runners are slow.
       - name: Test
         shell: bash
-        env:
-          NEXTEST_RETRIES: ${{ runner.os == 'macOS' && '2' || '0' }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             coverage_env=$(cargo llvm-cov show-env --sh)

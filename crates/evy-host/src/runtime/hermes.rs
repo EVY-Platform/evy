@@ -430,7 +430,13 @@ impl HermesAdapter {
                 }
             }
         }
-        process::end_recorded(&self.record_path(), self.lifecycle.stop_timeout, poll).await?;
+        process::end_recorded(
+            &self.record_path(),
+            self.lifecycle.stop_timeout,
+            self.lifecycle.exec_settle,
+            poll,
+        )
+        .await?;
         self.remove_socket_leftovers();
         // What the commands of that launch left running (a background command).
         policy::command_marks(&self.layout, RuntimeKind::Hermes)
@@ -1356,6 +1362,15 @@ mod tests {
         assert!(probes.len() <= most, "{} probes", probes.len());
     }
 
+    /// Kills process group `0` when dropped, so a failed test leaves nothing running.
+    struct KillsGroup(u32);
+
+    impl Drop for KillsGroup {
+        fn drop(&mut self) {
+            process::signal_group(self.0, libc::SIGKILL);
+        }
+    }
+
     /// A gateway a crashed host left running is ended by the next host's cleanup, and the
     /// control-socket folder it left in a temporary folder is removed; another folder of the
     /// same shape is not.
@@ -1375,6 +1390,7 @@ mod tests {
             .unwrap();
         let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
         let group = gateway.group;
+        let _gateway = KillsGroup(group);
         tokio::spawn(async move {
             let _ = gateway.child.wait().await;
         });
