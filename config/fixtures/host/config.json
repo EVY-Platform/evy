@@ -56,6 +56,7 @@
   "operational": {
     "distinct": {
       "poll_ms": 3,
+      "exec_settle_ms": 71,
       "tick_ms": 5,
       "connect_timeout_ms": 7,
       "cleanup_retry_ms": 11,
@@ -80,6 +81,7 @@
     },
     "other_host": {
       "poll_ms": 103,
+      "exec_settle_ms": 171,
       "tick_ms": 105,
       "connect_timeout_ms": 107,
       "cleanup_retry_ms": 111,

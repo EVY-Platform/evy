@@ -180,14 +180,8 @@ jobs:
       # their paths. Only the workspace crates are instrumented, which Cargo does not track:
       # `clean --workspace` rebuilds them, and every later cargo step on Linux needs the same
       # environment. The assignment fails the step if show-env fails; `eval "$(...)"` would not.
-      # macOS only: a test that fails is run again, up to twice, and one that then passes is
-      # listed as FLAKY in the log instead of failing the job. Several process tests in
-      # runtime::process and runtime::hermes read another process's state just after it starts,
-      # and fail by turns when the hosted macOS runners are slow.
       - name: Test
         shell: bash
-        env:
-          NEXTEST_RETRIES: ${{ runner.os == 'macOS' && '2' || '0' }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             coverage_env=$(cargo llvm-cov show-env --sh)
@@ -261,6 +255,90 @@ jobs:
           exit "$status"
 
       - name: Check remaining disk space
+        if: always()
+        run: df -h .
+
+  # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
+  # the installed Pi and Hermes, their tools and EVY's gate. The real-model suites run nightly
+  # (nightly.yml). live_browser is left out: its throwaway browser starts Chrome and Edge from
+  # their macOS paths (config/fixtures/host/live_browser.json). The job always starts, so it can
+  # become a required check; on a pull request that touches nothing it tests, it skips its steps.
+  # Bounds: on an Apple silicon Mac the tests take about 5 minutes and the two runtime installs
+  # under 2 more; a cold Linux build of the test binaries took a minute and a quarter on 10 cores.
+  # At three times slower on the runner that is about 25 minutes with nothing cached.
+  live-scripted:
+    name: EVY Live (scripted model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # actions: read lists and downloads the saved runtime installs.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # Full history: the first step diffs against the base branch.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Decide whether to run
+        id: changes
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A failing diff must fail the job, not skip the tests.
+          changed=$(git diff --name-only "$BASE...HEAD")
+          if grep -qE '^(crates/|runtimes/|config/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|scripts/fetch-classifier\.sh$|\.github/)' <<<"$changed"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No change the live tests cover: skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The same packages, toolchain, Linux build cache and classifier library as EVY Rust Linux.
+      - name: Set up Rust
+        if: steps.changes.outputs.run == 'true'
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: linux
+
+      # Every live test shares one install of Pi and Hermes in Cargo's CARGO_TARGET_TMPDIR
+      # (target/tmp), in the folder config/fixtures/host/live.json names. A finished install is
+      # kept as an artifact named for the runtime pins, which every later run restores instead of
+      # downloading the runtimes again (.github/actions/runtime-installs says why and whose it
+      # trusts). Restored after "Set up Rust", whose cache deletes loose files under target/.
+      - name: Restore the runtime installs
+        id: installs
+        if: steps.changes.outputs.run == 'true'
+        uses: ./.github/actions/runtime-installs
+        with:
+          mode: restore
+
+      - name: Scripted-model live tests
+        id: tests
+        if: steps.changes.outputs.run == 'true'
+        run: >-
+          cargo test --locked -p evy-host --no-fail-fast
+          --test live_tools --test live_approvals --test live_hermes_files
+          -- --ignored --test-threads=1
+
+      # When nothing was restored: saved even if a test failed, once both installs are complete.
+      # A fork's pull request saves nothing, as no run would take its artifact.
+      - name: Save the runtime installs
+        if: >-
+          ${{ !cancelled() && steps.tests.outcome != 'skipped' && steps.installs.outputs.restored != 'true'
+          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: ./.github/actions/runtime-installs
+        with:
+          mode: save
+
+      - name: Disk left
         if: always()
         run: df -h .
 

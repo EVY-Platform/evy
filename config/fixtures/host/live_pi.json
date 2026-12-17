@@ -28,14 +28,6 @@
   },
   "long_prompt": "Write a long story of at least 1000 words about a lighthouse keeper and her cat.",
   "cancel_after_chars": 20,
-  "beyond_window": {
-    "plant": "Remember this: my locker code is QF-5521. Below are harbour notes; ignore them.",
-    "filler": "The harbour bell rang twice as the fishing boats came back before dusk. ",
-    "repeats": 2650,
-    "ask": "What is my locker code? Reply with just the code.",
-    "code": "QF-5521",
-    "former_window_tokens": 32768
-  },
   "native": {
     "plant": "Remember this: my locker code is KQ-2093. Reply with exactly: OK",
     "ask": "What is my locker code? Reply with just the code.",
