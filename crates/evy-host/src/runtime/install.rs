@@ -252,6 +252,36 @@ enum Step {
     },
 }
 
+impl Step {
+    /// One or two words for progress messages (`unpack node`, `npm install`).
+    fn name(&self, values: &Values) -> Result<String> {
+        let last = |path: &str| -> Result<String> {
+            let filled = values.fill(path)?;
+            let name = Path::new(&filled).file_name().and_then(|n| n.to_str());
+            Ok(name.unwrap_or(&filled).to_owned())
+        };
+        Ok(match self {
+            Self::Unpack { unpack, .. } => format!("unpack {unpack}"),
+            Self::Run { run, .. } => {
+                let program = run.first().map(|p| last(p)).transpose()?;
+                let action = run.iter().skip(1).find(|a| !a.starts_with('-'));
+                match (program, action) {
+                    (Some(program), Some(action)) => format!("{program} {action}"),
+                    (Some(program), None) => program,
+                    (None, _) => "run".to_owned(),
+                }
+            }
+            Self::Remove { remove } => match remove.first() {
+                Some(path) => format!("remove {}", last(path)?),
+                None => "remove".to_owned(),
+            },
+            Self::Keep { dir, .. } => format!("trim {}", last(dir)?),
+            Self::Write { write, .. } => format!("write {}", last(write)?),
+            Self::WriteJson { write_json, .. } => format!("write {}", last(write_json)?),
+        })
+    }
+}
+
 /// A file check, made before every activation and after an install.
 #[derive(Debug, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -772,9 +802,10 @@ impl Installer {
         let total = plan.recipe.steps.len();
         for (index, step) in plan.recipe.steps.iter().enumerate() {
             progress.report(format!(
-                "installing {}: step {} of {total}",
+                "installing {}: step {} of {total} ({})",
                 plan.label,
-                index + 1
+                index + 1,
+                step.name(&values)?
             ));
             match step {
                 Step::Unpack { unpack, into } => {
