@@ -36,6 +36,10 @@ jobs:
     name: EVY Live (real model)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # actions: read lists and downloads the saved runtime installs.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,19 +52,14 @@ jobs:
         with:
           shared-key: linux
 
-      # The runtime installs, under the same key as EVY Live (scripted model) in ci.yml. Restored
-      # after "Set up Rust", whose cache deletes loose files under target/. EVY checks what it
-      # restores and rebuilds an install made for other pins or another folder.
-      - name: Locate the runtime installs
-        id: installs-dir
-        run: echo "path=target/tmp/$(jq -er .installs_dir config/fixtures/host/live.json)" >> "$GITHUB_OUTPUT"
-
+      # The runtime installs, kept as an artifact named for the runtime pins, as EVY Live
+      # (scripted model) in ci.yml keeps them; a scheduled run takes only one the default branch
+      # made. Restored after "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs
         id: installs
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/runtime-installs
         with:
-          path: ${{ steps.installs-dir.outputs.path }}
-          key: runtime-installs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/runtimes/toolchain.json', 'config/runtimes/*/install.json') }}
+          mode: restore
 
       # The pins live in config/linux-test.json, shared with scripts/linux-test.sh. EVY_MODEL
       # replaces the packaged model, as the Linux harness's live tier does; OLLAMA_MODELS reaches
@@ -128,32 +127,13 @@ jobs:
           --test live_pi --test live_hermes --test live_engine
           -- --ignored --test-threads=1
 
-      # As in ci.yml: when dev has no cache for these pins yet, save complete installs even if a
-      # test failed.
-      - name: Check the runtime installs
-        id: installs-complete
-        if: ${{ !cancelled() && steps.installs.outputs.cache-hit != 'true' }}
-        shell: bash
-        env:
-          INSTALLS: ${{ steps.installs-dir.outputs.path }}
-        run: |
-          marker=$(jq -er .layout.marker config/runtimes/toolchain.json)
-          # The two runtimes these suites install.
-          for kind in pi hermes; do
-            found=("$INSTALLS/$kind"-*/"$marker")
-            if [ ! -f "${found[0]}" ]; then
-              echo "::warning::The $kind install is missing or incomplete, so the installs are not cached."
-              exit 0
-            fi
-          done
-          echo "complete=true" >> "$GITHUB_OUTPUT"
-
+      # As in ci.yml: when nothing was restored, saved even if a test failed, once both installs
+      # are complete.
       - name: Save the runtime installs
-        if: ${{ !cancelled() && steps.installs-complete.outputs.complete == 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.installs.outputs.restored != 'true' }}
+        uses: ./.github/actions/runtime-installs
         with:
-          path: ${{ steps.installs-dir.outputs.path }}
-          key: ${{ steps.installs.outputs.cache-primary-key }}
+          mode: save
 
       # Saved even when tests fail, once the model is complete: Ollama writes a model's manifest
       # only after every layer has downloaded and passed its digest check, and an unfinished layer
