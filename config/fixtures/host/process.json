@@ -18,6 +18,6 @@
   "child_sleep_ms": 600000,
   "pid": "child.pid",
   "background": "/bin/sleep 600 > /dev/null 2>&1 & echo $! > {pid}",
-  "drops_mark": "(exec {descriptor}<&-; exec env -u {variable} /bin/sleep 600) > /dev/null 2>&1 & echo $! > {pid}; wait",
+  "drops_mark": "(exec {descriptor}<&-; exec env -u {variable} /bin/sh -c 'echo $$ > {pid}; exec /bin/sleep 600') > /dev/null 2>&1 & wait",
   "marked_child": "runtime::process::tests::marked_child"
 }
