@@ -1,5 +1,5 @@
-# Weekly version-update pull requests, merged by hand. What stays manual: "Dependencies" in
-# README.md. Each new release waits 7 days before Dependabot proposes it.
+# Weekly version-update pull requests, merged by dependabot-auto-merge.yml once the required checks
+# pass. What stays manual: "Dependencies" in README.md. Each new release waits 7 days before Dependabot proposes it.
 version: 2
 updates:
   - package-ecosystem: cargo
