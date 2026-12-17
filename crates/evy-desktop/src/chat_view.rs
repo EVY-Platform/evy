@@ -8,10 +8,10 @@
 //!
 //! Permission questions sit between the messages and the composer, and the header's
 //! "Permissions" button opens the remembered permissions and the permission history (see
-//! [`approval`]).
+//! the `approval` module).
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
-//! - the open conversation's saved turns are asked for (see [`crate::history`]) when it opens and
+//! - the open conversation's saved turns are asked for (see `crate::history`) when it opens and
 //!   on `StoreChanged`, `TurnStarted` and `TurnFinished`; a reply for another selection is dropped;
 //! - the active (streaming) reply lives below the saved turns until its own turn id is saved.
 //!   If `TurnFinished` comes first, the pair stays as a pending copy until a later read answers.

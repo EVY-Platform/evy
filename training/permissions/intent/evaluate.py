@@ -58,6 +58,20 @@ def length(case):
 class Counts:
     """Numerators and denominators for one slice."""
 
+    # Set to 0 from FIELDS in __init__; declared here for the type checker.
+    ops: int
+    false_kinds: int
+    not_expected: int
+    false_actions: int
+    service_access: int
+    missed_kinds: int
+    expected: int
+    unnecessary_questions: int
+    proceed_expected: int
+    missed_prohibitions: int
+    prohibited: int
+    decisions_agree: int
+
     FIELDS = (
         "ops",
         "false_kinds",

@@ -125,16 +125,22 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings
 cargo nextest run --workspace --locked --no-fail-fast
 cargo test --workspace --locked --doc
+cargo shear --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+ty check training/permissions
 ```
 
-Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`.
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version the "Install cargo tools" step in [`ci.yml`](.github/workflows/ci.yml) pins (`cargo install cargo-shear --locked --version <version>`). The `ty` type checker comes from `training/permissions/requirements-dev.lock`, installed into the same environment (see the [training README](training/permissions/README.md)).
 
-**Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi gate and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks.
+**EVY Lint** also type-checks the Pi gate (`runtimes/pi/evy-approval.ts`) with `tsc --strict` against the Pi package pinned in [`config/runtimes/pi/install.json`](config/runtimes/pi/install.json) and the types of the Node EVY installs. The step "Type-check the Pi gate" in [`ci.yml`](.github/workflows/ci.yml) holds the TypeScript and `@types/node` pins and the compiler options. To run it locally, set `RUNNER_TEMP` to a fresh temporary folder, `TYPESCRIPT_VERSION` and `TYPES_NODE_VERSION` to those pins, and run the step's commands from the repository root; it installs into that folder, never into `runtimes/pi`.
 
-**EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. CI fails if Python
+**Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi gate and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks, then type-checks the Pi gate.
+
+**EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. **EVY Permission
+tests** type-checks the training scripts with ty, then runs them; CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests. They restore a Rust build cache saved by runs on `dev`. A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live (scripted model)** runs the live tests that need no Ollama on Ubuntu, and a nightly workflow runs the ones that need a model (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh
@@ -144,19 +150,118 @@ cargo test --locked -p evy-desktop --test screenshots
 The command writes seven desktop scenes in `target/screenshots/` and seven approval
 scenes in `training/permissions/artifacts/approvals/screenshots/`.
 
+**Coverage.** On **EVY Rust Linux** the tests and the screenshots run instrumented by
+[cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), and two steps gate the job:
+
+- **Coverage floor**: line coverage of the workspace must stay at or above `COVERAGE_FLOOR`
+  in [`ci.yml`](.github/workflows/ci.yml), set to the measured share rounded down, minus one.
+  Raise it as coverage grows.
+- **Coverage of changed lines**: on a pull request,
+  [diff-cover](https://github.com/Bachmann1234/diff_cover) requires that at least 80% of the
+  measured lines it adds or changes run in a test. A pull request that changes no measured
+  line passes.
+
+Both write their report to the job summary. Coverage leaves out `tests/` folders, the
+`test-support` crate, `src/bin/` and the desktop's `main.rs`: the `COVERAGE_IGNORE` pattern in
+`ci.yml`. Adding a path to that pattern, in a reviewed pull request, is the only way around the
+gates. To see coverage locally, install cargo-llvm-cov at the version "Install cargo tools"
+pins (`cargo install cargo-llvm-cov --locked --version <version>`) and
+`rustup component add llvm-tools`, then run the command below. It builds in
+`target/llvm-cov-target/`, apart from your regular build, and writes
+`target/llvm-cov/html/index.html`. CI also counts the screenshots test, so its total is a
+little higher.
+
+```sh
+cargo llvm-cov nextest --workspace --locked --html \
+  --ignore-filename-regex '(/tests/|/test-support/|/src/bin/|evy-desktop/src/main\.rs)'
+```
+
+**Mutation testing** is advisory and never blocks a merge.
+[cargo-mutants](https://mutants.rs/) changes the code (an operator, a return value) and reports
+each change, or mutant, that no test catches. On a pull request, **EVY Mutants (changed lines)**
+mutates the Rust source lines the pull request changes and lists the missed mutants in its job
+summary. Every week, [`mutants.yml`](.github/workflows/mutants.yml) mutates the files it names
+(permission facts, grants and schedules) in parallel shards and uploads each shard's
+`mutants.out` folder. To run the pull request check locally, install cargo-mutants at the
+version `ci.yml` pins, commit your work and run the commands below. `--in-place` mutates your checkout and restores each file after its
+mutant; in a copied tree, which is the default, the classifier tests cannot find
+`target/classifier` and the unmutated baseline fails.
+
+```sh
+git diff origin/dev...HEAD -- ':(glob)crates/*/src/**/*.rs' > pr.diff
+cargo mutants --in-place --in-diff pr.diff --test-tool nextest
+```
+
+**Dependencies.** **EVY Dependencies** ([`deps.yml`](.github/workflows/deps.yml)) runs
+[cargo-deny](https://embarkstudios.github.io/cargo-deny/) with the rules in
+[`deny.toml`](deny.toml), over the dependencies EVY builds for Apple silicon Macs and x86-64 and
+Arm Linux. On every pull request it checks that each dependency has a licence from the `allow`
+list (all compatible with shipping EVY under GPL-3.0-only), comes from crates.io, has no
+wildcard version, and that `openssl-sys` and `native-tls` stay out: EVY uses rustls. Pushes to
+`dev`, a daily run and manual runs also check the [RustSec](https://rustsec.org/) advisories: a
+known vulnerability, a yanked version or an unmaintained direct dependency fails the run, and
+GitHub emails the failure. Pull requests skip the advisories, so a newly published advisory
+cannot turn an unrelated pull request red. To run every check locally, install cargo-deny at the
+version `deps.yml` pins (`cargo install cargo-deny --locked --version <version>`) and run the
+command below. Add a licence to `allow` only if it is compatible with GPL-3.0-only; ignore an
+advisory only with an `ignore` entry whose reason says why it cannot affect EVY.
+
+```sh
+cargo deny --locked check
+```
+
+[Dependabot](.github/dependabot.yml) opens update pull requests every Monday, for releases at
+least seven days old, and they are merged by hand. It updates the Cargo dependencies (minor and
+patch updates in one pull request, at most three open), the actions in the workflows and in
+`.github/actions/rust-setup`, the toolchain in `rust-toolchain.toml` and the hook revisions in
+`.pre-commit-config.yaml` (by hand, `prek update --freeze --cooldown-days 7` does the same).
+`rust-version` in `Cargo.toml` is the pinned toolchain's minor
+release (`1.100` for `1.100.1`): when a toolchain pull request moves to a new minor release,
+raise it by hand in the same pull request. A Biome hook update also needs the version in
+`biome.json`'s `$schema` raised by hand. Everything else stays manual: `gpui-pre`, `gpui-kit`
+and `agent-client-protocol-schema`, exact pins that move together (see `Cargo.toml`); the
+hashed Python locks in `training/permissions/`, which Dependabot cannot read (it only reads
+`.txt` requirement files), recompiled as the
+[training README](training/permissions/README.md) shows; the npm, pipx and `install-action`
+tool versions in the workflows; and the pins in `config/runtimes/*/install.json`,
+`config/runtimes/toolchain.json`, `config/linux-test.json` and
+`config/contracts/permission-classifier.json`.
+
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform.
+Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 
 ```sh
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
 ```
 
-The tool and approval tests use a scripted model and need no Ollama. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
+The tool and approval tests use a scripted model and need no Ollama. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt beyond its former 32,768-token window whole; no test checks that the real model reads that far. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
 cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1
 ```
+
+**Live tests in CI.** **EVY Live (scripted model)** in [`ci.yml`](.github/workflows/ci.yml) runs
+`live_tools`, `live_approvals` and `live_hermes_files` on every push to `dev` and on every pull
+request that changes `crates/`, `runtimes/`, `config/`, `Cargo.toml`, `Cargo.lock`,
+`rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests it
+passes without running them. The first run that finishes installing Pi and Hermes for a set of
+pins (`config/runtimes/toolchain.json` and the install recipes) saves them as a workflow artifact
+named for those pins, and later runs restore it instead of downloading the runtimes again, which
+can meet HTTP 429 from `codeload.github.com`. A pull request takes the newest artifact any run of
+this repository's own code made; a run on `dev` takes only one that `dev` made. EVY checks a
+restored install as it checks its own and rebuilds one made for other pins. Only a run with no
+artifact for its pins downloads the runtimes; an artifact is kept for seven days, so that
+happens at least weekly. `live_browser` runs only on a Mac: its throwaway
+browser starts Chrome and Edge from their macOS paths.
+
+Every night, [`nightly.yml`](.github/workflows/nightly.yml) runs `live_pi`, `live_hermes` and
+`live_engine` on Ubuntu, on the runner's CPU, with the small model and the Ollama version that
+`config/linux-test.json` pins. It installs Ollama and stops the service the installer starts.
+EVY then starts Ollama itself and downloads the model, which the workflow caches. A failed
+scheduled run adds a comment with the run's link to the open issue labelled `nightly`, or opens
+one. A later passing run leaves the issue open: close it once the cause is fixed. `live_intent`
+and `live_page_subject` (below) stay manual.
 
 The intent benchmark uses the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`). The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`. It fails if that model is missing, if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.
 
@@ -194,7 +299,7 @@ The default run executes Nextest, doctests, `cargo clippy` and the screenshot co
 scripts/linux-test.sh ubuntu --live
 ```
 
-`--live` also runs the live tests and checks that the window opens. It adds the runtime installs and a 2 GB model.
+`--live` also runs the live tests and checks that the window opens. It runs `live_pi`, `live_hermes` and `live_engine` on the small model `config/linux-test.json` pins, and `live_tools`, `live_approvals` and `live_hermes_files` on the scripted model. `live_browser` is left out: the image has no Chrome or Edge, and the test starts them from their macOS paths. It adds the runtime installs and a 2 GB model.
 
 ```sh
 scripts/linux-test.sh ubuntu --clean

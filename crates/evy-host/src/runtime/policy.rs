@@ -37,7 +37,7 @@
 //!
 //! **Commands.** A command runs as the owner, in the workspace: the gate gives it the owner's own
 //! `commands.owner_variables` (`HOME`, `PATH`) from the host's environment, and removes the
-//! runtime's own launch variables and `EVY_GATE_CONFIG` ([`CommandEnvironment`]). Pi's own `HOME`
+//! runtime's own launch variables and `EVY_GATE_CONFIG` (`CommandEnvironment`). Pi's own `HOME`
 //! stays in EVY's data folder. The one variable EVY adds is this launch's command mark
 //! (`commands.mark`): with the mark file the command's shell holds open, it lets the runtime's
 //! stop end what a command left running ([`process::MarkPlace`]).

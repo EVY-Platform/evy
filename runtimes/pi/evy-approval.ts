@@ -47,6 +47,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 
 import {
+	type AgentToolUpdateCallback,
 	type BashOperations,
 	createBashToolDefinition,
 	createEditToolDefinition,
@@ -54,6 +55,7 @@ import {
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	type ExtensionAPI,
+	type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 
 type Messages = Record<"denied" | "unavailable" | "outside" | "changed" | "different" | "not_enabled", string>;
@@ -631,7 +633,13 @@ export default function (pi: ExtensionAPI) {
 		pi.registerTool({
 			...base,
 			defaultActive: false,
-			async execute(id, params, signal, onUpdate, ctx) {
+			async execute(
+				id: string,
+				params: unknown,
+				signal: AbortSignal | undefined,
+				onUpdate: AgentToolUpdateCallback | undefined,
+				ctx: ExtensionToolContext,
+			) {
 				const input = params as Record<string, unknown>;
 				const ops = (tool === "bash" ? shell(id, input) : operations(id, tool, input)) as never;
 				const own = create(config.workspace, { operations: ops });

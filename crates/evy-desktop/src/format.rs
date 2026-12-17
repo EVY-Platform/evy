@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike as _, Utc};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::settings::{AgeUnit, FormattingSettings, desktop};
 
@@ -28,8 +29,9 @@ fn age_unit(secs: u64) -> (&'static AgeUnit, u64) {
     (unit, secs / unit.secs)
 }
 
-fn utc(ms: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(ms).unwrap_or_default()
+/// The instant `ms`, or the Unix epoch outside the instants jiff represents (years -9999 to 9999).
+fn utc(ms: i64) -> Timestamp {
+    Timestamp::from_millisecond(ms).unwrap_or_default()
 }
 
 /// Compact age for the sidebar ("now", "5m", "3h", "2d"), then the UTC date ("Dec 3").
@@ -45,9 +47,9 @@ pub fn relative_time(ms: i64, now_ms: i64) -> String {
 /// Month label and day of the month ("Dec 3", UTC).
 pub fn short_date(ms: i64) -> String {
     let f = formatting();
-    let date = utc(ms);
-    // `month0` is 0 for January, the first label.
-    let month = &f.months[date.month0() as usize];
+    let date = TimeZone::UTC.to_datetime(utc(ms));
+    // `month` is 1 for January, the first label.
+    let month = &f.months[date.month() as usize - 1];
     f.short_date
         .replace("{month}", month)
         .replace("{day}", &date.day().to_string())
@@ -61,7 +63,7 @@ pub fn ago(ms: i64, now_ms: i64) -> String {
 
 /// UTC wall-clock time (`HH:MM:SS`), for timestamps in the debug panel and the log.
 pub fn clock(ms: i64) -> String {
-    utc(ms).format(&formatting().clock).to_string()
+    utc(ms).strftime(&formatting().clock).to_string()
 }
 
 /// `13:30:05Z · 2m ago`.

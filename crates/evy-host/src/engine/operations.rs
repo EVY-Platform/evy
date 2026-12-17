@@ -1,7 +1,7 @@
 //! Operation records: check once, consume once, dispatch once, and never guess afterwards.
 //!
 //! 1. **Identify.** The host gives an intended effect one id before asking anything, and keeps
-//!    it across duplicate requests, retries and restarts. [`PermissionStore::begin`] records it
+//!    it across duplicate requests, retries and restarts. [`PermissionStore::begin_checked`] records it
 //!    as pending with the digest of its final parameters, the policy version it was decided
 //!    under and, for each kind of check, the authority it relies on: the owner's current
 //!    request, an answered question with its expiry, or a saved grant. Identical content is
@@ -503,7 +503,7 @@ fn class(op: &Operation) -> Kind {
     }
 }
 
-/// What a second [`PermissionStore::begin`] may do with a row that already has this id.
+/// What a second [`PermissionStore::begin_checked`] may do with a row that already has this id.
 enum Prior {
     /// Same digest, still pending: leave the recorded authority in place.
     Pending,

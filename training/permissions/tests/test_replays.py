@@ -18,6 +18,7 @@ def _prompt():
             "permissions_evaluate",
             PERMISSIONS / "evaluate.py",
         )
+        assert spec is not None and spec.loader is not None
         loaded = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = loaded
         spec.loader.exec_module(loaded)

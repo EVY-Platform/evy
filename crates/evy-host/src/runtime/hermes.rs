@@ -5,8 +5,8 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | install the pinned uv, Python and Hermes if missing ([`install::Installer::ensure`]); render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
-//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install ([`install::Installer::locate`]); start the gateway in its own process group with `HERMES_HOME=<hermes-data>` and its lock folder in the data folder, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then retry, within the start timeout, starting `hermes -p evy acp` in the gateway's group until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
-//! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, [`IMPORT_SCRIPT`] on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
+//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); start the gateway in its own process group with `HERMES_HOME=<hermes-data>` and its lock folder in the data folder, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then retry, within the start timeout, starting `hermes -p evy acp` in the gateway's group until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
+//! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, `IMPORT_SCRIPT` on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record and any control-socket folder the gateway left in a temporary folder; then end every process a command left running (marked with this launch's `runtimes/hermes/commands.mark`, see [`process::MarkPlace`]) |
 //! | `cleanup` | the same for a gateway recorded by a host that crashed, if it is still that process, and what its commands left running |
@@ -430,7 +430,13 @@ impl HermesAdapter {
                 }
             }
         }
-        process::end_recorded(&self.record_path(), self.lifecycle.stop_timeout, poll).await?;
+        process::end_recorded(
+            &self.record_path(),
+            self.lifecycle.stop_timeout,
+            self.lifecycle.exec_settle,
+            poll,
+        )
+        .await?;
         self.remove_socket_leftovers();
         // What the commands of that launch left running (a background command).
         policy::command_marks(&self.layout, RuntimeKind::Hermes)
@@ -1356,6 +1362,15 @@ mod tests {
         assert!(probes.len() <= most, "{} probes", probes.len());
     }
 
+    /// Kills process group `0` when dropped, so a failed test leaves nothing running.
+    struct KillsGroup(u32);
+
+    impl Drop for KillsGroup {
+        fn drop(&mut self) {
+            process::signal_group(self.0, libc::SIGKILL);
+        }
+    }
+
     /// A gateway a crashed host left running is ended by the next host's cleanup, and the
     /// control-socket folder it left in a temporary folder is removed; another folder of the
     /// same shape is not.
@@ -1375,6 +1390,7 @@ mod tests {
             .unwrap();
         let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
         let group = gateway.group;
+        let _gateway = KillsGroup(group);
         tokio::spawn(async move {
             let _ = gateway.child.wait().await;
         });

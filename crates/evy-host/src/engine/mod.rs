@@ -7,13 +7,13 @@
 //!   before anything is created, and a model identity change marks each runtime's cached
 //!   sessions dirty before any can be reused.
 //! - **One turn at a time per host.** A prompt sent while `Busy` is rejected with `TurnFailed`.
-//! - **One loop owns all state** ([`Core`]): commands, the active turn's stream, the current
+//! - **One loop owns all state** (`Core`): commands, the active turn's stream, the current
 //!   connection's `closed()`, store commits (→ `Event::StoreChanged`), sync/model status, log lines
 //!   and timers. Long work (prepare, start, stop, import, load) runs in spawned tasks that report
-//!   back as [`TaskMsg`]s tagged with an operation id, so `CancelTurn` is always handled promptly
+//!   back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always handled promptly
 //!   and a late answer for an abandoned operation is recognised and dropped.
 //! - **Supervision:** if the *current* connection exits unasked (`closed()` is only watched for the
-//!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
+//!   connection in `Runtime::Running`; a planned stop moves it out of that state first), fail any
 //!   active turn, restart with backoff 1, 2, 4, 8, 16 s (5 attempts), then `Failed`.
 //!   `RestartRuntime` resets the counter.
 //! - **Switch** (`switch.rs`): Prepare → Drain → Start → Commit, with rollback.
@@ -21,7 +21,7 @@
 //!   mark dirty, prompt, `Store::commit_turn`, then `TurnFinished`.
 //! - **Logs:** every `LogLine` goes to `logs/host.log` and `Event::Log`.
 //! - **Snapshot:** recomputed after every input and published only when it changed. Store counts,
-//!   cursors, peers and `Event::StoreChanged` are refreshed at most every [`REFRESH_INTERVAL`], so a
+//!   cursors, peers and `Event::StoreChanged` are refreshed at most every [`EngineSettings::refresh_interval`], so a
 //!   sync backlog of thousands of records does not rebuild the snapshot per record.
 //! - **Sync:** writes `SyncService::bound_addrs` to `<data-dir>/sync.addr`; `AddPeer`/`RemovePeer`
 //!   update `settings.peers` and call the service.
@@ -234,7 +234,7 @@ pub struct EngineHooks {
     /// While true, a turn whose reply finished (`end_turn`) is **not** committed: the engine stops
     /// abruptly instead, exactly as on host death between the runtime finishing and the commit.
     pub die_before_commit: Arc<AtomicBool>,
-    /// Supervised restart delays instead of [`RESTART_BACKOFF`] (the attempt count is the length).
+    /// Supervised restart delays instead of [`EngineSettings::restart_backoff`] (the attempt count is the length).
     pub restart_backoff: Option<Vec<Duration>>,
     /// Filled at start with the tool server's loopback URL and each runtime's `Authorization`
     /// header, so a test can call tools the way a runtime does.
