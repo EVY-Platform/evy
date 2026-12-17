@@ -138,9 +138,16 @@ clippy_all() {
 # The README's macOS command is `cargo test -p evy-host` with no `--locked`. The same
 # ignored binaries run here under `--workspace --locked`, like every other cargo command
 # in this harness, and `--no-fail-fast` so one failure does not hide the rest.
+# live_pi, live_hermes and live_engine need the model; the other three use the scripted one.
+# live_browser is left out: its throwaway browser starts Chrome and Edge from their macOS paths
+# (config/fixtures/host/live_browser.json), and this image has neither browser. live_intent and
+# live_page_subject are manual benchmarks.
 live_tests() {
     fetch_classifier || return 1
-    run_as_user cargo test --workspace --locked --no-fail-fast --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
+    run_as_user cargo test --workspace --locked --no-fail-fast \
+        --test live_pi --test live_hermes --test live_engine \
+        --test live_tools --test live_approvals --test live_hermes_files \
+        -- --ignored --test-threads=1
 }
 
 live_screenshots() {

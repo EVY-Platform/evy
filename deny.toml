@@ -1,0 +1,44 @@
+# cargo-deny: licences, bans and sources on every pull request; advisories daily and on dev.
+# See "Dependencies" in README.md. Written for cargo-deny 0.22.3, as pinned in deps.yml.
+
+[graph]
+# The platforms EVY ships on.
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# The workspace crates declare no features today; this covers any added later.
+all-features = true
+
+[advisories]
+yanked = "deny"
+# Unmaintained advisories fail only for direct dependencies of the workspace crates.
+unmaintained = "workspace"
+# Each entry: { id = "RUSTSEC-…", reason = "why it cannot affect EVY" }.
+ignore = []
+
+[licenses]
+confidence-threshold = 0.93
+# Licences compatible with shipping a GPL-3.0-only binary. Only licences some dependency uses:
+# cargo-deny warns about unused entries. Dev-dependencies are not checked (not shipped).
+allow = [
+    "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+    "ISC", "Zlib", "0BSD", "BSL-1.0", "CC0-1.0", "Unlicense", "Unicode-3.0",
+    "MPL-2.0", "CDLA-Permissive-2.0",
+]
+
+[licenses.private]
+# The workspace crates: publish = false, GPL-3.0-only.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The workspace's own path dependency (evy-host) has no version.
+allow-wildcard-paths = true
+deny = [
+    { crate = "openssl-sys", reason = "EVY uses rustls only" },
+    { crate = "native-tls", reason = "EVY uses rustls only" },
+]
+
+[sources]
+# crates.io only: no other registry, no git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"

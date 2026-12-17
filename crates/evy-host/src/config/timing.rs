@@ -25,6 +25,13 @@ pub struct Timing {
     /// background refresh durations.
     #[serde(rename = "poll_ms", deserialize_with = "millis")]
     pub poll: Duration,
+    /// How long a recorded runtime process whose start time matches but whose command line
+    /// reads empty is read again, at the poll, before it is taken for another process. A process
+    /// shows no command line while it replaces itself (macOS `/bin/sh` re-executes itself as
+    /// bash just after it starts). Read again only: a process still unreadable then is left
+    /// alone.
+    #[serde(rename = "exec_settle_ms", deserialize_with = "millis")]
+    pub exec_settle: Duration,
     /// Scheduler tick, sync path refresh and the first engine restart delay.
     #[serde(rename = "tick_ms", deserialize_with = "millis")]
     pub tick: Duration,
@@ -119,6 +126,7 @@ impl Timing {
     pub(crate) fn validate(&self) -> Result<()> {
         let durations = [
             ("poll", self.poll),
+            ("exec settle", self.exec_settle),
             ("tick", self.tick),
             ("connect timeout", self.connect_timeout),
             ("cleanup retry", self.cleanup_retry),

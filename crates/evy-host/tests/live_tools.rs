@@ -1,7 +1,7 @@
-//! Packaged Pi/Hermes MCP check with deterministic `OpenAI` responses from a fixture Ollama on an
-//! ephemeral loopback port, injected through `EVY_OLLAMA_URL` (ambient Ollama and model
-//! overrides are ignored). Installs the runtimes on first use; no model, accounts or free port
-//! needed.
+//! Packaged Pi/Hermes MCP check, and Pi's context window with a prompt beyond its former one,
+//! with deterministic `OpenAI` responses from a fixture Ollama on an ephemeral loopback port,
+//! injected through `EVY_OLLAMA_URL` (ambient Ollama, model and context overrides are ignored).
+//! Installs the runtimes on first use; no model, accounts or free port needed.
 //! Run with `cargo test -p evy-host --test live_tools -- --ignored --nocapture`.
 //!
 //! Prompts and scripted model answers live in `config/fixtures/host/live_tools.json`; the
@@ -12,10 +12,11 @@
 
 use std::sync::{Arc, LazyLock, Mutex};
 
-use evy_host::api::{Command, Event, LogLevel};
+use evy_host::acp::TurnOutcome;
+use evy_host::api::{Command, Event, LogLevel, LogSink};
 use evy_host::engine::{Engine, EngineHandle};
 use evy_host::record::TurnBody;
-use evy_host::runtime::RuntimeKind;
+use evy_host::runtime::{PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, profiles};
 use evy_host::schedule::{RunState, ScheduleStatus};
 use evy_host::store::Store;
 use serde::Deserialize;
@@ -26,7 +27,8 @@ use tokio::time::timeout;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    Dir, host_config, inspect_store, refuse_approval_log, send_prompt, shut_down, wait_until_ready,
+    Dir, collect_reply, host_config, inspect_store, refuse_approval_log, send_prompt, shut_down,
+    wait_until_ready,
 };
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -47,6 +49,21 @@ struct Fixture {
     tool_status: String,
     tools: Tools,
     schedule: Value,
+    beyond_window: BeyondWindow,
+}
+
+/// One prompt longer than Pi's former 32,768-token window: a code, filler, then the question.
+/// It stays below the packaged window minus Pi's compaction reserve and retained tokens, where
+/// Pi would compact instead of sending it whole.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BeyondWindow {
+    plant: String,
+    filler: String,
+    repeats: usize,
+    ask: String,
+    code: String,
+    former_window_tokens: usize,
 }
 
 /// Managed profile files, relative to the data directory.
@@ -182,6 +199,135 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     runtimes.assert_none_left().await;
     assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();
+}
+
+/// With the packaged settings Pi plans for the window Ollama serves, so a prompt beyond its
+/// former 32,768-token window reaches the model whole: one request, the prompt as its only
+/// message besides the system prompt, nothing compacted or trimmed, and room left for the whole
+/// reply. Established from the request Pi actually sent. Fails when `EVY_PI_CONTEXT_LENGTH`
+/// puts the former window back (let it through by removing it from the fixture's isolated
+/// targets).
+///
+/// The scripted model does not read the prompt: that the real model reads past 32,768 tokens is
+/// no longer checked anywhere. `live_engine` checks that Ollama serves the configured window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs Pi"]
+async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
+    let b = &FX.beyond_window;
+    let script = Arc::new(RecordingScript::default());
+    let model = ModelFixture::start(script.clone()).await;
+    let dir = Dir::new();
+    let runtimes = RuntimeGuard::new([&dir.path]);
+    let config = host_config(
+        &FX.host_name,
+        &dir.path,
+        model.settings.clone(),
+        RuntimeKind::Pi,
+    );
+    let adapter = PiAdapter::new(&config);
+    adapter.prepare(&ProgressSink::discard()).await.unwrap();
+    let conn = adapter.start(LogSink::discard()).await.unwrap().conn;
+    let session = conn
+        .new_session(&adapter.describe().session_cwd)
+        .await
+        .unwrap();
+    let prompt = format!("{}\n\n{}\n\n{}", b.plant, b.filler.repeat(b.repeats), b.ask);
+    let reply = collect_reply(&conn, &session, &prompt).await;
+    conn.shutdown(TIMING.short_timeout()).await;
+    adapter.stop().await.unwrap();
+    runtimes.assert_none_left().await;
+    model.assert_default_port_untouched();
+
+    // A compaction would have asked the model for a summary first, and a retry asks again.
+    let requests = script.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "Pi asked the model {} times",
+        requests.len()
+    );
+    let messages = requests[0]["messages"].as_array().unwrap();
+    let conversation: Vec<&Value> = messages
+        .iter()
+        .filter(|message| message["role"] != "system")
+        .collect();
+    assert_eq!(
+        conversation.len(),
+        1,
+        "more than the prompt was sent: {:?}",
+        conversation.iter().map(|m| &m["role"]).collect::<Vec<_>>()
+    );
+    let sent = text_of(&conversation[0]["content"]);
+    assert!(
+        sent == prompt,
+        "the prompt Pi sent is not the one it was given"
+    );
+    let tokens = token_floor(&sent);
+    eprintln!(
+        "Pi sent {} characters, at least {tokens} tokens",
+        sent.len()
+    );
+    assert!(
+        tokens > b.former_window_tokens,
+        "the prompt Pi sent is at least {tokens} tokens, not beyond the former window"
+    );
+    // Pi caps the reply at what its window has left: in the former window that is one token.
+    let max_output = profiles::pi_budget().max_output;
+    assert_eq!(
+        requests[0]["max_tokens"].as_u64(),
+        Some(max_output),
+        "Pi did not leave its whole reply budget"
+    );
+
+    assert_eq!(reply.outcome, TurnOutcome::EndTurn);
+    assert_eq!(reply.text.trim(), b.code);
+    // Pi's own accounting: it counts the prompt beyond the former window, in the window Ollama
+    // serves.
+    let (used, size) = reply.usage.expect("Pi reports context usage");
+    let served = model.settings.model().ollama_context();
+    assert_eq!(
+        size, served,
+        "Pi plans for {size} tokens, Ollama serves {served}"
+    );
+    assert_eq!(model.settings.model().pi_context(), served);
+    assert!(
+        used > u64::try_from(b.former_window_tokens).unwrap(),
+        "Pi counts only {used} tokens"
+    );
+}
+
+/// The text of a chat message's content: a string, or the text of its parts.
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect(),
+        other => panic!("unexpected message content: {other}"),
+    }
+}
+
+/// The fewest tokens `text` can cost the packaged model. Its tokenizer first splits text into
+/// pieces, none of which holds two runs of letters, and encodes each piece as one token or more,
+/// so every run of letters costs at least one token.
+fn token_floor(text: &str) -> usize {
+    text.split(|c: char| !c.is_alphabetic())
+        .filter(|run| !run.is_empty())
+        .count()
+}
+
+/// Answers every completion with the code and keeps every request Pi sent.
+#[derive(Default)]
+struct RecordingScript {
+    requests: Mutex<Vec<Value>>,
+}
+
+impl Script for RecordingScript {
+    fn reply(&self, turn: &Turn<'_>) -> Reply {
+        self.requests.lock().unwrap().push(turn.request.clone());
+        Reply::Say(FX.beyond_window.code.clone())
+    }
 }
 
 /// The next turn to finish, as `store` holds it.
