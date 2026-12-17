@@ -43,6 +43,8 @@ proc-macro2.workspace = true
 quote.workspace = true
 serde.workspace = true
 proptest.workspace = true
+# A paused clock for loops that wait (`#[tokio::test(start_paused = true)]`).
+tokio = { workspace = true, features = ["test-util"] }
 
 [lib]
 path = "src/lib.rs"
