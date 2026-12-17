@@ -340,19 +340,13 @@ async fn replay_permissions(classifier: &Classifier) -> BTreeMap<String, Joint> 
 async fn replay_capture(classifier: &Classifier) -> BTreeMap<String, Scored> {
     assert_eq!(
         CAPTURE.features,
-        super::features::columns()
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
+        features::columns().map(str::to_owned).collect::<Vec<_>>()
     );
     let mut out: BTreeMap<String, Scored> = BTreeMap::new();
     for captured in &CAPTURE.operations {
         let key = format!("{}/{}", captured.features[0], captured.runtime.as_str());
         let counts = out.entry(key).or_default();
-        let first = captured
-            .decided
-            .first()
-            .map(String::as_str)
-            .unwrap_or_default();
+        let first = captured.decided.first().map_or_default(String::as_str);
         let word = first.split(':').next().unwrap_or_default();
         let outcome = *RECORDED
             .capture_outcomes
@@ -553,11 +547,12 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
 }
 
 /// `getrusage`'s peak resident set, in KiB (macOS reports bytes, Linux KiB).
+#[expect(unsafe_code, reason = "libc::getrusage FFI call")]
 fn peak_kib() -> u64 {
     // SAFETY: getrusage writes only into the struct it is given.
     let usage = unsafe {
         let mut usage = std::mem::zeroed::<libc::rusage>();
-        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+        libc::getrusage(libc::RUSAGE_SELF, &raw mut usage);
         usage
     };
     let peak = u64::try_from(usage.ru_maxrss).unwrap_or_default();
@@ -570,19 +565,23 @@ fn peak_kib() -> u64 {
 
 /// The current resident set, in KiB: `task_info` on macOS.
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "libc::task_info FFI call")]
 fn resident_kib() -> u64 {
-    let word = std::mem::size_of::<libc::natural_t>();
-    let mut count = (std::mem::size_of::<libc::mach_task_basic_info>() / word) as u32;
+    let word = size_of::<libc::natural_t>();
+    let mut count = (size_of::<libc::mach_task_basic_info>() / word) as u32;
     // SAFETY: task_info writes at most `count` words into the struct it is given.
     let info = unsafe {
         let mut info = std::mem::zeroed::<libc::mach_task_basic_info>();
-        #[allow(deprecated)]
+        #[allow(
+            deprecated,
+            reason = "libc deprecates the Mach bindings in favour of the mach2 crate"
+        )]
         let task = libc::mach_task_self();
         libc::task_info(
             task,
             libc::MACH_TASK_BASIC_INFO,
-            (&mut info as *mut libc::mach_task_basic_info).cast(),
-            &mut count,
+            (&raw mut info).cast(),
+            &raw mut count,
         );
         info
     };
@@ -650,7 +649,7 @@ async fn classifier_cost() {
     let started = Instant::now();
     let classifier = tokio::task::spawn_blocking({
         let (settings, libraries) = (settings.clone(), libraries.clone());
-        move || super::start(&settings, &libraries)
+        move || start(&settings, &libraries)
     })
     .await
     .unwrap()
@@ -674,7 +673,7 @@ async fn classifier_cost() {
     let started = Instant::now();
     let again = tokio::task::spawn_blocking({
         let settings = settings.clone();
-        move || super::start(&settings, &libraries)
+        move || start(&settings, &libraries)
     })
     .await
     .unwrap()

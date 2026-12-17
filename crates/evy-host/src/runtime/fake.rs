@@ -320,6 +320,10 @@ struct Knobs {
     discarded: Vec<String>,
 }
 
+#[expect(
+    missing_debug_implementations,
+    reason = "its knobs hold test hook closures"
+)]
 pub struct FakeAdapter {
     kind: RuntimeKind,
     state_dir: PathBuf,
@@ -357,7 +361,9 @@ impl FakeAdapter {
     }
 
     fn knobs(&self) -> MutexGuard<'_, Knobs> {
-        self.knobs.lock().unwrap_or_else(|e| e.into_inner())
+        self.knobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// `agentInfo.name` of the agents this adapter starts.

@@ -129,7 +129,7 @@ async fn run(
                         Ok(PermissionStore::history_from(&conn, reader.limit)?)
                     },
                 )
-                .await
+                .await;
             }
             HistoryRequest::List { reply } => {
                 let failed = "EVY couldn't load the chat list.";
@@ -141,7 +141,7 @@ async fn run(
                     failed,
                     move || store.history_summaries(),
                 )
-                .await
+                .await;
             }
             HistoryRequest::Open {
                 conversation_id,
@@ -152,7 +152,7 @@ async fn run(
                 answer(reply, &log, gate, what, failed, move || {
                     store.history(&conversation_id)
                 })
-                .await
+                .await;
             }
         }
     }
@@ -173,7 +173,10 @@ async fn answer<T: Send + 'static>(
     }
     let gated = move || {
         if let Some(gate) = gate {
-            let _ = gate.lock().unwrap_or_else(|e| e.into_inner()).recv();
+            let _ = gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv();
         }
         read()
     };

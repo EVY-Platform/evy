@@ -148,7 +148,7 @@ impl Compute {
             frequency_mhz: cpu
                 .cpus()
                 .iter()
-                .map(|c| c.frequency())
+                .map(sysinfo::Cpu::frequency)
                 .max()
                 .unwrap_or_default(),
             ..Self::default()
@@ -176,7 +176,7 @@ pub(crate) async fn monitor(settings: HostRankSettings, tx: watch::Sender<Option
         let _ = Network::current();
     }
     let mut cpu = System::new().ok();
-    let mut compute = cpu.as_mut().map(Compute::baseline).unwrap_or_default();
+    let mut compute = cpu.as_mut().map_or_default(Compute::baseline);
     tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
     let mut was_enough = false;
     loop {
@@ -603,7 +603,7 @@ mod tests {
     fn a_memory_reading_near_the_limit_does_not_flip_the_rank() {
         let m = &FX.memory;
         let settings = crate::config::Settings::defaults_with(|o| {
-            o.limits.host_rank.enough_memory_bytes = m.enough_bytes
+            o.limits.host_rank.enough_memory_bytes = m.enough_bytes;
         })
         .unwrap();
         let s = &settings.engine().host_rank;

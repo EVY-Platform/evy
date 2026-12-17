@@ -21,8 +21,17 @@ RISKS = TARGETS["risk"]
 CATEGORIES = TARGETS["category"]
 SPLITS = ("train", "validation", "calibration", "test")
 FIELDS = (
-    "id", "workflow", "family", "group", "service", "origin", "scenario",
-    "features", "basis", "split", *TARGETS,
+    "id",
+    "workflow",
+    "family",
+    "group",
+    "service",
+    "origin",
+    "scenario",
+    "features",
+    "basis",
+    "split",
+    *TARGETS,
 )
 # `parent` names the existing family a captured-vector family was derived from.
 OPTIONAL = {"example", "parent"}
@@ -50,8 +59,7 @@ def validate(rows):
         if not re.fullmatch("[a-f0-9]{12}", uid) or uid in ids:
             raise ValueError(f"{uid} invalid or repeated ID")
         ids.add(uid)
-        if (row["workflow"] not in WORKFLOWS or row["origin"] != "authored"
-                or row["basis"] not in {"owner", "proposed"}):
+        if row["workflow"] not in WORKFLOWS or row["origin"] != "authored" or row["basis"] not in {"owner", "proposed"}:
             raise ValueError(f"{uid} invalid provenance")
         features = row["features"]
         if set(features) != set(FEATURES):
@@ -84,8 +92,7 @@ def validate(rows):
         # Authored rows mark any unknown input as partial; captured vectors carry
         # the evidence the host projection gives them.
         allowed = {"partial" if partial else "verified", host_evidence(features)}
-        if (features["evidence"] not in allowed
-                or (not partial and any(row[name] == "unknown" for name in TARGETS))):
+        if features["evidence"] not in allowed or (not partial and any(row[name] == "unknown" for name in TARGETS)):
             raise ValueError(f"{uid} inconsistent missing evidence")
         if "parent" in row:
             if parents.setdefault(row["family"], row["parent"]) != row["parent"]:
@@ -104,14 +111,26 @@ def validate(rows):
 
 def export_csv(rows, path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = ("example", "scenario", *TARGETS, "basis", "split", *FEATURES,
-              "workflow", "family", "parent", "group", "service", "origin", "id")
+    fields = (
+        "example",
+        "scenario",
+        *TARGETS,
+        "basis",
+        "split",
+        *FEATURES,
+        "workflow",
+        "family",
+        "parent",
+        "group",
+        "service",
+        "origin",
+        "id",
+    )
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         for row in sorted(rows, key=lambda item: item.get("example", float("inf"))):
-            writer.writerow({**{k: v for k, v in row.items() if k != "features"},
-                             **row["features"]})
+            writer.writerow({**{k: v for k, v in row.items() if k != "features"}, **row["features"]})
 
 
 def export_training(rows, root):
@@ -137,10 +156,20 @@ def output_path(value):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--csv", type=output_path, nargs="?", const=ARTIFACTS / "examples.csv",
-                        help="write a review copy (default: artifacts/examples.csv)")
-    parser.add_argument("--training", type=output_path, nargs="?", const=ARTIFACTS / "classifiers",
-                        help="export four single-target datasets (default: artifacts/classifiers/)")
+    parser.add_argument(
+        "--csv",
+        type=output_path,
+        nargs="?",
+        const=ARTIFACTS / "examples.csv",
+        help="write a review copy (default: artifacts/examples.csv)",
+    )
+    parser.add_argument(
+        "--training",
+        type=output_path,
+        nargs="?",
+        const=ARTIFACTS / "classifiers",
+        help="export four single-target datasets (default: artifacts/classifiers/)",
+    )
     return parser.parse_args(argv)
 
 
@@ -148,12 +177,13 @@ if __name__ == "__main__":
     args = parse_args()
     rows = list(load())
     validate(rows)
-    print(f"{len(rows)} examples, {len({r['family'] for r in rows})} families, "
-          f"{len({r['group'] for r in rows})} split groups")
+    print(
+        f"{len(rows)} examples, {len({r['family'] for r in rows})} families, "
+        f"{len({r['group'] for r in rows})} split groups"
+    )
     for workflow in (*WORKFLOWS, "total"):
         counts = Counter(r["risk"] for r in rows if workflow in {r["workflow"], "total"})
-        print(f"{workflow:10}", " ".join(f"{k}={counts[k]}" for k in RISKS),
-              f"unrated={counts[None]}")
+        print(f"{workflow:10}", " ".join(f"{k}={counts[k]}" for k in RISKS), f"unrated={counts[None]}")
     if args.csv:
         export_csv(rows, args.csv)
     if args.training:

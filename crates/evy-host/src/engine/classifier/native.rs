@@ -1,4 +1,4 @@
-//! The CatBoost 1.2.8 model library (`catboost/libs/model_interface/c_api.h`), bound by hand and
+//! The `CatBoost` 1.2.8 model library (`catboost/libs/model_interface/c_api.h`), bound by hand and
 //! loaded at runtime from a configured path, so the binary links and starts without it.
 //!
 //! The file's digest must be one the classifier contract pins before it is opened. Only the
@@ -6,6 +6,11 @@
 //! on the classifier worker: [`Models`] holds raw pointers, so it is neither `Send` nor `Sync`
 //! and the compiler keeps it on that thread. The library stays loaded for the life of the
 //! process (the function pointers must never outlive it).
+
+#![expect(
+    unsafe_code,
+    reason = "hand-written FFI binding to the CatBoost C API through dlopen"
+)]
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::Read as _;
@@ -91,6 +96,7 @@ fn dl_error() -> String {
     if message.is_null() {
         String::from("unknown dynamic loader error")
     } else {
+        // SAFETY: not null, so a NUL-terminated string valid until the next dl call.
         unsafe { CStr::from_ptr(message) }
             .to_string_lossy()
             .into_owned()
@@ -100,9 +106,11 @@ fn dl_error() -> String {
 /// Resolve `name` as a function pointer of type `T`.
 ///
 /// # Safety
-/// `T` must be the `extern "C"` function type the library exports under `name`.
+/// `library` must be a live handle from `dlopen`, not yet passed to `dlclose`, and `T` must be
+/// the `extern "C"` function type the library exports under `name`.
 unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadError> {
     debug_assert_eq!(size_of::<T>(), size_of::<*mut c_void>());
+    // SAFETY: `library` is a live dlopen handle and `name` is NUL-terminated.
     let pointer = unsafe { libc::dlsym(library, name.as_ptr()) };
     if pointer.is_null() {
         return Err(LoadError::Library(format!(
@@ -111,6 +119,8 @@ unsafe fn symbol<T: Copy>(library: *mut c_void, name: &CStr) -> Result<T, LoadEr
             dl_error()
         )));
     }
+    // SAFETY: the caller guarantees `T` is the exported function's pointer type, which has the
+    // size of a data pointer (checked above in debug builds).
     Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&pointer) })
 }
 
@@ -126,7 +136,7 @@ impl Api {
             )));
         }
         let c_path = CString::new(path.as_os_str().as_encoded_bytes())
-            .map_err(|_| LoadError::Library(format!("{} has a NUL byte", path.display())))?;
+            .map_err(|_nul| LoadError::Library(format!("{} has a NUL byte", path.display())))?;
         // SAFETY: a checked path; the handle is kept for the process lifetime.
         let library = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if library.is_null() {
@@ -157,6 +167,7 @@ impl Api {
         if message.is_null() {
             String::from("unknown CatBoost error")
         } else {
+            // SAFETY: not null, so a NUL-terminated string owned by the library.
             unsafe { CStr::from_ptr(message) }
                 .to_string_lossy()
                 .into_owned()
@@ -213,6 +224,7 @@ impl Models {
             if !loaded {
                 return Err(LoadError::Native(head, models.api.last_error()));
             }
+            // SAFETY: a live handle and a NUL-terminated string that outlives the call.
             if !unsafe { (models.api.prediction_type)(handle, prediction_type.as_ptr()) } {
                 return Err(LoadError::Native(head, models.api.last_error()));
             }
@@ -297,7 +309,7 @@ impl Scorer for Models {
             .iter()
             .map(|row| row.iter().map(|v| v.as_ptr()).collect())
             .collect();
-        let cats: Vec<*const *const c_char> = rows.iter().map(|row| row.as_ptr()).collect();
+        let cats: Vec<*const *const c_char> = rows.iter().map(Vec::as_ptr).collect();
         // No float features: each document's float row is empty, never read.
         let floats: Vec<*const f32> = vec![NonNull::<f32>::dangling().as_ptr(); batch.len()];
         let mut out = vec![0.0_f64; batch.len() * calcer.classes];
@@ -429,11 +441,10 @@ mod tests {
     async fn classifier_starts_offline_from_the_data_directory() {
         let settings = crate::config::Settings::defaults().classifier().clone();
         let libraries = real_library().parent().unwrap().to_owned();
-        let classifier =
-            tokio::task::spawn_blocking(move || super::super::start(&settings, &libraries))
-                .await
-                .unwrap()
-                .unwrap_or_else(|e| panic!("{e}"));
+        let classifier = tokio::task::spawn_blocking(move || start(&settings, &libraries))
+            .await
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{e}"));
         let vector = FX.predictions[0].vector.clone();
         let got = classifier.predict_vector(vector).await.unwrap();
         for head in Head::ALL {

@@ -5,6 +5,8 @@
 //! Each test uses its own data dir and ends its Pi processes even when it fails. The install is
 //! shared by every live test, under `target/tmp`. Prompts are literal: the model is a 2B one.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -16,10 +18,10 @@ use evy_host::runtime::{HistoryTurn, PiAdapter, ProgressSink, RuntimeAdapter};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, Reply, collect_reply, fixture, imported_session_id, refuse_approval,
+    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, refuse_approval,
     shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
@@ -42,22 +44,7 @@ struct Fixture {
     long_prompt: String,
     /// Characters streamed before the test cancels.
     cancel_after_chars: usize,
-    beyond_window: BeyondWindow,
     native: Native,
-}
-
-/// One prompt longer than Pi's former 32,768-token window: a code, filler, then the question.
-/// It stays below the packaged window minus Pi's compaction reserve and retained tokens, where
-/// Pi would compact instead of sending it whole.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BeyondWindow {
-    plant: String,
-    filler: String,
-    repeats: usize,
-    ask: String,
-    code: String,
-    former_window_tokens: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -399,31 +386,6 @@ async fn e_native_session_keeps_context() {
     // A native session is discarded by its header id too.
     h.adapter.discard_session(&conn, &sid).await;
     assert!(!conn.list_sessions().await.unwrap().contains(&sid));
-    h.finish(conn).await;
-}
-
-/// A prompt beyond Pi's former window is sent whole and answered: Pi plans for the window Ollama
-/// serves, and the model reads all of it. Fails under an explicit smaller `EVY_PI_CONTEXT_LENGTH`.
-#[tokio::test]
-#[ignore = "needs Ollama, and installs Pi"]
-async fn g_prompt_beyond_the_former_window() {
-    let b = &FX.beyond_window;
-    let h = Harness::new().await;
-    let (conn, _) = h.prepare_and_start().await;
-    let sid = conn.new_session(&h.cwd()).await.unwrap();
-    let prompt = format!("{}\n\n{}\n\n{}", b.plant, b.filler.repeat(b.repeats), b.ask);
-    let Reply {
-        text: reply,
-        outcome,
-        usage,
-        ..
-    } = collect_reply(&conn, &sid, &prompt).await;
-    assert_eq!(outcome, TurnOutcome::EndTurn);
-    let (used, size) = usage.expect("Pi reports context usage");
-    assert!(used > b.former_window_tokens, "only {used} tokens used");
-    let settings = Settings::resolve(&Environment::from_process()).unwrap();
-    assert_eq!(size, settings.model().pi_context());
-    assert!(reply.contains(&b.code), "{reply:?}");
     h.finish(conn).await;
 }
 

@@ -1,0 +1,150 @@
+name: Runtime installs
+description: >-
+  Restores or saves the Pi and Hermes installs the live tests share, as a workflow artifact named
+  for the runtime pins, so that a finished install serves every later run of the repository
+inputs:
+  mode:
+    description: "`restore` (before the tests) or `save` (after them)"
+    required: true
+outputs:
+  restored:
+    description: "`true` when a finished install was restored"
+    value: ${{ steps.restore.outputs.restored }}
+
+# Why an artifact and not actions/cache: a cache saved by a pull request run can only be restored
+# by re-runs of that pull request, so until dev saves one every pull request installs from
+# scratch. A cold install downloads the Hermes and pi-acp sources from codeload.github.com, which
+# EVY's installer requests without credentials; from a hosted runner's shared address those
+# requests can get HTTP 429. An artifact can be listed and downloaded with the job's token from
+# any run, so the runtimes are downloaded once per set of pins instead of once per pull request.
+#
+# The artifact is named for a hash of every file the install's identity is computed from, and
+# holds a tar of the installs folder (a tar keeps the modes, links and dot folders an artifact's
+# zip would lose). Only artifacts made by runs of this repository's own code are used, never a
+# fork's. A run on a pull request takes the newest such artifact; a run on the default branch
+# (push, schedule, manual) takes only one the default branch made, so an install no review has
+# passed never reaches dev's runs or the build caches they save. EVY checks what it restores as it
+# checks its own installs: one whose marker names other pins or another folder, or whose version
+# checks fail, is rebuilt. The caller's job needs `actions: read`.
+runs:
+  using: composite
+  steps:
+    - name: Name the runtime installs
+      id: name
+      shell: bash
+      env:
+        PINS: ${{ hashFiles('config/runtimes/toolchain.json', 'config/runtimes/*/install.json') }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        case "$MODE" in
+          restore | save) ;;
+          *)
+            echo "mode must be restore or save, not '$MODE'" >&2
+            exit 1
+            ;;
+        esac
+        if [ -z "$PINS" ]; then
+          echo "No runtime pins found under config/runtimes" >&2
+          exit 1
+        fi
+        installs_dir=$(jq -er .installs_dir config/fixtures/host/live.json)
+        {
+          echo "path=target/tmp/$installs_dir"
+          echo "name=runtime-installs-$RUNNER_OS-$RUNNER_ARCH-$PINS"
+          echo "file=runtime-installs.tar.gz"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the runtime installs
+      id: restore
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        REPO_ID: ${{ github.repository_id }}
+        EVENT: ${{ github.event_name }}
+        NAME: ${{ steps.name.outputs.name }}
+        FILE: ${{ steps.name.outputs.file }}
+        INSTALLS: ${{ steps.name.outputs.path }}
+      run: |
+        [[ "$REPO_ID" =~ ^[0-9]+$ ]] || { echo "Cannot read the repository ID: $REPO_ID" >&2; exit 1; }
+        # A scheduled run's event carries no repository, so the default branch is asked for.
+        if [ "$EVENT" != pull_request ]; then
+          default_branch=$(gh api "repos/$GH_REPO" --jq .default_branch)
+        fi
+        # Newest first: "<run id> <artifact id>" for each unexpired artifact of this name that a
+        # run of this repository's own code made.
+        candidates=$(gh api "repos/$GH_REPO/actions/artifacts?name=$NAME&per_page=100" --jq "
+          [.artifacts[] | select((.expired | not)
+            and .workflow_run.repository_id == $REPO_ID
+            and .workflow_run.head_repository_id == $REPO_ID)]
+          | sort_by(.created_at) | reverse | .[] | \"\(.workflow_run.id) \(.id)\"")
+        chosen=""
+        while read -r run_id artifact_id; do
+          [ -n "$run_id" ] || continue
+          if [ "$EVENT" != pull_request ]; then
+            made_by=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq '"\(.event) \(.head_branch)"')
+            read -r made_event made_branch <<<"$made_by"
+            case "$made_event" in
+              push | schedule | workflow_dispatch) ;;
+              *) continue ;;
+            esac
+            [ "$made_branch" = "$default_branch" ] || continue
+          fi
+          chosen="$run_id $artifact_id"
+          break
+        done <<<"$candidates"
+        if [ -z "$chosen" ]; then
+          echo "No runtime installs saved for these pins yet: this run installs them." >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        read -r run_id artifact_id <<<"$chosen"
+        download="$RUNNER_TEMP/runtime-installs-download"
+        rm -rf "$download"
+        gh run download "$run_id" --name "$NAME" --dir "$download"
+        if [ ! -f "$download/$FILE" ]; then
+          echo "Artifact $artifact_id of run $run_id holds no $FILE" >&2
+          exit 1
+        fi
+        mkdir -p "$INSTALLS"
+        tar -xzf "$download/$FILE" -C "$INSTALLS"
+        rm -rf "$download"
+        echo "restored=true" >> "$GITHUB_OUTPUT"
+        echo "Runtime installs restored from artifact $artifact_id of run $run_id." >> "$GITHUB_STEP_SUMMARY"
+
+    # Only with both installs complete: EVY writes an install's marker last and removes a failed
+    # install. Saved even when a test failed, so a failure after the install does not leave the
+    # next runs to download the runtimes again.
+    - name: Check the runtime installs
+      id: complete
+      if: inputs.mode == 'save'
+      shell: bash
+      env:
+        INSTALLS: ${{ steps.name.outputs.path }}
+        FILE: ${{ steps.name.outputs.file }}
+      run: |
+        marker=$(jq -er .layout.marker config/runtimes/toolchain.json)
+        # The two runtimes the live suites install.
+        for kind in pi hermes; do
+          found=("$INSTALLS/$kind"-*/"$marker")
+          if [ ! -f "${found[0]}" ]; then
+            echo "::warning::The $kind install is missing or incomplete, so the installs are not saved."
+            exit 0
+          fi
+        done
+        tar -czf "$RUNNER_TEMP/$FILE" -C "$INSTALLS" .
+        echo "complete=true" >> "$GITHUB_OUTPUT"
+
+    # The tar is compressed already. Kept for seven days, so the runtimes are installed afresh at
+    # least weekly: the pins do not fix every package (Pi's dependencies below its direct ones
+    # are resolved at install), and the download EVY's installer makes keeps being exercised.
+    - name: Save the runtime installs
+      if: inputs.mode == 'save' && steps.complete.outputs.complete == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.name.outputs.name }}
+        path: ${{ runner.temp }}/${{ steps.name.outputs.file }}
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 7
+        overwrite: true

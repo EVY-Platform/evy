@@ -47,8 +47,8 @@ unreachable, failing or malformed answer from EVY denies the call.
 Everything the gate needs (endpoint, credential, protocol names, tools, texts) is in the JSON file
 the host writes beside it for this launch; ``EVY_GATE_CONFIG`` names that file.
 """
-from collections import Counter
-from contextvars import ContextVar
+
+import contextlib
 import hashlib
 import json
 import os
@@ -57,6 +57,8 @@ import sys
 import threading
 import urllib.request
 import uuid
+from collections import Counter
+from contextvars import ContextVar
 
 
 class Refused(Exception):
@@ -142,7 +144,7 @@ def components(config, absolute):
         return []
     if not absolute.startswith(root + os.sep):
         raise Refused(config["gate"]["messages"]["outside"])
-    parts = absolute[len(root) + 1:].split(os.sep)
+    parts = absolute[len(root) + 1 :].split(os.sep)
     if any(part in ("", ".", "..") for part in parts):
         raise Refused(config["gate"]["messages"]["outside"])
     return parts
@@ -313,8 +315,9 @@ def command_environment(config, env):
     and ``PATH`` and this launch's mark."""
     commands = config["commands"]
     prefixes = tuple(commands["unset_prefixes"])
-    kept = {name: value for name, value in env.items()
-            if name not in commands["unset"] and not name.startswith(prefixes)}
+    kept = {
+        name: value for name, value in env.items() if name not in commands["unset"] and not name.startswith(prefixes)
+    }
     mark = commands.get("mark")
     return {**kept, **commands["set"], **({mark["variable"]: mark["value"]} if mark else {})}
 
@@ -374,7 +377,8 @@ def install_commands(config, permitted):
     ProcessRegistry._spawn_env = staticmethod(lambda env_vars: command_environment(config, spawn_env(env_vars)))
     scope_background = ProcessRegistry._scope_argv
     ProcessRegistry._scope_argv = lambda self, session, command, *rest: scope_background(
-        self, session, marked_command(config, command), *rest)
+        self, session, marked_command(config, command), *rest
+    )
 
     ask_human = approvals._ask_human
 
@@ -461,18 +465,26 @@ class Gate:
         if name in self.changes and approval != (name, canonical(arguments)):
             raise Refused(messages["changed"])
         try:
-            answer = ask(config, protocol["verbs"]["prepare"], {
-                "session_id": str(kwargs.get("session_id") or ""),
-                "tool_call_id": uuid.uuid4().hex,
-                "tool": name,
-                "arguments": arguments,
-                "cwd": config["workspace"],
-            }, config["timeouts_ms"]["prepare"])
+            answer = ask(
+                config,
+                protocol["verbs"]["prepare"],
+                {
+                    "session_id": str(kwargs.get("session_id") or ""),
+                    "tool_call_id": uuid.uuid4().hex,
+                    "tool": name,
+                    "arguments": arguments,
+                    "cwd": config["workspace"],
+                },
+                config["timeouts_ms"]["prepare"],
+            )
         except Exception:
             raise Refused(messages["unavailable"])
         operation, permit = answer.get(gate["operation_field"]), answer.get(gate["permit_field"])
-        if answer.get(gate["decision_field"]) != gate["proceed"] or not isinstance(operation, str) \
-                or not isinstance(permit, str):
+        if (
+            answer.get(gate["decision_field"]) != gate["proceed"]
+            or not isinstance(operation, str)
+            or not isinstance(permit, str)
+        ):
             raise Refused(refusal(config, answer.get(gate["reason_field"])))
 
         # Immediately before the effect: the same operation, on the file as it is now.
@@ -481,9 +493,16 @@ class Gate:
             stale = {**final, keys["target"]: None} == {**arguments, keys["target"]: None}
             raise Refused(messages["changed"] if stale else messages["different"])
         try:
-            claim = ask(config, protocol["verbs"]["claim"], {
-                "operation": operation, "permit": permit, "arguments": final,
-            }, config["timeouts_ms"]["call"])
+            claim = ask(
+                config,
+                protocol["verbs"]["claim"],
+                {
+                    "operation": operation,
+                    "permit": permit,
+                    "arguments": final,
+                },
+                config["timeouts_ms"]["call"],
+            )
         except Exception:
             raise Refused(messages["unavailable"])
         if claim.get(gate["claimed_field"]) is not True:
@@ -517,10 +536,8 @@ class Gate:
             fields = {"operation": operation, "outcome": outcome}
             if reply is not None:
                 fields["reply"] = reply
-            try:
+            with contextlib.suppress(Exception):
                 ask(config, protocol["verbs"]["complete"], fields, config["timeouts_ms"]["call"])
-            except Exception:
-                pass
 
     def dispatch(self, registry, name, args, **kwargs):
         if name.startswith(self.evy_tools):

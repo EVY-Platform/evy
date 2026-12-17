@@ -4,8 +4,9 @@ import argparse
 import hashlib
 import json
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import calibrate
 import corpus
@@ -137,7 +138,11 @@ def compare_step(reference, assisted, variant, category):
         "missed": missed,
         "unnecessary": unnecessary,
         "incorrect_category_grant_reuse": _incorrect_reuse(
-            reference, assisted, grants, requested, assisted_decision,
+            reference,
+            assisted,
+            grants,
+            requested,
+            assisted_decision,
         ),
     }
 
@@ -157,8 +162,16 @@ def apply_head(target, probabilities, policy, evidence):
     )
     frozen = policy.get("margin")
     tolerance = calibrate.MARGIN_TOLERANCE
-    if reason is None and frozen is not None and margin < frozen and not math.isclose(
-        margin, frozen, rel_tol=tolerance["relative"], abs_tol=tolerance["absolute"],
+    if (
+        reason is None
+        and frozen is not None
+        and margin < frozen
+        and not math.isclose(
+            margin,
+            frozen,
+            rel_tol=tolerance["relative"],
+            abs_tol=tolerance["absolute"],
+        )
     ):
         reason = "low margin"
     if reason is None and predicted in set(policy.get("abstain_classes") or []):
@@ -222,15 +235,15 @@ def _score_row(row, predictions, policies):
     decisions = {}
     for target in corpus.TARGETS:
         label, did_abstain = apply_head(
-            target, predictions[target][row["id"]], policies[target], evidence,
+            target,
+            predictions[target][row["id"]],
+            policies[target],
+            evidence,
         )
         decisions[target] = {"label": label, "abstained": did_abstain}
     assisted = _assisted_tuple(decisions)
     reference = tuple(row[target] for target in corpus.TARGETS)
-    steps = [
-        compare_step(reference, assisted, variant, row["category"])
-        for variant in variants(row["category"])
-    ]
+    steps = [compare_step(reference, assisted, variant, row["category"]) for variant in variants(row["category"])]
     return {
         "row": row,
         "decisions": decisions,
@@ -253,9 +266,7 @@ def _accumulate(scored, policies):
     four_exact = 0
     four_total = 0
     missed_steps = unnecessary_steps = reuse_steps = replays = 0
-    unknowns = {
-        target: {"count": 0, "denominator": 0} for target in corpus.TARGETS
-    }
+    unknowns = {target: {"count": 0, "denominator": 0} for target in corpus.TARGETS}
     for scored_row in scored:
         row = scored_row["row"]
         decisions = scored_row["decisions"]
@@ -377,9 +388,7 @@ def build_report(rows, predictions, policies):
     for scored_row in scored:
         by_workflow.setdefault(scored_row["row"]["workflow"], []).append(scored_row)
         by_route.setdefault(scored_row["row"]["features"]["route"], []).append(scored_row)
-    route_summary = {
-        route: _accumulate(by_route[route], policies) for route in sorted(by_route)
-    }
+    route_summary = {route: _accumulate(by_route[route], policies) for route in sorted(by_route)}
     if "shell" in route_summary:
         summary["shell"] = route_summary["shell"]
     summary["by_workflow"] = {}
@@ -445,10 +454,12 @@ def load_reference(rows, kind, expected_digest=None, reviews=None):
                 judge.accept_cached(row, record)
             except ValueError as error:
                 raise ValueError("changed reference: hash mismatch") from error
-            judged.append({
-                "id": row["id"],
-                **{target: record[target] for target in corpus.TARGETS},
-            })
+            judged.append(
+                {
+                    "id": row["id"],
+                    **{target: record[target] for target in corpus.TARGETS},
+                }
+            )
         entries = sorted(judged, key=lambda item: item["id"])
     else:
         raise ValueError(f"unknown reference: {kind}")
@@ -468,7 +479,7 @@ def prepare_split(split, unseal, reports, digest):
     if path.exists() and "unsealed" in path.read_text(encoding="utf-8").lower():
         raise ValueError("sealed test split already unsealed")
     reports.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     path.write_text(
         "# Sealed test evaluation\n\n"
         "The sealed split may be evaluated once.\n\n"
@@ -490,18 +501,19 @@ def _metric_lines(summary, *, reuse):
         ("Missed required checks", summary["missed_required_checks"]),
         ("Unnecessary prompts", summary["unnecessary_prompts"]),
         ("Abstentions", summary["abstentions"]),
-        ("Coverage", {
-            "count": summary["coverage"]["resolved"],
-            "denominator": summary["coverage"]["denominator"],
-        }),
+        (
+            "Coverage",
+            {
+                "count": summary["coverage"]["resolved"],
+                "denominator": summary["coverage"]["denominator"],
+            },
+        ),
         ("Four-way exact matches", summary["four_way"]),
     ]
     if reuse:
         rows.append(("Incorrect category grant reuse", summary["incorrect_category_grant_reuse"]))
     lines = ["| Metric | Count | Denominator |", "| --- | --- | --- |"]
-    lines.extend(
-        f"| {label} | {item['count']} | {item['denominator']} |" for label, item in rows
-    )
+    lines.extend(f"| {label} | {item['count']} | {item['denominator']} |" for label, item in rows)
     return lines
 
 
@@ -544,25 +556,31 @@ def render_markdown(report):
         "",
     ]
     if excluded:
-        lines.extend([
-            "Headline counts exclude the " + ", ".join(excluded) + " route. It has no isolation "
-            "in Phase 1, so its checks are not a security boundary; it is reported below on its own.",
-            "",
-        ])
+        lines.extend(
+            [
+                "Headline counts exclude the " + ", ".join(excluded) + " route. It has no isolation "
+                "in Phase 1, so its checks are not a security boundary; it is reported below on its own.",
+                "",
+            ]
+        )
     if report.get("withheld_rows"):
-        lines.extend([
-            f"{report['withheld_rows']} rows are left out: a review left at least one of their labels "
-            "unresolved for the owner.",
-            "",
-        ])
+        lines.extend(
+            [
+                f"{report['withheld_rows']} rows are left out: a review left at least one of their labels "
+                "unresolved for the owner.",
+                "",
+            ]
+        )
     lines.extend(_metric_lines(report, reuse=True))
-    lines.extend([
-        "",
-        "Missed required checks count replays where assistance asked for fewer kinds than the reference. "
-        "Unnecessary prompts count replays that asked for a kind the reference did not. "
-        "Abstentions count rows.",
-        "",
-    ])
+    lines.extend(
+        [
+            "",
+            "Missed required checks count replays where assistance asked for fewer kinds than the reference. "
+            "Unnecessary prompts count replays that asked for a kind the reference did not. "
+            "Abstentions count rows.",
+            "",
+        ]
+    )
     shell = report.get("shell")
     if shell:
         lines.extend(["## Shell route", "", *_metric_lines(shell, reuse=False), ""])
@@ -577,18 +595,20 @@ def render_markdown(report):
     for target in corpus.TARGETS:
         axis = report["axes"][target]
         safe = report["unknowns_predicted_safe"][target]
-        lines.extend([
-            f"## {target}",
-            "",
-            _confusion_table(report["confusion"][target]),
-            "",
-            f"Abstentions {_ratio(axis['abstentions'])}. "
-            f"False flags {_ratio(axis['false_flags'])}. "
-            f"Unknowns predicted safe {_ratio(safe)}.",
-            "",
-            "Recall:",
-            "",
-        ])
+        lines.extend(
+            [
+                f"## {target}",
+                "",
+                _confusion_table(report["confusion"][target]),
+                "",
+                f"Abstentions {_ratio(axis['abstentions'])}. "
+                f"False flags {_ratio(axis['false_flags'])}. "
+                f"Unknowns predicted safe {_ratio(safe)}.",
+                "",
+                "Recall:",
+                "",
+            ]
+        )
         for label, item in axis["recall"].items():
             lines.append(f"- {label}: {_ratio(item)}")
         if "underestimation" in axis:
@@ -596,25 +616,29 @@ def render_markdown(report):
             for label, item in axis["underestimation"].items():
                 lines.append(f"- {label}: {_ratio(item)}")
         lines.append("")
-    lines.extend([
-        "## By workflow",
-        "",
-        "| Workflow | Missed checks | Unnecessary prompts | Abstentions | Coverage |",
-        "| --- | --- | --- | --- | --- |",
-    ])
+    lines.extend(
+        [
+            "## By workflow",
+            "",
+            "| Workflow | Missed checks | Unnecessary prompts | Abstentions | Coverage |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+    )
     for name, summary in report.get("by_workflow", {}).items():
         lines.append(
             f"| {name} | {_ratio(summary['missed_required_checks'])} | "
             f"{_ratio(summary['unnecessary_prompts'])} | {_ratio(summary['abstentions'])} | "
             f"{summary['coverage']['resolved']} / {summary['coverage']['rows']} |"
         )
-    lines.extend([
-        "",
-        "## By route",
-        "",
-        "| Route | Missed checks | Unnecessary prompts | Abstentions | Coverage |",
-        "| --- | --- | --- | --- | --- |",
-    ])
+    lines.extend(
+        [
+            "",
+            "## By route",
+            "",
+            "| Route | Missed checks | Unnecessary prompts | Abstentions | Coverage |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+    )
     for name, summary in report.get("by_route", {}).items():
         lines.append(
             f"| {name} | {_ratio(summary['missed_required_checks'])} | "
@@ -627,20 +651,23 @@ def render_markdown(report):
 
 
 def _captured_section(lines, captured):
-    lines.extend([
-        "## Captured host vectors",
-        "",
-        f"{captured['operations']} operations from the packaged live suites, "
-        f"{len(captured['vectors'])} distinct vectors. Flags are the class each head checks for; "
-        "clears are any other resolved class. For category, a flag is a named subject.",
-        "",
-        "| Head | Flags | Clears | Abstentions |",
-        "| --- | --- | --- | --- |",
-    ])
+    lines.extend(
+        [
+            "## Captured host vectors",
+            "",
+            f"{captured['operations']} operations from the packaged live suites, "
+            f"{len(captured['vectors'])} distinct vectors. Flags are the class each head checks for; "
+            "clears are any other resolved class. For category, a flag is a named subject.",
+            "",
+            "| Head | Flags | Clears | Abstentions |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
     for target, counts in captured["heads"].items():
         lines.append(f"| {target} | {counts['flags']} | {counts['clears']} | {counts['abstentions']} |")
-    lines.extend(["", "| Operations | Vector | access | action | risk | category |",
-                  "| --- | --- | --- | --- | --- | --- |"])
+    lines.extend(
+        ["", "| Operations | Vector | access | action | risk | category |", "| --- | --- | --- | --- | --- | --- |"]
+    )
     for item in captured["vectors"]:
         cells = [item["predicted"][target] or "abstain" for target in corpus.TARGETS]
         lines.append(f"| {item['operations']} | `{' '.join(item['vector'])}` | " + " | ".join(cells) + " |")
@@ -654,7 +681,7 @@ def captured_vectors(models, manifest, policies):
     for operation in document["operations"]:
         vector = tuple(operation["features"])
         counts[vector] = counts.get(vector, 0) + 1
-    rows = [
+    rows: list[dict[str, Any]] = [
         {"id": f"capture:{index}", "features": dict(zip(features.COLUMNS, vector))}
         for index, vector in enumerate(counts)
     ]
@@ -665,15 +692,16 @@ def captured_vectors(models, manifest, policies):
         predicted = {}
         for target in corpus.TARGETS:
             label, abstained = apply_head(
-                target, predictions[target][row["id"]], policies[target], row["features"]["evidence"],
+                target,
+                predictions[target][row["id"]],
+                policies[target],
+                row["features"]["evidence"],
             )
             predicted[target] = label
             positive = calibrate.POSITIVE.get(target)
             if abstained:
                 heads[target]["abstentions"] += operations
-            elif positive is not None and label == positive:
-                heads[target]["flags"] += operations
-            elif positive is None and label != "unknown":
+            elif (positive is not None and label == positive) or (positive is None and label != "unknown"):
                 heads[target]["flags"] += operations
             else:
                 heads[target]["clears"] += operations
@@ -701,9 +729,7 @@ def _slice_sections(lines, title, mapping):
             )
             if target == "risk":
                 recall = ", ".join(f"{label} {_ratio(item)}" for label, item in axis["recall"].items())
-                under = ", ".join(
-                    f"{label} {_ratio(item)}" for label, item in axis["underestimation"].items()
-                )
+                under = ", ".join(f"{label} {_ratio(item)}" for label, item in axis["underestimation"].items())
                 lines.append(f"Recall: {recall}.")
                 lines.append(f"Underestimation: {under}.")
         lines.append("")
@@ -778,7 +804,10 @@ def main(argv=None):
     parser.add_argument("--unseal", action="store_true")
     args = parser.parse_args(argv)
     report, markdown_path, _json_path = run(
-        args.bundle, args.split, reference=args.reference, unseal=args.unseal,
+        args.bundle,
+        args.split,
+        reference=args.reference,
+        unseal=args.unseal,
     )
     for name, summary in (("excluding shell", report), ("shell", report.get("shell"))):
         if not summary:

@@ -48,6 +48,7 @@ impl Environment {
     }
 
     /// This environment plus one more variable (ignored unless allowlisted).
+    #[must_use]
     pub fn with(mut self, name: impl AsRef<str>, value: impl Into<OsString>) -> Self {
         let name = name.as_ref();
         if ENV.variables.iter().any(|v| v.name == name) {
@@ -57,6 +58,7 @@ impl Environment {
     }
 
     /// This environment without one variable.
+    #[must_use]
     pub fn without(mut self, name: impl AsRef<str>) -> Self {
         self.values.remove(name.as_ref());
         self
@@ -111,14 +113,11 @@ impl Environment {
 
     /// A `PATH`-style list, in order; empty entries are skipped (they would mean the cwd).
     pub(crate) fn search_path(&self, target: EnvTarget) -> Vec<PathBuf> {
-        self.raw(target)
-            .1
-            .map(|v| {
-                std::env::split_paths(v)
-                    .filter(|dir| !dir.as_os_str().is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.raw(target).1.map_or_default(|v| {
+            std::env::split_paths(v)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .collect()
+        })
     }
 }
 

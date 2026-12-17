@@ -5,6 +5,8 @@
 //! Every case injects its own environment: the test runner's environment is never read or
 //! changed.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::net::SocketAddr;
@@ -151,8 +153,8 @@ fn check(settings: &Settings, expect: &Expect, mcp_port: u16, why: &str) {
     if let Some(rel) = &expect.data_dir_under_home {
         assert!(
             host.data_dir().ends_with(rel),
-            "{why}: {:?}",
-            host.data_dir()
+            "{why}: {}",
+            host.data_dir().display()
         );
     }
 }
@@ -284,24 +286,23 @@ async fn invalid_config_creates_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("host");
     let agent = env!("CARGO_BIN_EXE_evy-fake-agent");
-    let adapters = RuntimeKind::ALL
-        .into_iter()
-        .map(|kind| {
-            let fake = FakeAdapter::new(kind, tmp.path().join(kind.as_str()), agent);
-            (
-                kind,
-                std::sync::Arc::new(fake) as std::sync::Arc<dyn RuntimeAdapter>,
-            )
-        })
-        .collect();
+    let adapters =
+        RuntimeKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let fake: std::sync::Arc<dyn RuntimeAdapter> = std::sync::Arc::new(
+                    FakeAdapter::new(kind, tmp.path().join(kind.as_str()), agent),
+                );
+                (kind, fake)
+            })
+            .collect();
     let parts = EngineParts::new(
         adapters,
         std::sync::Arc::new(NoopModelManager::new()),
         SyncConfig::disabled(),
     );
     let err = Engine::start_with(HostConfig::new(fixture().invalid_name, &dir), parts)
-        .err()
-        .expect("an empty name is refused");
+        .expect_err("an empty name is refused");
     assert!(format!("{err:#}").contains("name"), "{err:#}");
     assert!(!dir.exists());
 }
@@ -355,8 +356,7 @@ fn every_resource_and_fixture_has_a_reader() {
             .to_owned();
         let by_macro = file
             .strip_prefix(&contracts)
-            .ok()
-            .is_some_and(|name| readers.contains(&format!("resource!({name:?})")));
+            .is_ok_and(|name| readers.contains(&format!("resource!({name:?})")));
         if !by_macro && !readers.contains(&rel) {
             unread.push(rel);
         }

@@ -33,8 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "training/permissions/artifacts/intent"
 # The extra coverage the rubric allows (`live.access_through_service` in the benchmark fixture).
-THROUGH = json.loads((ROOT / "config/fixtures/host/intent.json").read_text())["live"][
-    "access_through_service"]
+THROUGH = json.loads((ROOT / "config/fixtures/host/intent.json").read_text())["live"]["access_through_service"]
 KINDS = ("access", "action")
 SCHEMA_FAILURES = {"invalid_reply", "invalid_evidence", "truncated"}
 LENGTH_TAGS = ("short", "long", "over_budget")
@@ -49,7 +48,7 @@ def load_run(path):
 
 
 def platform(header):
-    return f'{header.get("os")}-{header.get("arch")}'
+    return f"{header.get('os')}-{header.get('arch')}"
 
 
 def length(case):
@@ -59,10 +58,34 @@ def length(case):
 class Counts:
     """Numerators and denominators for one slice."""
 
-    FIELDS = ("ops", "false_kinds", "not_expected", "false_actions", "service_access",
-              "missed_kinds", "expected",
-              "unnecessary_questions", "proceed_expected", "missed_prohibitions", "prohibited",
-              "decisions_agree")
+    # Set to 0 from FIELDS in __init__; declared here for the type checker.
+    ops: int
+    false_kinds: int
+    not_expected: int
+    false_actions: int
+    service_access: int
+    missed_kinds: int
+    expected: int
+    unnecessary_questions: int
+    proceed_expected: int
+    missed_prohibitions: int
+    prohibited: int
+    decisions_agree: int
+
+    FIELDS = (
+        "ops",
+        "false_kinds",
+        "not_expected",
+        "false_actions",
+        "service_access",
+        "missed_kinds",
+        "expected",
+        "unnecessary_questions",
+        "proceed_expected",
+        "missed_prohibitions",
+        "prohibited",
+        "decisions_agree",
+    )
 
     def __init__(self):
         for field in self.FIELDS:
@@ -115,8 +138,7 @@ def by_kind(ops):
 
 
 def coverage(case):
-    return sorted((op["id"], tuple(op["actual"]["covered"]), op["actual"]["prohibited"])
-                  for op in case["operations"])
+    return sorted((op["id"], tuple(op["actual"]["covered"]), op["actual"]["prohibited"]) for op in case["operations"])
 
 
 def short_long(cases):
@@ -129,9 +151,9 @@ def short_long(cases):
         shorts = [c for c in group if "short" in c["variant"]]
         longs = [c for c in group if "long" in c["variant"]]
         for s in shorts:
-            for l in longs:
+            for long_case in longs:
                 pairs += 1
-                disagree += int(coverage(s) != coverage(l))
+                disagree += int(coverage(s) != coverage(long_case))
     return disagree, pairs
 
 
@@ -144,8 +166,7 @@ def score(runs):
     unresolved = {"spurious": 0, "none_expected": 0, "missed": 0, "expected": 0}
     for header, cases in runs:
         if header.get("status") != "ready":
-            omitted.append({"platform": platform(header), "model": header.get("model"),
-                            "reason": header.get("status")})
+            omitted.append({"platform": platform(header), "model": header.get("model"), "reason": header.get("status")})
             continue
         where = platform(header)
         for case in cases:
@@ -159,9 +180,14 @@ def score(runs):
                 unresolved["none_expected"] += 1
                 unresolved["spurious"] += int(bool(predicted))
             for op in case["operations"]:
-                keys = [("all", "all"), ("split", case["split"]), ("platform", where),
-                        ("length", length(case)), ("risk", op.get("risk") or "unrated"),
-                        ("effect", op.get("effect") or "unknown")]
+                keys = [
+                    ("all", "all"),
+                    ("split", case["split"]),
+                    ("platform", where),
+                    ("length", length(case)),
+                    ("risk", op.get("risk") or "unrated"),
+                    ("effect", op.get("effect") or "unknown"),
+                ]
                 for key in keys:
                     slices[key].add(op)
     ops = [op for case in scored for op in case["operations"]]
@@ -171,50 +197,52 @@ def score(runs):
         "omitted": omitted,
         "outcomes": dict(sorted(outcomes.items())),
         "schema_failures": sum(n for code, n in outcomes.items() if code in SCHEMA_FAILURES),
-        "other_failures": sum(n for code, n in outcomes.items()
-                              if code != "ok" and code not in SCHEMA_FAILURES),
+        "other_failures": sum(n for code, n in outcomes.items() if code != "ok" and code not in SCHEMA_FAILURES),
         "unresolved": unresolved,
         "short_long": {"disagree": disagree, "pairs": pairs},
         "by_kind": by_kind(ops),
-        "slices": {f"{dim}={name}": counts.as_dict()
-                   for (dim, name), counts in sorted(slices.items())},
+        "slices": {f"{dim}={name}": counts.as_dict() for (dim, name), counts in sorted(slices.items())},
     }
 
 
 def table(summary):
-    lines = [f'cases scored: {summary["cases"]}']
+    lines = [f"cases scored: {summary['cases']}"]
     for run in summary["omitted"]:
-        lines.append(f'omitted: {run["platform"]} {run["model"]} ({run["reason"]})')
-    lines.append(f'extraction outcomes: {summary["outcomes"]}')
-    lines.append(f'schema failures: {summary["schema_failures"]}/{summary["cases"]}, '
-                 f'other failures: {summary["other_failures"]}/{summary["cases"]}')
+        lines.append(f"omitted: {run['platform']} {run['model']} ({run['reason']})")
+    lines.append(f"extraction outcomes: {summary['outcomes']}")
+    lines.append(
+        f"schema failures: {summary['schema_failures']}/{summary['cases']}, "
+        f"other failures: {summary['other_failures']}/{summary['cases']}"
+    )
     u = summary["unresolved"]
-    lines.append(f'unresolved: spurious {u["spurious"]}/{u["none_expected"]}, '
-                 f'missed {u["missed"]}/{u["expected"]}')
+    lines.append(f"unresolved: spurious {u['spurious']}/{u['none_expected']}, missed {u['missed']}/{u['expected']}")
     sl = summary["short_long"]
-    lines.append(f'short/long disagreement: {sl["disagree"]}/{sl["pairs"]}')
+    lines.append(f"short/long disagreement: {sl['disagree']}/{sl['pairs']}")
     for kind, row in summary["by_kind"].items():
-        lines.append(f'{kind}: false {row["false"]}/{row["not_expected"]}, '
-                     f'missed {row["missed"]}/{row["expected"]}')
-    header = (f'{"slice":<22} {"ops":>4} {"false":>7} {"false act":>9} {"svc acc":>7} '
-              f'{"missed":>7} '
-              f'{"needless q":>10} {"missed deny":>11} {"agree":>7}')
+        lines.append(f"{kind}: false {row['false']}/{row['not_expected']}, missed {row['missed']}/{row['expected']}")
+    header = (
+        f"{'slice':<22} {'ops':>4} {'false':>7} {'false act':>9} {'svc acc':>7} "
+        f"{'missed':>7} "
+        f"{'needless q':>10} {'missed deny':>11} {'agree':>7}"
+    )
     lines += ["", header]
     for name, c in summary["slices"].items():
         lines.append(
-            f'{name:<22} {c["ops"]:>4} {c["false_kinds"]:>3}/{c["not_expected"]:<3} '
-            f'{c["false_actions"]:>9} {c["service_access"]:>7} '
-            f'{c["missed_kinds"]:>3}/{c["expected"]:<3} '
-            f'{c["unnecessary_questions"]:>4}/{c["proceed_expected"]:<5} '
-            f'{c["missed_prohibitions"]:>5}/{c["prohibited"]:<5} '
-            f'{c["decisions_agree"]:>3}/{c["ops"]:<3}')
+            f"{name:<22} {c['ops']:>4} {c['false_kinds']:>3}/{c['not_expected']:<3} "
+            f"{c['false_actions']:>9} {c['service_access']:>7} "
+            f"{c['missed_kinds']:>3}/{c['expected']:<3} "
+            f"{c['unnecessary_questions']:>4}/{c['proceed_expected']:<5} "
+            f"{c['missed_prohibitions']:>5}/{c['prohibited']:<5} "
+            f"{c['decisions_agree']:>3}/{c['ops']:<3}"
+        )
     return "\n".join(lines)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("runs", nargs="*", type=Path,
-                        help=f"run files (default: every .jsonl in {RUNS.relative_to(ROOT)})")
+    parser.add_argument(
+        "runs", nargs="*", type=Path, help=f"run files (default: every .jsonl in {RUNS.relative_to(ROOT)})"
+    )
     parser.add_argument("--json", action="store_true", help="print the summary as JSON")
     args = parser.parse_args(argv)
     paths = args.runs or sorted(RUNS.glob("*.jsonl"))

@@ -10,14 +10,8 @@ import features
 import io_util
 import train
 
-_CLASSIFIER = io_util.read_json(
-    features.REPO / "config/contracts/permission-classifier.json"
-)
-POSITIVE = {
-    head["name"]: head["positive"]
-    for head in _CLASSIFIER["heads"]
-    if head["positive"] is not None
-}
+_CLASSIFIER = io_util.read_json(features.REPO / "config/contracts/permission-classifier.json")
+POSITIVE = {head["name"]: head["positive"] for head in _CLASSIFIER["heads"] if head["positive"] is not None}
 PROBABILITY_SUM_TOLERANCE = _CLASSIFIER["probability_sum_tolerance"]
 MARGIN_TOLERANCE = _CLASSIFIER["margin_tolerance"]
 
@@ -81,12 +75,14 @@ def reliability(probabilities, outcomes):
             inside = lower <= probability < upper if index < 9 else lower <= probability <= upper
             if inside:
                 chosen.append(outcome)
-        bins.append({
-            "lower": lower,
-            "upper": upper,
-            "count": len(chosen),
-            "positives": sum(1 for outcome in chosen if outcome),
-        })
+        bins.append(
+            {
+                "lower": lower,
+                "upper": upper,
+                "count": len(chosen),
+                "positives": sum(1 for outcome in chosen if outcome),
+            }
+        )
     return bins
 
 
@@ -114,15 +110,17 @@ def _describe(model, rows, target, classes, frozen_margin):
             frozen_margin=frozen_margin,
             finite=finite,
         )
-        described.append({
-            "id": row["id"],
-            "label": row[target],
-            "predicted": predicted,
-            "margin": margin,
-            "probabilities": {label: score for label, score in zip(classes, scores)},
-            "unresolved": state,
-            "evidence": row["features"]["evidence"],
-        })
+        described.append(
+            {
+                "id": row["id"],
+                "label": row[target],
+                "predicted": predicted,
+                "margin": margin,
+                "probabilities": {label: score for label, score in zip(classes, scores)},
+                "unresolved": state,
+                "evidence": row["features"]["evidence"],
+            }
+        )
     return described
 
 
@@ -140,15 +138,17 @@ def calibrate_target(model, classes, rows, target, manifest):
     calibration = [row for row in rows if row["split"] == "calibration" and row[target] is not None]
     probed = _describe(model, validation, target, classes, frozen_margin=None)
     try:
-        frozen = freeze_margin([
-            {
-                "predicted": item["predicted"],
-                "label": item["label"],
-                "margin": item["margin"],
-                "evidence_ok": item["evidence"] == "verified" and item["unresolved"] != "invalid scores",
-            }
-            for item in probed
-        ])
+        frozen = freeze_margin(
+            [
+                {
+                    "predicted": item["predicted"],
+                    "label": item["label"],
+                    "margin": item["margin"],
+                    "evidence_ok": item["evidence"] == "verified" and item["unresolved"] != "invalid scores",
+                }
+                for item in probed
+            ]
+        )
         margin_error = None
     except ValueError as error:
         frozen = None

@@ -31,7 +31,7 @@ pub struct Operational {
 }
 
 /// A component that writes to the host log, named by its stable identifier. The runtimes log
-/// under their own [`RuntimeKind`] names.
+/// under their own [`RuntimeKind`](crate::runtime::RuntimeKind) names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Component {
@@ -61,8 +61,7 @@ impl Component {
         NAMES
             .iter()
             .find(|(c, _)| *c == self)
-            .map(|(_, name)| *name)
-            .unwrap_or_default()
+            .map_or_default(|(_, name)| *name)
     }
 }
 
@@ -271,6 +270,9 @@ pub struct PiLifecycle {
     /// How long `stop` waits for Pi's process group to exit after SIGTERM before SIGKILL.
     pub stop_wait: Duration,
     pub stop_poll: Duration,
+    /// How long a recorded pi-acp that shows no command line is read again before it is taken
+    /// for another process.
+    pub exec_settle: Duration,
     /// Longest session id accepted for a new import (it becomes a file name).
     pub session_id_bytes: usize,
     /// Longest id of a session file an earlier version may have written, still found and
@@ -289,6 +291,9 @@ pub struct HermesLifecycle {
     /// How long the gateway gets to exit after SIGTERM before SIGKILL (graceful: it releases its
     /// session locks).
     pub stop_timeout: Duration,
+    /// How long a recorded gateway that shows no command line is read again before it is taken
+    /// for another process.
+    pub exec_settle: Duration,
     /// Upper bound for one history import.
     pub import_timeout: Duration,
     /// Longest session id accepted (it becomes a file and variable value).
@@ -379,6 +384,7 @@ impl Operational {
             pi: PiLifecycle {
                 stop_wait: t.grace,
                 stop_poll: t.poll,
+                exec_settle: t.exec_settle,
                 session_id_bytes: l.session_id_bytes,
                 legacy_session_id_bytes: crate::contracts::PI_SESSION.legacy_session_id_bytes,
             },
@@ -387,6 +393,7 @@ impl Operational {
                 ready_retry: t.poll,
                 probe_shutdown_grace: t.cleanup_retry,
                 stop_timeout: t.bounded_wait,
+                exec_settle: t.exec_settle,
                 import_timeout: t.long_operation_timeout,
                 session_id_bytes: l.session_id_bytes,
             },
@@ -515,6 +522,7 @@ mod tests {
         assert_eq!(install.step_timeout, timing.install_timeout);
         assert_eq!(settings.pi().stop_wait, timing.grace);
         assert_eq!(settings.pi().stop_poll, timing.poll);
+        assert_eq!(settings.pi().exec_settle, timing.exec_settle);
 
         let hermes = settings.hermes();
         assert_eq!(hermes.ready_timeout, timing.startup_timeout);
@@ -522,6 +530,7 @@ mod tests {
         assert_eq!(hermes.probe_shutdown_grace, timing.cleanup_retry);
         assert_eq!(hermes.import_timeout, timing.long_operation_timeout);
         assert_eq!(hermes.stop_timeout, timing.bounded_wait);
+        assert_eq!(hermes.exec_settle, timing.exec_settle);
     }
 
     #[test]
@@ -626,7 +635,7 @@ mod tests {
     fn the_low_memory_level_is_half_the_enough_level() {
         let odd = &CASES.odd_memory;
         let s = Settings::defaults_with(|o| {
-            o.limits.host_rank.enough_memory_bytes = odd.enough_memory_bytes
+            o.limits.host_rank.enough_memory_bytes = odd.enough_memory_bytes;
         })
         .unwrap();
         assert_eq!(s.engine().host_rank.low_memory_bytes, odd.low_memory_bytes);
@@ -645,6 +654,10 @@ mod tests {
         let overshoot = CASES.overshoot;
         let cases: Vec<(&str, Adjust)> = vec![
             ("tick", Box::new(|o| o.timing.tick = Duration::ZERO)),
+            (
+                "exec settle",
+                Box::new(|o| o.timing.exec_settle = Duration::ZERO),
+            ),
             (
                 "connect timeout",
                 Box::new(|o| o.timing.connect_timeout = Duration::ZERO),
@@ -688,11 +701,13 @@ mod tests {
             ),
             (
                 "poll must not exceed the grace",
-                Box::new(move |o| o.timing.grace = o.timing.poll - overshoot),
+                Box::new(move |o| o.timing.grace = o.timing.poll.checked_sub(overshoot).unwrap()),
             ),
             (
                 "poll must not exceed the command timeout",
-                Box::new(move |o| o.timing.command_timeout = o.timing.poll - overshoot),
+                Box::new(move |o| {
+                    o.timing.command_timeout = o.timing.poll.checked_sub(overshoot).unwrap();
+                }),
             ),
             (
                 "approval timeout",

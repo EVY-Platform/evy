@@ -1,0 +1,27 @@
+# Python linting and formatting for the training scripts and the Hermes gate (run by prek).
+target-version = "py312"
+# The longest existing lines are 112-122 characters; 120 keeps the one-time reformat smallest.
+line-length = 120
+include = ["training/**/*.py", "runtimes/hermes/*.py"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = [
+    # zip() over sequences built to the same length; strict=True would add a new failure mode
+    # and strict=False on every call says nothing.
+    "B905",
+    # The Hermes gate turns any failure into a Refused whose message is the answer; chaining
+    # would only change logged tracebacks.
+    "B904",
+    # `[a] + rest` reads as well as `[a, *rest]`, and unpacking would accept tuples that
+    # concatenation rejects.
+    "RUF005",
+]
+
+[lint.per-file-ignores]
+# The tests put the scripts' folder on sys.path before importing them.
+"training/permissions/tests/*.py" = ["E402"]
+
+[lint.isort]
+# Keep `from x import a as b, c` on one line as written.
+combine-as-imports = true

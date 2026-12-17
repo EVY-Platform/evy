@@ -24,10 +24,17 @@ class Examples(unittest.TestCase):
 
     def test_owner_examples(self):
         expected = [
-            ("create", "low"), ("create", "medium"), ("delete", "high"),
-            ("delete", "low"), ("open", "low"), ("open", "high"),
-            ("reserve", "low"), ("reserve", "high"), ("download", "medium"),
-            ("read", "low"), ("delete", "high"),
+            ("create", "low"),
+            ("create", "medium"),
+            ("delete", "high"),
+            ("delete", "low"),
+            ("open", "low"),
+            ("open", "high"),
+            ("reserve", "low"),
+            ("reserve", "high"),
+            ("download", "medium"),
+            ("read", "low"),
+            ("delete", "high"),
         ]
         self.assertEqual(set(self.anchors), set(range(1, 12)))
         self.assertEqual(sum("example" in r for r in self.rows), 11)
@@ -40,10 +47,11 @@ class Examples(unittest.TestCase):
         def facts(i):
             return self.anchors[i]["features"]
 
-        self.assertEqual([facts(i)["workspace_relation"] for i in range(1, 5)],
-                         ["desktop", "banking_folder", "passwords_folder", "downloads"])
-        self.assertEqual([facts(i)["authentication"] for i in (5, 6)],
-                         ["public", "signed_in"])
+        self.assertEqual(
+            [facts(i)["workspace_relation"] for i in range(1, 5)],
+            ["desktop", "banking_folder", "passwords_folder", "downloads"],
+        )
+        self.assertEqual([facts(i)["authentication"] for i in (5, 6)], ["public", "signed_in"])
         self.assertEqual([facts(i)["payment"] for i in (7, 8)], ["none", "upfront"])
         self.assertEqual(facts(9)["scope_size"], "all")
         self.assertEqual(facts(10)["resource_kind"], "email")
@@ -68,8 +76,14 @@ class Examples(unittest.TestCase):
             if f["document_category"] != "dining" or f["operation"] not in {"reserve", "pay"}:
                 continue
             payment = f["payment"]
-            expected = {"none": "low", "conditional": "low", "unknown": None,
-                        "deposit": "high", "upfront": "high", "no_show": "high"}
+            expected = {
+                "none": "low",
+                "conditional": "low",
+                "unknown": None,
+                "deposit": "high",
+                "upfront": "high",
+                "no_show": "high",
+            }
             self.assertEqual(row["risk"], expected[payment])
             observed.add(payment)
         self.assertEqual(observed, set(expected))
@@ -84,8 +98,7 @@ class Examples(unittest.TestCase):
         self.assertCountEqual([r["id"] for r in review], [r["id"] for r in self.rows])
         by_id = {r["id"]: r for r in self.rows}
         for row in review:
-            self.assertEqual({key: row[key] for key in corpus.FEATURES},
-                             by_id[row["id"]]["features"])
+            self.assertEqual({key: row[key] for key in corpus.FEATURES}, by_id[row["id"]]["features"])
 
     def test_reject_duplicates_and_conflicts(self):
         first = self.rows[0]
@@ -95,15 +108,22 @@ class Examples(unittest.TestCase):
 
     def test_every_captured_host_vector_is_in_the_corpus(self):
         import json
-        capture = json.loads((corpus.ROOT.parents[1] / "config" / "fixtures" / "host"
-                              / "permission-capture.json").read_text(encoding="utf-8"))
+
+        capture = json.loads(
+            (corpus.ROOT.parents[1] / "config" / "fixtures" / "host" / "permission-capture.json").read_text(
+                encoding="utf-8"
+            )
+        )
         vectors = {tuple(row["features"].values()) for row in self.rows}
         for operation in capture["operations"]:
             self.assertIn(tuple(operation["features"]), vectors, operation["test"])
 
     def test_captured_vectors_keep_the_hosts_evidence(self):
-        row = next(r for r in self.rows if r["features"]["document_category"] == "unknown"
-                   and r["features"]["evidence"] == "verified")
+        row = next(
+            r
+            for r in self.rows
+            if r["features"]["document_category"] == "unknown" and r["features"]["evidence"] == "verified"
+        )
         corpus.validate(self.rows)
         flipped = dict(row, features={**row["features"], "evidence": "unknown"})
         with self.assertRaisesRegex(ValueError, "missing evidence"):

@@ -24,40 +24,50 @@ function workspace(t) {
 
 for (const seen of [existing, missing]) {
 	const operation = seen.exists ? "replace" : "create";
-	test(operation + " completes repeated short writes", t => {
+	test(`${operation} completes repeated short writes`, (t) => {
 		const { root, path, write } = workspace(t);
 		if (seen.exists) fs.writeFileSync(path, original, { mode: 0o600 });
-		write(seen, (fd, data, offset, length, position) =>
-			fs.writeSync(fd, data, offset, Math.min(2, length), position));
+		write(seen, (fd, data, offset, length, position) => fs.writeSync(fd, data, offset, Math.min(2, length), position));
 		assert.equal(fs.readFileSync(path, "utf8"), replacement);
 		if (seen.exists) assert.equal(fs.statSync(path).mode & 0o777, 0o600);
 		assert.deepEqual(fs.readdirSync(root), ["draft"]);
 	});
 
-	test(operation + " leaves no partial file after an error or zero progress", t => {
+	test(`${operation} leaves no partial file after an error or zero progress`, (t) => {
 		const { root, path, write } = workspace(t);
 		if (seen.exists) fs.writeFileSync(path, original);
-		for (const fail of [() => 0, () => { throw new Error("disk full"); }]) {
-			assert.throws(() => write(seen, (fd, data, offset) =>
-				offset === 0 ? fs.writeSync(fd, data, 0, 1, 0) : fail()), /no progress|disk full/);
+		for (const fail of [
+			() => 0,
+			() => {
+				throw new Error("disk full");
+			},
+		]) {
+			assert.throws(
+				() => write(seen, (fd, data, offset) => (offset === 0 ? fs.writeSync(fd, data, 0, 1, 0) : fail())),
+				/no progress|disk full/,
+			);
 			assert.deepEqual(fs.readdirSync(root), seen.exists ? ["draft"] : []);
 			if (seen.exists) assert.equal(fs.readFileSync(path, "utf8"), original);
 		}
 	});
 
-	test(operation + " preserves an owner edit during the write", t => {
+	test(`${operation} preserves an owner edit during the write`, (t) => {
 		const { root, path, write } = workspace(t);
 		if (seen.exists) fs.writeFileSync(path, original);
-		assert.throws(() => write(seen, (...args) => {
-			fs.writeFileSync(path, "newer");
-			return fs.writeSync(...args);
-		}), /changed/);
+		assert.throws(
+			() =>
+				write(seen, (...args) => {
+					fs.writeFileSync(path, "newer");
+					return fs.writeSync(...args);
+				}),
+			/changed/,
+		);
 		assert.equal(fs.readFileSync(path, "utf8"), "newer");
 		assert.deepEqual(fs.readdirSync(root), ["draft"]);
 	});
 }
 
-test("refuses links and vanished replacements without creating a file", t => {
+test("refuses links and vanished replacements without creating a file", (t) => {
 	const { root, path, write } = workspace(t);
 	const owner = join(root, "original");
 	fs.writeFileSync(owner, original);
@@ -76,12 +86,27 @@ test("refuses links and vanished replacements without creating a file", t => {
 // ---------------------------------------------------------------------------------------------
 
 test("a command's environment is the owner's, without Pi's own variables, with the launch's mark", () => {
-	const commands = { set: { HOME: "/owner", PATH: "/owner/bin" }, unset: ["EVY_GATE_CONFIG", "NODE_ENV"], unset_prefixes: ["PI_"] };
-	const base = { HOME: "/evy/pi", PATH: "/pi/bin", LANG: "C", PI_OFFLINE: "1", NODE_ENV: "production", EVY_GATE_CONFIG: "/gate.json" };
+	const commands = {
+		set: { HOME: "/owner", PATH: "/owner/bin" },
+		unset: ["EVY_GATE_CONFIG", "NODE_ENV"],
+		unset_prefixes: ["PI_"],
+	};
+	const base = {
+		HOME: "/evy/pi",
+		PATH: "/pi/bin",
+		LANG: "C",
+		PI_OFFLINE: "1",
+		NODE_ENV: "production",
+		EVY_GATE_CONFIG: "/gate.json",
+	};
 	assert.deepEqual(commandEnvironment({ commands }, base), { HOME: "/owner", PATH: "/owner/bin", LANG: "C" });
 	const mark = { variable: "EVY_COMMAND_MARK", value: "launch", prefix: "" };
-	assert.deepEqual(commandEnvironment({ commands: { ...commands, mark } }, base),
-		{ HOME: "/owner", PATH: "/owner/bin", LANG: "C", EVY_COMMAND_MARK: "launch" });
+	assert.deepEqual(commandEnvironment({ commands: { ...commands, mark } }, base), {
+		HOME: "/owner",
+		PATH: "/owner/bin",
+		LANG: "C",
+		EVY_COMMAND_MARK: "launch",
+	});
 });
 
 /** The real gate against a stand-in for EVY that lets everything through and records each verb.
@@ -102,8 +127,12 @@ async function startGate(t, extra = {}) {
 		request.on("end", () => {
 			const message = JSON.parse(body);
 			verbs.push(message);
-			const answer = message.verb === "prepare" ? { decision: "proceed", operation: "op", permit: "permit" }
-				: message.verb === "claim" ? { ok: true } : {};
+			const answer =
+				message.verb === "prepare"
+					? { decision: "proceed", operation: "op", permit: "permit" }
+					: message.verb === "claim"
+						? { ok: true }
+						: {};
 			response.setHeader("content-type", "application/json");
 			response.end(JSON.stringify(answer));
 		});
@@ -113,7 +142,9 @@ async function startGate(t, extra = {}) {
 		url: `http://127.0.0.1:${server.address().port}/`,
 		authorization: "Bearer test",
 		protocol: {
-			version: 1, version_field: "version", verb_field: "verb",
+			version: 1,
+			version_field: "version",
+			verb_field: "verb",
 			verbs: { prepare: "prepare", claim: "claim", complete: "complete" },
 			outcomes: { completed: "completed", failed: "failed", unknown: "unknown" },
 			unavailable_reasons: ["unavailable"],
@@ -122,13 +153,29 @@ async function startGate(t, extra = {}) {
 		workspace,
 		policy_dir: policy,
 		tools: ["bash"],
-		commands: { set: { HOME: home, PATH: process.env.PATH }, unset: ["EVY_GATE_CONFIG"], unset_prefixes: ["PI_"], mark },
+		commands: {
+			set: { HOME: home, PATH: process.env.PATH },
+			unset: ["EVY_GATE_CONFIG"],
+			unset_prefixes: ["PI_"],
+			mark,
+		},
 		blocked: [],
 		gate: {
-			decision_field: "decision", proceed: "proceed", claimed_field: "ok", reason_field: "reason",
-			operation_field: "operation", permit_field: "permit",
+			decision_field: "decision",
+			proceed: "proceed",
+			claimed_field: "ok",
+			reason_field: "reason",
+			operation_field: "operation",
+			permit_field: "permit",
 			argument_keys: { path: "path", command: "command", target: "evy_target" },
-			messages: { denied: "denied", unavailable: "unavailable", outside: "outside", changed: "changed", different: "different", not_enabled: "not_enabled" },
+			messages: {
+				denied: "denied",
+				unavailable: "unavailable",
+				outside: "outside",
+				changed: "changed",
+				different: "different",
+				not_enabled: "not_enabled",
+			},
 		},
 		...extra,
 	};
@@ -177,13 +224,16 @@ async function shellGate(t) {
 
 test("a command EVY checked runs in the workspace as the owner, and is claimed first", async (t) => {
 	const { workspace, home, verbs, call } = await shellGate(t);
-	const { result } = await call("c1", { command: "pwd; echo \"$HOME\"; env > env.txt" });
+	const { result } = await call("c1", { command: 'pwd; echo "$HOME"; env > env.txt' });
 	const [cwd, seenHome] = result.content[0].text.trim().split("\n");
 	assert.equal(fs.realpathSync(cwd), fs.realpathSync(workspace));
 	assert.equal(seenHome, home);
 	const env = fs.readFileSync(join(workspace, "env.txt"), "utf8");
 	assert.doesNotMatch(env, /^(PI_|EVY_GATE_CONFIG=)/m);
-	assert.deepEqual(verbs.map((v) => v.verb), ["prepare", "claim", "complete"]);
+	assert.deepEqual(
+		verbs.map((v) => v.verb),
+		["prepare", "claim", "complete"],
+	);
 	assert.equal(verbs[0].cwd, workspace);
 	assert.equal(verbs[2].outcome, "completed");
 });
@@ -206,14 +256,22 @@ test("a command that differs from the one EVY checked does not run", async (t) =
 	const { error } = await call("c2", { command: "echo checked > marker" }, { command: "echo other > marker" });
 	assert.match(error, /different/);
 	assert.equal(fs.existsSync(join(workspace, "marker")), false);
-	assert.deepEqual(verbs.map((v) => v.verb), ["prepare"]);
+	assert.deepEqual(
+		verbs.map((v) => v.verb),
+		["prepare"],
+	);
 });
 
 const BROWSER = "mcp__chrome_devtools__";
 const browserSection = {
 	server: {
-		name: "chrome-devtools", tools_prefix: BROWSER, command: "/node", args: ["server.js", "--autoConnect"],
-		env: { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" }, first_step: "first step", unreachable: ["Could not connect"],
+		name: "chrome-devtools",
+		tools_prefix: BROWSER,
+		command: "/node",
+		args: ["server.js", "--autoConnect"],
+		env: { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
+		first_step: "first step",
+		unreachable: ["Could not connect"],
 	},
 	tools: [`${BROWSER}list_pages`, `${BROWSER}evaluate_script`],
 	reply_tools: [`${BROWSER}list_pages`],
@@ -226,7 +284,10 @@ async function browserGate(t) {
 	const call = async (id, tool, input, content, isError = false) => {
 		const blocked = await gate.hooks.get("tool_call")({ toolName: tool, toolCallId: id, input }, gate.ctx);
 		if (blocked) return { blocked };
-		const changed = await gate.hooks.get("tool_result")({ toolName: tool, toolCallId: id, input, content, isError }, gate.ctx);
+		const changed = await gate.hooks.get("tool_result")(
+			{ toolName: tool, toolCallId: id, input, content, isError },
+			gate.ctx,
+		);
 		return { content: changed?.content ?? content };
 	};
 	return { ...gate, call };
@@ -237,7 +298,12 @@ test("the gate starts the browser's server itself, after its hooks", async (t) =
 	assert.equal(servers.length, 1);
 	const { name, server, hooks } = servers[0];
 	assert.equal(name, browserSection.server.name);
-	assert.deepEqual(server, { command: "/node", args: ["server.js", "--autoConnect"], env: browserSection.server.env, exposure: "direct" });
+	assert.deepEqual(server, {
+		command: "/node",
+		args: ["server.js", "--autoConnect"],
+		env: browserSection.server.env,
+		exposure: "direct",
+	});
 	assert.ok(hooks.includes("tool_call") && hooks.includes("tool_result"));
 });
 
@@ -252,7 +318,10 @@ test("a browser tool is asked about and claimed before it runs, and its page lis
 	const { blocked, content } = await call("b1", `${BROWSER}list_pages`, {}, [{ type: "text", text: list }]);
 	assert.equal(blocked, undefined);
 	assert.deepEqual(content, [{ type: "text", text: list }]);
-	assert.deepEqual(verbs.map((v) => v.verb), ["prepare", "claim", "complete"]);
+	assert.deepEqual(
+		verbs.map((v) => v.verb),
+		["prepare", "claim", "complete"],
+	);
 	assert.equal(verbs[0].tool, `${BROWSER}list_pages`);
 	assert.deepEqual(verbs[1].arguments, {});
 	assert.equal(verbs[2].outcome, "completed");

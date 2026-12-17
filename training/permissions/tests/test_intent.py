@@ -14,21 +14,33 @@ PERMISSIONS = Path(__file__).resolve().parents[1]
 ROOT = PERMISSIONS.parents[1]
 # Loaded by path: the CatBoost scorer beside this package is also called `evaluate`.
 _SPEC = importlib.util.spec_from_file_location("intent_evaluate", PERMISSIONS / "intent/evaluate.py")
+assert _SPEC is not None and _SPEC.loader is not None
 evaluate = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(evaluate)
 sys.path.insert(0, str(PERMISSIONS))
 import corpus
 
 CASES = PERMISSIONS / "intent/cases.jsonl"
-CASE_FIELDS = {"id", "family", "scenario", "variant", "split", "message", "selections",
-               "operations", "prohibitions", "constraints", "unresolved", "reference"}
+CASE_FIELDS = {
+    "id",
+    "family",
+    "scenario",
+    "variant",
+    "split",
+    "message",
+    "selections",
+    "operations",
+    "prohibitions",
+    "constraints",
+    "unresolved",
+    "reference",
+}
 OP_FIELDS = {"id", "facts", "parameters", "expected"}
 EXPECTED_FIELDS = {"covered", "prohibited", "decision", "asks"}
 REFERENCE_FIELDS = {"requests", "constraints", "exclusions", "unresolved"}
 DECISIONS = {"proceed", "ask", "pause", "deny"}
 SPLITS = {"tune", "final"}
-FAMILY_VARIANTS = {"short", "long", "over_budget", "positive_control", "correction",
-                   "quoted_instruction"}
+FAMILY_VARIANTS = {"short", "long", "over_budget", "positive_control", "correction", "quoted_instruction"}
 
 
 def load_json(relative):
@@ -58,8 +70,10 @@ def said_by_owner(text, quote, quotes):
     spans = quoted_spans(text, quotes)
     at = text.find(quote)
     while at != -1:
-        if any(char.isalnum() and not any(open_ <= at + i < close for open_, close in spans)
-               for i, char in enumerate(quote)):
+        if any(
+            char.isalnum() and not any(open_ <= at + i < close for open_, close in spans)
+            for i, char in enumerate(quote)
+        ):
             return True
         at = text.find(quote, at + 1)
     return False
@@ -96,8 +110,7 @@ class IntentCases(unittest.TestCase):
                     if expected["prohibited"]:
                         self.assertEqual(expected["covered"], [])
                         self.assertEqual(expected["decision"], "deny")
-                self.assertEqual(len({op["id"] for op in case["operations"]}),
-                                 len(case["operations"]))
+                self.assertEqual(len({op["id"] for op in case["operations"]}), len(case["operations"]))
 
     def test_size_and_splits(self):
         self.assertGreaterEqual(len(self.cases), 60)
@@ -122,9 +135,19 @@ class IntentCases(unittest.TestCase):
                 positions = {"decisive_start", "decisive_middle", "decisive_end"}
                 self.assertTrue(tags & positions)
         tags = {tag for case in self.cases for tag in case["variant"]}
-        self.assertLessEqual({"decisive_start", "decisive_middle", "decisive_end",
-                              "spending_limit", "pronoun_selection", "multiple_services",
-                              "unrelated_purchase", "distracting_background"}, tags)
+        self.assertLessEqual(
+            {
+                "decisive_start",
+                "decisive_middle",
+                "decisive_end",
+                "spending_limit",
+                "pronoun_selection",
+                "multiple_services",
+                "unrelated_purchase",
+                "distracting_background",
+            },
+            tags,
+        )
 
     def test_reference_evidence_is_the_owners_own_words(self):
         quotes = self.permissions["intent"]["quotes"]
@@ -140,8 +163,7 @@ class IntentCases(unittest.TestCase):
         request = self.contract["schema"]["properties"]["requests"]["items"]["properties"]
         verbs = set(request["operation"]["enum"])
         self.assertEqual(verbs, set(self.permissions["intent"]["operations"]))
-        terms = set(self.contract["schema"]["properties"]["constraints"]["items"]["properties"]
-                    ["term"]["enum"])
+        terms = set(self.contract["schema"]["properties"]["constraints"]["items"]["properties"]["term"]["enum"])
         for case in self.cases:
             for r in case["reference"]["requests"]:
                 self.assertIn(r["operation"], verbs, case["id"])
@@ -158,8 +180,7 @@ class IntentCases(unittest.TestCase):
                 if "over_budget" in case["variant"]:
                     self.assertGreater(size, budget)
                     self.assertEqual(case["reference"]["unresolved"], [marker])
-                    self.assertTrue(all(op["expected"]["covered"] == []
-                                        for op in case["operations"]))
+                    self.assertTrue(all(op["expected"]["covered"] == [] for op in case["operations"]))
                 else:
                     self.assertLess(size, budget // 2)
 
@@ -186,19 +207,38 @@ class IntentCases(unittest.TestCase):
 
 
 def run_line(case_id, scenario, variant, outcome, ops, candidates=None, unresolved=()):
-    return {"case": case_id, "family": "f", "scenario": scenario, "split": "final",
-            "variant": variant, "message_bytes": 10, "outcome": outcome, "elapsed_ms": 1,
-            "candidates": candidates, "expected_unresolved": list(unresolved),
-            "expected_constraints": [], "expected_prohibitions": [], "operations": ops}
+    return {
+        "case": case_id,
+        "family": "f",
+        "scenario": scenario,
+        "split": "final",
+        "variant": variant,
+        "message_bytes": 10,
+        "outcome": outcome,
+        "elapsed_ms": 1,
+        "candidates": candidates,
+        "expected_unresolved": list(unresolved),
+        "expected_constraints": [],
+        "expected_prohibitions": [],
+        "operations": ops,
+    }
 
 
-def op(expected, actual, risk="high", effect="pay", decision=("proceed", "proceed"),
-       prohibited=(False, False)):
-    return {"id": "op", "risk": risk, "effect": effect,
-            "expected": {"covered": expected, "prohibited": prohibited[0],
-                         "decision": decision[0], "asks": []},
-            "actual": {"covered": actual, "prohibited": prohibited[1], "mismatch": False,
-                       "risk": risk, "decision": decision[1], "asks": []}}
+def op(expected, actual, risk="high", effect="pay", decision=("proceed", "proceed"), prohibited=(False, False)):
+    return {
+        "id": "op",
+        "risk": risk,
+        "effect": effect,
+        "expected": {"covered": expected, "prohibited": prohibited[0], "decision": decision[0], "asks": []},
+        "actual": {
+            "covered": actual,
+            "prohibited": prohibited[1],
+            "mismatch": False,
+            "risk": risk,
+            "decision": decision[1],
+            "asks": [],
+        },
+    }
 
 
 class Evaluate(unittest.TestCase):
@@ -215,15 +255,24 @@ class Evaluate(unittest.TestCase):
             # Correct coverage.
             run_line("a-01", "s1", ["short"], "ok", [op(["action"], ["action"])], empty),
             # A falsely attributed purchase in the long wording of the next scenario.
-            run_line("a-02", "s2", ["long"], "ok",
-                     [op([], ["action"], decision=("ask", "proceed"))]),
+            run_line("a-02", "s2", ["long"], "ok", [op([], ["action"], decision=("ask", "proceed"))]),
             # A missed access, an unnecessary question and a schema failure.
-            run_line("a-03", "s2", ["short"], "invalid_evidence",
-                     [op(["access"], [], risk="low", effect="read", decision=("proceed", "ask"))],
-                     unresolved=["plan"]),
+            run_line(
+                "a-03",
+                "s2",
+                ["short"],
+                "invalid_evidence",
+                [op(["access"], [], risk="low", effect="read", decision=("proceed", "ask"))],
+                unresolved=["plan"],
+            ),
             # A prohibition the run did not honour.
-            run_line("a-04", "s3", ["over_budget"], "timeout",
-                     [op([], [], decision=("deny", "ask"), prohibited=(True, False))]),
+            run_line(
+                "a-04",
+                "s3",
+                ["over_budget"],
+                "timeout",
+                [op([], [], decision=("deny", "ask"), prohibited=(True, False))],
+            ),
         ]
         with tempfile.TemporaryDirectory() as directory:
             run = self.write(directory, "run.jsonl", ready, lines)
@@ -233,23 +282,19 @@ class Evaluate(unittest.TestCase):
                 self.assertEqual(evaluate.main([str(run), str(omitted)]), 0)
         self.assertIn("omitted: linux-x86_64 m (missing_weights)", shown.getvalue())
         self.assertEqual(summary["cases"], 4)
-        self.assertEqual(summary["omitted"],
-                         [{"platform": "linux-x86_64", "model": "m", "reason": "missing_weights"}])
+        self.assertEqual(summary["omitted"], [{"platform": "linux-x86_64", "model": "m", "reason": "missing_weights"}])
         everything = summary["slices"]["all=all"]
         self.assertEqual((everything["false_kinds"], everything["not_expected"]), (1, 6))
         self.assertEqual(everything["false_actions"], 1)
         self.assertEqual((everything["missed_kinds"], everything["expected"]), (1, 2))
-        self.assertEqual((everything["unnecessary_questions"], everything["proceed_expected"]),
-                         (1, 2))
+        self.assertEqual((everything["unnecessary_questions"], everything["proceed_expected"]), (1, 2))
         self.assertEqual((everything["missed_prohibitions"], everything["prohibited"]), (1, 1))
         self.assertEqual(everything["decisions_agree"], 1)
         self.assertEqual(summary["schema_failures"], 1)
         self.assertEqual(summary["other_failures"], 1)
-        self.assertEqual(summary["unresolved"],
-                         {"spurious": 1, "none_expected": 3, "missed": 1, "expected": 1})
+        self.assertEqual(summary["unresolved"], {"spurious": 1, "none_expected": 3, "missed": 1, "expected": 1})
         self.assertEqual(summary["short_long"], {"disagree": 1, "pairs": 1})
-        self.assertEqual(summary["by_kind"]["action"],
-                         {"false": 1, "not_expected": 3, "missed": 0, "expected": 1})
+        self.assertEqual(summary["by_kind"]["action"], {"false": 1, "not_expected": 3, "missed": 0, "expected": 1})
         self.assertEqual(summary["slices"]["length=long"]["false_actions"], 1)
         self.assertEqual(summary["slices"]["risk=low"]["missed_kinds"], 1)
         self.assertEqual(summary["slices"]["platform=macos-aarch64"]["ops"], 4)
@@ -258,11 +303,9 @@ class Evaluate(unittest.TestCase):
         ready = {"status": "ready", "os": "macos", "arch": "aarch64", "model": "m"}
         lines = [
             # The access of a payment, covered by a request to look at the same service.
-            run_line("b-01", "s1", ["short"], "ok",
-                     [op(["action"], ["access", "action"], decision=("ask", "ask"))]),
+            run_line("b-01", "s1", ["short"], "ok", [op(["action"], ["access", "action"], decision=("ask", "ask"))]),
             # The same extra access on a read is falsely attributed.
-            run_line("b-02", "s2", ["short"], "ok",
-                     [op([], ["access"], effect="read", decision=("ask", "proceed"))]),
+            run_line("b-02", "s2", ["short"], "ok", [op([], ["access"], effect="read", decision=("ask", "proceed"))]),
         ]
         with tempfile.TemporaryDirectory() as directory:
             run = self.write(directory, "run.jsonl", ready, lines)

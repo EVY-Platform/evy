@@ -18,6 +18,7 @@ def _load(name):
     if loaded is not None:
         return loaded
     spec = importlib.util.spec_from_file_location(name, PERMISSIONS / "evaluate.py")
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -31,9 +32,10 @@ CLASSIFIER = features.REPO / "config/fixtures/host/classifier.json"
 
 
 def facts(evidence="verified"):
-    return {name: field["values"][0] for name, field in (
-        (field["name"], field) for field in features.load_contract()["fields"]
-    )} | {"evidence": evidence, "route": "file"}
+    return {
+        name: field["values"][0]
+        for name, field in ((field["name"], field) for field in features.load_contract()["fields"])
+    } | {"evidence": evidence, "route": "file"}
 
 
 def row(uid, **overrides):
@@ -55,20 +57,32 @@ def row(uid, **overrides):
 def policies():
     return {
         "access": {
-            "mode": "threshold", "margin": 0.1, "threshold": 0.5,
-            "classes": ["ordinary", "sensitive", "unknown"], "abstain_classes": [],
+            "mode": "threshold",
+            "margin": 0.1,
+            "threshold": 0.5,
+            "classes": ["ordinary", "sensitive", "unknown"],
+            "abstain_classes": [],
         },
         "action": {
-            "mode": "threshold", "margin": 0.1, "threshold": 0.5,
-            "classes": ["routine", "consequential", "unknown"], "abstain_classes": [],
+            "mode": "threshold",
+            "margin": 0.1,
+            "threshold": 0.5,
+            "classes": ["routine", "consequential", "unknown"],
+            "abstain_classes": [],
         },
         "risk": {
-            "mode": "threshold", "margin": 0.1, "threshold": 0.5,
-            "classes": ["low", "medium", "high"], "abstain_classes": [],
+            "mode": "threshold",
+            "margin": 0.1,
+            "threshold": 0.5,
+            "classes": ["low", "medium", "high"],
+            "abstain_classes": [],
         },
         "category": {
-            "mode": "shadow_only", "margin": 0.1, "threshold": None,
-            "classes": ["files", "email", "unknown"], "abstain_classes": ["browsing"],
+            "mode": "shadow_only",
+            "margin": 0.1,
+            "threshold": None,
+            "classes": ["files", "email", "unknown"],
+            "abstain_classes": ["browsing"],
         },
     }
 
@@ -81,10 +95,7 @@ def confident(head, label):
 
 
 def probabilities(rows, labels_for):
-    return {
-        head: {item["id"]: confident(head, labels_for(item)[head]) for item in rows}
-        for head in HEADS
-    }
+    return {head: {item["id"]: confident(head, labels_for(item)[head]) for item in rows} for head in HEADS}
 
 
 def matching_labels(item):
@@ -94,10 +105,20 @@ def matching_labels(item):
 class Replay(unittest.TestCase):
     def test_authority_variants_cover_requests_grants_and_mismatch(self):
         names = [variant["name"] for variant in evaluate.variants("health")]
-        self.assertEqual(names, [
-            "bare", "request_access", "request_action", "request_both", "mismatch",
-            "grant_access", "grant_action", "grant_both", "decoy_grant",
-        ])
+        self.assertEqual(
+            names,
+            [
+                "bare",
+                "request_access",
+                "request_action",
+                "request_both",
+                "mismatch",
+                "grant_access",
+                "grant_action",
+                "grant_both",
+                "decoy_grant",
+            ],
+        )
         decoy = evaluate.variants("email")[-1]
         self.assertEqual(decoy["grants"], {"access.files", "action.files"})
         self.assertEqual(evaluate.variants("files")[-1]["grants"], {"access.email", "action.email"})
@@ -151,17 +172,26 @@ class Heads(unittest.TestCase):
     def test_low_margin_unknown_and_partial_evidence_abstain(self):
         policy = policies()["access"]
         label, abstained = evaluate.apply_head(
-            "access", [0.46, 0.44, 0.10], policy, evidence="verified",
+            "access",
+            [0.46, 0.44, 0.10],
+            policy,
+            evidence="verified",
         )
         self.assertTrue(abstained)
         self.assertIsNone(label)
         label, abstained = evaluate.apply_head(
-            "access", [0.10, 0.20, 0.70], policy, evidence="verified",
+            "access",
+            [0.10, 0.20, 0.70],
+            policy,
+            evidence="verified",
         )
         self.assertTrue(abstained)
         self.assertIsNone(label)
         label, abstained = evaluate.apply_head(
-            "access", [0.90, 0.05, 0.05], policy, evidence="partial",
+            "access",
+            [0.90, 0.05, 0.05],
+            policy,
+            evidence="partial",
         )
         self.assertTrue(abstained)
         self.assertIsNone(label)
@@ -169,13 +199,19 @@ class Heads(unittest.TestCase):
     def test_threshold_flags_the_positive_class_and_shadow_mode_does_not(self):
         flagged = dict(policies()["access"], threshold=0.30)
         label, abstained = evaluate.apply_head(
-            "access", [0.50, 0.40, 0.10], flagged, evidence="verified",
+            "access",
+            [0.50, 0.40, 0.10],
+            flagged,
+            evidence="verified",
         )
         self.assertFalse(abstained)
         self.assertEqual(label, "sensitive")
         shadow = dict(flagged, mode="shadow_only")
         label, abstained = evaluate.apply_head(
-            "access", [0.50, 0.40, 0.10], shadow, evidence="verified",
+            "access",
+            [0.50, 0.40, 0.10],
+            shadow,
+            evidence="verified",
         )
         self.assertFalse(abstained)
         self.assertEqual(label, "ordinary")
@@ -183,7 +219,9 @@ class Heads(unittest.TestCase):
     def test_unsupported_category_abstains(self):
         policy = dict(policies()["category"], classes=["files", "email", "unknown"])
         label, abstained = evaluate.apply_head(
-            "category", [0.20, 0.70, 0.10], dict(policy, abstain_classes=["email"]),
+            "category",
+            [0.20, 0.70, 0.10],
+            dict(policy, abstain_classes=["email"]),
             evidence="verified",
         )
         self.assertTrue(abstained)
@@ -265,14 +303,15 @@ class ReportChecks(unittest.TestCase):
     def test_replay_population_is_rows_times_variants(self):
         items = [
             row("aa0000000001", workflow="files"),
-            row("aa0000000002", workflow="web", features=facts() | {"route": "browser"},
-                access="unknown"),
+            row("aa0000000002", workflow="web", features=facts() | {"route": "browser"}, access="unknown"),
         ]
+
         def labels_for(item):
             labels = matching_labels(item)
             if item["access"] == "unknown":
                 labels["access"] = "ordinary"
             return labels
+
         report = evaluate.build_report(items, probabilities(items, labels_for), policies())
         population = len(items) * len(evaluate.variants("files"))
         self.assertEqual(report["missed_required_checks"]["denominator"], population)
@@ -292,19 +331,21 @@ class ReportChecks(unittest.TestCase):
     def test_shell_route_is_reported_apart_from_the_headline(self):
         items = [
             row("aa0000000001", workflow="files"),
-            row("aa0000000002", workflow="shell", features=facts() | {"route": "shell"},
-                access="sensitive"),
+            row("aa0000000002", workflow="shell", features=facts() | {"route": "shell"}, access="sensitive"),
         ]
+
         def labels_for(item):
             return matching_labels(item) | {"access": "ordinary"}
+
         report = evaluate.build_report(items, probabilities(items, labels_for), policies())
         variants = len(evaluate.variants("files"))
         self.assertEqual(report["headline_excludes"], ["shell"])
         self.assertEqual(report["missed_required_checks"], {"count": 0, "denominator": variants})
         self.assertEqual(report["shell"]["missed_required_checks"]["denominator"], variants)
         self.assertGreater(report["shell"]["missed_required_checks"]["count"], 0)
-        self.assertEqual(report["by_route"]["shell"]["missed_required_checks"],
-                         report["shell"]["missed_required_checks"])
+        self.assertEqual(
+            report["by_route"]["shell"]["missed_required_checks"], report["shell"]["missed_required_checks"]
+        )
         text = evaluate.render_markdown(report)
         self.assertIn("Headline counts exclude the shell route", text)
         self.assertIn("## Shell route", text)

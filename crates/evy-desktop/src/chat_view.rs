@@ -8,10 +8,10 @@
 //!
 //! Permission questions sit between the messages and the composer, and the header's
 //! "Permissions" button opens the remembered permissions and the permission history (see
-//! [`approval`]).
+//! the `approval` module).
 //!
 //! State comes only from `Event`s, the `HostSnapshot` and the engine's history replies:
-//! - the open conversation's saved turns are asked for (see [`crate::history`]) when it opens and
+//! - the open conversation's saved turns are asked for (see `crate::history`) when it opens and
 //!   on `StoreChanged`, `TurnStarted` and `TurnFinished`; a reply for another selection is dropped;
 //! - the active (streaming) reply lives below the saved turns until its own turn id is saved.
 //!   If `TurnFinished` comes first, the pair stays as a pending copy until a later read answers.
@@ -33,7 +33,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariants},
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
     message_scroller::{MessageScroller, MessageScrollerState},
@@ -101,6 +101,7 @@ pub enum ChatEvent {
 }
 
 /// The turn this host is running, as reported by `TurnStarted` and `Chunk`s.
+#[derive(Debug)]
 struct ActiveReply {
     conversation_id: String,
     /// The id the engine saves this turn under; its stored copy replaces the stream.
@@ -126,6 +127,11 @@ struct OpenRead {
     pending_count: usize,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent view flags, not one state"
+)]
+#[derive(Debug)]
 pub struct ChatView {
     settings: &'static DesktopSettings,
     commands: UnboundedSender<Command>,
@@ -215,7 +221,7 @@ impl ChatView {
             engine_gone: false,
             debug_open: false,
             rows: Vec::new(),
-            approvals: Default::default(),
+            approvals: approval::Approvals::default(),
             scroller,
             composer,
             _subscriptions: subscriptions,
@@ -783,6 +789,10 @@ impl ChatView {
     }
 
     /// Apply an answer for the current generation; drop a stale one. Returns the follow-up.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the callback history::spawn_reads hands each read to"
+    )]
     fn apply_history(
         &mut self,
         read: OpenRead,
@@ -792,7 +802,7 @@ impl ChatView {
         let done = self.requests.complete(read.generation);
         if done.current {
             match reply {
-                Ok(history) => self.show_saved(read, history, cx),
+                Ok(history) => self.show_saved(&read, history, cx),
                 // The rows I had for this chat stay; the error says they may be stale.
                 Err(e) => {
                     self.load_error = Some(e);
@@ -804,7 +814,12 @@ impl ChatView {
     }
 
     /// Replace the saved rows with a fresh read of the open chat.
-    fn show_saved(&mut self, read: OpenRead, history: ConversationHistory, cx: &mut Context<Self>) {
+    fn show_saved(
+        &mut self,
+        read: &OpenRead,
+        history: ConversationHistory,
+        cx: &mut Context<Self>,
+    ) {
         let saved: HashSet<&str> = history.turns.iter().map(|t| t.id.as_str()).collect();
         // This answer supersedes replies pending when it was asked; later ones need their own id.
         drop(self.pending.drain(..read.pending_count));
@@ -1256,7 +1271,7 @@ impl ChatView {
                             .hover(|s| s.text_color(t.palette.secondary_foreground))
                     })
                     .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ToggleDebugPanel), cx)
+                        window.dispatch_action(Box::new(ToggleDebugPanel), cx);
                     })
                     .child(format!("Debug {}", debug_hint(self.settings)))
                     .test_support(),
@@ -1290,7 +1305,7 @@ impl ChatView {
             Button::new("show-reply")
                 .small()
                 .label(if asking { "Answer EVY" } else { "Show reply" })
-                .when(asking, |b| b.primary())
+                .when(asking, ButtonVariants::primary)
                 .on_click(cx.listener(|this, _, window, cx| this.show_hidden_reply(window, cx)))
         });
         let send = (!stop && link.is_none()).then(|| {

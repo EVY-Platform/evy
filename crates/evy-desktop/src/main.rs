@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 #[derive(Debug, Parser)]
 #[command(name = "evy", version, about = "EVY desktop host")]
 struct Cli {
-    /// Data directory (default: EVY_DATA_DIR, else the per-user data directory).
+    /// Data directory (default: `EVY_DATA_DIR`, else the per-user data directory).
     #[arg(long)]
     data_dir: Option<PathBuf>,
     /// Display name of this host (window title, shown to peers; default: EVY).
@@ -72,7 +72,7 @@ impl Cli {
             .unwrap_or_else(|| settings.host().data_dir().to_path_buf());
         let sync_bind = self.sync_port.map(|port| settings.fixed_sync_bind(port));
         let mut config = HostConfig::new(name, data_dir).with_settings(settings);
-        config.peers = self.peers.clone();
+        config.peers.clone_from(&self.peers);
         for (id, addr) in &self.peer_addrs {
             config.peer_addrs.entry(id.clone()).or_default().push(*addr);
             // A static address only helps an allowlisted peer.
@@ -171,7 +171,7 @@ fn main() -> ExitCode {
         }
     });
 
-    let name = config.name.clone();
+    let name = config.name;
     let fullscreen = cli.fullscreen;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -191,7 +191,7 @@ fn main() -> ExitCode {
                 };
                 while let Some(signal) = signal_rx.recv().await {
                     eprintln!("evy: {signal}: shutting down");
-                    view.update(cx, |view, cx| view.begin_shutdown(cx));
+                    view.update(cx, evy_desktop::app_view::AppView::begin_shutdown);
                 }
             })
             .detach();

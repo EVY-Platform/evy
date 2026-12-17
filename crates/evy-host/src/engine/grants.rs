@@ -196,7 +196,9 @@ impl PermissionStore {
     pub(super) fn lock(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave a half-applied transaction (it rolls back
         // on drop), so a poisoned lock is still safe to use.
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Run `f` in one immediate transaction and commit what it wrote, whatever it returns.
@@ -537,8 +539,8 @@ struct StoredGrant {
 }
 
 impl StoredGrant {
-    /// The row's first ten columns: id, owner, host, account, account_label, category, kind,
-    /// selector, operation, issued_at_ms and expires_at_ms, in that order.
+    /// The row's first ten columns: id, owner, host, account, `account_label`, category, kind,
+    /// selector, operation, `issued_at_ms` and `expires_at_ms`, in that order.
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredGrant> {
         Ok(StoredGrant {
             id: row.get(0)?,
@@ -1114,7 +1116,7 @@ pub(super) mod tests {
         let access = new_grant("email_access");
         let action = new_grant("email_action");
         let ids = store
-            .remember(&[access.clone(), action, access.clone()], FX.now_ms)
+            .remember(&[access.clone(), action, access], FX.now_ms)
             .unwrap();
         assert_eq!(ids.len(), 3);
         assert_eq!(ids[0], ids[2]);
@@ -1286,7 +1288,7 @@ pub(super) mod tests {
         assert!(checks.iter().any(|c| c.kind == Kind::Action));
         assert!(checks.iter().all(|c| c.kind != Kind::Access));
 
-        let as_action = [(Kind::Action, Authority::Grant(read.clone()))];
+        let as_action = [(Kind::Action, Authority::Grant(read))];
         let begun = store.begin(
             &edit,
             &assessment.category,
@@ -1339,7 +1341,7 @@ pub(super) mod tests {
         store
             .record_outcome(
                 permit.operation(),
-                Outcome::Completed { provider_ref: None },
+                &Outcome::Completed { provider_ref: None },
                 FX.now_ms,
             )
             .unwrap();

@@ -129,6 +129,10 @@ fn approval_risk(risk: Risk) -> ApprovalRisk {
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
+#[expect(
+    clippy::string_slice,
+    reason = "the loop above stops on a char boundary"
+)]
 fn clip(text: &str, max: usize) -> (String, bool) {
     if text.len() <= max {
         return (text.to_owned(), false);
@@ -187,7 +191,7 @@ impl Core {
                         Kind::Access => &text.questions.page,
                         Kind::Action => &text.questions.page_action,
                     },
-                    vec![("subject", subject.clone()), ("site", site.clone())],
+                    vec![("subject", subject), ("site", site.clone())],
                     vec![
                         fact(&labels.site, site.clone()),
                         fact(&labels.page, url.clone()),
@@ -197,7 +201,7 @@ impl Core {
                     let file = file_name(path).to_owned();
                     (
                         &text.questions.overwrite,
-                        vec![("file", file.clone())],
+                        vec![("file", file)],
                         vec![fact(&labels.file, path.clone())],
                     )
                 }
@@ -208,7 +212,7 @@ impl Core {
                         Kind::Access => &text.questions.access,
                         Kind::Action => &text.questions.action,
                     },
-                    vec![("subject", subject.clone())],
+                    vec![("subject", subject)],
                     vec![
                         fact(&labels.command, command.clone()),
                         fact(&labels.folder, folder.clone()),
@@ -223,7 +227,7 @@ impl Core {
                         Kind::Access => &text.questions.access,
                         Kind::Action => &text.questions.action,
                     };
-                    (template, vec![("subject", subject.clone())], effect)
+                    (template, vec![("subject", subject)], effect)
                 }
             };
         let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();

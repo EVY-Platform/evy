@@ -50,7 +50,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement as _,
     v_flex,
@@ -61,13 +61,14 @@ use crate::format::{countdown, escape_controls, relative_time, short_date};
 use crate::settings::ThemeSettings;
 
 /// An answer I gave, and whether it reached EVY.
+#[derive(Debug)]
 struct Answer {
     decision: OwnerDecision,
     delivered: bool,
 }
 
 /// What the chat keeps between snapshots about the questions and the permissions panel.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Approvals {
     /// Questions I answered. Their buttons stay disabled until a snapshot no longer lists them.
     answers: HashMap<ApprovalKey, Answer>,
@@ -107,6 +108,7 @@ pub(super) struct Approvals {
 
 /// The question on screen with engine strings already escaped. Owned here so a countdown tick
 /// does not escape or copy the detail preview again while it is collapsed.
+#[derive(Debug)]
 struct Prepared {
     request: ApprovalKey,
     question: String,
@@ -124,6 +126,10 @@ struct Prepared {
 
 /// The question on screen, as drawn: every engine string already escaped.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the question, not one state"
+)]
 pub struct ApprovalPrompt {
     pub request: ApprovalKey,
     pub question: String,
@@ -369,7 +375,7 @@ impl ChatView {
 
         let shown = self.shown_question().map(|q| q.request.clone());
         if shown != self.approvals.shown {
-            self.approvals.shown = shown.clone();
+            self.approvals.shown.clone_from(&shown);
             self.approvals.armed = false;
             self.approvals.body_scroll = ScrollHandle::new();
             let delay = self.settings.chat.approval.arm_delay;
@@ -612,7 +618,7 @@ impl ChatView {
                                 "Show details"
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_details(&toggle_key, cx)
+                                this.toggle_details(&toggle_key, cx);
                             })),
                     ),
                 )
@@ -650,8 +656,7 @@ impl ChatView {
                 .choices
                 .iter()
                 .find(|(d, _)| *d == decision)
-                .map(|(_, label)| label.clone())
-                .unwrap_or_default();
+                .map_or_default(|(_, label)| label.clone());
             Some((
                 format!("Sent “{label}”. Waiting for EVY…").into(),
                 t.palette.muted_foreground,
@@ -671,7 +676,7 @@ impl ChatView {
             Button::new(SharedString::from(choice_id(&key, decision)))
                 .small()
                 .label(label.clone())
-                .when(decision == OwnerDecision::Approve, |b| b.primary())
+                .when(decision == OwnerDecision::Approve, ButtonVariants::primary)
                 .disabled(inert)
                 .on_click(cx.listener(move |this, _, _, cx| this.answer(&request, decision, cx)))
         });

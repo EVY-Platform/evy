@@ -178,8 +178,7 @@ pub fn new_id() -> String {
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Conversation title derived from its first prompt: first non-empty line, whitespace collapsed,
@@ -423,6 +422,97 @@ mod tests {
         }
         for case in golden["format_utc_ms"].as_array().unwrap() {
             assert_eq!(format_utc_ms(case["ms"].as_i64().unwrap()), case["output"]);
+        }
+    }
+
+    /// `format_utc_ms` against jiff over generated instants. Sizes are `timestamps` in
+    /// `config/fixtures/host/properties.json`.
+    mod properties {
+        use jiff::SignedDuration;
+        use jiff::civil::DateTime;
+        use proptest::prelude::*;
+
+        use super::{Deserialize, LazyLock, format_utc_ms};
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Sizes {
+            cases: u32,
+            /// The years RFC 3339 can write: four digits, no sign.
+            years: [i32; 2],
+        }
+
+        static PX: LazyLock<Sizes> = LazyLock::new(|| {
+            let all: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../config/fixtures/host/properties.json"
+            ))
+            .unwrap();
+            serde_json::from_value(all["timestamps"].clone()).unwrap()
+        });
+
+        fn epoch() -> DateTime {
+            DateTime::new(1970, 1, 1, 0, 0, 0, 0).unwrap()
+        }
+
+        /// The UTC clock reading at `ms`, where jiff's civil times (years -9999 to 9999) reach.
+        fn utc(ms: i64) -> Option<DateTime> {
+            epoch().checked_add(SignedDuration::from_millis(ms)).ok()
+        }
+
+        fn millis(t: DateTime) -> i64 {
+            t.duration_since(epoch()).as_millis() as i64
+        }
+
+        fn year_start_ms(year: i32) -> i64 {
+            millis(DateTime::new(i16::try_from(year).unwrap(), 1, 1, 0, 0, 0, 0).unwrap())
+        }
+
+        /// The last millisecond of `year` (jiff has no year 10000 to start).
+        fn year_end_ms(year: i32) -> i64 {
+            let last = DateTime::new(i16::try_from(year).unwrap(), 12, 31, 23, 59, 59, 0);
+            millis(last.unwrap()) + 999
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(PX.cases))]
+
+            /// Within four-digit years the output is jiff's ISO 8601 UTC clock reading with
+            /// milliseconds and `Z` (RFC 3339), before 1970 too.
+            #[test]
+            fn format_utc_ms_is_rfc3339_within_four_digit_years(
+                ms in year_start_ms(PX.years[0])..=year_end_ms(PX.years[1]),
+            ) {
+                prop_assert_eq!(format_utc_ms(ms), format!("{:.3}Z", utc(ms).unwrap()));
+            }
+
+            /// Any `i64` formats without panicking. Wherever jiff can represent the clock
+            /// reading, the fields are jiff's proleptic Gregorian ones; outside four-digit years
+            /// the year is printed as a plain signed number padded to four characters, which is
+            /// not RFC 3339.
+            #[test]
+            fn format_utc_ms_reads_jiffs_calendar_wherever_jiff_can(
+                ms in prop_oneof![
+                    Just(i64::MIN),
+                    Just(i64::MAX),
+                    any::<i64>(),
+                    millis(DateTime::MIN)..=millis(DateTime::MAX),
+                ],
+            ) {
+                let text = format_utc_ms(ms);
+                if let Some(t) = utc(ms) {
+                    let fields = format!(
+                        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+                        t.year(),
+                        t.month(),
+                        t.day(),
+                        t.hour(),
+                        t.minute(),
+                        t.second(),
+                        t.millisecond()
+                    );
+                    prop_assert_eq!(text, fields);
+                }
+            }
         }
     }
 }

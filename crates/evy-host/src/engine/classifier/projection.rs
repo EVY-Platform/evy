@@ -390,12 +390,11 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
     let place_key = wire_name(&facts.destination.place());
     let place = pick(&route.places, &rules.places, &place_key, kind)
         .ok_or_else(|| named("place", &place_key))?;
-    let audience = match &place.audience_change {
-        Some(audience) => audience,
-        None => {
-            let key = wire_name(&facts.audience);
-            (rules.audiences.get(&key)).ok_or_else(|| named("audience", &key))?
-        }
+    let audience = if let Some(audience) = &place.audience_change {
+        audience
+    } else {
+        let key = wire_name(&facts.audience);
+        (rules.audiences.get(&key)).ok_or_else(|| named("audience", &key))?
     };
     let visibility = wire_name(&facts.resource.visibility);
     let authentication = (route.visibility.get(&visibility))
@@ -445,6 +444,7 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
 /// gets the inputs the host would project for the same call. Nothing in the host uses it.
 pub mod capture {
     use std::collections::BTreeMap;
+    use std::fmt;
 
     use anyhow::{Context as _, Result};
     use serde::de::DeserializeOwned;
@@ -462,6 +462,17 @@ pub mod capture {
         pages: Pages,
         /// Each permitted operation's tool and arguments, by the id the route answered with.
         prepared: BTreeMap<String, (String, Value)>,
+    }
+
+    /// Payloads and paths stay out of logs.
+    impl fmt::Debug for Replay {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Replay")
+                .field("runtime", &self.runtime)
+                .field("pages", &self.pages)
+                .field("prepared", &self.prepared.len())
+                .finish_non_exhaustive()
+        }
     }
 
     impl Replay {
@@ -739,9 +750,9 @@ mod tests {
     /// resource left out are all packaging defects.
     #[test]
     fn projection_contract_rejects_what_the_features_do_not_hold() {
+        type Change<'a> = Box<dyn Fn(&mut Value) + 'a>;
         validated(|_| {}).unwrap();
         let odd = || Value::String("teleport".into());
-        type Change<'a> = Box<dyn Fn(&mut Value) + 'a>;
         let broken: [(&str, Change); 9] = [
             (
                 "a nature's category",
@@ -771,7 +782,7 @@ mod tests {
                 "an override's kind",
                 Box::new(|v| {
                     v["routes"]["browser"]["places"]["owner@teleport"] =
-                        v["places"]["owner"].clone()
+                        v["places"]["owner"].clone();
                 }),
             ),
             (
@@ -794,20 +805,20 @@ mod tests {
     #[test]
     fn projection_describes_every_fact_word() {
         use crate::engine::policy::{Audience, EffectKind, Place, Recurrence, Route, Scope};
+        fn has_in<T>(map: &BTreeMap<String, T>, word: &str) {
+            assert!(map.contains_key(word), "{word}");
+        }
         let rules = &*PROJECTION;
         let has =
             |map: &BTreeMap<String, _>, word: String| assert!(map.contains_key(&word), "{word}");
-        fn has_in<T>(map: &BTreeMap<String, T>, word: String) {
-            assert!(map.contains_key(&word), "{word}");
-        }
         for route in Route::ALL {
-            has_in(&rules.routes, wire_name(&route));
+            has_in(&rules.routes, &wire_name(&route));
         }
         for effect in EffectKind::ALL {
-            has_in(&rules.effects, wire_name(&effect));
+            has_in(&rules.effects, &wire_name(&effect));
         }
         for audience in Audience::ALL {
-            has_in(&rules.audiences, wire_name(&audience));
+            has_in(&rules.audiences, &wire_name(&audience));
         }
         for place in [
             Place::SameResource,
@@ -815,7 +826,7 @@ mod tests {
             Place::External,
             Place::Unknown,
         ] {
-            has_in(&rules.places, wire_name(&place));
+            has_in(&rules.places, &wire_name(&place));
         }
         for visibility in [Visibility::Public, Visibility::Private, Visibility::Unknown] {
             has(&rules.visibility, wire_name(&visibility));
@@ -885,7 +896,7 @@ mod tests {
             case("a form submission").vector
         );
         assert_eq!(
-            super::super::features::columns().count(),
+            features::columns().count(),
             case("a form submission").vector.len()
         );
         assert!(capture::check(&["file".to_owned()]).is_err());
@@ -914,9 +925,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             captured.features,
-            super::super::features::columns()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
+            features::columns().map(str::to_owned).collect::<Vec<_>>()
         );
         assert!(!captured.operations.is_empty());
         for operation in &captured.operations {

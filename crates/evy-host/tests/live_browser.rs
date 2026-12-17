@@ -9,6 +9,8 @@
 //! Scenarios, sites and the throwaway browser are `config/fixtures/host/live_browser.json`; the
 //! gate checks reuse the native tool scenarios of `config/fixtures/host/live_approvals.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::sync::Arc;
 
 use evy_host::api::{ApprovalKind, ApprovalView, Command, Event, OwnerDecision};
@@ -24,10 +26,13 @@ use serde_json::Value;
 mod browser_fixture;
 use browser_fixture::{BrowserSites, FX as BROWSER, Scenario, SiteCounts, ThrowawayBrowser};
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "each binary uses a different part of the harness")]
 #[path = "support/approval_harness.rs"]
 mod harness;
-#[allow(dead_code)] // each binary uses a different part of the test helpers
+#[allow(
+    dead_code,
+    reason = "each binary uses a different part of the test helpers"
+)]
 mod support;
 use harness::*;
 use support::approval_probe::PROBE;
@@ -49,6 +54,10 @@ struct BrowserScript {
 
 /// Each tool result's text, as the runtime gave it to the model (Hermes wraps it in JSON, inside
 /// a block that marks it as untrusted data).
+#[expect(
+    clippy::string_slice,
+    reason = "both indices are find results for ASCII braces"
+)]
 fn result_texts(turn: &Turn<'_>) -> Vec<String> {
     turn.results
         .iter()
@@ -110,6 +119,7 @@ impl BrowserScript {
     }
 
     /// `arguments` with every placeholder filled; `None` while a reply it needs is missing.
+    #[expect(clippy::string_slice, reason = "the index ends a whole find match")]
     fn fill(&self, arguments: &Value, texts: &[String]) -> Option<Value> {
         let mut text = self.text(&arguments.to_string());
         if text.contains("\"{page}\"") {

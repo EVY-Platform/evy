@@ -132,17 +132,38 @@
   "fake_bin": {
     "shell": "#!/bin/sh\n",
     "gateway": "if [ \"$1\" = gateway ]; then trap 'exit 1' TERM; while :; do sleep 0.05; done; fi\n",
-    "probe": "touch \"$$.{start}\"\nmkdir probing || touch {overlapped}\nsleep 0.025\ntouch \"$$.{end}\"\nrmdir probing\nexit 1\n",
+    "probe": "while :; do sleep 0.05; done\n",
     "mode": "755"
   },
   "readiness": {
-    "overlapped": "overlapped",
-    "start": "start",
-    "end": "end",
     "poll_ms": 50,
     "startup_timeout_ms": 750,
     "stop_timeout_ms": 250,
-    "timestamp_slack_ms": 20
+    "announced": "started the Hermes gateway (process ",
+    "probe_error": "no answer",
+    "never_ready": [
+      {
+        "probe_ms": 0,
+        "attempts": 15,
+        "returned_ms": 700,
+        "error": "Hermes did not become ready within 0s (15 attempts): no answer"
+      },
+      {
+        "probe_ms": 25,
+        "attempts": 10,
+        "returned_ms": 700,
+        "error": "Hermes did not become ready within 0s (10 attempts): no answer"
+      },
+      {
+        "probe_ms": 40,
+        "attempts": 9,
+        "returned_ms": 750,
+        "error": "Hermes did not become ready within 0s (9 attempts): timed out"
+      }
+    ],
+    "ready_on": 3,
+    "stopped_on": 2,
+    "stopped_error": "the gateway stopped"
   },
   "sockets": {
     "leftover": "control.sock",

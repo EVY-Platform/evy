@@ -137,7 +137,7 @@ impl fmt::Debug for SyncService {
         f.debug_struct("SyncService")
             .field("host_id", &self.host_id())
             .field("enabled", &self.shared.net.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -230,8 +230,7 @@ impl SyncService {
         self.shared
             .net
             .as_ref()
-            .map(|net| net.endpoint.bound_sockets())
-            .unwrap_or_default()
+            .map_or_default(|net| net.endpoint.bound_sockets())
     }
 
     /// Allowlist `peer_id` and start its peer task immediately (no-op if already allowlisted).
@@ -415,7 +414,9 @@ struct Peer {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn publish(&self, state: &State) {
@@ -534,7 +535,7 @@ impl Shared {
             self.update(peer, epoch, |s| s.state = PeerState::Connecting);
             let t0 = Instant::now();
             let attempt = tokio::select! {
-                _ = cancel.cancelled() => return,
+                () = cancel.cancelled() => return,
                 r = tokio::time::timeout(settings.dial_timeout, net.endpoint.connect(peer, SYNC.alpn())) => r,
             };
             let failure = match attempt {
@@ -574,8 +575,8 @@ impl Shared {
                 }
             }
             tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep(backoff.next()) => {}
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(backoff.next()) => {}
             }
         }
     }
@@ -599,25 +600,22 @@ impl Shared {
             let mut state = self.lock();
             let sid = state.next_session;
             state.next_session += 1;
-            match state.peers.get_mut(&peer).filter(|p| p.epoch == epoch) {
-                Some(p) => {
-                    if let Some((_, older)) = p.session.replace((sid, token.clone())) {
-                        older.cancel();
-                    }
-                    p.scheduler = None;
-                    sid
+            if let Some(p) = state.peers.get_mut(&peer).filter(|p| p.epoch == epoch) {
+                if let Some((_, older)) = p.session.replace((sid, token.clone())) {
+                    older.cancel();
                 }
-                None => {
-                    close(&conn, &SYNC.close.refused);
-                    return false;
-                }
+                p.scheduler = None;
+                sid
+            } else {
+                close(&conn, &SYNC.close.refused);
+                return false;
             }
         };
 
         let mut established = false;
         let result = tokio::select! {
             r = self.session(&conn, opener, peer, epoch, sid, &mut established) => r,
-            _ = token.cancelled() => Err(anyhow!(if self.stop.is_cancelled() {
+            () = token.cancelled() => Err(anyhow!(if self.stop.is_cancelled() {
                 "host shutting down"
             } else if peer_cancel.is_cancelled() {
                 "removed from the allowlist"
@@ -678,7 +676,7 @@ impl Shared {
             } else {
                 conn.accept_bi().await?
             };
-            let cursors = self.blocking(|s| s.cursors()).await?;
+            let cursors = self.blocking(Store::cursors).await?;
             let hello = Frame::Hello {
                 host: self.me.to_string(),
                 name: self.name.clone(),
@@ -694,7 +692,7 @@ impl Shared {
         let (mut send, mut recv, hello) =
             tokio::time::timeout(self.settings.hello_timeout, handshake)
                 .await
-                .map_err(|_| {
+                .map_err(|_elapsed| {
                     anyhow!(
                         "no hello within {} s",
                         self.settings.hello_timeout.as_secs()
@@ -814,7 +812,7 @@ impl Shared {
         peer: EndpointId,
         epoch: u64,
     ) -> Result<()> {
-        let mine = self.blocking(|s| s.cursors()).await?;
+        let mine = self.blocking(Store::cursors).await?;
         for (origin, top) in mine {
             loop {
                 let held = known.held(&origin);
@@ -920,21 +918,18 @@ impl ProtocolHandler for Acceptor {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let shared = &self.0;
         let peer = conn.remote_id();
-        match shared.allowlisted(peer) {
-            Some((epoch, cancel)) => {
-                shared.log.info(
-                    Component::Sync,
-                    format!("accepted a connection from {}", peer.fmt_short()),
-                );
-                shared.run_session(conn, false, peer, epoch, &cancel).await;
-            }
-            None => {
-                shared.log.warn(
-                    Component::Sync,
-                    format!("refused a connection from {peer}: not on the allowlist"),
-                );
-                close(&conn, &SYNC.close.refused);
-            }
+        if let Some((epoch, cancel)) = shared.allowlisted(peer) {
+            shared.log.info(
+                Component::Sync,
+                format!("accepted a connection from {}", peer.fmt_short()),
+            );
+            shared.run_session(conn, false, peer, epoch, &cancel).await;
+        } else {
+            shared.log.warn(
+                Component::Sync,
+                format!("refused a connection from {peer}: not on the allowlist"),
+            );
+            close(&conn, &SYNC.close.refused);
         }
         Ok(())
     }
@@ -945,7 +940,9 @@ struct PeerCursors(Mutex<BTreeMap<String, u64>>);
 
 impl PeerCursors {
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, u64>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn held(&self, origin: &str) -> u64 {
@@ -1075,7 +1072,7 @@ fn describe_close(e: &ConnectionError) -> String {
 
 fn selected_path(conn: &Connection) -> Option<PeerPath> {
     let paths = conn.paths();
-    let path = paths.iter().find(|p| p.is_selected())?;
+    let path = paths.iter().find(iroh::endpoint::Path::is_selected)?;
     Some(match path.remote_addr() {
         TransportAddr::Ip(addr) => PeerPath {
             kind: PeerPathKind::Direct,
@@ -1142,7 +1139,7 @@ mod tests {
             rename = "background_refresh_ms",
             deserialize_with = "crate::config::operational::millis"
         )]
-        background_refresh: std::time::Duration,
+        background_refresh: Duration,
         attempts: usize,
         /// One restart, so the engine's own delays stay within range.
         restart_attempts: u32,
@@ -1159,13 +1156,13 @@ mod tests {
     /// for as many failures as happen, and start over after a healthy session.
     #[test]
     fn reconnect_delays_grow_stay_capped_and_reset() {
-        let settings = crate::config::Settings::defaults();
-        let want: Vec<std::time::Duration> = reconnect()
+        let settings = Settings::defaults();
+        let want: Vec<Duration> = reconnect()
             .sync_reconnect_delays_ms
             .into_iter()
-            .map(std::time::Duration::from_millis)
+            .map(Duration::from_millis)
             .collect();
-        let mut backoff = super::Backoff::new(settings.sync());
+        let mut backoff = Backoff::new(settings.sync());
         let got: Vec<_> = want.iter().map(|_| backoff.next()).collect();
         assert_eq!(got, want);
         assert_eq!(backoff.next(), settings.timing().background_refresh);
@@ -1177,13 +1174,13 @@ mod tests {
     #[test]
     fn reconnect_growth_saturates_at_the_cap() {
         let o = reconnect().overflowing_sync_backoff;
-        let settings = crate::config::Settings::defaults_with(|op| {
+        let settings = Settings::defaults_with(|op| {
             op.timing.backoff_multiplier = o.backoff_multiplier;
             op.timing.background_refresh = o.background_refresh;
             op.timing.restart_attempts = o.restart_attempts;
         })
         .unwrap();
-        let mut backoff = super::Backoff::new(settings.sync());
+        let mut backoff = Backoff::new(settings.sync());
         let last = (0..o.attempts).map(|_| backoff.next()).last();
         assert_eq!(last, Some(o.background_refresh));
         assert_eq!(backoff.next(), o.background_refresh);

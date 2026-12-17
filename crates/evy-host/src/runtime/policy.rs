@@ -37,7 +37,7 @@
 //!
 //! **Commands.** A command runs as the owner, in the workspace: the gate gives it the owner's own
 //! `commands.owner_variables` (`HOME`, `PATH`) from the host's environment, and removes the
-//! runtime's own launch variables and `EVY_GATE_CONFIG` ([`CommandEnvironment`]). Pi's own `HOME`
+//! runtime's own launch variables and `EVY_GATE_CONFIG` (`CommandEnvironment`). Pi's own `HOME`
 //! stays in EVY's data folder. The one variable EVY adds is this launch's command mark
 //! (`commands.mark`): with the mark file the command's shell holds open, it lets the runtime's
 //! stop end what a command left running ([`process::MarkPlace`]).
@@ -370,6 +370,7 @@ pub struct StagedPolicy {
 }
 
 /// `kind`'s gate directory for the packaged source (staged or not).
+#[expect(clippy::string_slice, reason = "a digest is ASCII hex")]
 pub fn staged(layout: &DataLayout, kind: RuntimeKind) -> StagedPolicy {
     let short = &digest(kind)[..CATALOG.staging.digest_chars];
     StagedPolicy {
@@ -456,6 +457,10 @@ impl StagedPolicy {
 
     /// The directory is a real directory holding only the gate source and the credential, as
     /// regular files, and the source is the packaged one.
+    #[expect(
+        clippy::unnecessary_debug_formatting,
+        reason = "the quoted form shows the exact unexpected file name"
+    )]
     pub(crate) fn verify(&self) -> Result<()> {
         let staging = &CATALOG.staging;
         let meta = self
@@ -959,6 +964,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::string_slice, reason = "a digest is ASCII hex")]
     fn staging_writes_the_packaged_source_once_and_replaces_older_gates() {
         let (_dir, layout) = layout();
         for kind in RuntimeKind::ALL {

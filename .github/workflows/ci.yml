@@ -13,6 +13,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 jobs:
   formatting:
     name: EVY Formatting
@@ -34,6 +39,47 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+  lint:
+    name: EVY Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install prek
+        run: pipx install "prek==0.6.1"
+
+      # The cargo hooks run in EVY Formatting and EVY Rust; gitleaks is a local hook only.
+      - name: Run hooks
+        env:
+          SKIP: cargo-fmt,cargo-clippy,gitleaks
+        run: prek run --all-files --show-diff-on-failure
+
+      # Pi loads its gate as an ES module on the Node EVY installs (24, config/runtimes/toolchain.json):
+      # check it against that Node's types and the pinned Pi package, in a scratch folder.
+      - name: Type-check the Pi gate
+        shell: bash
+        env:
+          TYPESCRIPT_VERSION: 7.0.2
+          TYPES_NODE_VERSION: 24.19.5
+        run: |
+          pkg=$(jq -er '.inputs.PI_PACKAGE' config/runtimes/pi/install.json)
+          ver=$(jq -er '.inputs.PI_VERSION' config/runtimes/pi/install.json)
+          work="$RUNNER_TEMP/pi-gate"
+          mkdir -p "$work"
+          cp runtimes/pi/evy-approval.ts "$work/"
+          echo '{ "type": "module" }' > "$work/package.json"
+          npm install --prefix "$work" --no-save --ignore-scripts --no-audit --no-fund \
+            "$pkg@$ver" "typescript@$TYPESCRIPT_VERSION" "@types/node@$TYPES_NODE_VERSION"
+          cd "$work"
+          node_modules/.bin/tsc --noEmit --strict --noUncheckedIndexedAccess --noImplicitReturns \
+            --noImplicitOverride --noFallthroughCasesInSwitch --noUnusedLocals --noUnusedParameters \
+            --erasableSyntaxOnly --verbatimModuleSyntax --target es2024 --module nodenext \
+            --types node --skipLibCheck evy-approval.ts
+
   permission-tests:
     name: EVY Permission tests
     runs-on: ubuntu-24.04
@@ -47,8 +93,12 @@ jobs:
       - name: Install locked training dependencies
         run: |
           python3.12 -m venv "$RUNNER_TEMP/permissions"
-          "$RUNNER_TEMP/permissions/bin/python" -m pip install --require-hashes -r training/permissions/requirements.lock
+          "$RUNNER_TEMP/permissions/bin/python" -m pip install --require-hashes \
+            -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
           echo "$RUNNER_TEMP/permissions/bin" >> "$GITHUB_PATH"
+
+      - name: Type-check the training scripts
+        run: ty check training/permissions
 
       - name: Run permission tests
         shell: python3 {0}
@@ -73,24 +123,16 @@ jobs:
           - name: EVY Rust macOS
             os: macos-26
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+      # Coverage leaves out test code, the test helper crate, the fake agent binary and the
+      # desktop entry point. Widening it is the only way around the gates, in a reviewed PR.
+      COVERAGE_IGNORE: (/tests/|/test-support/|/src/bin/|evy-desktop/src/main\.rs)
     steps:
+      # Full history: "Coverage of changed lines" diffs against the base branch.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Linux packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang cmake pkg-config gcc libc6-dev make git curl ca-certificates jq \
-            zstd libzstd-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev \
-            libasound2-dev libssl-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
+          fetch-depth: 0
 
       - name: Verify jq and xcodebuild
         if: runner.os == 'macOS'
@@ -99,42 +141,64 @@ jobs:
           jq --version
           xcodebuild -version
 
-      - name: Install Rust toolchain
-        run: |
-          rustup --version
-          rustup toolchain install --profile minimal --component rustfmt,clippy --no-self-update
-          rustup show active-toolchain
-          rustc -Vv
+      # Linux packages, toolchain, build cache and the classifier library; the fetch needs jq.
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: ${{ runner.os == 'Linux' && 'linux' || '' }}
+          components: ${{ runner.os == 'Linux' && 'llvm-tools' || '' }}
 
-      - name: Install Nextest
+      # cargo-shear and cargo-llvm-cov run on Linux only; installing them on both legs keeps one step.
+      - name: Install cargo tools
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: nextest
+          tool: nextest,cargo-shear@1.14.1,cargo-llvm-cov@0.9.4
 
       - name: Check available disk space
         run: df -h .
 
-      # The pinned CatBoost model library the permission classifier loads; its parity tests run
-      # on both platforms. The script checks the SHA-256 of a cached copy too.
-      - name: Cache the classifier library
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/classifier
-          key: classifier-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/contracts/permission-classifier.json') }}
-
-      - name: Fetch the classifier library
-        run: scripts/fetch-classifier.sh
-
+      # The screenshots target has `test = false`, so --all-targets leaves it out.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Test
         run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings
+
+      # Source scanning ignores cfg, so one platform covers both.
+      - name: Unused dependencies
+        if: runner.os == 'Linux'
+        run: cargo shear --locked
+
+      - name: Docs
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked
+
+      # On Linux the tests and screenshots run instrumented for coverage: `cargo llvm-cov
+      # show-env` sets the compiler wrapper and where profiles go, and the build stays in
+      # target/, so the cached dependencies, the classifier library and the screenshots keep
+      # their paths. Only the workspace crates are instrumented, which Cargo does not track:
+      # `clean --workspace` rebuilds them, and every later cargo step on Linux needs the same
+      # environment. The assignment fails the step if show-env fails; `eval "$(...)"` would not.
+      - name: Test
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            coverage_env=$(cargo llvm-cov show-env --sh)
+            eval "$coverage_env"
+            cargo llvm-cov clean --workspace
+          fi
           cargo nextest run --workspace --locked --no-fail-fast
           cargo test --workspace --locked --doc
 
       - name: Render screenshots
-        run: cargo test --workspace --locked --test screenshots
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            coverage_env=$(cargo llvm-cov show-env --sh)
+            eval "$coverage_env"
+          fi
+          cargo test --workspace --locked --test screenshots
 
       - name: Verify screenshots
         if: runner.os == 'Linux'
@@ -143,6 +207,210 @@ jobs:
             test -s "target/screenshots/$name.png" || { echo "Missing $name.png"; exit 1; }
           done
 
+      # Merges the profiles of the tests and the screenshots into lcov.info for the next step.
+      # Its paths are absolute; diff-cover maps them to the repository's.
+      - name: Coverage report
+        id: coverage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          coverage_env=$(cargo llvm-cov show-env --sh)
+          eval "$coverage_env"
+          cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex "$COVERAGE_IGNORE"
+
+      # Workspace line coverage must stay at or above the floor: the measured share when it
+      # was set, rounded down, minus one. Raise it as coverage grows.
+      - name: Coverage floor
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          COVERAGE_FLOOR: "91"
+        run: |
+          coverage_env=$(cargo llvm-cov show-env --sh)
+          eval "$coverage_env"
+          # No pipe here: a pipe would hide the gate's exit status.
+          status=0
+          cargo llvm-cov report --fail-under-lines "$COVERAGE_FLOOR" \
+            --ignore-filename-regex "$COVERAGE_IGNORE" > coverage.txt || status=$?
+          {
+            echo "### Line coverage (floor $COVERAGE_FLOOR%)"
+            echo '```'
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      # At least 80% of the measured lines a pull request adds or changes must run in a test.
+      # Runs even when the floor fails, so both results show.
+      - name: Coverage of changed lines
+        if: ${{ !cancelled() && steps.coverage.outcome == 'success' && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          status=0
+          pipx run --spec "diff-cover==12.0.0" diff-cover lcov.info --compare-branch "$BASE" \
+            --fail-under 80 --format "markdown:diff-cover.md" || status=$?
+          cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
       - name: Check remaining disk space
         if: always()
         run: df -h .
+
+  # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
+  # the installed Pi and Hermes, their tools and EVY's gate. The real-model suites run nightly
+  # (nightly.yml). live_browser is left out: its throwaway browser starts Chrome and Edge from
+  # their macOS paths (config/fixtures/host/live_browser.json). The job always starts, so it can
+  # become a required check; on a pull request that touches nothing it tests, it skips its steps.
+  # Bounds: on an Apple silicon Mac the tests take about 5 minutes and the two runtime installs
+  # under 2 more; a cold Linux build of the test binaries took a minute and a quarter on 10 cores.
+  # At three times slower on the runner that is about 25 minutes with nothing cached.
+  live-scripted:
+    name: EVY Live (scripted model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # actions: read lists and downloads the saved runtime installs.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # Full history: the first step diffs against the base branch.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Decide whether to run
+        id: changes
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A failing diff must fail the job, not skip the tests.
+          changed=$(git diff --name-only "$BASE...HEAD")
+          if grep -qE '^(crates/|runtimes/|config/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|scripts/fetch-classifier\.sh$|\.github/)' <<<"$changed"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No change the live tests cover: skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The same packages, toolchain, Linux build cache and classifier library as EVY Rust Linux.
+      - name: Set up Rust
+        if: steps.changes.outputs.run == 'true'
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: linux
+
+      # Every live test shares one install of Pi and Hermes in Cargo's CARGO_TARGET_TMPDIR
+      # (target/tmp), in the folder config/fixtures/host/live.json names. A finished install is
+      # kept as an artifact named for the runtime pins, which every later run restores instead of
+      # downloading the runtimes again (.github/actions/runtime-installs says why and whose it
+      # trusts). Restored after "Set up Rust", whose cache deletes loose files under target/.
+      - name: Restore the runtime installs
+        id: installs
+        if: steps.changes.outputs.run == 'true'
+        uses: ./.github/actions/runtime-installs
+        with:
+          mode: restore
+
+      - name: Scripted-model live tests
+        id: tests
+        if: steps.changes.outputs.run == 'true'
+        run: >-
+          cargo test --locked -p evy-host --no-fail-fast
+          --test live_tools --test live_approvals --test live_hermes_files
+          -- --ignored --test-threads=1
+
+      # When nothing was restored: saved even if a test failed, once both installs are complete.
+      # A fork's pull request saves nothing, as no run would take its artifact.
+      - name: Save the runtime installs
+        if: >-
+          ${{ !cancelled() && steps.tests.outcome != 'skipped' && steps.installs.outputs.restored != 'true'
+          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: ./.github/actions/runtime-installs
+        with:
+          mode: save
+
+      - name: Disk left
+        if: always()
+        run: df -h .
+
+  # Advisory: mutates the Rust source lines a pull request changes and lists the mutants no test
+  # catches. Never a required check.
+  mutants:
+    name: EVY Mutants (changed lines)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # Full history: the step diffs against the base branch.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # The same packages, toolchain, Linux build cache and classifier library as EVY Rust Linux.
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: linux
+
+      - name: Install cargo tools
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest,cargo-mutants@27.1.0
+
+      # --in-place builds in this checkout: the cached dependencies are reused and the tests find
+      # the classifier library in target/classifier (a copied tree has no target/). Each mutant
+      # runs its package's tests under Nextest, as CI does. Bounds: a mutant's tests time out at
+      # twice the unmutated baseline's (at least 20 s), a build at 10 minutes, and the whole run
+      # stops after 30 minutes so the job ends inside its limit, reporting what it tested.
+      - name: Mutate changed lines
+        shell: bash
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          # ':(glob)' makes ** match files directly under src/ as well.
+          git diff "$BASE...HEAD" -- ':(glob)crates/*/src/**/*.rs' > pr.diff
+          if [ ! -s pr.diff ]; then
+            echo "No Rust source changes to mutate." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          status=0
+          timeout --signal=INT 30m cargo mutants --in-place --in-diff pr.diff --test-tool nextest \
+            --cargo-arg=--locked --timeout-multiplier 2 --build-timeout 600 || status=$?
+          count() { if [ -f "mutants.out/$1.txt" ]; then awk 'END { print NR }' "mutants.out/$1.txt"; else echo 0; fi; }
+          {
+            echo "### Mutants on changed lines"
+            echo "Caught $(count caught), missed $(count missed), timed out $(count timeout), unviable $(count unviable)."
+            if [ "$status" = 124 ]; then
+              echo "Stopped after 30 minutes: these cover the mutants tested by then."
+            fi
+            list() {
+              if [ -s "mutants.out/$1.txt" ]; then
+                echo "#### $2"
+                echo '```'
+                cat "mutants.out/$1.txt"
+                echo '```'
+              fi
+            }
+            list missed "Missed: no test failed"
+            list timeout "Timed out"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Advisory: 0 all caught, 2 some missed, 3 some timed out, 124 stopped by the time limit.
+          # 1 usage, 4 failing baseline, 5 and 6 a diff that does not match or parse, 70 internal.
+          case "$status" in
+            0 | 2 | 3 | 124) exit 0 ;;
+            *)
+              echo "cargo-mutants failed with status $status" >&2
+              exit "$status"
+              ;;
+          esac

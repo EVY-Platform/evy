@@ -4,6 +4,8 @@
 //! and invalid overrides failing before anything is created. Every run starts outside the
 //! checkout.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -319,56 +321,56 @@ mod desktop_settings {
             ("window size", |d| d["window"]["size"]["width"] = json!(0)),
             ("window size", |d| d["window"]["size"]["height"] = json!(-1)),
             ("window minimum size must not exceed", |d| {
-                d["window"]["minimum_size"]["width"] = json!(4000)
+                d["window"]["minimum_size"]["width"] = json!(4000);
             }),
             ("window title format", |d| {
-                d["window"]["title_format"] = json!("EVY")
+                d["window"]["title_format"] = json!("EVY");
             }),
             ("window placement positions", |d| {
-                d["window"]["placement"]["positions"] = json!(0)
+                d["window"]["placement"]["positions"] = json!(0);
             }),
             ("key binding", |d| {
-                d["keybindings"]["macos"][0]["keys"] = json!("")
+                d["keybindings"]["macos"][0]["keys"] = json!("");
             }),
             ("key binding", |d| {
-                d["keybindings"]["macos"][0]["keys"] = json!("hyper-d")
+                d["keybindings"]["macos"][0]["keys"] = json!("hyper-d");
             }),
             ("menus", |d| d["menus"] = json!([])),
             ("layout sidebar minimum width", |d| {
-                d["layout"]["sidebar"]["min_width"] = json!(500)
+                d["layout"]["sidebar"]["min_width"] = json!(500);
             }),
             ("layout debug panel width", |d| {
-                d["layout"]["debug_panel"]["width"] = json!(0)
+                d["layout"]["debug_panel"]["width"] = json!(0);
             }),
             ("chat composer lines", |d| {
-                d["chat"]["composer_lines"]["min"] = json!(11)
+                d["chat"]["composer_lines"]["min"] = json!(11);
             }),
             ("chat bubble maximum width fraction", |d| {
-                d["chat"]["bubble_max_width_fraction"] = json!(1.5)
+                d["chat"]["bubble_max_width_fraction"] = json!(1.5);
             }),
             ("theme medium radius", |d| {
-                d["theme"]["radii"]["medium"] = json!(0)
+                d["theme"]["radii"]["medium"] = json!(0);
             }),
             ("theme border width must not exceed", |d| {
-                d["theme"]["border_width"] = json!(8)
+                d["theme"]["border_width"] = json!(8);
             }),
             ("theme selection hue", |d| {
-                d["theme"]["selection"]["hue_degrees"] = json!(400)
+                d["theme"]["selection"]["hue_degrees"] = json!(400);
             }),
             ("theme spacing scale", |d| {
-                d["theme"]["spacing_rems"]["md"] = json!(0.1)
+                d["theme"]["spacing_rems"]["md"] = json!(0.1);
             }),
             ("theme message text size", |d| {
-                d["theme"]["text"]["message"] = json!(0)
+                d["theme"]["text"]["message"] = json!(0);
             }),
             ("debug panel log cap", |d| {
-                d["debug_panel"]["log_cap"] = json!(0)
+                d["debug_panel"]["log_cap"] = json!(0);
             }),
             ("debug panel copy feedback", |d| {
-                d["debug_panel"]["copy_feedback_ms"] = json!(0)
+                d["debug_panel"]["copy_feedback_ms"] = json!(0);
             }),
             ("formatting months", |d| {
-                d["formatting"]["months"] = json!([])
+                d["formatting"]["months"] = json!([]);
             }),
             ("formatting months", |d| {
                 d["formatting"]["months"].as_array_mut().unwrap().pop();
@@ -377,14 +379,14 @@ mod desktop_settings {
                 d["formatting"]["age"]["units"]
                     .as_array_mut()
                     .unwrap()
-                    .reverse()
+                    .reverse();
             }),
             ("formatting thousands group", |d| {
-                d["formatting"]["thousands"]["group"] = json!(0)
+                d["formatting"]["thousands"]["group"] = json!(0);
             }),
             ("shutdown cap", |d| d["shutdown"]["cap_ms"] = json!(0)),
             ("engine runtime worker threads", |d| {
-                d["engine_runtime"]["worker_threads"] = json!(0)
+                d["engine_runtime"]["worker_threads"] = json!(0);
             }),
             ("#rrggbb", |d| d["theme"]["palette"]["red"] = json!("red")),
             // The same chord, however its modifiers are spelled, cannot trigger two actions.
@@ -392,7 +394,7 @@ mod desktop_settings {
                 d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
-                    .push(json!({ "keys": "cmd-d", "action": "new_chat" }))
+                    .push(json!({ "keys": "cmd-d", "action": "new_chat" }));
             }),
             ("bound to both", |d| {
                 d["keybindings"]["macos"]
@@ -402,20 +404,20 @@ mod desktop_settings {
                 d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
-                    .push(json!({ "keys": "shift-cmd-k cmd-n", "action": "new_chat" }))
+                    .push(json!({ "keys": "shift-cmd-k cmd-n", "action": "new_chat" }));
             }),
             // A control that prints its shortcut needs a binding to print.
             ("NewChat has no key binding", |d| {
                 d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
-                    .retain(|b| b["action"] != "new_chat")
+                    .retain(|b| b["action"] != "new_chat");
             }),
             ("ToggleDebugPanel has no key binding", |d| {
                 d["keybindings"]["macos"]
                     .as_array_mut()
                     .unwrap()
-                    .retain(|b| b["action"] != "toggle_debug_panel")
+                    .retain(|b| b["action"] != "toggle_debug_panel");
             }),
         ];
         for (named, adjust) in cases {

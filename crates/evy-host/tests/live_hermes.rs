@@ -5,6 +5,8 @@
 //! Each test uses its own temp data dir and ends its Hermes processes (also when it panics). The
 //! install is shared by every live test, under `target/tmp`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -18,7 +20,7 @@ use evy_host::runtime::{
 };
 use serde::Deserialize;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
     ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, refuse_approval,

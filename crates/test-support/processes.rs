@@ -5,7 +5,7 @@
 //! data folder, so a process whose working folder is inside a test's data folder belongs to the
 //! test.
 
-#![allow(dead_code)] // each including test tree uses a different part
+#![allow(dead_code, reason = "each including test tree uses a different part")]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -74,13 +74,15 @@ pub fn unseal_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Sends `signal` to every process working inside `roots` and to its process group (the
 /// runtimes lead their own groups).
+#[expect(unsafe_code, reason = "libc::getpgid and libc::kill FFI calls")]
 pub fn signal_under(roots: &[PathBuf], signal: i32) {
     for (pid, _) in processes_under(roots) {
-        // SAFETY: plain signals to processes of this test's data folders.
+        // SAFETY: `getpgid` reads a process attribute; no memory is involved.
         let group = unsafe { libc::getpgid(pid as libc::pid_t) };
         if group > 0 {
             evy_host::runtime::process::signal_group(group as u32, signal);
         }
+        // SAFETY: `kill` signals one process; no memory is involved.
         unsafe { libc::kill(pid as libc::pid_t, signal) };
     }
 }

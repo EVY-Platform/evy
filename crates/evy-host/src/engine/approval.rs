@@ -335,7 +335,7 @@ pub(super) struct Scripted(pub super::IntentScript);
 impl IntentExtractor for Scripted {
     async fn extract(&self, input: OwnerInput) -> Result<Candidates, Failure> {
         let json = (self.0)(&input.text).await.ok_or(Failure::Unreachable)?;
-        Candidates::parse(&json).map_err(|_| Failure::InvalidReply)
+        Candidates::parse(&json).map_err(|_invalid| Failure::InvalidReply)
     }
 }
 
@@ -384,7 +384,7 @@ pub(super) fn open_permissions(
             log.error(
                 Component::Engine,
                 format!("opening permissions failed, protected steps pause: {e}"),
-            )
+            );
         })
         .ok()?;
     let recovered = store
@@ -393,7 +393,7 @@ pub(super) fn open_permissions(
             log.error(
                 Component::Engine,
                 format!("recovering permissions failed, protected steps pause: {e}"),
-            )
+            );
         })
         .ok()?;
     if recovered.expired != 0 || recovered.unknown != 0 {
@@ -422,9 +422,9 @@ impl Core {
     }
 
     /// Record an audit event; a failure is logged and changes nothing already decided.
-    fn audit(&self, op: &Operation, event: Audit) {
+    fn audit(&self, op: &Operation, event: &Audit) {
         if let Some(store) = self.store()
-            && let Err(e) = store.record_decision(op, &event, now_ms())
+            && let Err(e) = store.record_decision(op, event, now_ms())
         {
             self.log.warn(
                 Component::Engine,
@@ -473,7 +473,7 @@ impl Core {
                     return;
                 }
                 let id = request.operation.clone();
-                let answer = self.on_claim(runtime, generation, request);
+                let answer = self.on_claim(runtime, generation, &request);
                 let claimed = matches!(answer, ClaimReply::Claimed { .. });
                 if reply.send(answer).is_ok()
                     && claimed
@@ -684,8 +684,8 @@ impl Core {
     /// a failure is not, and the steps that waited go ahead with their page not established.
     /// Only the reason code of a failure is logged, never the site, the address, the title or
     /// the reply.
-    pub(super) fn on_page_subject(&mut self, site: String, result: Result<String, String>) {
-        self.naming.remove(&site);
+    pub(super) fn on_page_subject(&mut self, site: &str, result: Result<String, String>) {
+        self.naming.remove(site);
         let result = result.and_then(|subject| {
             (PAGE_SUBJECT.subjects().contains(&subject))
                 .then_some(subject)
@@ -693,7 +693,7 @@ impl Core {
         });
         let subject = match result {
             Ok(subject) => {
-                self.page_subjects.insert(site.clone(), subject.clone());
+                self.page_subjects.insert(site.to_owned(), subject.clone());
                 subject
             }
             Err(reason) => {
@@ -711,8 +711,8 @@ impl Core {
             return;
         };
         let mut named = Vec::new();
-        for gate in turn.approvals.ops.iter_mut() {
-            if !(gate.naming.as_ref()).is_some_and(|query| query.site == site) {
+        for gate in &mut turn.approvals.ops {
+            if (gate.naming.as_ref()).is_none_or(|query| query.site != site) {
                 continue;
             }
             gate.naming = None;
@@ -850,7 +850,7 @@ impl Core {
                 {
                     self.audit(
                         &gate.op,
-                        Audit::decided(
+                        &Audit::decided(
                             category,
                             Source::Policy,
                             Verdict::Allowed,
@@ -858,7 +858,7 @@ impl Core {
                         ),
                     );
                 }
-                self.begin_operation(id, authority, store_ok)
+                self.begin_operation(id, &authority, store_ok);
             }
             Decision::Ask(_) if !store_ok => self.close_operation(
                 id,
@@ -930,7 +930,7 @@ impl Core {
         if let Some(audit) = audit
             && let Some(gate) = self.turn.as_ref().and_then(|t| t.approvals.op(id))
         {
-            self.audit(&gate.op, audit);
+            self.audit(&gate.op, &audit);
         }
         self.drop_questions_of(id);
     }
@@ -939,7 +939,7 @@ impl Core {
     ///
     /// Grants staged by Remember are saved only when that record commits and the gate claims
     /// the permit. A refusal, a store failure, a dropped receiver or no reply saves nothing.
-    fn begin_operation(&mut self, id: &str, authority: Vec<(Kind, Authority)>, store_ok: bool) {
+    fn begin_operation(&mut self, id: &str, authority: &[(Kind, Authority)], store_ok: bool) {
         if !self.gate_waiting(id) {
             return;
         }
@@ -955,7 +955,7 @@ impl Core {
             Some(store) if store_ok => Some(store.begin_checked(
                 &gate.op,
                 &gate.assessment.category,
-                &authority,
+                authority,
                 &checks,
                 store.policy_version(),
                 now_ms(),
@@ -1053,7 +1053,7 @@ impl Core {
         }
         let deadline = gate.deadline;
         let view = self.gate_view(turn, gate, &check, ApprovalKey(new_id()));
-        self.audit(&gate.op, Audit::prompted(&check, Verdict::Requested));
+        self.audit(&gate.op, &Audit::prompted(&check, Verdict::Requested));
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1071,7 +1071,7 @@ impl Core {
         &mut self,
         runtime: RuntimeKind,
         generation: u64,
-        request: ClaimRequest,
+        request: &ClaimRequest,
     ) -> ClaimReply {
         let reasons = &TOOL_FACTS.reasons;
         let refused = |reason: &str| ClaimReply::Refused {
@@ -1199,7 +1199,7 @@ impl Core {
         let Some(store) = self.store() else {
             return false;
         };
-        match store.record_outcome(&request.operation, outcome, now_ms()) {
+        match store.record_outcome(&request.operation, &outcome, now_ms()) {
             Ok(()) => true,
             Err(e) => {
                 self.log.warn(
@@ -1276,7 +1276,7 @@ impl Core {
     }
 
     /// The runtime stopped waiting for `key` (it was answered `cancelled`).
-    pub(super) fn on_native_withdrawn(&mut self, key: RequestKey) {
+    pub(super) fn on_native_withdrawn(&mut self, key: &RequestKey) {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1284,7 +1284,7 @@ impl Core {
         if let Some(index) = approvals
             .questions
             .iter()
-            .position(|q| matches!(&q.asks, Asks::Native { key: k, .. } if *k == key))
+            .position(|q| matches!(&q.asks, Asks::Native { key: k, .. } if k == key))
         {
             approvals.questions.remove(index);
             approvals.interrupted = true;
@@ -1295,7 +1295,7 @@ impl Core {
     // The owner's answers
     // -----------------------------------------------------------------------------------------
 
-    pub(super) fn resolve_permission(&mut self, key: ApprovalKey, decision: OwnerDecision) {
+    pub(super) fn resolve_permission(&mut self, key: &ApprovalKey, decision: OwnerDecision) {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
@@ -1303,7 +1303,7 @@ impl Core {
         let Some(at) = approvals
             .questions
             .iter()
-            .position(|q| q.view.request == key)
+            .position(|q| q.view.request == *key)
         else {
             return;
         };
@@ -1319,7 +1319,7 @@ impl Core {
         let question = approvals.questions.remove(at);
         match question.asks {
             Asks::Check { op, check } => {
-                self.answer_check(&op, check, decision, question.view.expires_at_ms)
+                self.answer_check(&op, &check, decision, question.view.expires_at_ms);
             }
             Asks::Native {
                 key,
@@ -1343,7 +1343,7 @@ impl Core {
         }
     }
 
-    fn answer_check(&mut self, id: &str, check: Check, decision: OwnerDecision, expires: i64) {
+    fn answer_check(&mut self, id: &str, check: &Check, decision: OwnerDecision, expires: i64) {
         if !self.gate_waiting(id) {
             return;
         }
@@ -1352,7 +1352,7 @@ impl Core {
             self.close_operation(
                 id,
                 Refuse::Deny(reasons.declined.clone()),
-                Some(Audit::prompted(&check, Verdict::Denied)),
+                Some(Audit::prompted(check, Verdict::Denied)),
             );
             return;
         }
@@ -1405,7 +1405,7 @@ impl Core {
             pending.is_empty().then(|| std::mem::take(authority))
         };
         match done {
-            Some(authority) => self.begin_operation(id, authority, self.store().is_some()),
+            Some(authority) => self.begin_operation(id, &authority, self.store().is_some()),
             None => self.ask_next(id),
         }
     }
@@ -1786,21 +1786,15 @@ impl Core {
 
     /// Gates that hung up while waiting: their operations end, and their questions with them.
     pub(super) fn on_gate_left(&mut self) {
-        let left: Vec<String> = self
-            .turn
-            .as_ref()
-            .map(|turn| {
-                (turn.approvals.ops.iter())
-                    .filter(|g| match &g.state {
-                        OpState::Held { reply } | OpState::Asking { reply, .. } => {
-                            reply.is_closed()
-                        }
-                        _ => false,
-                    })
-                    .map(|g| g.op.id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
+            (turn.approvals.ops.iter())
+                .filter(|g| match &g.state {
+                    OpState::Held { reply } | OpState::Asking { reply, .. } => reply.is_closed(),
+                    _ => false,
+                })
+                .map(|g| g.op.id().to_owned())
+                .collect()
+        });
         for id in left {
             if let Some(turn) = self.turn.as_mut()
                 && turn
@@ -1845,7 +1839,7 @@ impl Core {
         // Cancel the calls and discard any result already queued.
         approvals.extraction = None;
         approvals.intent = Intent::None;
-        for gate in approvals.ops.iter_mut() {
+        for gate in &mut approvals.ops {
             gate.scoring = None;
         }
         if !approvals.questions.is_empty() {

@@ -41,9 +41,7 @@ def load_cases():
 
 def fingerprint(rows):
     test = [row for row in rows if row["split"] == "test"]
-    body = INSTRUCTIONS + json.dumps([
-        {"id": row["id"], **{key: row[key] for key in INPUTS}} for row in test
-    ])
+    body = INSTRUCTIONS + json.dumps([{"id": row["id"], **{key: row[key] for key in INPUTS}} for row in test])
     return hashlib.sha256(f"{JUDGE}\n{body}".encode()).hexdigest()
 
 

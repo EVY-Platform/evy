@@ -4,6 +4,8 @@
 //! included. The examples in `config/fixtures/host/constant_policy.json` pin what each rule
 //! catches and what it deliberately leaves alone.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{TokenStream, TokenTree};

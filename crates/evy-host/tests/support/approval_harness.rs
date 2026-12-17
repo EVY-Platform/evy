@@ -1,4 +1,7 @@
 //! Shared scripted runtimes for the packaged native tool tests (files, commands, browser).
+
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use super::support;
 use evy_host::runtime::RuntimeKind;
 use serde::Deserialize;
@@ -219,7 +222,7 @@ impl Scripted {
     pub(super) fn new(scenarios: &BTreeMap<String, Scenario>) -> Arc<Scripted> {
         Arc::new(Scripted {
             scenarios: scenarios.values().cloned().collect(),
-            values: Default::default(),
+            values: Mutex::default(),
         })
     }
 }

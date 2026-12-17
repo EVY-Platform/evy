@@ -7,13 +7,13 @@
 //!   before anything is created, and a model identity change marks each runtime's cached
 //!   sessions dirty before any can be reused.
 //! - **One turn at a time per host.** A prompt sent while `Busy` is rejected with `TurnFailed`.
-//! - **One loop owns all state** ([`Core`]): commands, the active turn's stream, the current
+//! - **One loop owns all state** (`Core`): commands, the active turn's stream, the current
 //!   connection's `closed()`, store commits (→ `Event::StoreChanged`), sync/model status, log lines
 //!   and timers. Long work (prepare, start, stop, import, load) runs in spawned tasks that report
-//!   back as [`TaskMsg`]s tagged with an operation id, so `CancelTurn` is always handled promptly
+//!   back as `TaskMsg`s tagged with an operation id, so `CancelTurn` is always handled promptly
 //!   and a late answer for an abandoned operation is recognised and dropped.
 //! - **Supervision:** if the *current* connection exits unasked (`closed()` is only watched for the
-//!   connection in [`Runtime::Running`]; a planned stop moves it out of that state first), fail any
+//!   connection in `Runtime::Running`; a planned stop moves it out of that state first), fail any
 //!   active turn, restart with backoff 1, 2, 4, 8, 16 s (5 attempts), then `Failed`.
 //!   `RestartRuntime` resets the counter.
 //! - **Switch** (`switch.rs`): Prepare → Drain → Start → Commit, with rollback.
@@ -21,7 +21,7 @@
 //!   mark dirty, prompt, `Store::commit_turn`, then `TurnFinished`.
 //! - **Logs:** every `LogLine` goes to `logs/host.log` and `Event::Log`.
 //! - **Snapshot:** recomputed after every input and published only when it changed. Store counts,
-//!   cursors, peers and `Event::StoreChanged` are refreshed at most every [`REFRESH_INTERVAL`], so a
+//!   cursors, peers and `Event::StoreChanged` are refreshed at most every [`EngineSettings::refresh_interval`], so a
 //!   sync backlog of thousands of records does not rebuild the snapshot per record.
 //! - **Sync:** writes `SyncService::bound_addrs` to `<data-dir>/sync.addr`; `AddPeer`/`RemovePeer`
 //!   update `settings.peers` and call the service.
@@ -61,6 +61,7 @@ pub use history::HistoryGate;
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::Write as _;
@@ -102,6 +103,7 @@ use switch::Switch;
 use turn::{SessionReady, Turn};
 
 /// What the app holds while the engine runs.
+#[derive(Debug)]
 pub struct EngineHandle {
     /// Dropping every sender without `Command::Shutdown` stops the engine abruptly (host death).
     pub commands: mpsc::UnboundedSender<Command>,
@@ -116,6 +118,10 @@ pub struct EngineHandle {
 }
 
 /// Injectable parts, for tests.
+#[expect(
+    missing_debug_implementations,
+    reason = "a bag of injected trait objects"
+)]
 pub struct EngineParts {
     /// One adapter per runtime kind (both kinds are required).
     pub adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>>,
@@ -161,6 +167,7 @@ impl EngineParts {
 
     /// Load the packaged classifier at startup, as [`Engine::start`] does. The library comes
     /// from `HostConfig::classifier_library`, else the data directory.
+    #[must_use]
     pub fn with_packaged_classifier(mut self) -> Self {
         self.classifier = ClassifierSource::Packaged;
         self
@@ -169,6 +176,7 @@ impl EngineParts {
     /// Answer the classifier from a script instead of the native models, for tests: an
     /// operation's projected inputs in, the prediction's JSON out (`None`: scoring fails, so the
     /// table's answer stands).
+    #[must_use]
     pub fn with_classifier_script(mut self, script: ClassifierScript) -> Self {
         self.classifier = ClassifierSource::Ready(Arc::new(approval::ScriptedClassifier(script)));
         self
@@ -182,6 +190,7 @@ impl EngineParts {
     /// Answer what each web page is about from a script instead of a model, for tests: the
     /// page's address (without query or fragment) and title in, a subject word out (`None`: the
     /// naming fails, so the page is not established).
+    #[must_use]
     pub fn with_page_script(self, script: PageScript) -> Self {
         self.with_page_namer(Arc::new(approval::ScriptedPages(script)))
     }
@@ -197,6 +206,7 @@ impl EngineParts {
 
     /// Answer intent extraction from a script instead of a model, for tests: the owner's text
     /// in, the extractor's JSON out (`None`: extraction fails, so nothing is covered).
+    #[must_use]
     pub fn with_intent_script(self, script: IntentScript) -> Self {
         self.with_intent(Arc::new(approval::Scripted(script)))
     }
@@ -224,7 +234,7 @@ pub struct EngineHooks {
     /// While true, a turn whose reply finished (`end_turn`) is **not** committed: the engine stops
     /// abruptly instead, exactly as on host death between the runtime finishing and the commit.
     pub die_before_commit: Arc<AtomicBool>,
-    /// Supervised restart delays instead of [`RESTART_BACKOFF`] (the attempt count is the length).
+    /// Supervised restart delays instead of [`EngineSettings::restart_backoff`] (the attempt count is the length).
     pub restart_backoff: Option<Vec<Duration>>,
     /// Filled at start with the tool server's loopback URL and each runtime's `Authorization`
     /// header, so a test can call tools the way a runtime does.
@@ -240,6 +250,7 @@ pub struct EngineHooks {
     pub store_observer: Arc<OnceLock<Weak<Store>>>,
 }
 
+#[derive(Debug)]
 pub struct Engine;
 
 impl Engine {
@@ -252,24 +263,17 @@ impl Engine {
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
         start_inner(config, |config, tools| {
-            let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
-                (
-                    RuntimeKind::Pi,
-                    Arc::new(
-                        PiAdapter::new(config)
-                            .with_tools(tools.endpoint(RuntimeKind::Pi))
-                            .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
-                    ) as Arc<dyn RuntimeAdapter>,
-                ),
-                (
-                    RuntimeKind::Hermes,
-                    Arc::new(
-                        HermesAdapter::new(config)
-                            .with_tools(tools.endpoint(RuntimeKind::Hermes))
-                            .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
-                    ) as Arc<dyn RuntimeAdapter>,
-                ),
-            ]);
+            let pi: Arc<dyn RuntimeAdapter> = Arc::new(
+                PiAdapter::new(config)
+                    .with_tools(tools.endpoint(RuntimeKind::Pi))
+                    .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
+            );
+            let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
+                HermesAdapter::new(config)
+                    .with_tools(tools.endpoint(RuntimeKind::Hermes))
+                    .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
+            );
+            let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
             EngineParts::new(
                 adapters,
                 Arc::new(OllamaManager::new(OllamaConfig::for_host(
@@ -536,7 +540,10 @@ struct Launch {
 }
 
 /// Results of spawned work, tagged with the operation id the loop expects.
-#[allow(clippy::large_enum_variant)] // a handful per turn or switch; boxing buys nothing
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a handful per turn or switch; boxing buys nothing"
+)]
 enum TaskMsg {
     Progress {
         op: u64,
@@ -583,7 +590,10 @@ enum TaskMsg {
     },
 }
 
-#[allow(clippy::large_enum_variant)] // built and consumed once per loop iteration
+#[allow(
+    clippy::large_enum_variant,
+    reason = "built and consumed once per loop iteration"
+)]
 enum Input {
     /// `None`: every command sender is gone.
     Command(Option<Command>),
@@ -751,7 +761,10 @@ impl Core {
                 Ok(sync) => {
                     let addrs = sync.bound_addrs();
                     if !addrs.is_empty() {
-                        let text: String = addrs.iter().map(|a| format!("{a}\n")).collect();
+                        let mut text = String::new();
+                        for a in &addrs {
+                            let _ = writeln!(text, "{a}");
+                        }
                         let path = self.config.layout().sync_addr();
                         if let Err(e) = std::fs::write(&path, text) {
                             self.log.warn(
@@ -761,7 +774,7 @@ impl Core {
                         }
                     }
                     let mut peers = sync.peers();
-                    self.snap.peers = peers.borrow_and_update().clone();
+                    self.snap.peers.clone_from(&peers.borrow_and_update());
                     self.peers_rx = Some(peers);
                     self.sync = Some(sync);
                 }
@@ -832,7 +845,7 @@ impl Core {
             Some(line) = self.log_rx.recv() => Input::Log(line),
             ok = watch_changed(self.peers_rx.as_mut()) => Input::Peers(ok),
             ok = watch_changed(self.model_rx.as_mut()) => Input::Model(ok),
-            _ = sleep_until(deadline) => Input::Timer,
+            () = sleep_until(deadline) => Input::Timer,
         }
     }
 
@@ -845,7 +858,7 @@ impl Core {
             Input::Tool(request) => self.on_tool_request(request),
             Input::Permission(request) => self.on_permission(request),
             Input::GateLeft => self.on_gate_left(),
-            Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, reason),
+            Input::ConnClosed { conn_id, reason } => self.on_conn_closed(conn_id, &reason),
             Input::StoreChanged => {
                 self.store_changed = true;
                 self.schedule_refresh();
@@ -884,7 +897,7 @@ impl Core {
                     .into_iter()
                     .filter_map(approval::selection)
                     .collect();
-                self.admit_prompt(conversation_id, text, selections, None)
+                self.admit_prompt(conversation_id, text, selections, None);
             }
             Command::CancelTurn => self.cancel_turn(),
             Command::SwitchRuntime(to) => self.request_switch(to),
@@ -893,7 +906,7 @@ impl Core {
             Command::RemovePeer(id) => self.remove_peer(&id),
             Command::ResolveMissed { version, run } => self.resolve_missed(&version, run),
             Command::ResolvePermission { request, decision } => {
-                self.resolve_permission(request, decision)
+                self.resolve_permission(&request, decision);
             }
             Command::RevokeGrant { grant } => self.revoke_grant(grant),
             Command::Shutdown => {
@@ -942,7 +955,7 @@ impl Core {
                 conn_id,
                 result,
             } => self.on_intent(generation, conn_id, result),
-            TaskMsg::PageSubject { site, result } => self.on_page_subject(site, result),
+            TaskMsg::PageSubject { site, result } => self.on_page_subject(&site, result),
             TaskMsg::ClassifierStarted { result } => self.on_classifier_started(result),
             TaskMsg::Classified {
                 generation,
@@ -1166,7 +1179,7 @@ impl Core {
                 Err(e) if why == StartReason::Supervised => {
                     self.restart_failures += 1;
                     self.log.warn(Component::Engine, format!("{e:#}"));
-                    self.schedule_restart(format!("{e:#}"));
+                    self.schedule_restart(&format!("{e:#}"));
                 }
                 Err(e) => {
                     self.log.error(Component::Engine, format!("{e:#}"));
@@ -1203,7 +1216,7 @@ impl Core {
 
     /// The current connection exited. Only the connection in `Running` is watched, so this is
     /// never a planned stop.
-    fn on_conn_closed(&mut self, conn_id: u64, reason: String) {
+    fn on_conn_closed(&mut self, conn_id: u64, reason: &str) {
         if self.running().is_none_or(|r| r.conn.id() != conn_id) {
             return;
         }
@@ -1217,7 +1230,7 @@ impl Core {
         if self.closing.is_some() {
             self.runtime = Runtime::Stopped;
         } else {
-            self.schedule_restart(reason.clone());
+            self.schedule_restart(reason);
         }
         if self.turn.is_some() {
             self.finish_turn(turn::TurnEnd::Failed {
@@ -1235,36 +1248,33 @@ impl Core {
     }
 
     /// Next supervised restart after `restart_failures` consecutive failures, or `Failed`.
-    fn schedule_restart(&mut self, error: String) {
+    fn schedule_restart(&mut self, error: &str) {
         let delays = self.backoff();
         let kind = self.kind;
-        match delays.get(self.restart_failures) {
-            Some(delay) => {
-                self.log.info(
-                    Component::Engine,
-                    format!(
-                        "restarting {kind} in {} ms (attempt {} of {})",
-                        delay.as_millis(),
-                        self.restart_failures + 1,
-                        delays.len()
-                    ),
-                );
-                self.runtime = Runtime::Backoff {
-                    until: Instant::now() + *delay,
-                };
-            }
-            None => {
-                self.log.error(
-                    Component::Engine,
-                    format!(
-                        "{kind} could not be restarted after {} attempts",
-                        delays.len()
-                    ),
-                );
-                self.runtime = Runtime::Failed {
-                    error: format!("{kind} keeps stopping: {error}"),
-                };
-            }
+        if let Some(delay) = delays.get(self.restart_failures) {
+            self.log.info(
+                Component::Engine,
+                format!(
+                    "restarting {kind} in {} ms (attempt {} of {})",
+                    delay.as_millis(),
+                    self.restart_failures + 1,
+                    delays.len()
+                ),
+            );
+            self.runtime = Runtime::Backoff {
+                until: Instant::now() + *delay,
+            };
+        } else {
+            self.log.error(
+                Component::Engine,
+                format!(
+                    "{kind} could not be restarted after {} attempts",
+                    delays.len()
+                ),
+            );
+            self.runtime = Runtime::Failed {
+                error: format!("{kind} keeps stopping: {error}"),
+            };
         }
     }
 
@@ -1349,11 +1359,7 @@ impl Core {
             cancelling: t.cancelling,
             scheduled: t.scheduled.is_some(),
         });
-        self.snap.pending_approvals = self
-            .turn
-            .as_ref()
-            .map(|t| t.approvals.views())
-            .unwrap_or_default();
+        self.snap.pending_approvals = self.turn.as_ref().map_or_default(|t| t.approvals.views());
         if let Some(s) = &self.switch {
             self.snap.switch = Some(s.status());
         }
@@ -1386,7 +1392,7 @@ impl Core {
             self.snap.cursors = cursors;
         }
         if let Some(rx) = &mut self.peers_rx {
-            self.snap.peers = rx.borrow_and_update().clone();
+            self.snap.peers.clone_from(&rx.borrow_and_update());
         }
     }
 
@@ -1628,7 +1634,7 @@ async fn sleep_until(deadline: Option<Instant>) {
 fn panic_message(panic: &(dyn Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "unknown panic".to_owned())
 }

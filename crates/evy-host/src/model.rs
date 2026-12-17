@@ -125,6 +125,7 @@ fn locate_binary(candidates: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Real manager for the shared Ollama service.
+#[derive(Debug)]
 pub struct OllamaManager {
     config: OllamaConfig,
     tx: watch::Sender<ModelStatus>,
@@ -144,6 +145,10 @@ impl OllamaManager {
 
 #[async_trait]
 impl ModelManager for OllamaManager {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "a poisoned lock means `start` panicked; recovering from it instead would be a behaviour change"
+    )]
     fn start(&self, log: LogSink) {
         let mut task = self.task.lock().unwrap();
         if task.is_some() {
@@ -167,6 +172,10 @@ impl ModelManager for OllamaManager {
         self.tx.subscribe()
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "a poisoned lock means `start` panicked; recovering from it instead would be a behaviour change"
+    )]
     async fn shutdown(&self) {
         // Dropping the worker drops any `Child` handle without killing it: Ollama keeps running.
         let task = self.task.lock().unwrap().take();
@@ -577,6 +586,7 @@ impl Worker {
 }
 
 /// Spawn `<binary> serve` in its own session so it outlives EVY (and a Ctrl-C to EVY's terminal).
+#[expect(unsafe_code, reason = "pre_exec hook that calls setsid in the child")]
 fn spawn_serve(config: &OllamaConfig, binary: &Path) -> Result<Child> {
     if let Some(dir) = config.log_path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -694,12 +704,11 @@ impl PsResponse {
         self.models
             .iter()
             .find(|m| same_model(&m.name, model) || same_model(&m.model, model))
-            .map(|m| PsStatus {
+            .map_or_default(|m| PsStatus {
                 loaded: true,
                 runner: m.runner.clone(),
                 context_length: m.context_length,
             })
-            .unwrap_or_default()
     }
 }
 
@@ -716,6 +725,7 @@ struct PullProgress {
 }
 
 /// A manager that touches nothing and reports `Ready` with the packaged model (engine tests).
+#[derive(Debug)]
 pub struct NoopModelManager {
     tx: watch::Sender<ModelStatus>,
 }
@@ -1131,10 +1141,7 @@ mod tests {
         let real = tmp.path().join(&FX.serve.binary);
         std::fs::write(&real, "").unwrap();
         let missing = tmp.path().join(&FX.serve.missing[0]);
-        assert_eq!(
-            locate_binary(&[missing.clone(), real.clone()]),
-            Some(real.clone())
-        );
+        assert_eq!(locate_binary(&[missing.clone(), real.clone()]), Some(real));
         assert_eq!(locate_binary(&[missing]), None);
         // A directory named `ollama` is not a binary.
         assert_eq!(locate_binary(&[tmp.path().to_path_buf()]), None);
@@ -1289,12 +1296,12 @@ mod tests {
         json!({"model": model, "stream": FX.fake_ollama.pull_request_stream})
     }
 
-    fn test_config(endpoint: String, dir: &Path) -> OllamaConfig {
+    fn test_config(endpoint: &str, dir: &Path) -> OllamaConfig {
         let settings = defaults();
         let base = OllamaConfig::for_host(&settings, &DataLayout::new(dir));
         let t = &FX.timing;
         OllamaConfig {
-            origin: origin(&endpoint),
+            origin: origin(endpoint),
             binary_candidates: Vec::new(),
             timing: ModelTiming {
                 poll_interval: t.poll_interval,
@@ -1308,13 +1315,13 @@ mod tests {
 
     /// A config built from settings whose operational inputs `adjust` changed.
     fn scaled_config(
-        endpoint: String,
+        endpoint: &str,
         dir: &Path,
         adjust: impl FnOnce(&mut crate::config::operational::Operational),
     ) -> OllamaConfig {
         let settings = Settings::defaults_with(adjust).unwrap();
         OllamaConfig {
-            origin: origin(&endpoint),
+            origin: origin(endpoint),
             binary_candidates: Vec::new(),
             ..OllamaConfig::for_host(&settings, &DataLayout::new(dir))
         }
@@ -1376,7 +1383,7 @@ mod tests {
         let fake = Arc::new(fake_with_model());
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
-        let m = OllamaManager::new(test_config(endpoint.clone(), tmp.path()));
+        let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
         m.start(LogSink::discard());
 
         let f = &FX.fake_ollama;
@@ -1417,7 +1424,7 @@ mod tests {
         let fake = Arc::new(fake);
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
-        let m = OllamaManager::new(test_config(endpoint, tmp.path()));
+        let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
         let states = record_states(&m);
         let (log, mut log_rx) = LogSink::channel();
         m.start(log);
@@ -1463,7 +1470,7 @@ mod tests {
         let fake = Arc::new(fake);
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
-        let m = OllamaManager::new(test_config(endpoint, tmp.path()));
+        let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
         let states = record_states(&m);
         let (log, mut log_rx) = LogSink::channel();
         m.start(log);
@@ -1515,7 +1522,7 @@ mod tests {
             let fake = Arc::new(fake);
             let endpoint = serve(fake.clone()).await;
             let tmp = tempfile::tempdir().unwrap();
-            let config = test_config(endpoint, tmp.path());
+            let config = test_config(&endpoint, tmp.path());
             let idle = FX.timing.pull_idle_timeout;
             assert_eq!(config.timing.pull_idle_timeout, idle);
             let m = OllamaManager::new(config);
@@ -1557,7 +1564,7 @@ mod tests {
         let fake = Arc::new(fake);
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
-        let config = scaled_config(endpoint, tmp.path(), |o| {
+        let config = scaled_config(&endpoint, tmp.path(), |o| {
             o.timing.long_operation_timeout = scenario.idle_timeout;
         });
         assert_eq!(config.timing.pull_idle_timeout, scenario.idle_timeout);
@@ -1584,7 +1591,7 @@ mod tests {
     #[tokio::test]
     async fn unreachable_and_no_binary_is_not_installed() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut config = test_config(dead_endpoint(), tmp.path());
+        let mut config = test_config(&dead_endpoint(), tmp.path());
         config.binary_candidates = vec![tmp.path().join(&FX.serve.missing[1])];
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
@@ -1614,7 +1621,7 @@ mod tests {
         ]});
         let fake = Arc::new(fake);
         let endpoint = serve(fake.clone()).await;
-        let mut config = test_config(endpoint.clone(), tmp.path());
+        let mut config = test_config(&endpoint, tmp.path());
         config.model = other.to_owned();
         let m = OllamaManager::new(config);
         assert_eq!(m.status().borrow().model, other);
@@ -1635,7 +1642,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bin = fake_binary(tmp.path(), &FX.serve.tails.long);
         let dead = endpoint_at(&FX.fake_ollama.external_endpoint, dead_addr());
-        let mut config = test_config(dead, tmp.path());
+        let mut config = test_config(&dead, tmp.path());
         assert_eq!(config.origin.management(), OllamaManagement::External);
         config.binary_candidates = vec![bin];
         let m = OllamaManager::new(config);
@@ -1666,7 +1673,7 @@ mod tests {
         let fake = Arc::new(fake);
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
-        let mut config = test_config(endpoint, tmp.path());
+        let mut config = test_config(&endpoint, tmp.path());
         // The same listener, treated as a service EVY does not manage.
         config.origin = OllamaOrigin::external_for_tests(config.origin.url().clone());
         let m = OllamaManager::new(config);
@@ -1682,6 +1689,7 @@ mod tests {
 
     /// Write an executable fake `ollama` that records how it was started into `<dir>/spawned`.
     fn fake_binary(dir: &Path, tail: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
         let serve = &FX.serve;
         let path = dir.join(&serve.binary);
         let model = defaults();
@@ -1696,7 +1704,6 @@ mod tests {
             ],
         );
         std::fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
         let mode = u32::from_str_radix(&serve.mode, 8).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         path
@@ -1712,7 +1719,7 @@ mod tests {
         };
         fake.up.store(false, Ordering::SeqCst);
         let endpoint = serve(Arc::new(fake)).await;
-        let mut config = test_config(endpoint.clone(), tmp.path());
+        let mut config = test_config(&endpoint, tmp.path());
         config.binary_candidates = vec![tmp.path().join(&FX.serve.missing[2]), bin];
         let m = OllamaManager::new(config);
         let states = record_states(&m);
@@ -1757,7 +1764,7 @@ mod tests {
         fake.tags.lock().unwrap().clear();
         let fake = Arc::new(fake);
         let endpoint = serve(fake.clone()).await;
-        let mut config = test_config(endpoint, tmp.path());
+        let mut config = test_config(&endpoint, tmp.path());
         config.binary_candidates = vec![bin];
         let m = OllamaManager::new(config);
         let (log, mut log_rx) = LogSink::channel();
@@ -1809,7 +1816,7 @@ mod tests {
             ..Fake::default()
         };
         let endpoint = serve(Arc::new(fake)).await;
-        let mut config = test_config(endpoint, tmp.path());
+        let mut config = test_config(&endpoint, tmp.path());
         config.binary_candidates = vec![bin];
         config.timing.start_timeout = FX.timing.short_start_timeout;
         let m = OllamaManager::new(config);
@@ -1837,7 +1844,7 @@ mod tests {
         let fake = Arc::new(fake_with_model());
         fake.up.store(false, Ordering::SeqCst);
         let endpoint = serve(fake.clone()).await;
-        let mut config = test_config(endpoint, tmp.path());
+        let mut config = test_config(&endpoint, tmp.path());
         config.binary_candidates = vec![bin];
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
@@ -1871,7 +1878,7 @@ mod tests {
         let fake = Arc::new(fake_with_model());
         fake.up.store(false, Ordering::SeqCst);
         let endpoint = serve(fake.clone()).await;
-        let mut config = scaled_config(endpoint, tmp.path(), |o| {
+        let mut config = scaled_config(&endpoint, tmp.path(), |o| {
             o.timing.poll = slow.start_poll;
             o.timing.command_timeout = slow.start_timeout;
         });
@@ -1909,7 +1916,7 @@ mod tests {
     async fn a_serve_that_never_answers_fails_after_the_timeout() {
         let tmp = tempfile::tempdir().unwrap();
         let bin = fake_binary(tmp.path(), &FX.serve.tails.dies);
-        let mut config = test_config(dead_endpoint(), tmp.path());
+        let mut config = test_config(&dead_endpoint(), tmp.path());
         config.binary_candidates = vec![bin];
         config.timing.start_timeout = FX.timing.short_start_timeout;
         let m = OllamaManager::new(config);
@@ -1929,7 +1936,7 @@ mod tests {
         *fake.ps.lock().unwrap() = loaded_ps(context);
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
-        let m = OllamaManager::new(test_config(endpoint, tmp.path()));
+        let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
         m.start(LogSink::discard());
         wait_for(&m, "loaded", |s| s.loaded && s.state == ModelState::Ready).await;
 
@@ -1951,7 +1958,7 @@ mod tests {
         let fake = Arc::new(fake_with_model());
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
-        let m = OllamaManager::new(test_config(endpoint, tmp.path()));
+        let m = OllamaManager::new(test_config(&endpoint, tmp.path()));
         m.start(LogSink::discard());
         wait_for(&m, "Ready", |s| s.state == ModelState::Ready).await;
         tokio::time::sleep(FX.timing.polling).await;

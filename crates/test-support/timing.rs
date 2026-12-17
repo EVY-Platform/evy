@@ -7,7 +7,7 @@
 //! defaults and expected values. A scenario that needs a different value on purpose says so with
 //! [`Exceptions`] in its own fixture.
 
-#![allow(dead_code)] // each including test tree uses a different part
+#![allow(dead_code, reason = "each including test tree uses a different part")]
 
 use std::sync::LazyLock;
 use std::time::Duration;

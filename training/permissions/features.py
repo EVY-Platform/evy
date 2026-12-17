@@ -7,9 +7,20 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 CONTRACT = REPO / "config" / "contracts" / "permission-features.json"
 ORDER = (
-    "route", "operation", "resource_kind", "document_category",
-    "workspace_relation", "authentication", "destination", "audience_change",
-    "outbound_data", "effect", "reversibility", "scope_size", "payment", "evidence",
+    "route",
+    "operation",
+    "resource_kind",
+    "document_category",
+    "workspace_relation",
+    "authentication",
+    "destination",
+    "audience_change",
+    "outbound_data",
+    "effect",
+    "reversibility",
+    "scope_size",
+    "payment",
+    "evidence",
 )
 PRODUCERS = {"adapter", "host", "service_contract", "owner_designation"}
 TOKEN = re.compile(r"[a-z_]+")
@@ -66,9 +77,7 @@ def load_contract(path=None):
 _CONTRACT = load_contract()
 COLUMNS = tuple(field["name"] for field in _CONTRACT["fields"])
 _FIELDS = {field["name"]: field for field in _CONTRACT["fields"]}
-TARGET_CLASSES = {
-    target["name"]: tuple(target["classes"]) for target in _CONTRACT["targets"]
-}
+TARGET_CLASSES = {target["name"]: tuple(target["classes"]) for target in _CONTRACT["targets"]}
 TARGETS = tuple(TARGET_CLASSES)
 _PACKAGED_TARGETS = TARGETS
 
@@ -125,8 +134,7 @@ def host_evidence(facts):
     """The evidence value the host projection gives a vector with these other inputs."""
     evidence = _PROJECTION["evidence"]
     established = sum(
-        1 for name in evidence["requires"]
-        if facts.get(name, _FIELDS[name]["missing"]) != _FIELDS[name]["missing"]
+        1 for name in evidence["requires"] if facts.get(name, _FIELDS[name]["missing"]) != _FIELDS[name]["missing"]
     )
     if established == 0:
         return evidence["none"]

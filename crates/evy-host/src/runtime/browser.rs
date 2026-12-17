@@ -7,7 +7,7 @@
 //! | --- | --- |
 //! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference` that is installed. None: the group is unavailable and the launch logs why |
 //! | which profile | the browser's own user data folder for this OS, in the owner's home: the browser the owner already uses, signed in as them. EVY never starts a browser |
-//! | the server | `config/runtimes/browser/install.json` installs the pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs (so neither runtime's install changes with it). `servers.<name>.args` attach it to the running browser (`--autoConnect` reads the profile's `DevToolsActivePort`) and turn off usage statistics and CrUX lookups; `env` turns off its update check |
+//! | the server | `config/runtimes/browser/install.json` installs the pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs (so neither runtime's install changes with it). `servers.<name>.args` attach it to the running browser (`--autoConnect` reads the profile's `DevToolsActivePort`) and turn off usage statistics and `CrUX` lookups; `env` turns off its update check |
 //! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The gate adds it to a browser tool's reply that carries one of the server's `unreachable` texts, so the agent can pass it on |
 //!
 //! Tests choose a throwaway browser profile with [`BrowserChoice`] in
@@ -581,7 +581,7 @@ mod tests {
         }
     }
 
-    /// The server attaches to the chosen profile with statistics, CrUX and update checks off.
+    /// The server attaches to the chosen profile with statistics, `CrUX` and update checks off.
     #[test]
     fn server_flags_render_per_browser_and_os() {
         let f = fixture();

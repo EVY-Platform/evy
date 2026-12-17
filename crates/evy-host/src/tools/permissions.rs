@@ -77,10 +77,10 @@ pub(crate) enum ExecutorRequest {
     /// it was not.
     Complete {
         // The route tests assert these. Production records the request and answers the reply.
-        #[cfg_attr(not(test), allow(dead_code))]
+        #[cfg_attr(not(test), allow(dead_code, reason = "the route tests assert these"))]
         runtime: RuntimeKind,
         /// `None` when no turn was active any more: the outcome is recorded all the same.
-        #[cfg_attr(not(test), allow(dead_code))]
+        #[cfg_attr(not(test), allow(dead_code, reason = "the route tests assert these"))]
         generation: Option<u64>,
         request: CompleteRequest,
         reply: oneshot::Sender<()>,
@@ -515,6 +515,10 @@ mod tests {
             #[serde(flatten)]
             fixture: ToolsFixture,
             #[serde(flatten)]
+            #[expect(
+                clippy::zero_sized_map_values,
+                reason = "serde flatten sink that accepts the fixture's other keys"
+            )]
             _rest: std::collections::BTreeMap<String, IgnoredAny>,
         }
         let checked: Checked =

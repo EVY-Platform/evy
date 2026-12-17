@@ -111,25 +111,29 @@ def export_bundle(run, out, golden="all"):
         calibration = json.loads((run / target / "calibration.json").read_text(encoding="utf-8"))
         if calibration.get("mode") not in {"threshold", "shadow_only"}:
             raise ValueError(f"invalid mode for {target}")
-        heads.append({
-            "abstain_classes": list(calibration.get("abstain_classes") or []),
-            "classes": order,
-            "margin": calibration.get("frozen_margin", calibration.get("margin")),
-            "mode": calibration["mode"],
-            "model_sha256": io_util.file_sha256(destination),
-            "name": target,
-            "threshold": calibration.get("threshold"),
-        })
+        heads.append(
+            {
+                "abstain_classes": list(calibration.get("abstain_classes") or []),
+                "classes": order,
+                "margin": calibration.get("frozen_margin", calibration.get("margin")),
+                "mode": calibration["mode"],
+                "model_sha256": io_util.file_sha256(destination),
+                "name": target,
+                "threshold": calibration.get("threshold"),
+            }
+        )
     contract = features.load_contract()
     scored = {target: train.predict_proba(models[target], selected) for target in HEADS}
     golden = []
     for index, row in enumerate(selected):
-        golden.append({
-            "id": row["id"],
-            "probabilities": {target: scored[target][index] for target in HEADS},
-            "source": row["source"],
-            "vector": features.project(row["features"]),
-        })
+        golden.append(
+            {
+                "id": row["id"],
+                "probabilities": {target: scored[target][index] for target in HEADS},
+                "source": row["source"],
+                "vector": features.project(row["features"]),
+            }
+        )
     manifest = {
         "contracts": contract_record(),
         "features": [{"name": field["name"], "type": field["type"]} for field in contract["fields"]],
@@ -258,8 +262,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--golden", choices=sorted(GOLDEN), default="all",
-                        help="rows whose probabilities the bundle records for parity checks")
+    parser.add_argument(
+        "--golden",
+        choices=sorted(GOLDEN),
+        default="all",
+        help="rows whose probabilities the bundle records for parity checks",
+    )
     args = parser.parse_args(argv)
     bundle = export_bundle(args.run, args.out or Path(args.run) / "bundle", args.golden)
     summary = verify(bundle)
