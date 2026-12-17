@@ -25,6 +25,8 @@ use evy_host::sync::{SchedulerOffer, SyncConfig, SyncService};
 use iroh::SecretKey;
 use serde::Deserialize;
 
+#[path = "support/integrity.rs"]
+mod integrity;
 #[path = "../../test-support/timing.rs"]
 mod timing;
 use timing::{Exceptions, TIMING, Timing};
@@ -295,6 +297,13 @@ fn append_turn(store: &Store, origin: &str, conversation_id: &str, len: usize) -
     t
 }
 
+/// SQLite's checks on each host's database file.
+fn assert_intact(hosts: &[&Host]) {
+    for host in hosts {
+        integrity::assert_intact(&host.db);
+    }
+}
+
 /// Tell each host where the other listens.
 fn introduce(a: &Host, b: &Host) {
     a.sync()
@@ -390,6 +399,7 @@ async fn a_one_record_page_still_converges() {
     converge(&a, &b, 6, T.timeout()).await;
     a.stop().await;
     b.stop().await;
+    assert_intact(&[&a, &b]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -433,6 +443,7 @@ async fn records_from_a_reach_b_backlog_then_live() {
 
     a.stop().await;
     b.stop().await;
+    assert_intact(&[&a, &b]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -472,6 +483,7 @@ async fn both_directions_without_echo() {
 
     a.stop().await;
     b.stop().await;
+    assert_intact(&[&a, &b]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -518,6 +530,7 @@ async fn restarted_host_catches_up_as_dialer_and_as_acceptor() {
 
         dialer.stop().await;
         acceptor.stop().await;
+        assert_intact(&[&dialer, &acceptor]);
     }
 }
 
@@ -567,6 +580,7 @@ async fn large_offline_backlogs_on_both_sides_converge() {
 
     a.stop().await;
     b.stop().await;
+    assert_intact(&[&a, &b]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -603,6 +617,7 @@ async fn a_host_not_on_the_allowlist_is_refused() {
 
     a.stop().await;
     stranger.stop().await;
+    assert_intact(&[&a, &stranger]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -645,6 +660,7 @@ async fn remove_peer_closes_the_session() {
 
         dialer.stop().await;
         acceptor.stop().await;
+        assert_intact(&[&dialer, &acceptor]);
     }
 }
 
@@ -694,6 +710,7 @@ async fn concurrent_appends_to_the_same_conversation_converge() {
 
     a.stop().await;
     b.stop().await;
+    assert_intact(&[&a, &b]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -751,6 +768,7 @@ async fn dropped_connection_mid_backlog_resumes_without_duplicates() {
 
         sender.stop().await;
         receiver.stop().await;
+        assert_intact(&[&sender, &receiver]);
     }
 }
 
@@ -810,6 +828,7 @@ async fn static_addrs_from_config_are_used() {
     wait_until("B receives A's record", T.timeout(), || b.count() == 1).await;
     svc_b.shutdown().await;
     a.stop().await;
+    assert_intact(&[&a, &b]);
 }
 
 /// The engine elects a scheduler only after each peer echoes its offer, and trusts that echo to
@@ -887,4 +906,5 @@ async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
     })
     .await;
     assert_eq!(a.sync().scheduler_peers(), [(bid.clone(), None)]);
+    assert_intact(&[&a, &b]);
 }

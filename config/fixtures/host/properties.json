@@ -1,0 +1,27 @@
+{
+  "paths": {
+    "cases": 1024,
+    "name": "[a-z0-9 ._-]{1,8}|[^/]{1,4}",
+    "segments": 8,
+    "plain": 4,
+    "extra_climbs": 3
+  },
+  "schedules": {
+    "cases": 1024,
+    "years": [2000, 2100],
+    "near_days": 14,
+    "window_days": 120,
+    "weeks_back": 52
+  },
+  "timestamps": {
+    "cases": 1024,
+    "years": [0, 9999]
+  },
+  "amounts": {
+    "cases": 1024,
+    "fraction": "[0-9]{0,18}",
+    "zeros": 3,
+    "padding": "[ \t\n]{0,2}",
+    "exponent": "[eE][+-]?[0-9]{1,3}"
+  }
+}

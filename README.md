@@ -140,7 +140,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests; on macOS a failed test is retried twice and reported as flaky if it then passes; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live (scripted model)** runs the live tests that need no Ollama on Ubuntu, and a nightly workflow runs the ones that need a model (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live (scripted model)** runs the live tests that need no Ollama on Ubuntu, and a nightly workflow runs the ones that need a model (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh
@@ -229,13 +229,13 @@ tool versions in the workflows; and the pins in `config/runtimes/*/install.json`
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform.
+Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 
 ```sh
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
 ```
 
-The tool and approval tests use a scripted model and need no Ollama. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
+The tool and approval tests use a scripted model and need no Ollama. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt beyond its former 32,768-token window whole; no test checks that the real model reads that far. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh
 cargo test --locked -p evy-host --test live_tools --test live_approvals --test live_hermes_files --test live_browser -- --ignored --test-threads=1
@@ -245,10 +245,15 @@ cargo test --locked -p evy-host --test live_tools --test live_approvals --test l
 `live_tools`, `live_approvals` and `live_hermes_files` on every push to `dev` and on every pull
 request that changes `crates/`, `runtimes/`, `config/`, `Cargo.toml`, `Cargo.lock`,
 `rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests it
-passes without running them. It restores the runtime installs that runs on `dev` cache,
-keyed on `config/runtimes/toolchain.json` and the install recipes. EVY checks a restored install
-as it checks its own and rebuilds one made for other pins. `live_browser` runs only on a Mac: its
-throwaway browser starts Chrome and Edge from their macOS paths.
+passes without running them. The first run that finishes installing Pi and Hermes for a set of
+pins (`config/runtimes/toolchain.json` and the install recipes) saves them as a workflow artifact
+named for those pins, and later runs restore it instead of downloading the runtimes again, which
+can meet HTTP 429 from `codeload.github.com`. A pull request takes the newest artifact any run of
+this repository's own code made; a run on `dev` takes only one that `dev` made. EVY checks a
+restored install as it checks its own and rebuilds one made for other pins. Only a run with no
+artifact for its pins downloads the runtimes; an artifact is kept for seven days, so that
+happens at least weekly. `live_browser` runs only on a Mac: its throwaway
+browser starts Chrome and Edge from their macOS paths.
 
 Every night, [`nightly.yml`](.github/workflows/nightly.yml) runs `live_pi`, `live_hermes` and
 `live_engine` on Ubuntu, on the runner's CPU, with the small model and the Ollama version that

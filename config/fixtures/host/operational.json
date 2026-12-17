@@ -1,6 +1,7 @@
 {
   "timing": {
     "poll_ms": 250,
+    "exec_settle_ms": 1000,
     "tick_ms": 1000,
     "connect_timeout_ms": 2000,
     "cleanup_retry_ms": 3000,

@@ -180,14 +180,8 @@ jobs:
       # their paths. Only the workspace crates are instrumented, which Cargo does not track:
       # `clean --workspace` rebuilds them, and every later cargo step on Linux needs the same
       # environment. The assignment fails the step if show-env fails; `eval "$(...)"` would not.
-      # macOS only: a test that fails is run again, up to twice, and one that then passes is
-      # listed as FLAKY in the log instead of failing the job. Several process tests in
-      # runtime::process and runtime::hermes read another process's state just after it starts,
-      # and fail by turns when the hosted macOS runners are slow.
       - name: Test
         shell: bash
-        env:
-          NEXTEST_RETRIES: ${{ runner.os == 'macOS' && '2' || '0' }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             coverage_env=$(cargo llvm-cov show-env --sh)
@@ -276,6 +270,10 @@ jobs:
     name: EVY Live (scripted model)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # actions: read lists and downloads the saved runtime installs.
+    permissions:
+      contents: read
+      actions: read
     steps:
       # Full history: the first step diffs against the base branch.
       - name: Checkout
@@ -311,76 +309,34 @@ jobs:
           shared-key: linux
 
       # Every live test shares one install of Pi and Hermes in Cargo's CARGO_TARGET_TMPDIR
-      # (target/tmp), in the folder config/fixtures/host/live.json names. It is restored after
-      # "Set up Rust", whose cache deletes loose files under target/. The key covers every file
-      # the install's identity is computed from. EVY still checks what it restores: a folder
-      # whose marker names other pins or another path, or whose version checks fail, is rebuilt.
-      - name: Locate the runtime installs
-        id: installs-dir
-        if: steps.changes.outputs.run == 'true'
-        run: echo "path=target/tmp/$(jq -er .installs_dir config/fixtures/host/live.json)" >> "$GITHUB_OUTPUT"
-
+      # (target/tmp), in the folder config/fixtures/host/live.json names. A finished install is
+      # kept as an artifact named for the runtime pins, which every later run restores instead of
+      # downloading the runtimes again (.github/actions/runtime-installs says why and whose it
+      # trusts). Restored after "Set up Rust", whose cache deletes loose files under target/.
       - name: Restore the runtime installs
         id: installs
         if: steps.changes.outputs.run == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/runtime-installs
         with:
-          path: ${{ steps.installs-dir.outputs.path }}
-          key: runtime-installs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('config/runtimes/toolchain.json', 'config/runtimes/*/install.json') }}
+          mode: restore
 
-      # A run with no cached installs downloads the runtimes, and codeload.github.com sometimes
-      # answers a hosted runner with HTTP 429. Only when the output shows that: wait, then run
-      # the tests once more (what was installed stays). Any other failure fails at once.
       - name: Scripted-model live tests
         id: tests
         if: steps.changes.outputs.run == 'true'
-        shell: bash
-        env:
-          LOG: ${{ runner.temp }}/live-tests.log
-        run: |
-          run_tests() {
-            cargo test --locked -p evy-host --no-fail-fast \
-              --test live_tools --test live_approvals --test live_hermes_files \
-              -- --ignored --test-threads=1 2>&1 | tee "$LOG"
-          }
-          if run_tests; then
-            exit 0
-          fi
-          if ! grep -qF '429 Too Many Requests' "$LOG"; then
-            exit 1
-          fi
-          echo "::warning::A runtime download was rate-limited (HTTP 429); running the live tests once more."
-          sleep 120
-          run_tests
+        run: >-
+          cargo test --locked -p evy-host --no-fail-fast
+          --test live_tools --test live_approvals --test live_hermes_files
+          -- --ignored --test-threads=1
 
-      # Only caches saved on dev reach every pull request, so only dev saves; a pull request reads
-      # them. Saved even when a test fails, but only with both installs complete: EVY writes an
-      # install's marker last and removes a failed install. A cold install can meet HTTP 429 from
-      # codeload.github.com, so a failed test must not keep the next runs cold too.
-      - name: Check the runtime installs
-        id: installs-complete
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' && steps.installs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/dev' }}
-        shell: bash
-        env:
-          INSTALLS: ${{ steps.installs-dir.outputs.path }}
-        run: |
-          marker=$(jq -er .layout.marker config/runtimes/toolchain.json)
-          # The two runtimes these suites install.
-          for kind in pi hermes; do
-            found=("$INSTALLS/$kind"-*/"$marker")
-            if [ ! -f "${found[0]}" ]; then
-              echo "::warning::The $kind install is missing or incomplete, so the installs are not cached."
-              exit 0
-            fi
-          done
-          echo "complete=true" >> "$GITHUB_OUTPUT"
-
+      # When nothing was restored: saved even if a test failed, once both installs are complete.
+      # A fork's pull request saves nothing, as no run would take its artifact.
       - name: Save the runtime installs
-        if: ${{ !cancelled() && steps.installs-complete.outputs.complete == 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: >-
+          ${{ !cancelled() && steps.tests.outcome != 'skipped' && steps.installs.outputs.restored != 'true'
+          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: ./.github/actions/runtime-installs
         with:
-          path: ${{ steps.installs-dir.outputs.path }}
-          key: ${{ steps.installs.outputs.cache-primary-key }}
+          mode: save
 
       - name: Disk left
         if: always()
