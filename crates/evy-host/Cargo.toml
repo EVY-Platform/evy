@@ -11,9 +11,8 @@ rust-version.workspace = true
 [dependencies]
 agent-client-protocol-schema.workspace = true
 anyhow.workspace = true
-chrono.workspace = true
-chrono-tz.workspace = true
 iana-time-zone.workspace = true
+jiff.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 clap.workspace = true
