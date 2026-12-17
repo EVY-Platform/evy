@@ -135,7 +135,9 @@ runs:
         tar -czf "$RUNNER_TEMP/$FILE" -C "$INSTALLS" .
         echo "complete=true" >> "$GITHUB_OUTPUT"
 
-    # The tar is compressed already. Kept for the repository's default artifact retention.
+    # The tar is compressed already. Kept for seven days, so the runtimes are installed afresh at
+    # least weekly: the pins do not fix every package (Pi's dependencies below its direct ones
+    # are resolved at install), and the download EVY's installer makes keeps being exercised.
     - name: Save the runtime installs
       if: inputs.mode == 'save' && steps.complete.outputs.complete == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -144,4 +146,5 @@ runs:
         path: ${{ runner.temp }}/${{ steps.name.outputs.file }}
         if-no-files-found: error
         compression-level: 0
+        retention-days: 7
         overwrite: true

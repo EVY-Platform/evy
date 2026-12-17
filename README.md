@@ -251,7 +251,8 @@ named for those pins, and later runs restore it instead of downloading the runti
 can meet HTTP 429 from `codeload.github.com`. A pull request takes the newest artifact any run of
 this repository's own code made; a run on `dev` takes only one that `dev` made. EVY checks a
 restored install as it checks its own and rebuilds one made for other pins. Only a run with no
-artifact for its pins downloads the runtimes. `live_browser` runs only on a Mac: its throwaway
+artifact for its pins downloads the runtimes; an artifact is kept for seven days, so that
+happens at least weekly. `live_browser` runs only on a Mac: its throwaway
 browser starts Chrome and Edge from their macOS paths.
 
 Every night, [`nightly.yml`](.github/workflows/nightly.yml) runs `live_pi`, `live_hermes` and
