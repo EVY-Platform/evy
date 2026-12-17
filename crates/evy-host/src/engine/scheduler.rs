@@ -446,7 +446,15 @@ impl Core {
         let change = match tool {
             Tool::Time => {
                 let zone = host_time_zone();
-                let local = zone.as_ref().and_then(|zone| local_rfc3339(now, zone));
+                // RFC 3339 with the zone's numeric offset, rounded to the minute.
+                let local = zone.as_ref().and_then(|zone| {
+                    let instant = Timestamp::from_millisecond(now).ok()?;
+                    Some(
+                        instant
+                            .display_with_offset(zone.to_offset(instant))
+                            .to_string(),
+                    )
+                });
                 return Ok(json!({
                     "utc": format_utc_ms(now),
                     "local": local,
@@ -615,37 +623,6 @@ struct ScheduleInput {
 
 fn host_time_zone() -> Option<TimeZone> {
     time_zone(&iana_time_zone::get_timezone().ok()?)
-}
-
-/// `ms` on `zone`'s clock in RFC 3339, written as chrono's `to_rfc3339` wrote it: no fraction on
-/// a whole second, else the milliseconds; the offset rounded to the minute; a year outside
-/// 0000 to 9999 signed. None outside the instants jiff represents.
-fn local_rfc3339(ms: i64, zone: &TimeZone) -> Option<String> {
-    let instant = Timestamp::from_millisecond(ms).ok()?;
-    let offset = zone.to_offset(instant).seconds();
-    let t = zone.to_datetime(instant);
-    let year = t.year();
-    let year = if (0..=9999).contains(&year) {
-        format!("{year:04}")
-    } else {
-        format!("{year:+05}")
-    };
-    let fraction = match t.millisecond() {
-        0 => String::new(),
-        millis => format!(".{millis:03}"),
-    };
-    let sign = if offset < 0 { '-' } else { '+' };
-    let minutes = (offset.abs() + 30) / 60;
-    Some(format!(
-        "{year}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}{sign}{:02}:{:02}",
-        t.month(),
-        t.day(),
-        t.hour(),
-        t.minute(),
-        t.second(),
-        minutes / 60,
-        minutes % 60
-    ))
 }
 
 #[derive(Deserialize)]

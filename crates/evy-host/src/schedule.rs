@@ -1,8 +1,8 @@
 //! Host-owned schedules use wall-clock recurrence in an IANA time zone, with UTC occurrence keys.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use jiff::civil::DateTime;
-use jiff::tz::{Offset, TimeZone, TimeZoneDatabase};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -35,15 +35,15 @@ pub struct Recurrence {
 }
 
 impl Recurrence {
-    fn parsed(&self) -> Result<(Start, TimeZone)> {
+    fn parsed(&self) -> Result<(DateTime, TimeZone)> {
         let start = SCHEDULES
             .start_formats
             .iter()
-            .find_map(|fmt| Start::parse(&self.start_local, fmt))
+            .find_map(|fmt| DateTime::strptime(fmt, &self.start_local).ok())
             .context("start_local must be a local ISO date and time, e.g. 2026-12-13T09:00")?;
         let zone = time_zone(&self.timezone).context("unknown IANA time zone")?;
         ensure!(
-            self.frequency != Frequency::Once || instants(&zone, start.local).is_some(),
+            self.frequency != Frequency::Once || instants(&zone, start).is_some(),
             "the requested local time does not exist in this time zone"
         );
         Ok((start, zone))
@@ -59,9 +59,7 @@ impl Recurrence {
         let (start, zone) = self.parsed()?;
         let interval = match self.frequency {
             Frequency::Once => {
-                let (instant, _) =
-                    instants(&zone, start.local).context("invalid one-time occurrence")?;
-                let instant = instant + start.leap_ms;
+                let (instant, _) = instants(&zone, start).context("invalid one-time occurrence")?;
                 return Ok((instant > after_ms).then_some(instant));
             }
             recurring => SignedDuration::from_hours(
@@ -71,7 +69,7 @@ impl Recurrence {
                     .context("no interval for this frequency")?,
             ),
         };
-        let start_ms = naive_ms(start.local) + start.leap_ms;
+        let start_ms = naive_ms(start);
         let interval_ms = interval.as_millis() as i64;
         // Every IANA offset lies strictly inside the offset bound. This bounds the search across a
         // fall-back even when the next physical instant has an earlier local clock reading.
@@ -121,37 +119,15 @@ pub(crate) fn time_zone(name: &str) -> Option<TimeZone> {
         .filter(|zone| zone.iana_name() == Some(name))
 }
 
-/// The earliest and latest instants (Unix milliseconds) whose reading on `zone`'s clock is
-/// `local`: the same one unless the clocks went back over it, none if they skipped it. Found from
-/// the offsets in effect within the offset bound of `local` rather than with jiff's
-/// `to_ambiguous_timestamp`, which can report an offset that never applied where a zone's listed
-/// transitions hand over to its yearly rule (America/Nuuk on 2023-10-28 from 23:00).
+/// The earlier and later instants (Unix milliseconds) whose reading on `zone`'s clock is `local`:
+/// the same one unless the clocks went back over it, none if they skipped it.
 fn instants(zone: &TimeZone, local: DateTime) -> Option<(i64, i64)> {
-    let local_ms = naive_ms(local);
-    let bound = SignedDuration::from_hours(SCHEDULES.offset_bound_hours).as_millis() as i64;
-    let clamp = |ms: i64| {
-        Timestamp::from_millisecond(ms.clamp(
-            Timestamp::MIN.as_millisecond(),
-            Timestamp::MAX.as_millisecond(),
-        ))
-        .ok()
-    };
-    let (from, until) = (clamp(local_ms - bound)?, clamp(local_ms + bound)?);
-    let changes = zone.following(from).map(|t| (t.timestamp(), t.offset()));
-    let offsets = std::iter::once(zone.to_offset(from)).chain(
-        changes
-            .take_while(|&(at, _)| at <= until)
-            .map(|(_, offset)| offset),
-    );
-    let mut found = offsets.filter_map(|offset| {
-        let instant = local_ms - i64::from(offset.seconds()) * 1000;
-        let at = Timestamp::from_millisecond(instant).ok()?;
-        (zone.to_offset(at) == offset).then_some(instant)
-    });
-    let first = found.next()?;
-    Some(found.fold((first, first), |(earliest, latest), instant| {
-        (earliest.min(instant), latest.max(instant))
-    }))
+    let ambiguous = zone.to_ambiguous_timestamp(local);
+    if matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    let earlier = ambiguous.earlier().ok()?.as_millisecond();
+    Some((earlier, ambiguous.later().ok()?.as_millisecond()))
 }
 
 /// `local` read as a UTC clock, in Unix milliseconds rounded down.
@@ -164,161 +140,6 @@ fn naive_ms(local: DateTime) -> i64 {
 fn naive(ms: i64) -> Option<DateTime> {
     let epoch = Offset::UTC.to_datetime(Timestamp::UNIX_EPOCH);
     epoch.checked_add(SignedDuration::from_millis(ms)).ok()
-}
-
-/// A `start_local` read with one of the `start_formats`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Start {
-    local: DateTime,
-    /// A second of 60 reads as 59 on the local clock, with this second added to the instant.
-    leap_ms: i64,
-}
-
-/// A part of a date and time a start format reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Field {
-    Year,
-    Month,
-    Day,
-    Hour,
-    Minute,
-    Second,
-    Nanosecond,
-}
-
-/// A piece of a start format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Item {
-    Literal(char),
-    /// Whitespace, which skips any amount of whitespace in the input, none included.
-    Space,
-    /// `%Y`, `%m`, `%d`, `%H`, `%M` or `%S`.
-    Number(Field),
-    /// `%.f`: an optional dot and fraction of a second.
-    Fraction,
-}
-
-/// Fails for a start format with a directive other than `%Y %m %d %H %M %S %.f` and `%%`.
-pub(crate) fn check_start_format(format: &str) -> Result<()> {
-    start_format_items(format).map(drop)
-}
-
-fn start_format_items(format: &str) -> Result<Vec<Item>> {
-    let mut items = Vec::new();
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        items.push(match c {
-            '%' => match chars.next() {
-                Some('%') => Item::Literal('%'),
-                Some('Y') => Item::Number(Field::Year),
-                Some('m') => Item::Number(Field::Month),
-                Some('d') => Item::Number(Field::Day),
-                Some('H') => Item::Number(Field::Hour),
-                Some('M') => Item::Number(Field::Minute),
-                Some('S') => Item::Number(Field::Second),
-                Some('.') if chars.next() == Some('f') => Item::Fraction,
-                _ => bail!(
-                    "start format {format:?} uses a directive other than %Y %m %d %H %M %S %.f %%"
-                ),
-            },
-            c if c.is_whitespace() => Item::Space,
-            c => Item::Literal(c),
-        });
-    }
-    Ok(items)
-}
-
-impl Start {
-    /// `text` read with `format` by the rules of chrono's `NaiveDateTime::parse_from_str`,
-    /// which decided what is accepted before: whitespace (any Unicode whitespace) is skipped
-    /// before each number; the month, day, hour, minute and second take one or two digits; the
-    /// year takes up to four digits, or any number of them after a sign; the fraction takes up
-    /// to nine digits and ignores further ones; a second of 60 is a leap second; nothing may
-    /// follow.
-    fn parse(text: &str, format: &str) -> Option<Start> {
-        let mut rest = text;
-        let mut fields = [None; 7];
-        for item in start_format_items(format).ok()? {
-            let (field, value) = match item {
-                Item::Literal(c) => {
-                    rest = rest.strip_prefix(c)?;
-                    continue;
-                }
-                Item::Space => {
-                    rest = rest.trim_start();
-                    continue;
-                }
-                Item::Number(field) => {
-                    rest = rest.trim_start();
-                    let (value, after) = match rest.strip_prefix(['+', '-']) {
-                        Some(unsigned) if field == Field::Year => {
-                            let (n, after) = digits(unsigned, usize::MAX)?;
-                            (if rest.starts_with('-') { -n } else { n }, after)
-                        }
-                        _ => digits(rest, if field == Field::Year { 4 } else { 2 })?,
-                    };
-                    rest = after;
-                    (field, value)
-                }
-                Item::Fraction => {
-                    let Some(fraction) = rest.strip_prefix('.') else {
-                        continue;
-                    };
-                    let (n, after) = digits(fraction, 9)?;
-                    let places = fraction.len() - after.len();
-                    rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
-                    (Field::Nanosecond, n * 10_i64.pow(9 - places as u32))
-                }
-            };
-            let range = match field {
-                Field::Year => i64::MIN..=i64::MAX,
-                Field::Month => 1..=12,
-                Field::Day => 1..=31,
-                Field::Hour => 0..=23,
-                Field::Minute => 0..=59,
-                Field::Second => 0..=60,
-                Field::Nanosecond => 0..=999_999_999,
-            };
-            let slot = &mut fields[field as usize];
-            if !range.contains(&value) || slot.is_some_and(|old| old != value) {
-                return None;
-            }
-            *slot = Some(value);
-        }
-        let [year, month, day, hour, minute, second, nanosecond] = fields;
-        if !rest.is_empty() || (nanosecond.is_some() && second.is_none()) {
-            return None;
-        }
-        let (second, leap_ms) = match second.unwrap_or(0) {
-            60 => (59, 1000),
-            second => (second, 0),
-        };
-        let local = DateTime::new(
-            i16::try_from(year?).ok()?,
-            month? as i8,
-            day? as i8,
-            hour? as i8,
-            minute? as i8,
-            second as i8,
-            nanosecond.unwrap_or(0) as i32,
-        )
-        .ok()?;
-        Some(Start { local, leap_ms })
-    }
-}
-
-/// At least one and at most `max` leading ASCII digits as a number, and the rest of `text`.
-fn digits(text: &str, max: usize) -> Option<(i64, &str)> {
-    let count = text
-        .bytes()
-        .take(max)
-        .take_while(u8::is_ascii_digit)
-        .count();
-    if count == 0 {
-        return None;
-    }
-    let (number, rest) = text.split_at(count);
-    Some((number.parse().ok()?, rest))
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -616,7 +437,7 @@ mod tests {
         use proptest::prelude::*;
         use proptest::sample::select;
 
-        use super::super::{Start, naive, naive_ms, time_zone};
+        use super::super::{naive, naive_ms, time_zone};
         use super::{DateTime, Deserialize, Frequency, LazyLock, Recurrence, SCHEDULES};
         use super::{SignedDuration, TimeZone, TimeZoneDatabase, Timestamp};
 
@@ -793,7 +614,7 @@ mod tests {
             ) {
                 let format = &SCHEDULES.start_formats[0];
                 prop_assert_eq!(
-                    Start::parse(&recurrence.start_local, format).map(|start| start.local),
+                    DateTime::strptime(format, &recurrence.start_local).ok(),
                     Some(start)
                 );
                 let next = recurrence.next_after(after);
