@@ -245,10 +245,14 @@ cargo test --locked -p evy-host --test live_tools --test live_approvals --test l
 `live_tools`, `live_approvals` and `live_hermes_files` on every push to `dev` and on every pull
 request that changes `crates/`, `runtimes/`, `config/`, `Cargo.toml`, `Cargo.lock`,
 `rust-toolchain.toml`, `scripts/fetch-classifier.sh` or `.github/`. On other pull requests it
-passes without running them. It restores the runtime installs that runs on `dev` cache,
-keyed on `config/runtimes/toolchain.json` and the install recipes. EVY checks a restored install
-as it checks its own and rebuilds one made for other pins. `live_browser` runs only on a Mac: its
-throwaway browser starts Chrome and Edge from their macOS paths.
+passes without running them. The first run that finishes installing Pi and Hermes for a set of
+pins (`config/runtimes/toolchain.json` and the install recipes) saves them as a workflow artifact
+named for those pins, and later runs restore it instead of downloading the runtimes again, which
+can meet HTTP 429 from `codeload.github.com`. A pull request takes the newest artifact any run of
+this repository's own code made; a run on `dev` takes only one that `dev` made. EVY checks a
+restored install as it checks its own and rebuilds one made for other pins. Only a run with no
+artifact for its pins downloads the runtimes. `live_browser` runs only on a Mac: its throwaway
+browser starts Chrome and Edge from their macOS paths.
 
 Every night, [`nightly.yml`](.github/workflows/nightly.yml) runs `live_pi`, `live_hermes` and
 `live_engine` on Ubuntu, on the runner's CPU, with the small model and the Ollama version that
