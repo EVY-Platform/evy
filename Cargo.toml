@@ -51,7 +51,7 @@ gpui-kit = "=0.13.0"
 # Tests
 axum = "0.8.9"
 tempfile = "3.27.0"
-syn = { version = "2.0.119", features = ["full", "visit", "parsing"] }
+syn = { version = "3.0.10", features = ["full", "visit", "parsing"] }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 quote = "1"
 # Only the generators and runner: no forking or timeouts, which the properties do not use.
