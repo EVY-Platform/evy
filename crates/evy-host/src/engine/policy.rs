@@ -3001,4 +3001,149 @@ pub(crate) mod tests {
             Decision::Deny(Reason::OwnerProhibited)
         );
     }
+
+    /// `Amount::parse` over generated decimals. Sizes and patterns are `amounts` in
+    /// `config/fixtures/host/properties.json`.
+    mod amount_properties {
+        use std::cmp::Ordering;
+
+        use proptest::prelude::*;
+        use proptest::sample::{Index, select};
+        use proptest::string::string_regex;
+
+        use super::{Amount, Deserialize, LazyLock};
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Sizes {
+            cases: u32,
+            /// Fraction digits, possibly none.
+            fraction: String,
+            /// Most zeros written before the whole part or after the fraction.
+            zeros: usize,
+            /// Whitespace around a written amount.
+            padding: String,
+            /// An exponent suffix.
+            exponent: String,
+        }
+
+        static PX: LazyLock<Sizes> = LazyLock::new(|| {
+            let all: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../config/fixtures/host/properties.json"
+            ))
+            .unwrap();
+            serde_json::from_value(all["amounts"].clone()).unwrap()
+        });
+
+        /// A non-negative decimal: a whole part that fits `u64` and fraction digits.
+        #[derive(Clone, Debug)]
+        struct Decimal {
+            whole: u64,
+            fraction: String,
+        }
+
+        impl Decimal {
+            /// Written with `leading` zeros before the whole part and `trailing` zeros after the
+            /// fraction (behind a point even when there is no fraction).
+            fn written(&self, leading: usize, trailing: usize) -> String {
+                let whole = format!("{}{}", "0".repeat(leading), self.whole);
+                let fraction = format!("{}{}", self.fraction, "0".repeat(trailing));
+                if fraction.is_empty() {
+                    whole
+                } else {
+                    format!("{whole}.{fraction}")
+                }
+            }
+
+            /// Numeric order: whole parts, then the fractions padded with zeros to one length
+            /// (digit strings of one length order as the integers they spell).
+            fn numeric_cmp(&self, other: &Decimal) -> Ordering {
+                let width = self.fraction.len().max(other.fraction.len());
+                let pad = |fraction: &str| format!("{fraction:0<width$}");
+                self.whole
+                    .cmp(&other.whole)
+                    .then_with(|| pad(&self.fraction).cmp(&pad(&other.fraction)))
+            }
+        }
+
+        fn decimal() -> impl Strategy<Value = Decimal> {
+            (any::<u64>(), string_regex(&PX.fraction).unwrap())
+                .prop_map(|(whole, fraction)| Decimal { whole, fraction })
+        }
+
+        /// A way to write a decimal: zeros before and after, whitespace around.
+        fn writing() -> impl Strategy<Value = (usize, usize, String, String)> {
+            let padding = || string_regex(&PX.padding).unwrap();
+            (0..=PX.zeros, 0..=PX.zeros, padding(), padding())
+        }
+
+        fn write(
+            decimal: &Decimal,
+            (leading, trailing, before, after): &(usize, usize, String, String),
+        ) -> String {
+            format!("{before}{}{after}", decimal.written(*leading, *trailing))
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(PX.cases))]
+
+            /// However a decimal is written, it parses to the amount of its plain form (`15.50`
+            /// is `15.5`, `015` is `15`), and that amount's string form, which has no zeros to
+            /// spare, parses back to it.
+            #[test]
+            fn amounts_round_trip_through_their_string_form(
+                decimal in decimal(),
+                how in writing(),
+            ) {
+                let text = write(&decimal, &how);
+                let amount = Amount::parse(&text);
+                prop_assert!(amount.is_some(), "{text:?}");
+                prop_assert_eq!(&amount, &Amount::parse(&decimal.written(0, 0)));
+                let shown = String::from(amount.clone().unwrap());
+                let fraction = decimal.fraction.trim_end_matches('0');
+                let canonical = Decimal { whole: decimal.whole, fraction: fraction.to_owned() };
+                prop_assert_eq!(&shown, &canonical.written(0, 0));
+                prop_assert_eq!(Amount::parse(&shown), amount);
+            }
+
+            /// Amounts order as the numbers they spell. Half the pairs share a whole part, so
+            /// the fractions decide.
+            #[test]
+            fn amounts_order_numerically(
+                a in decimal(),
+                mut b in decimal(),
+                same_whole in any::<bool>(),
+                how_a in writing(),
+                how_b in writing(),
+            ) {
+                if same_whole {
+                    b.whole = a.whole;
+                }
+                let parsed_a = Amount::parse(&write(&a, &how_a)).unwrap();
+                let parsed_b = Amount::parse(&write(&b, &how_b)).unwrap();
+                prop_assert_eq!(parsed_a.cmp(&parsed_b), a.numeric_cmp(&b));
+            }
+
+            /// A sign, an exponent, a space inside or a second point makes a decimal unreadable.
+            #[test]
+            fn signs_exponents_inner_spaces_and_second_points_are_rejected(
+                decimal in decimal(),
+                sign in select(vec!['+', '-']),
+                exponent in string_regex(&PX.exponent).unwrap(),
+                space_at in any::<Index>(),
+                point_at in any::<Index>(),
+            ) {
+                let plain = decimal.written(0, 0);
+                // At least `d.d`, so it has a point and room for a space inside.
+                let pointed = decimal.written(0, 1);
+                let mut spaced = pointed.clone();
+                spaced.insert(1 + space_at.index(pointed.len() - 1), ' ');
+                let mut two_points = pointed.clone();
+                two_points.insert(point_at.index(pointed.len() + 1), '.');
+                for bad in [format!("{sign}{plain}"), format!("{plain}{exponent}"), spaced, two_points] {
+                    prop_assert_eq!(Amount::parse(&bad), None, "{:?}", bad);
+                }
+            }
+        }
+    }
 }

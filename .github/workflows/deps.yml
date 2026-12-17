@@ -1,0 +1,54 @@
+name: Dependencies
+
+# Licences, bans and sources (deny.toml) on every pull request. Advisories run only on dev, daily
+# and by hand: a newly published advisory must not turn an unrelated pull request red.
+on:
+  pull_request:
+    # Same list as ci.yml, so retargeted and ready-for-review pull requests get a result.
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [dev]
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  deny:
+    name: EVY Dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo-deny reads the crate graph through `cargo metadata`, which runs the toolchain
+      # rust-toolchain.toml pins. Install it up front, minimal; nothing is built.
+      - name: Install Rust toolchain
+        run: |
+          rustup --version
+          rustup toolchain install --profile minimal --no-self-update
+          rustup show active-toolchain
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+
+      # --locked: fail rather than change Cargo.lock. cargo-deny still downloads the crate
+      # sources it reads licences from, and the advisories step the advisory database.
+      - name: Licences, bans and sources
+        run: cargo deny --locked check licenses bans sources
+
+      # Runs even when the step above fails, so both results show.
+      - name: Advisories
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: cargo deny --locked check advisories

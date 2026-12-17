@@ -979,7 +979,7 @@ impl ScheduleQueries {
 pub struct SchedulesContract {
     /// The user text a scheduled turn sends: `{due}` (UTC) and the task `{text}`.
     pub prompt_template: String,
-    /// Accepted `start_local` formats (chrono), tried in order.
+    /// Accepted `start_local` formats, tried in order, in jiff's `strptime` syntax.
     pub start_formats: Vec<String>,
     /// Step of each recurring frequency.
     pub interval_hours: BTreeMap<Frequency, i64>,
@@ -991,6 +991,16 @@ impl SchedulesContract {
     fn validate(&self) -> Result<()> {
         placeholders(&self.prompt_template, &["due", "text"])?;
         ensure!(!self.start_formats.is_empty(), "no start formats");
+        for format in &self.start_formats {
+            // jiff must read back, as a date and time, what the format writes.
+            let written = jiff::civil::DateTime::default()
+                .strftime(format)
+                .to_string();
+            ensure!(
+                jiff::civil::DateTime::strptime(format, written).is_ok(),
+                "start format {format:?} is not one jiff can read back"
+            );
+        }
         for frequency in Frequency::ALL {
             let step = self.interval_hours.get(&frequency);
             match frequency {

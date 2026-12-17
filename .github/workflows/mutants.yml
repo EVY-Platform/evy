@@ -1,0 +1,100 @@
+name: Mutants
+
+# Weekly mutation testing of the permission facts, the grants and the schedule rules: lists each
+# change to the code (mutant) that no test catches. Advisory: missed mutants do not fail a shard.
+# About 214 mutants in 6 shards, roughly 7 runner-hours. engine/policy.rs (about 290 mutants)
+# and record.rs (about 110) would add about 8 and 3 runner-hours.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+# The same build settings as ci.yml, so the shared Linux build cache applies.
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  mutants:
+    name: EVY Mutants (shard ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: linux
+
+      - name: Install cargo tools
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest,cargo-mutants@27.1.0
+
+      # As in ci.yml: --in-place so the tests find target/classifier, Nextest, a test timeout of
+      # twice the baseline's and a 10-minute build timeout. Round-robin spreads each file's
+      # mutants over the shards. The run stops after 100 minutes, inside the job's limit.
+      - name: Mutate
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          status=0
+          timeout --signal=INT 100m cargo mutants --in-place -p evy-host \
+            --file crates/evy-host/src/engine/facts.rs \
+            --file crates/evy-host/src/engine/grants.rs \
+            --file crates/evy-host/src/schedule.rs \
+            --shard "$SHARD/$SHARDS" --sharding round-robin --test-tool nextest \
+            --cargo-arg=--locked --timeout-multiplier 2 --build-timeout 600 || status=$?
+          count() { if [ -f "mutants.out/$1.txt" ]; then awk 'END { print NR }' "mutants.out/$1.txt"; else echo 0; fi; }
+          {
+            echo "### Mutants, shard $SHARD of $SHARDS"
+            echo "Caught $(count caught), missed $(count missed), timed out $(count timeout), unviable $(count unviable)."
+            if [ "$status" = 124 ]; then
+              echo "Stopped after 100 minutes: these cover the mutants tested by then."
+            fi
+            list() {
+              if [ -s "mutants.out/$1.txt" ]; then
+                echo "#### $2"
+                echo '```'
+                cat "mutants.out/$1.txt"
+                echo '```'
+              fi
+            }
+            list missed "Missed: no test failed"
+            list timeout "Timed out"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Advisory: 0 all caught, 2 some missed, 3 some timed out, 124 stopped by the time limit.
+          # 1 usage, 4 failing baseline, 70 internal.
+          case "$status" in
+            0 | 2 | 3 | 124) exit 0 ;;
+            *)
+              echo "cargo-mutants failed with status $status" >&2
+              exit "$status"
+              ;;
+          esac
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: mutants.out
+          if-no-files-found: ignore

@@ -653,7 +653,8 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     guard.assert_none_left().await;
 }
 
-/// (f) While each runtime answers, `/api/ps` reports the packaged model on the runner this OS expects.
+/// (f) While each runtime answers, `/api/ps` reports the packaged model on the runner this OS expects,
+/// with the configured context window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
@@ -687,8 +688,13 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
             ps["name"], ps["runner"], ps["context_length"]
         );
         assert_eq!(ps["runner"], runner, "{ps}");
+        // The whole configured window, the one Pi plans for.
         let context = ps["context_length"].as_u64().expect("context_length");
-        assert!(context > 0);
+        let configured = live_settings().model().ollama_context();
+        assert_eq!(
+            context, configured,
+            "Ollama serves {context} tokens, not the configured {configured}"
+        );
         host.finish(&c, start, began).await.ok();
         conv = Some(c);
         let snap = host

@@ -1,8 +1,9 @@
 //! Host-owned schedules use wall-clock recurrence in an IANA time zone, with UTC occurrence keys.
 
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Duration, LocalResult, NaiveDateTime, TimeZone as _, Utc};
-use chrono_tz::Tz;
+use jiff::civil::DateTime;
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::SCHEDULES;
@@ -34,16 +35,15 @@ pub struct Recurrence {
 }
 
 impl Recurrence {
-    fn parsed(&self) -> Result<(NaiveDateTime, Tz)> {
+    fn parsed(&self) -> Result<(DateTime, TimeZone)> {
         let start = SCHEDULES
             .start_formats
             .iter()
-            .find_map(|fmt| NaiveDateTime::parse_from_str(&self.start_local, fmt).ok())
+            .find_map(|fmt| DateTime::strptime(fmt, &self.start_local).ok())
             .context("start_local must be a local ISO date and time, e.g. 2026-12-13T09:00")?;
-        let zone: Tz = self.timezone.parse().context("unknown IANA time zone")?;
+        let zone = time_zone(&self.timezone).context("unknown IANA time zone")?;
         ensure!(
-            self.frequency != Frequency::Once
-                || zone.from_local_datetime(&start) != LocalResult::None,
+            self.frequency != Frequency::Once || instants(&zone, start).is_some(),
             "the requested local time does not exist in this time zone"
         );
         Ok((start, zone))
@@ -59,25 +59,22 @@ impl Recurrence {
         let (start, zone) = self.parsed()?;
         let interval = match self.frequency {
             Frequency::Once => {
-                let instant = zone
-                    .from_local_datetime(&start)
-                    .earliest()
-                    .context("invalid one-time occurrence")?
-                    .timestamp_millis();
+                let (instant, _) = instants(&zone, start).context("invalid one-time occurrence")?;
                 return Ok((instant > after_ms).then_some(instant));
             }
-            recurring => Duration::hours(
+            recurring => SignedDuration::from_hours(
                 *SCHEDULES
                     .interval_hours
                     .get(&recurring)
                     .context("no interval for this frequency")?,
             ),
         };
-        let start_ms = start.and_utc().timestamp_millis();
-        let interval_ms = interval.num_milliseconds();
+        let start_ms = naive_ms(start);
+        let interval_ms = interval.as_millis() as i64;
         // Every IANA offset lies strictly inside the offset bound. This bounds the search across a
         // fall-back even when the next physical instant has an earlier local clock reading.
-        let offset_bound = Duration::hours(SCHEDULES.offset_bound_hours).num_milliseconds();
+        let offset_bound =
+            SignedDuration::from_hours(SCHEDULES.offset_bound_hours).as_millis() as i64;
         let mut n = after_ms
             .saturating_sub(offset_bound)
             .saturating_sub(start_ms)
@@ -91,16 +88,18 @@ impl Recurrence {
             if best.is_some_and(|due| local_ms.saturating_sub(offset_bound) >= due) {
                 break;
             }
-            let Some(local) = DateTime::<Utc>::from_timestamp_millis(local_ms) else {
+            let Some(local) = naive(local_ms) else {
                 break;
             };
-            let candidates = zone.from_local_datetime(&local.naive_utc());
+            let candidates = instants(&zone, local);
             let repeated = match self.frequency {
-                Frequency::Hourly => candidates.latest(),
+                Frequency::Hourly => candidates.map(|(_, latest)| latest),
                 _ => None,
             };
-            for instant in [candidates.earliest(), repeated].into_iter().flatten() {
-                let due = instant.timestamp_millis();
+            for due in [candidates.map(|(earliest, _)| earliest), repeated]
+                .into_iter()
+                .flatten()
+            {
                 if due > after_ms && best.is_none_or(|previous| due < previous) {
                     best = Some(due);
                 }
@@ -109,6 +108,38 @@ impl Recurrence {
         }
         Ok(best)
     }
+}
+
+/// The IANA zone named exactly `name` (case included) in the time zone database bundled into the
+/// binary, so every host reads the same rules whatever its system has installed.
+pub(crate) fn time_zone(name: &str) -> Option<TimeZone> {
+    TimeZoneDatabase::bundled()
+        .get(name)
+        .ok()
+        .filter(|zone| zone.iana_name() == Some(name))
+}
+
+/// The earlier and later instants (Unix milliseconds) whose reading on `zone`'s clock is `local`:
+/// the same one unless the clocks went back over it, none if they skipped it.
+fn instants(zone: &TimeZone, local: DateTime) -> Option<(i64, i64)> {
+    let ambiguous = zone.to_ambiguous_timestamp(local);
+    if matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    let earlier = ambiguous.earlier().ok()?.as_millisecond();
+    Some((earlier, ambiguous.later().ok()?.as_millisecond()))
+}
+
+/// `local` read as a UTC clock, in Unix milliseconds rounded down.
+fn naive_ms(local: DateTime) -> i64 {
+    let epoch = Offset::UTC.to_datetime(Timestamp::UNIX_EPOCH);
+    local.duration_since(epoch).as_nanos().div_euclid(1_000_000) as i64
+}
+
+/// The UTC clock reading at `ms`, if it lies within the years jiff represents.
+fn naive(ms: i64) -> Option<DateTime> {
+    let epoch = Offset::UTC.to_datetime(Timestamp::UNIX_EPOCH);
+    epoch.checked_add(SignedDuration::from_millis(ms)).ok()
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -237,7 +268,7 @@ mod tests {
     });
 
     fn millis(s: &str) -> i64 {
-        DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
+        s.parse::<Timestamp>().unwrap().as_millisecond()
     }
 
     fn rule(frequency: Frequency, start_local: &str) -> Recurrence {
@@ -396,6 +427,209 @@ mod tests {
                 serde_json::to_value(serde_json::from_value::<Occurrence>(sample.clone()).unwrap())
             };
             assert_eq!(&round_trip.unwrap(), sample);
+        }
+    }
+
+    /// Generated recurrences (every frequency, a start in the fixture's years, any IANA zone)
+    /// asked for the occurrence after any instant, the extremes included. Sizes are `schedules`
+    /// in `config/fixtures/host/properties.json`.
+    mod properties {
+        use proptest::prelude::*;
+        use proptest::sample::select;
+
+        use super::super::{naive, naive_ms, time_zone};
+        use super::{DateTime, Deserialize, Frequency, LazyLock, Recurrence, SCHEDULES};
+        use super::{SignedDuration, TimeZone, TimeZoneDatabase, Timestamp};
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Sizes {
+            cases: u32,
+            /// First and last year a schedule may start in.
+            years: [i32; 2],
+            /// How far from the start, and from the last representable instant, `after` may lie.
+            near_days: i64,
+            /// How far ahead of a probe instant to look for a clock change.
+            window_days: i64,
+            /// Most weeks a schedule aimed at a clock change starts before it.
+            weeks_back: i64,
+        }
+
+        static PX: LazyLock<Sizes> = LazyLock::new(|| {
+            let all: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../config/fixtures/host/properties.json"
+            ))
+            .unwrap();
+            serde_json::from_value(all["schedules"].clone()).unwrap()
+        });
+
+        /// A schedule, the local start it was written with, its zone and an instant to ask after.
+        type Case = (Recurrence, DateTime, TimeZone, i64);
+
+        fn year_start_ms(year: i32) -> i64 {
+            naive_ms(DateTime::new(i16::try_from(year).unwrap(), 1, 1, 0, 0, 0, 0).unwrap())
+        }
+
+        fn local(ms: i64) -> DateTime {
+            naive(ms).unwrap()
+        }
+
+        fn hours_ms(hours: i64) -> i64 {
+            SignedDuration::from_hours(hours).as_millis() as i64
+        }
+
+        fn recurrence(frequency: Frequency, start: DateTime, zone: &TimeZone) -> Recurrence {
+            Recurrence {
+                frequency,
+                start_local: start.strftime(&SCHEDULES.start_formats[0]).to_string(),
+                timezone: zone.iana_name().unwrap().to_owned(),
+            }
+        }
+
+        /// A frequency, a zone and an instant in the fixture's years.
+        fn basics() -> impl Strategy<Value = (Frequency, TimeZone, i64)> {
+            let [first, last] = PX.years;
+            let zones: Vec<TimeZone> = TimeZoneDatabase::bundled()
+                .available()
+                .map(|name| time_zone(name.as_str()).unwrap())
+                .collect();
+            (
+                select(Frequency::ALL.to_vec()),
+                select(zones),
+                year_start_ms(first)..year_start_ms(last + 1),
+            )
+        }
+
+        /// Any start, asked after the extremes, any instant, near the start or near the last
+        /// local time jiff represents.
+        fn anywhere() -> impl Strategy<Value = Case> {
+            basics().prop_flat_map(|(frequency, zone, start_ms)| {
+                let start = local(start_ms);
+                let near = hours_ms(24 * PX.near_days);
+                let last = naive_ms(DateTime::MAX);
+                let after = prop_oneof![
+                    Just(i64::MIN),
+                    Just(i64::MAX),
+                    any::<i64>(),
+                    start_ms - near..start_ms + near,
+                    last - near..=last,
+                ];
+                (
+                    Just(recurrence(frequency, start, &zone)),
+                    Just(start),
+                    Just(zone),
+                    after,
+                )
+            })
+        }
+
+        /// `zone`'s UTC offset at `ms`, in milliseconds. Past the last instant jiff represents
+        /// (late on 9999-12-30 UTC), the offset there.
+        fn offset(zone: &TimeZone, ms: i64) -> i64 {
+            let instant = Timestamp::from_millisecond(ms.min(Timestamp::MAX.as_millisecond()));
+            i64::from(zone.to_offset(instant.unwrap()).seconds()) * 1000
+        }
+
+        /// The first instant after `from`, within the window, whose offset differs from the one
+        /// at `from`, with the offsets before and after it (bisected).
+        fn clock_change(zone: &TimeZone, from: i64) -> Option<(i64, i64, i64)> {
+            let before = offset(zone, from);
+            let mut low = from;
+            let mut high = from + hours_ms(24 * PX.window_days);
+            if offset(zone, high) == before {
+                return None;
+            }
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                if offset(zone, middle) == before {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            Some((high, before, offset(zone, high)))
+        }
+
+        /// A start whose local time falls in the stretch a clock change skips or repeats, a whole
+        /// number of weeks before the change, asked a little before the change (within two
+        /// intervals). Zones without a change in the window get the probe as their start.
+        fn at_a_clock_change() -> impl Strategy<Value = Case> {
+            (basics(), 0..=PX.weeks_back, any::<u64>(), any::<u64>()).prop_map(
+                |((frequency, zone, probe), weeks, into, lead)| {
+                    let hours = SCHEDULES.interval_hours.get(&frequency);
+                    let span = hours_ms(*hours.unwrap_or(&SCHEDULES.offset_bound_hours));
+                    let lead = lead % (2 * span).unsigned_abs();
+                    let Some((change, before, after)) = clock_change(&zone, probe) else {
+                        let start = local(probe);
+                        return (recurrence(frequency, start, &zone), start, zone, probe);
+                    };
+                    // The change read on the old and on the new clock bounds the local times it
+                    // skips (forward) or repeats (back).
+                    let (old, new) = (change + before, change + after);
+                    let width = (old - new).unsigned_abs();
+                    let local_ms = old.min(new) + i64::try_from(into % width).unwrap();
+                    let start = local(local_ms - hours_ms(7 * 24 * weeks));
+                    let asked = change - i64::try_from(lead).unwrap();
+                    (recurrence(frequency, start, &zone), start, zone, asked)
+                },
+            )
+        }
+
+        fn case() -> impl Strategy<Value = Case> {
+            prop_oneof![anywhere(), at_a_clock_change()]
+        }
+
+        /// `due`, read on the schedule's local clock, is the start plus a whole number of
+        /// intervals (none for a one-time schedule).
+        fn on_the_local_grid(
+            recurrence: &Recurrence,
+            start: DateTime,
+            zone: &TimeZone,
+            due: i64,
+        ) -> Result<(), TestCaseError> {
+            let reading = local(due + offset(zone, due));
+            let since = naive_ms(reading) - naive_ms(start);
+            match SCHEDULES.interval_hours.get(&recurrence.frequency) {
+                None => prop_assert_eq!(since, 0),
+                Some(&hours) => {
+                    let interval = hours_ms(hours);
+                    prop_assert!(
+                        since >= 0 && since % interval == 0,
+                        "{reading} from {start}"
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(PX.cases))]
+
+            /// `next_after` never panics, fails only for a schedule that does not validate, and
+            /// what it returns is later, on the local grid, and followed by a later occurrence
+            /// or none. No bound on the gap: nonexistent local times are skipped.
+            #[test]
+            fn next_after_is_later_on_the_local_grid_and_advances(
+                (recurrence, start, zone, after) in case(),
+            ) {
+                let format = &SCHEDULES.start_formats[0];
+                prop_assert_eq!(
+                    DateTime::strptime(format, &recurrence.start_local).ok(),
+                    Some(start)
+                );
+                let next = recurrence.next_after(after);
+                prop_assert_eq!(next.is_err(), recurrence.validate().is_err());
+                if let Ok(Some(due)) = next {
+                    prop_assert!(due > after);
+                    on_the_local_grid(&recurrence, start, &zone, due)?;
+                    let again = recurrence.next_after(due);
+                    prop_assert!(again.is_ok(), "{again:?}");
+                    if let Ok(Some(later)) = again {
+                        prop_assert!(later > due);
+                        on_the_local_grid(&recurrence, start, &zone, later)?;
+                    }
+                }
+            }
         }
     }
 }
