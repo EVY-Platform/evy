@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
@@ -50,6 +50,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
+use tokio::time::Instant;
 
 use crate::acp::AcpConnection;
 use crate::api::LogSink;
@@ -548,6 +549,60 @@ fn acp_args() -> Vec<String> {
         .collect()
 }
 
+/// `start`'s readiness loop: runs `probe` until it succeeds, one attempt at a time and `retry`
+/// after the last one ended, until `timeout` after `started`. The attempt still running at
+/// that deadline is cut short, and no attempt starts that could not get `retry` before it.
+/// After each failed attempt `stopped` says why waiting longer is pointless (the gateway
+/// exited), if it is. On tokio's clock.
+async fn until_ready<T, Probe, Stopped>(
+    started: Instant,
+    timeout: Duration,
+    retry: Duration,
+    log: &LogSink,
+    mut probe: impl FnMut() -> Probe,
+    mut stopped: impl FnMut() -> Stopped,
+) -> Result<T>
+where
+    Probe: Future<Output = Result<T>>,
+    Stopped: Future<Output = Option<anyhow::Error>>,
+{
+    let deadline = started + timeout;
+    let mut attempts = 0u32;
+    loop {
+        attempts += 1;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let error = match tokio::time::timeout(remaining, probe()).await {
+            Ok(Ok(ready)) => {
+                log.info(
+                    RuntimeKind::Hermes.as_str(),
+                    format!(
+                        "Hermes ready in {} ms ({attempts} attempt{})",
+                        started.elapsed().as_millis(),
+                        if attempts == 1 { "" } else { "s" }
+                    ),
+                );
+                return Ok(ready);
+            }
+            Ok(Err(e)) => e,
+            Err(_) => anyhow!("timed out"),
+        };
+        if let Some(why) = stopped().await {
+            return Err(why);
+        }
+        if Instant::now() + retry >= deadline {
+            bail!(
+                "Hermes did not become ready within {}s ({attempts} attempts): {error:#}",
+                timeout.as_secs()
+            );
+        }
+        log.debug(
+            RuntimeKind::Hermes.as_str(),
+            format!("ACP not ready yet (attempt {attempts}): {error:#}"),
+        );
+        tokio::time::sleep(retry).await;
+    }
+}
+
 #[async_trait]
 impl RuntimeAdapter for HermesAdapter {
     fn kind(&self) -> RuntimeKind {
@@ -610,55 +665,34 @@ impl RuntimeAdapter for HermesAdapter {
             format!("started the Hermes gateway (process {group}); waiting for ACP"),
         );
 
-        let ready_timeout = self.lifecycle.ready_timeout;
-        let ready_retry = self.lifecycle.ready_retry;
-        let deadline = started + ready_timeout;
-        let mut attempts = 0u32;
-        loop {
-            attempts += 1;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let attempt =
-                tokio::time::timeout(remaining, self.connect(&specs.acp, group, &log)).await;
-            let error = match attempt {
-                Ok(Ok(started_runtime)) => {
-                    log.info(
-                        RuntimeKind::Hermes.as_str(),
-                        format!(
-                            "Hermes ready in {} ms ({attempts} attempt{})",
-                            started.elapsed().as_millis(),
-                            if attempts == 1 { "" } else { "s" }
-                        ),
-                    );
-                    return Ok(started_runtime);
-                }
-                Ok(Err(e)) => e,
-                Err(_) => anyhow!("timed out"),
-            };
-            let exited = match self.gateway.lock().await.as_mut() {
-                Some(gateway) => gateway.child.try_wait().ok().flatten(),
-                None => None,
-            };
-            if let Some(status) = exited {
-                let _ = self.stop_gateway().await;
-                bail!(
+        let ready = until_ready(
+            started,
+            self.lifecycle.ready_timeout,
+            self.lifecycle.ready_retry,
+            &log,
+            || self.connect(&specs.acp, group, &log),
+            || async {
+                let status = self
+                    .gateway
+                    .lock()
+                    .await
+                    .as_mut()?
+                    .child
+                    .try_wait()
+                    .ok()
+                    .flatten()?;
+                Some(anyhow!(
                     "the Hermes gateway stopped ({status}) before it was ready; its output is in {}",
                     self.layout.logs_dir().join(&LAUNCH.log).display()
-                );
-            }
-            if Instant::now() + ready_retry >= deadline {
-                // Leave nothing half-started behind.
-                let _ = self.stop_gateway().await;
-                bail!(
-                    "Hermes did not become ready within {}s ({attempts} attempts): {error:#}",
-                    ready_timeout.as_secs()
-                );
-            }
-            log.debug(
-                RuntimeKind::Hermes.as_str(),
-                format!("ACP not ready yet (attempt {attempts}): {error:#}"),
-            );
-            tokio::time::sleep(ready_retry).await;
+                ))
+            },
+        )
+        .await;
+        if ready.is_err() {
+            // Leave nothing half-started behind.
+            let _ = self.stop_gateway().await;
         }
+        ready
     }
 
     async fn import_history(&self, session_id: &str, turns: &[HistoryTurn]) -> Result<()> {
@@ -836,15 +870,14 @@ fn message_uid(turn_id: &str, role: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
     use std::ffi::OsString;
     use std::sync::LazyLock;
 
     use super::*;
     use crate::timing::TIMING;
-    use std::time::Duration;
 
-    /// `config/fixtures/host/hermes.json`. `{install}`, `{seen}` and the probe names are filled in
-    /// by the tests.
+    /// `config/fixtures/host/hermes.json`. `{install}` and `{seen}` are filled in by the tests.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -949,8 +982,7 @@ mod tests {
     }
 
     /// A fake `hermes`: the gateway waits for SIGTERM (and exits 1, as Hermes does); anything
-    /// else is a readiness probe that never answers ACP. Each probe touches `<pid>.{start}` and
-    /// `<pid>.{end}` in its working folder, and `{overlapped}` if another probe was running.
+    /// else is a readiness probe that never answers ACP and runs until it is stopped.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct FakeBin {
@@ -963,9 +995,6 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Readiness {
-        overlapped: String,
-        start: String,
-        end: String,
         #[serde(
             rename = "poll_ms",
             deserialize_with = "crate::config::operational::millis"
@@ -981,12 +1010,35 @@ mod tests {
             deserialize_with = "crate::config::operational::millis"
         )]
         stop_timeout: Duration,
-        /// File timestamps may be this much coarser than the clock.
+        /// What precedes the gateway's process group in the line announcing it.
+        announced: String,
+        /// What a failing fake probe says.
+        probe_error: String,
+        never_ready: Vec<NeverReady>,
+        /// The attempt on which a fake probe succeeds.
+        ready_on: usize,
+        /// The attempt after which the fake gateway has stopped, and why.
+        stopped_on: usize,
+        stopped_error: String,
+    }
+
+    /// The readiness loop with a probe that fails after running `probe_ms` every time.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NeverReady {
         #[serde(
-            rename = "timestamp_slack_ms",
+            rename = "probe_ms",
             deserialize_with = "crate::config::operational::millis"
         )]
-        timestamp_slack: Duration,
+        probe: Duration,
+        attempts: usize,
+        /// When the loop gives up, after it started.
+        #[serde(
+            rename = "returned_ms",
+            deserialize_with = "crate::config::operational::millis"
+        )]
+        returned: Duration,
+        error: String,
     }
 
     #[derive(Deserialize)]
@@ -1284,10 +1336,110 @@ mod tests {
         }
     }
 
-    /// Readiness probes run one at a time, at least the configured poll apart, all within one
-    /// startup deadline; the error counts every probe, and nothing of the gateway is left.
-    #[tokio::test]
+    /// `start`'s readiness loop, on tokio's paused clock: probes run one at a time, each a poll
+    /// after the last one ended, as many as the startup timeout allows; the attempt still
+    /// running at the deadline is cut short, and the error counts every attempt. A probe that
+    /// succeeds stops the loop there, and so does a gateway that stopped.
+    #[tokio::test(start_paused = true)]
     async fn readiness_probes_are_sequential_and_a_poll_apart() {
+        let r = &FX.readiness;
+        let log = LogSink::discard();
+        let failed = || anyhow!(r.probe_error.clone());
+        for case in &r.never_ready {
+            let started = Instant::now();
+            // When each attempt started and, if it ran to its end, ended.
+            let (starts, ends) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+            let (starts_ref, ends_ref) = (&starts, &ends);
+            let result: Result<()> = until_ready(
+                started,
+                r.startup_timeout,
+                r.poll,
+                &log,
+                move || async move {
+                    starts_ref.borrow_mut().push(started.elapsed());
+                    tokio::time::sleep(case.probe).await;
+                    ends_ref.borrow_mut().push(started.elapsed());
+                    Err(failed())
+                },
+                || async { None },
+            )
+            .await;
+            let returned = started.elapsed();
+            let (starts, ends) = (starts.into_inner(), ends.into_inner());
+            let err = format!("{:#}", result.unwrap_err());
+            assert_eq!(err, case.error);
+            assert_eq!(returned, case.returned, "{err}");
+            assert_eq!(starts.len(), case.attempts, "{err}");
+            assert_eq!(
+                starts.first(),
+                Some(&Duration::ZERO),
+                "the first probe starts at once"
+            );
+            // Only an attempt the deadline cut short has no end.
+            let cut_short = usize::from(returned == r.startup_timeout);
+            assert_eq!(ends.len() + cut_short, starts.len(), "{err}");
+            for (start, end) in starts.iter().zip(&ends) {
+                assert_eq!(
+                    end.checked_sub(*start),
+                    Some(case.probe),
+                    "a probe ran its full length"
+                );
+            }
+            for (end, next) in ends.iter().zip(starts.iter().skip(1)) {
+                let gap = next.checked_sub(*end).expect("probes overlapped");
+                assert_eq!(gap, r.poll, "{starts:?} {ends:?}");
+            }
+        }
+
+        // A probe that succeeds stops the loop on that attempt.
+        let calls = Cell::new(0);
+        let calls_ref = &calls;
+        let ready = until_ready(
+            Instant::now(),
+            r.startup_timeout,
+            r.poll,
+            &log,
+            move || async move {
+                calls_ref.set(calls_ref.get() + 1);
+                if calls_ref.get() == r.ready_on {
+                    Ok(calls_ref.get())
+                } else {
+                    Err(failed())
+                }
+            },
+            || async { None },
+        )
+        .await
+        .unwrap();
+        assert_eq!((ready, calls.get()), (r.ready_on, r.ready_on));
+
+        // A stopped gateway ends the loop after the attempt that found it, with its reason.
+        let calls = Cell::new(0);
+        let calls_ref = &calls;
+        let result: Result<()> = until_ready(
+            Instant::now(),
+            r.startup_timeout,
+            r.poll,
+            &log,
+            move || async move {
+                calls_ref.set(calls_ref.get() + 1);
+                Err(failed())
+            },
+            move || async move {
+                (calls_ref.get() == r.stopped_on).then(|| anyhow!(r.stopped_error.clone()))
+            },
+        )
+        .await;
+        assert_eq!(format!("{:#}", result.unwrap_err()), r.stopped_error);
+        assert_eq!(calls.get(), r.stopped_on);
+    }
+
+    /// A start whose probe never answers fails with the readiness error and leaves nothing
+    /// running: the gateway, the probe the deadline cut short (in the gateway's group) and the
+    /// gateway's record are gone. Real processes; the loop's timing is checked on a paused
+    /// clock by `readiness_probes_are_sequential_and_a_poll_apart`.
+    #[tokio::test]
+    async fn readiness_failure_leaves_nothing_running() {
         let r = &FX.readiness;
         let settings = crate::config::Settings::defaults_with(|o| {
             o.timing.poll = r.poll;
@@ -1299,67 +1451,36 @@ mod tests {
         let a = hosted(tmp.path(), settings, &[]);
         assert_eq!(a.lifecycle.ready_retry, r.poll);
         assert_eq!(a.lifecycle.ready_timeout, r.startup_timeout);
-        let probe = fill(
-            &FX.fake_bin.probe,
-            &[
-                ("overlapped", &r.overlapped),
-                ("start", &r.start),
-                ("end", &r.end),
-            ],
+        seeded(
+            &a,
+            &format!("{}{}", FX.fake_bin.gateway, FX.fake_bin.probe),
+            "",
         );
-        seeded(&a, &format!("{}{probe}", FX.fake_bin.gateway), "");
 
-        let err = match a.start(LogSink::discard()).await {
+        let (log, mut lines) = LogSink::channel();
+        let result = a.start(log).await;
+        // The gateway's process group, as the start announced it.
+        let group: u32 = std::iter::from_fn(|| lines.try_recv().ok())
+            .find_map(|line| {
+                let (_, rest) = line.message.split_once(&r.announced)?;
+                rest.split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .expect("the start announced its gateway");
+        let _group = KillsGroup(group);
+        let err = match result {
             Ok(_) => panic!("a probe that never answers became ready"),
             Err(e) => format!("{e:#}"),
         };
         assert!(err.contains(&FX.not_ready), "{err}");
         assert!(a.gateway.lock().await.is_none());
         assert!(!a.record_path().exists(), "the gateway's record is gone");
-        let dir = tmp.path().join(&FX.workspace_dir);
-        assert!(!dir.join(&r.overlapped).exists(), "probes overlapped");
-
-        // (start, end) of every probe, in start order. Only the last can lack an end: the
-        // startup deadline cuts its attempt short.
-        let modified = |path: &Path| std::fs::metadata(path).ok()?.modified().ok();
-        let mut probes: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|entry| {
-                let path = entry.unwrap().path();
-                let pid = path.file_stem()?.to_str()?.to_owned();
-                (path.extension()?.to_str()? == r.start).then(|| {
-                    let end = dir.join(format!("{pid}.{}", r.end));
-                    (modified(&path).unwrap(), modified(&end))
-                })
-            })
-            .collect();
-        probes.sort();
-        assert!(probes.len() > 1, "{err}");
-        let attempts: usize = err
-            .split(" attempts)")
-            .next()
-            .and_then(|head| head.rsplit('(').next())
-            .and_then(|n| n.parse().ok())
-            .unwrap_or_else(|| panic!("no attempt count: {err}"));
-        // A probe cut short before it marked its start is still an attempt.
         assert!(
-            attempts == probes.len() || attempts == probes.len() + 1,
-            "{} probes: {err}",
-            probes.len()
+            !process::group_alive(group),
+            "the gateway and its probe are gone"
         );
-        for pair in probes.windows(2) {
-            let ((_, ended), (next, _)) = (pair[0], pair[1]);
-            let ended = ended.expect("only the last probe is cut short");
-            let gap = next.duration_since(ended).expect("probes overlapped");
-            assert!(gap + r.timestamp_slack >= r.poll, "probes {gap:?} apart");
-        }
-        let span = probes[probes.len() - 1]
-            .0
-            .duration_since(probes[0].0)
-            .unwrap();
-        assert!(span < r.startup_timeout, "probes spanned {span:?}");
-        let most = usize::try_from(r.startup_timeout.as_millis() / r.poll.as_millis()).unwrap() + 1;
-        assert!(probes.len() <= most, "{} probes", probes.len());
     }
 
     /// Kills process group `0` when dropped, so a failed test leaves nothing running.
