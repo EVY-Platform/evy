@@ -1,0 +1,29 @@
+name: Dependabot auto-merge
+
+# Turns on auto-merge for every pull request Dependabot opens. GitHub then squash-merges it once
+# the checks dev requires have passed; a failing check leaves it open. The job's token is the
+# workflow's own: a merge it causes starts no "push" workflows on dev, so the caches and the
+# runtime installs dev saves wait for the next merge by a person, and the advisories for the
+# daily run.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    name: EVY Dependabot auto-merge
+    # The author, not the actor: a later push by someone else must not change the answer.
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Turn on auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR_URL"

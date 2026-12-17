@@ -211,14 +211,16 @@ cargo deny --locked check
 ```
 
 [Dependabot](.github/dependabot.yml) opens update pull requests every Monday, for releases at
-least seven days old, and they are merged by hand. It updates the Cargo dependencies (minor and
+least seven days old. [`dependabot-auto-merge.yml`](.github/workflows/dependabot-auto-merge.yml)
+turns on auto-merge for each one, so it is squash-merged once the required checks pass and stays
+open if one fails. It updates the Cargo dependencies (minor and
 patch updates in one pull request, at most three open), the actions in the workflows and in
 `.github/actions/rust-setup`, the toolchain in `rust-toolchain.toml` and the hook revisions in
 `.pre-commit-config.yaml` (by hand, `prek update --freeze --cooldown-days 7` does the same).
 `rust-version` in `Cargo.toml` is the pinned toolchain's minor
 release (`1.100` for `1.100.1`): when a toolchain pull request moves to a new minor release,
-raise it by hand in the same pull request. A Biome hook update also needs the version in
-`biome.json`'s `$schema` raised by hand. Everything else stays manual: `gpui-pre`, `gpui-kit`
+raise it by hand in a follow-up pull request. A Biome hook update also needs the version in
+`biome.json`'s `$schema` raised by hand, in a follow-up pull request. Everything else stays manual: `gpui-pre`, `gpui-kit`
 and `agent-client-protocol-schema`, exact pins that move together (see `Cargo.toml`); the
 hashed Python locks in `training/permissions/`, which Dependabot cannot read (it only reads
 `.txt` requirement files), recompiled as the
