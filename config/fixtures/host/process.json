@@ -6,6 +6,8 @@
   "grace_ms": 3000,
   "short_grace_ms": 300,
   "poll_ms": 20,
+  "settle_ms": 500,
+  "unreadable_looks": 3,
   "record": "process.json",
   "mark": {
     "variable": "EVY_COMMAND_MARK_TEST",

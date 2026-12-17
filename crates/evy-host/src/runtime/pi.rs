@@ -256,6 +256,7 @@ impl PiAdapter {
         process::end_recorded(
             &self.record_path(),
             self.lifecycle.stop_wait,
+            self.lifecycle.exec_settle,
             self.lifecycle.stop_poll,
         )
         .await?;
