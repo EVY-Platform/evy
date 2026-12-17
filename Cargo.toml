@@ -16,9 +16,9 @@ evy-host = { path = "crates/evy-host" }
 # Engine
 agent-client-protocol-schema = { version = "=1.24.0", default-features = false }
 anyhow = "1.0.105"
-chrono = "0.4.45"
-chrono-tz = "0.10"
 iana-time-zone = "0.1.65"
+# Bundled time zone database: every host computes the same schedule, whatever its OS has installed.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 async-trait = "0.1.92"
 frust-connectivity = "0.6.8"
 futures = "0.3.34"

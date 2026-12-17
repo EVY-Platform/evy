@@ -425,10 +425,11 @@ mod tests {
         }
     }
 
-    /// `format_utc_ms` against chrono over generated instants. Sizes are `timestamps` in
+    /// `format_utc_ms` against jiff over generated instants. Sizes are `timestamps` in
     /// `config/fixtures/host/properties.json`.
     mod properties {
-        use chrono::{DateTime, Datelike as _, NaiveDate, SecondsFormat, Timelike as _, Utc};
+        use jiff::SignedDuration;
+        use jiff::civil::DateTime;
         use proptest::prelude::*;
 
         use super::{Deserialize, LazyLock, format_utc_ms};
@@ -449,47 +450,56 @@ mod tests {
             serde_json::from_value(all["timestamps"].clone()).unwrap()
         });
 
+        fn epoch() -> DateTime {
+            DateTime::new(1970, 1, 1, 0, 0, 0, 0).unwrap()
+        }
+
+        /// The UTC clock reading at `ms`, where jiff's civil times (years -9999 to 9999) reach.
+        fn utc(ms: i64) -> Option<DateTime> {
+            epoch().checked_add(SignedDuration::from_millis(ms)).ok()
+        }
+
+        fn millis(t: DateTime) -> i64 {
+            t.duration_since(epoch()).as_millis() as i64
+        }
+
         fn year_start_ms(year: i32) -> i64 {
-            NaiveDate::from_yo_opt(year, 1)
-                .unwrap()
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc()
-                .timestamp_millis()
+            millis(DateTime::new(i16::try_from(year).unwrap(), 1, 1, 0, 0, 0, 0).unwrap())
+        }
+
+        /// The last millisecond of `year` (jiff has no year 10000 to start).
+        fn year_end_ms(year: i32) -> i64 {
+            let last = DateTime::new(i16::try_from(year).unwrap(), 12, 31, 23, 59, 59, 0);
+            millis(last.unwrap()) + 999
         }
 
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(PX.cases))]
 
-            /// Within four-digit years the output is chrono's RFC 3339 with milliseconds and `Z`,
-            /// before 1970 too.
+            /// Within four-digit years the output is jiff's ISO 8601 UTC clock reading with
+            /// milliseconds and `Z` (RFC 3339), before 1970 too.
             #[test]
             fn format_utc_ms_is_rfc3339_within_four_digit_years(
-                ms in year_start_ms(PX.years[0])..year_start_ms(PX.years[1] + 1),
+                ms in year_start_ms(PX.years[0])..=year_end_ms(PX.years[1]),
             ) {
-                let chrono = DateTime::from_timestamp_millis(ms).unwrap();
-                prop_assert_eq!(
-                    format_utc_ms(ms),
-                    chrono.to_rfc3339_opts(SecondsFormat::Millis, true)
-                );
+                prop_assert_eq!(format_utc_ms(ms), format!("{:.3}Z", utc(ms).unwrap()));
             }
 
-            /// Any `i64` formats without panicking. Wherever chrono can represent the instant,
-            /// the fields are chrono's proleptic Gregorian ones; outside four-digit years the
-            /// year is printed as a plain signed number padded to four characters, which is not
-            /// RFC 3339 (chrono writes `+10000` and `-0001` there).
+            /// Any `i64` formats without panicking. Wherever jiff can represent the clock
+            /// reading, the fields are jiff's proleptic Gregorian ones; outside four-digit years
+            /// the year is printed as a plain signed number padded to four characters, which is
+            /// not RFC 3339.
             #[test]
-            fn format_utc_ms_reads_chronos_calendar_wherever_chrono_can(
+            fn format_utc_ms_reads_jiffs_calendar_wherever_jiff_can(
                 ms in prop_oneof![
                     Just(i64::MIN),
                     Just(i64::MAX),
                     any::<i64>(),
-                    DateTime::<Utc>::MIN_UTC.timestamp_millis()
-                        ..=DateTime::<Utc>::MAX_UTC.timestamp_millis(),
+                    millis(DateTime::MIN)..=millis(DateTime::MAX),
                 ],
             ) {
                 let text = format_utc_ms(ms);
-                if let Some(t) = DateTime::from_timestamp_millis(ms) {
+                if let Some(t) = utc(ms) {
                     let fields = format!(
                         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
                         t.year(),
@@ -498,7 +508,7 @@ mod tests {
                         t.hour(),
                         t.minute(),
                         t.second(),
-                        t.timestamp_subsec_millis()
+                        t.millisecond()
                     );
                     prop_assert_eq!(text, fields);
                 }

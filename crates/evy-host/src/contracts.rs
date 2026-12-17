@@ -19,7 +19,7 @@ use crate::engine::policy::{
     AccessLabel, ActionLabel, Audience, CheckSource, EffectKind, Kind, Reason, Risk, Sensitivity,
 };
 use crate::runtime::RuntimeKind;
-use crate::schedule::{Frequency, ScheduleStatus};
+use crate::schedule::{Frequency, ScheduleStatus, check_start_format};
 
 macro_rules! resource {
     ($file:literal) => {
@@ -979,7 +979,8 @@ impl ScheduleQueries {
 pub struct SchedulesContract {
     /// The user text a scheduled turn sends: `{due}` (UTC) and the task `{text}`.
     pub prompt_template: String,
-    /// Accepted `start_local` formats (chrono), tried in order.
+    /// Accepted `start_local` formats, tried in order: chrono's `strftime` syntax, limited to
+    /// `%Y %m %d %H %M %S %.f %%` (see `schedule::Start::parse`).
     pub start_formats: Vec<String>,
     /// Step of each recurring frequency.
     pub interval_hours: BTreeMap<Frequency, i64>,
@@ -991,6 +992,9 @@ impl SchedulesContract {
     fn validate(&self) -> Result<()> {
         placeholders(&self.prompt_template, &["due", "text"])?;
         ensure!(!self.start_formats.is_empty(), "no start formats");
+        for format in &self.start_formats {
+            check_start_format(format)?;
+        }
         for frequency in Frequency::ALL {
             let step = self.interval_hours.get(&frequency);
             match frequency {

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -16,7 +16,7 @@ use crate::config::{Component, SchedulerSettings};
 use crate::host_rank::{HostRank, select_host};
 use crate::record::{ConversationBody, format_utc_ms, new_id, now_ms};
 use crate::runtime::RuntimeKind;
-use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus};
+use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone};
 use crate::store::Store;
 use crate::sync::SchedulerOffer;
 use crate::tools::{Change, Tool, ToolRequest};
@@ -446,14 +446,11 @@ impl Core {
         let change = match tool {
             Tool::Time => {
                 let zone = host_time_zone();
-                let local = zone.and_then(|zone| {
-                    DateTime::<Utc>::from_timestamp_millis(now)
-                        .map(|time| time.with_timezone(&zone).to_rfc3339())
-                });
+                let local = zone.as_ref().and_then(|zone| local_rfc3339(now, zone));
                 return Ok(json!({
                     "utc": format_utc_ms(now),
                     "local": local,
-                    "time_zone": zone.map(Tz::name),
+                    "time_zone": zone.as_ref().and_then(TimeZone::iana_name),
                 }));
             }
             Tool::List => {
@@ -512,7 +509,7 @@ fn apply_change(
                 start_local: input.starts_at,
                 timezone: input
                     .time_zone
-                    .or_else(|| host_time_zone().map(|zone| zone.name().to_owned()))
+                    .or_else(|| host_time_zone()?.iana_name().map(str::to_owned))
                     .context("The host time zone is unavailable. Supply an IANA time_zone.")?,
             };
             let due = recurrence
@@ -616,8 +613,39 @@ struct ScheduleInput {
     recurrence: Frequency,
 }
 
-fn host_time_zone() -> Option<Tz> {
-    iana_time_zone::get_timezone().ok()?.parse().ok()
+fn host_time_zone() -> Option<TimeZone> {
+    time_zone(&iana_time_zone::get_timezone().ok()?)
+}
+
+/// `ms` on `zone`'s clock in RFC 3339, written as chrono's `to_rfc3339` wrote it: no fraction on
+/// a whole second, else the milliseconds; the offset rounded to the minute; a year outside
+/// 0000 to 9999 signed. None outside the instants jiff represents.
+fn local_rfc3339(ms: i64, zone: &TimeZone) -> Option<String> {
+    let instant = Timestamp::from_millisecond(ms).ok()?;
+    let offset = zone.to_offset(instant).seconds();
+    let t = zone.to_datetime(instant);
+    let year = t.year();
+    let year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else {
+        format!("{year:+05}")
+    };
+    let fraction = match t.millisecond() {
+        0 => String::new(),
+        millis => format!(".{millis:03}"),
+    };
+    let sign = if offset < 0 { '-' } else { '+' };
+    let minutes = (offset.abs() + 30) / 60;
+    Some(format!(
+        "{year}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}{sign}{:02}:{:02}",
+        t.month(),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+        minutes / 60,
+        minutes % 60
+    ))
 }
 
 #[derive(Deserialize)]
