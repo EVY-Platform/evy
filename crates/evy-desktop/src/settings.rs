@@ -437,7 +437,7 @@ pub struct FormattingSettings {
     pub months: Vec<String>,
     /// `{month}` and `{day}`.
     pub short_date: String,
-    /// chrono `strftime` syntax.
+    /// jiff `strftime` syntax (`jiff::fmt::strtime`).
     pub clock: String,
     /// `{clock}` and `{ago}`.
     pub timestamp: String,
@@ -850,10 +850,7 @@ impl FormattingSettings {
             "the formatting short date must contain {{month}} and {{day}}"
         );
         ensure!(!self.clock.is_empty(), "the formatting clock is empty");
-        if chrono::format::StrftimeItems::new(&self.clock)
-            .parse()
-            .is_err()
-        {
+        if jiff::fmt::strtime::format(&self.clock, jiff::Timestamp::UNIX_EPOCH).is_err() {
             bail!(
                 "the formatting clock {:?} is not a valid format",
                 self.clock
@@ -956,7 +953,7 @@ mod tests {
     fn colors_parse_with_and_without_alpha() {
         assert_eq!(
             parse_color("#0f1011").unwrap(),
-            Hsla::from(gpui::rgb(0x0f1011))
+            Hsla::from(gpui::rgb(0x0f_10_11))
         );
         assert_eq!(parse_color("#00000000").unwrap(), gpui::transparent_black());
         for bad in ["0f1011", "#0f101", "#0f10111", "#gggggg", ""] {

@@ -18,12 +18,12 @@ in Hermes).
 Prints {"session_id": ..., "receipt": ...} on stdout and exits 0 only when the session was
 imported (not skipped).
 """
+
 import json
 import sys
 import uuid
 
 import hermes_bootstrap  # noqa: F401  (PM dependency activation, as every Hermes entry point does)
-
 from hermes_cli.gateway_session_store import session_store
 
 with open(sys.argv[1], "rb") as f:
@@ -37,9 +37,14 @@ row = {
     "messages": spec["turns"],
 }
 try:
-    receipt = session_store().call(call["method"], session_id=session_id, request_id=uuid.uuid4().hex,
-                                   expected_revision=call["expected_revision"],
-                                   operation=call["operation"], payload={"sessions": [row]})
+    receipt = session_store().call(
+        call["method"],
+        session_id=session_id,
+        request_id=uuid.uuid4().hex,
+        expected_revision=call["expected_revision"],
+        operation=call["operation"],
+        payload={"sessions": [row]},
+    )
 except Exception as exc:  # e.g. GatewayRPCError: revision_conflict (the id already exists)
     sys.exit(f"Hermes refused the import of {session_id}: {type(exc).__name__}: {exc}")
 print(json.dumps({"session_id": session_id, "receipt": receipt}, default=str))

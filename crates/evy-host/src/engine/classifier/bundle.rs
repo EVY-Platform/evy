@@ -51,7 +51,7 @@ static POLICY_SHA256: LazyLock<String> = LazyLock::new(|| {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ClassifierContract {
-    /// The CatBoost release the bundle and the libraries come from.
+    /// The `CatBoost` release the bundle and the libraries come from.
     pub catboost_version: String,
     /// Native libraries accepted, one per platform, by digest. Any other file is refused before
     /// it is loaded.
@@ -70,7 +70,7 @@ pub(super) struct ClassifierContract {
     /// A class that never resolves anything when it wins.
     pub unknown_class: String,
     pub evidence: EvidenceContract,
-    /// The CatBoost prediction type requested: raw scores, turned into probabilities here.
+    /// The `CatBoost` prediction type requested: raw scores, turned into probabilities here.
     pub prediction_type: String,
     pub class_info: ClassInfoContract,
     /// Largest absolute probability difference from Python accepted for a golden vector.
@@ -81,7 +81,7 @@ pub(super) struct ClassifierContract {
     pub margin_tolerance: MarginTolerance,
 }
 
-/// One platform's CatBoost model library.
+/// One platform's `CatBoost` model library.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PinnedLibrary {
@@ -277,7 +277,7 @@ struct Manifest {
     heads: Vec<ManifestHead>,
     policy_sha256: String,
     /// The frozen split the models were trained on. Training provenance only.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "training provenance, never read by the host")]
     split_manifest_sha256: String,
 }
 
@@ -321,7 +321,7 @@ struct ManifestHead {
 pub(super) struct Golden {
     pub id: String,
     pub probabilities: BTreeMap<String, Vec<f64>>,
-    #[allow(dead_code)] // which development split or fixture it came from
+    #[allow(dead_code, reason = "which development split or fixture it came from")]
     pub source: String,
     pub vector: Vec<String>,
 }
@@ -331,8 +331,7 @@ impl Golden {
     pub(super) fn expected(&self, head: Head) -> &[f64] {
         self.probabilities
             .get(head.as_str())
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+            .map_or_default(Vec::as_slice)
     }
 }
 
@@ -340,7 +339,7 @@ impl Golden {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct HeadPolicy {
     pub head: Head,
-    /// The order the model scores classes in (CatBoost's `classes_`).
+    /// The order the model scores classes in (`CatBoost`'s `classes_`).
     pub classes: Vec<String>,
     pub mode: Mode,
     /// Flag when the positive class's probability is at least this.
@@ -544,7 +543,8 @@ pub(super) fn check_classes(head: Head, classes: &[String]) -> Result<(), LoadEr
 
 fn policy(head: Head, entry: &ManifestHead) -> Result<HeadPolicy, LoadError> {
     let invalid = |reason: &str| LoadError::Policy(head, reason.to_owned());
-    let number = |value: &Option<serde_json::Number>| value.as_ref().and_then(|n| n.as_f64());
+    let number =
+        |value: &Option<serde_json::Number>| value.as_ref().and_then(serde_json::Number::as_f64);
     let threshold = number(&entry.threshold);
     let margin = number(&entry.margin);
     // Only a head with a class to flag has a threshold; category is gated by its margin.
@@ -649,6 +649,7 @@ fn python_string(text: &str) -> String {
 /// A float as Python's `repr` writes it: the shortest digits that read back exactly, positional
 /// for decimal exponents from -4 to 15 (always with a fractional part), scientific otherwise
 /// with a signed exponent of at least two digits.
+#[expect(clippy::string_slice, reason = "`digits` holds ASCII digits only")]
 fn python_float(value: f64) -> String {
     let scientific = format!("{value:e}");
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));

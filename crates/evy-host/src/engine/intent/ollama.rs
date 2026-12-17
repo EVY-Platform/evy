@@ -317,10 +317,10 @@ impl OllamaExtractor {
         if used >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
-        let candidates = Candidates::parse(content).map_err(|_| Failure::InvalidReply)?;
+        let candidates = Candidates::parse(content).map_err(|_invalid| Failure::InvalidReply)?;
         candidates
             .validate(input)
-            .map_err(|_| Failure::InvalidEvidence)?;
+            .map_err(|_invalid| Failure::InvalidEvidence)?;
         Ok(candidates)
     }
 
@@ -336,8 +336,8 @@ impl OllamaExtractor {
         if reply.used() >= chat.options.num_ctx {
             return Err(Failure::Truncated);
         }
-        let named: PageSubjectReply =
-            serde_json::from_str(&reply.message.content).map_err(|_| Failure::InvalidReply)?;
+        let named: PageSubjectReply = serde_json::from_str(&reply.message.content)
+            .map_err(|_invalid| Failure::InvalidReply)?;
         if !PAGE_SUBJECT.subjects().contains(&named.subject) {
             return Err(Failure::InvalidReply);
         }
@@ -391,8 +391,8 @@ impl OllamaExtractor {
     ) -> Result<ChatReply, Failure> {
         let reply = tokio::time::timeout(timeout, self.send(request, limit))
             .await
-            .map_err(|_| Failure::Timeout)??;
-        serde_json::from_slice(&reply).map_err(|_| Failure::InvalidReply)
+            .map_err(|_elapsed| Failure::Timeout)??;
+        serde_json::from_slice(&reply).map_err(|_invalid| Failure::InvalidReply)
     }
 
     /// POST the chat request and read at most `limit` bytes of the reply.
@@ -454,6 +454,10 @@ impl PageNamer for OllamaExtractor {
 
 /// The user turn of a naming: the address line, then the title line, each value cut to
 /// `max_bytes` at a character boundary.
+#[expect(
+    clippy::string_slice,
+    reason = "the loop above stops on a char boundary"
+)]
 fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
     let u = &PAGE_SUBJECT.user;
     let cut = |text: &str| -> String {
@@ -476,6 +480,10 @@ fn page_turn(page: &PageQuestion, max_bytes: usize) -> String {
 
 /// The user turn: the owner's message verbatim, then what the owner quoted, then the trusted
 /// selections, each as its own section.
+#[expect(
+    clippy::string_slice,
+    reason = "quoted_spans returns char_indices positions"
+)]
 fn user_turn(input: &OwnerInput) -> String {
     let u = &INTENT.user;
     let list = |items: Vec<String>| {

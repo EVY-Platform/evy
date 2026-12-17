@@ -15,8 +15,10 @@ def _prompt():
     loaded = sys.modules.get("permissions_evaluate")
     if loaded is None:
         spec = importlib.util.spec_from_file_location(
-            "permissions_evaluate", PERMISSIONS / "evaluate.py",
+            "permissions_evaluate",
+            PERMISSIONS / "evaluate.py",
         )
+        assert spec is not None and spec.loader is not None
         loaded = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = loaded
         spec.loader.exec_module(loaded)
@@ -73,8 +75,7 @@ class Replays(unittest.TestCase):
                             self.assertIn(value, corpus.TARGETS[key])
                     decision = prompt(outputs, grants, requested)
                     self.assertEqual(decision, step["expect"])
-                    self.assertEqual(decision not in ("pause", "proceed"),
-                                     step.get("answer") in ("approve", "deny"))
+                    self.assertEqual(decision not in ("pause", "proceed"), step.get("answer") in ("approve", "deny"))
                     saved = []
                     if step.get("answer") == "approve" and outputs[2] != "high":
                         saved = [f"{kind}.{outputs[3]}" for kind in decision.split("+")]

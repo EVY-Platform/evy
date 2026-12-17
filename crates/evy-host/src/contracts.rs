@@ -37,6 +37,10 @@ fn load<T: DeserializeOwned>((name, text): (&str, &str), validate: fn(&T) -> Res
     value
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "has the validator signature `load` takes"
+)]
 fn valid<T>(_: &T) -> Result<()> {
     Ok(())
 }
@@ -689,8 +693,8 @@ impl PreflightContract {
             self.envelope.version != self.envelope.verb,
             "the envelope fields must differ"
         );
-        every_name("verbs", &self.verbs, Verb::ALL)?;
-        every_name("outcomes", &self.outcomes, Outcome::ALL)?;
+        every_name("verbs", &self.verbs, &Verb::ALL)?;
+        every_name("outcomes", &self.outcomes, &Outcome::ALL)?;
         let reasons = [
             &self.reasons.no_active_turn,
             &self.reasons.unavailable,
@@ -706,7 +710,7 @@ impl PreflightContract {
 }
 
 /// A contract's list of words is exactly the wire names of `all`, in order.
-fn every_name<T: Serialize, const N: usize>(what: &str, got: &[String], all: [T; N]) -> Result<()> {
+fn every_name<T: Serialize>(what: &str, got: &[String], all: &[T]) -> Result<()> {
     let want: Vec<String> = all.iter().map(wire_name).collect();
     ensure!(got == want, "{what} must list every wire name in order");
     Ok(())
@@ -975,7 +979,7 @@ impl ScheduleQueries {
 pub struct SchedulesContract {
     /// The user text a scheduled turn sends: `{due}` (UTC) and the task `{text}`.
     pub prompt_template: String,
-    /// Accepted `start_local` formats (chrono), tried in order.
+    /// Accepted `start_local` formats, tried in order, in jiff's `strptime` syntax.
     pub start_formats: Vec<String>,
     /// Step of each recurring frequency.
     pub interval_hours: BTreeMap<Frequency, i64>,
@@ -987,6 +991,16 @@ impl SchedulesContract {
     fn validate(&self) -> Result<()> {
         placeholders(&self.prompt_template, &["due", "text"])?;
         ensure!(!self.start_formats.is_empty(), "no start formats");
+        for format in &self.start_formats {
+            // jiff must read back, as a date and time, what the format writes.
+            let written = jiff::civil::DateTime::default()
+                .strftime(format)
+                .to_string();
+            ensure!(
+                jiff::civil::DateTime::strptime(format, written).is_ok(),
+                "start format {format:?} is not one jiff can read back"
+            );
+        }
         for frequency in Frequency::ALL {
             let step = self.interval_hours.get(&frequency);
             match frequency {
@@ -1202,7 +1216,7 @@ pub(crate) struct FeatureField {
     #[serde(rename = "type")]
     pub kind: FeatureKind,
     /// Which trusted component supplies the fact.
-    #[allow(dead_code)] // provenance, audited by the training pipeline
+    #[allow(dead_code, reason = "provenance, audited by the training pipeline")]
     pub producer: String,
     pub values: Vec<String>,
     /// The value an absent fact takes. Absent evidence is never the same as verified absence.
@@ -1510,6 +1524,7 @@ mod tests {
     /// vocabulary, an unknown word and a renamed reason code are all build defects.
     #[test]
     fn contracts_permissions_table_is_complete_and_strict() {
+        type Change<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
         let edit = |change: &dyn Fn(&mut serde_json::Value)| -> Result<()> {
             let mut v = permissions_json();
             change(&mut v);
@@ -1520,7 +1535,6 @@ mod tests {
         let unknown = PERMISSIONS.vocabulary.unknown_category.clone();
         let resource = PERMISSIONS.resources.keys().next().unwrap().clone();
         let reason = wire_name(&Reason::OwnerProhibited);
-        type Change<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
         let cases: Vec<(&str, Change)> = vec![
             (
                 "missing effect",

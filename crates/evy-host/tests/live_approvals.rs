@@ -15,6 +15,8 @@
 //! the packaged gate staged, verified, sealed read-only and launched by the production adapters,
 //! asking a test stand-in for the host's permission route on the adapter credential.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use evy_host::contracts::PREFLIGHT;
 use evy_host::runtime::policy::{self, ToolGroup};
 use evy_host::runtime::{RuntimeKind, install};
@@ -24,10 +26,13 @@ use std::sync::LazyLock;
 use support::approval_probe::{EffectCounts, Meddle, PROBE};
 use support::permission_capture::Capture;
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "each binary uses a different part of the harness")]
 #[path = "support/approval_harness.rs"]
 mod harness;
-#[allow(dead_code)] // each binary uses a different part of the test helpers
+#[allow(
+    dead_code,
+    reason = "each binary uses a different part of the test helpers"
+)]
 mod support;
 use harness::*;
 
@@ -675,7 +680,7 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
-    let script = harness::Scripted::new(scenarios(kind));
+    let script = Scripted::new(scenarios(kind));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
     let runtimes = RuntimeGuard::new([&dir.path]);
@@ -763,7 +768,27 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     use support::scripted_model::ModelFixture;
     use support::timing::TIMING;
 
-    let script = harness::Scripted::new(scenarios(kind));
+    /// Until the turn ends; whether it was cancelled.
+    async fn turn_end(host: &mut EngineHandle) -> bool {
+        tokio::time::timeout(TIMING.live(), async {
+            loop {
+                match host.events.recv().await.expect("engine closed") {
+                    Event::TurnFinished { .. } => return false,
+                    Event::TurnFailed {
+                        cancelled, error, ..
+                    } => {
+                        assert!(cancelled, "the turn failed: {error}");
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("the turn ended")
+    }
+
+    let script = Scripted::new(scenarios(kind));
     let model = ModelFixture::start(script.clone()).await;
     let dir = Dir::new();
     let runtimes = RuntimeGuard::new([&dir.path]);
@@ -790,25 +815,6 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     let prompt = |host: &EngineHandle, name: &str| {
         send_prompt(host, None, &scenarios(kind)[name].prompt);
     };
-    /// Until the turn ends; whether it was cancelled.
-    async fn turn_end(host: &mut EngineHandle) -> bool {
-        tokio::time::timeout(TIMING.live(), async {
-            loop {
-                match host.events.recv().await.expect("engine closed") {
-                    Event::TurnFinished { .. } => return false,
-                    Event::TurnFailed {
-                        cancelled, error, ..
-                    } => {
-                        assert!(cancelled, "the turn failed: {error}");
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        })
-        .await
-        .expect("the turn ended")
-    }
     let gone = |pid: String| async move {
         let deadline = std::time::Instant::now() + TIMING.timeout();
         while alive(&pid) && std::time::Instant::now() < deadline {

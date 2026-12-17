@@ -9,7 +9,7 @@
 //!   [`Store::subscribe`] fires only after that transaction has committed, in commit order (the
 //!   lock is held until the records are announced, so the feed never reorders seqs).
 //! - `seq` is per origin and contiguous from 1; [`Store::insert_remote`] accepts only the next seq.
-//! - Record bodies over [`max_body_bytes`](crate::record::max_body_bytes) are rejected, local or remote.
+//! - Record bodies over [`max_body_bytes`] are rejected, local or remote.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -87,7 +87,7 @@ pub struct ConversationRow {
     pub turn_count: u64,
 }
 
-/// A stored turn plus the host that created it (for the "from <host>" tag in the chat).
+/// A stored turn plus the host that created it (for the `from <host>` tag in the chat).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TurnRow {
     pub turn: TurnBody,
@@ -137,7 +137,9 @@ pub struct Store {
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("path", &self.path).finish()
+        f.debug_struct("Store")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
     }
 }
 
@@ -168,7 +170,9 @@ impl Store {
     fn lock(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave a half-applied transaction (it rolls back
         // on drop), so a poisoned lock is still safe to use.
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Run `f` in one immediate transaction; on success commit, then announce the records it
@@ -236,7 +240,7 @@ impl Store {
                 turn.conversation_id
             );
         }
-        let (_, records) = self.write(|tx| {
+        let ((), records) = self.write(|tx| {
             let mut records = Vec::with_capacity(2);
             if let Some(c) = conversation {
                 records.extend(append_conversation_if_absent(tx, origin, c)?);
@@ -607,7 +611,7 @@ fn put_session_in(conn: &Connection, s: &RuntimeSession) -> Result<()> {
             s.runtime.as_str(),
             s.session_id,
             s.seen_hash,
-            s.dirty as i64
+            i64::from(s.dirty)
         ],
     )?;
     Ok(())

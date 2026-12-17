@@ -1,7 +1,7 @@
 //! Host configuration, data-directory layout, the single-process lock and the secret key.
 //!
 //! [`Settings`] is the resolved, immutable configuration snapshot: packaged defaults from
-//! `config/*.json` ([`defaults`]), overridden by the allowlisted environment variables
+//! `config/*.json` (`defaults`), overridden by the allowlisted environment variables
 //! ([`environment`]), validated and derived into URLs ([`endpoints`]) once, at the application
 //! boundary. [`HostConfig`] carries it; each component receives only the part it uses.
 //!
@@ -91,7 +91,7 @@ pub struct HostConfig {
     /// The browser the browser tools attach to, when not the owner's own (tests attach to a
     /// throwaway browser profile).
     pub browser: Option<crate::runtime::browser::BrowserChoice>,
-    /// The folder holding the pinned CatBoost library, when not the data folder's own
+    /// The folder holding the pinned `CatBoost` library, when not the data folder's own
     /// (`classifier.library`). Tests share the one `scripts/fetch-classifier.sh` downloads.
     pub classifier_library: Option<PathBuf>,
 }
@@ -115,6 +115,7 @@ impl HostConfig {
     }
 
     /// Use a resolved snapshot (from [`Settings::resolve`]).
+    #[must_use]
     pub fn with_settings(mut self, settings: Settings) -> Self {
         self.settings = Arc::new(settings);
         self
@@ -156,14 +157,14 @@ pub struct Settings {
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
 }
 
-/// The `classifier` section of `config/host.json`: the CatBoost permission classifier, which
+/// The `classifier` section of `config/host.json`: the `CatBoost` permission classifier, which
 /// scores every native operation. Relative paths are inside the data directory. A missing native
 /// library or a bundle that fails its checks leaves the decision table alone in charge; nothing
 /// turns the classifier off.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClassifierSettings {
-    /// The folder holding the pinned CatBoost model library for this platform, loaded at
+    /// The folder holding the pinned `CatBoost` model library for this platform, loaded at
     /// runtime ([`HostConfig::classifier_library`] can name another).
     pub library: PathBuf,
     /// Bound on one prediction, queueing included. A later result is dropped.
@@ -774,7 +775,7 @@ impl DataLayout {
         create_private_dir(&self.permissions_dir())
     }
 
-    /// Take the single-process lock (`host.lock`). See [`HostLock::acquire`].
+    /// Take the single-process lock (`host.lock`). See `HostLock::acquire`.
     pub fn lock(&self) -> Result<HostLock> {
         HostLock::acquire(&self.lock_file())
     }
@@ -864,7 +865,7 @@ fn parse_secret_key(path: &Path, text: &str) -> Result<SecretKey> {
         .with_context(|| format!("{} is not hex", path.display()))?;
     let bytes: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| anyhow!("{} must hold 32 bytes", path.display()))?;
+        .map_err(|_wrong_length| anyhow!("{} must hold 32 bytes", path.display()))?;
     Ok(SecretKey::from_bytes(&bytes))
 }
 
@@ -1157,6 +1158,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::string_slice, reason = "a host id is ASCII hex")]
     fn secret_key_round_trips_with_mode_0600() {
         let case = &FX.secret_key;
         let tmp = tempfile::tempdir().unwrap();

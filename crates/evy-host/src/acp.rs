@@ -35,7 +35,7 @@
 //! - Updates outside any operation and unknown update variants go to the log sink only.
 //! - A `session/request_permission` for a live prompt goes to that prompt's stream as
 //!   [`TurnEvent::PermissionRequested`] and waits for [`AcpConnection::resolve_permission`]
-//!   (see [`permission`]). Every stream event is pushed with the state lock held, and a request
+//!   (see the `permission` module). Every stream event is pushed with the state lock held, and a request
 //!   is retired in the same critical section that ends its prompt, so a decision racing the
 //!   prompt's response either answers the request or learns that the prompt ended, never both,
 //!   and nothing follows `Done`. A request past the pending limit is not registered: the stream
@@ -93,7 +93,7 @@ pub struct AgentInfo {
     pub version: String,
     pub protocol_version: u32,
     /// `agentCapabilities` as sent on the wire (e.g. `loadSession`, `sessionCapabilities`).
-    pub capabilities: serde_json::Value,
+    pub capabilities: Value,
 }
 
 /// One ordered stream per prompt. `Done` is always last; nothing follows it, and the stream always
@@ -549,6 +549,10 @@ impl AcpConnection {
     /// Answer the permission request `key` names: once, with one of the options it offers or
     /// with the ACP `cancelled` outcome. Never blocks. Fails, sending nothing, if the request is
     /// not waiting any more (see [`ResolveError`]); a second call for one key always fails.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API: each reply is given once, so the caller hands it over"
+    )]
     pub fn resolve_permission(
         &self,
         key: &RequestKey,
@@ -640,7 +644,12 @@ impl AcpConnection {
     }
 
     fn kill_child(&self) {
-        if let Some(kill) = self.kill.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(kill) = self
+            .kill
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
             let _ = kill.send(());
         }
     }
@@ -663,9 +672,9 @@ impl AcpConnection {
             state.pending.insert(id, pending);
             id
         };
-        self.send_line(
-            json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method, "params": params}),
-        );
+        let mut request = json!({"jsonrpc": RPC.jsonrpc, "id": id, "method": method});
+        request["params"] = params;
+        self.send_line(&request);
         Ok(())
     }
 
@@ -675,7 +684,7 @@ impl AcpConnection {
         finish_call(method, rx.await, &self.shared)
     }
 
-    fn send_line(&self, message: Value) {
+    fn send_line(&self, message: &Value) {
         // Fails only after stdin was closed; the dispatcher then fails whatever is pending.
         let _ = self.out.send(Outgoing::Line(message.to_string()));
     }
@@ -708,7 +717,9 @@ impl Shared {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -885,7 +896,7 @@ impl Dispatcher {
                         .as_mut()
                         .reset(tokio::time::Instant::now() + self.shared.settings.drain_after_exit);
                 }
-                _ = &mut drain_deadline => break, // exited but stdout held open elsewhere
+                () = &mut drain_deadline => break, // exited but stdout held open elsewhere
             }
         }
         let reason = match exit_reason {
@@ -933,24 +944,23 @@ impl Dispatcher {
         if line.is_empty() {
             return;
         }
-        let message: Value = match serde_json::from_str(line) {
-            Ok(Value::Object(map)) => Value::Object(map),
-            _ => {
-                self.log.warn(
-                    Component::Acp,
-                    format!(
-                        "agent stdout line is not JSON-RPC, skipped: {}",
-                        clip(line, self.shared.settings.limits.clip_bytes)
-                    ),
-                );
-                return;
-            }
+        let message: Value = if let Ok(Value::Object(map)) = serde_json::from_str(line) {
+            Value::Object(map)
+        } else {
+            self.log.warn(
+                Component::Acp,
+                format!(
+                    "agent stdout line is not JSON-RPC, skipped: {}",
+                    clip(line, self.shared.settings.limits.clip_bytes)
+                ),
+            );
+            return;
         };
         let method = message.get("method").and_then(Value::as_str);
         let id = message.get("id").filter(|id| !id.is_null());
         match (method, id) {
             (Some(method), Some(id)) => {
-                self.handle_request(method, id.clone(), &message, line.len())
+                self.handle_request(method, id, &message, line.len());
             }
             (Some(method), None) => self.handle_notification(method, &message),
             (None, Some(id)) => self.handle_response(id, &message),
@@ -1048,7 +1058,7 @@ impl Dispatcher {
         }
     }
 
-    fn handle_request(&self, method: &str, id: Value, message: &Value, wire_bytes: usize) {
+    fn handle_request(&self, method: &str, id: &Value, message: &Value, wire_bytes: usize) {
         if method == ACP.methods.request_permission {
             return self.handle_permission(id, message, wire_bytes);
         }
@@ -1068,7 +1078,7 @@ impl Dispatcher {
     /// it `cancelled` at once. Never waits: the answer comes later through
     /// [`AcpConnection::resolve_permission`]. Only the session id, the request key and the tool
     /// kind are logged.
-    fn handle_permission(&self, id: Value, message: &Value, wire_bytes: usize) {
+    fn handle_permission(&self, id: &Value, message: &Value, wire_bytes: usize) {
         let limits = &self.shared.settings.limits;
         let method = &ACP.methods.request_permission;
         let params = message.get("params").unwrap_or(&Value::Null);
@@ -1079,7 +1089,7 @@ impl Dispatcher {
         let refuse = || {
             let _ = self
                 .out
-                .send(Outgoing::Line(permission::cancelled(&id).to_string()));
+                .send(Outgoing::Line(permission::cancelled(id).to_string()));
         };
 
         // Registration, the stream event and retirement share this lock and the prompt's stream.
@@ -1096,7 +1106,7 @@ impl Dispatcher {
             );
             return;
         };
-        let Some(wire_id) = WireId::from_value(&id, limits.clip_bytes) else {
+        let Some(wire_id) = WireId::from_value(id, limits.clip_bytes) else {
             drop(state);
             refuse();
             self.log.warn(
@@ -1303,19 +1313,20 @@ impl Dispatcher {
                     }
                 }
             }
-            "usage_update" => match (
-                update.get("used").and_then(Value::as_u64),
-                update.get("size").and_then(Value::as_u64),
-            ) {
-                (Some(used), Some(size)) => Some(TurnEvent::Usage { used, size }),
-                _ => {
+            "usage_update" => {
+                if let (Some(used), Some(size)) = (
+                    update.get("used").and_then(Value::as_u64),
+                    update.get("size").and_then(Value::as_u64),
+                ) {
+                    Some(TurnEvent::Usage { used, size })
+                } else {
                     self.log.warn(
                         Component::Acp,
                         format!("malformed usage_update ignored: {update}"),
                     );
                     None
                 }
-            },
+            }
             _ => {
                 // Known variants we do not stream (plans, user chunks, …) are
                 // routine; anything the v1 schema does not know is worth a warning.
@@ -1349,7 +1360,7 @@ async fn watch_reader(
     ended: oneshot::Receiver<()>,
 ) {
     tokio::select! {
-        _ = stream.closed() => {}
+        () = stream.closed() => {}
         _ = ended => return,
     }
     // Not kept past this point: the stream ends when its last sender is dropped.
@@ -1391,6 +1402,10 @@ fn tool_payload(value: Option<&Value>, max_bytes: usize) -> Option<Value> {
 }
 
 /// Shortens long wire text for display or logging.
+#[expect(
+    clippy::string_slice,
+    reason = "the loop above stops on a char boundary"
+)]
 fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
@@ -1534,7 +1549,10 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct File {
         unit: Fixture,
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "deserialized only to accept the other test's data"
+        )]
         connection: serde::de::IgnoredAny,
     }
 
@@ -1656,7 +1674,7 @@ mod tests {
 
     impl Wire {
         /// The agent says `message`.
-        fn feed(&self, message: Value) {
+        fn feed(&self, message: &Value) {
             self.dispatcher.handle_line(&message.to_string());
         }
 
@@ -1687,7 +1705,7 @@ mod tests {
 
         /// The agent asks for permission under `id`.
         fn ask(&self, id: &Value, params: &Value) {
-            self.feed(json!({
+            self.feed(&json!({
                 "jsonrpc": RPC.jsonrpc,
                 "id": id,
                 "method": ACP.methods.request_permission,
@@ -1697,7 +1715,7 @@ mod tests {
 
         /// The agent answers the client's request `id`.
         fn respond(&self, id: &Value, result: &Value) {
-            self.feed(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result}));
+            self.feed(&json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result}));
         }
 
         fn log_text(&mut self) -> String {
@@ -1910,7 +1928,7 @@ mod tests {
         assert_eq!(
             seen(&mut rx),
             [
-                TurnEvent::PermissionWithdrawn(request.key.clone()),
+                TurnEvent::PermissionWithdrawn(request.key),
                 TurnEvent::Done(TurnOutcome::EndTurn)
             ]
         );
@@ -1958,10 +1976,7 @@ mod tests {
         w.ask(&p.ids.number, &p.request);
         let first = asked(&mut rx);
         w.ask(&p.ids.number, &p.request);
-        assert_eq!(
-            seen(&mut rx),
-            [TurnEvent::PermissionWithdrawn(first.key.clone())]
-        );
+        assert_eq!(seen(&mut rx), [TurnEvent::PermissionWithdrawn(first.key)]);
         let written = w.written();
         assert_eq!(written.len(), 2, "{written:?}");
         assert!(is_cancel_of(&written[0], &p.session), "{written:?}");

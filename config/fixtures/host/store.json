@@ -17,6 +17,13 @@
   },
   "history_hash_hex_len": 64,
   "subscribe_capacity": 1,
+  "merge": {
+    "cases": 64,
+    "records": [1, 20],
+    "duplicates": 10,
+    "times": 4,
+    "record_id": "{origin}-{seq}"
+  },
   "faults": {
     "fail_turns": "CREATE TRIGGER fail_turns BEFORE INSERT ON turns\n BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
     "clear_fail_turns": "DROP TRIGGER fail_turns;",

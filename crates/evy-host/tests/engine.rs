@@ -7,6 +7,8 @@
 //! Fault injection into the store (a failing `selected_runtime` write) uses a trigger installed
 //! through a second `rusqlite::Connection` on `<data-dir>/evy.db` (see `tests/store.rs`).
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -43,9 +45,10 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
+use support::integrity;
 use support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
@@ -438,13 +441,9 @@ impl Fakes {
     }
 
     fn adapters(&self) -> HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> {
-        HashMap::from([
-            (RuntimeKind::Pi, self.pi.clone() as Arc<dyn RuntimeAdapter>),
-            (
-                RuntimeKind::Hermes,
-                self.hermes.clone() as Arc<dyn RuntimeAdapter>,
-            ),
-        ])
+        let pi: Arc<dyn RuntimeAdapter> = self.pi.clone();
+        let hermes: Arc<dyn RuntimeAdapter> = self.hermes.clone();
+        HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)])
     }
 }
 
@@ -470,6 +469,18 @@ impl HostFixture {
     async fn ready(&self) -> Host {
         Host::ready(&self.dir, &self.fakes, Opts::default()).await
     }
+
+    fn assert_intact(&self) {
+        assert_intact(&self.dir);
+    }
+}
+
+/// SQLite's checks on the store and the permission database in the data dir `dir`, once a
+/// test has written records.
+fn assert_intact(dir: &Path) {
+    let layout = DataLayout::new(dir);
+    integrity::assert_intact(&layout.db());
+    integrity::assert_intact(&layout.permissions_db());
 }
 
 struct Opts {
@@ -672,8 +683,8 @@ impl Host {
         match waited {
             Ok(Ok(s)) => s,
             Ok(Err(_)) => panic!("snapshot closed while waiting for {what}"),
-            Err(_) => panic!(
-                "timed out waiting for {what}; snapshot: {:#?}; events: {:#?}",
+            Err(elapsed) => panic!(
+                "timed out waiting for {what} ({elapsed}); snapshot: {:#?}; events: {:#?}",
                 self.snapshot.borrow(),
                 self.tail()
             ),
@@ -971,6 +982,7 @@ fn read_sync_addrs(dir: &Path) -> Vec<SocketAddr> {
     addrs
 }
 
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
@@ -1116,6 +1128,7 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     let log = std::fs::read_to_string(DataLayout::new(&fixture.dir).host_log()).unwrap();
     assert!(log.contains("engine: turn"), "{log}");
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1141,6 +1154,7 @@ async fn second_prompt_reuses_the_native_session() {
     assert_eq!(after.seen_hash, Store::history_hash(&host.turn_ids(&conv)));
     assert_eq!(host.turn_ids(&conv).len(), 2);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1229,6 +1243,7 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
         FX.prompts.greeting
     );
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1265,6 +1280,7 @@ async fn a_failing_import_is_retried_under_a_new_session_id() {
     );
     assert_eq!(host.turn_ids(&conv).len(), 2);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1303,6 +1319,7 @@ async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
         imports[1].session_id
     );
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1354,6 +1371,7 @@ async fn hot_swap_keeps_the_conversation_in_both_directions() {
     assert_eq!(fakes.pi.starts(), 2);
     assert_eq!(fakes.hermes.stops(), 1);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1396,6 +1414,7 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].runtime, RuntimeKind::Pi);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1426,6 +1445,7 @@ async fn a_turn_finishing_as_drain_begins_is_committed_before_the_old_runtime_st
     assert_eq!(*turns_at_stop.lock().unwrap(), Some(1));
     assert_eq!(host.turn_ids(&conv).len(), 1);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1467,6 +1487,7 @@ async fn switching_to_the_selected_runtime_is_a_no_op() {
     assert_eq!(fakes.pi.agent_pid(), Some(pid));
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1495,6 +1516,7 @@ async fn a_second_switch_request_is_refused_while_one_runs() {
     assert_eq!(fakes.hermes.starts(), 1);
     assert_eq!(host.snap().selected_runtime, RuntimeKind::Hermes);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1531,6 +1553,7 @@ async fn a_failing_target_start_rolls_back_to_the_previous_runtime() {
     assert_eq!(reply.runtime, RuntimeKind::Pi);
     assert_eq!(reply.ok(), FX.recall.code.answer);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// A failed stop of the old runtime fails the switch before the target starts; Pi comes back with
@@ -1603,6 +1626,7 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
     assert_eq!(on_hermes.runtime, RuntimeKind::Hermes);
     assert_eq!(on_hermes.ok(), FX.recall.code.answer);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// Rollback still restarts Pi when stopping the never-started target fails (warn-and-continue).
@@ -1635,6 +1659,7 @@ async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails(
         RuntimeKind::Pi
     );
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// Stop of the old runtime fails, then the rollback start fails: nothing is left running.
@@ -1698,6 +1723,7 @@ async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     assert_eq!(fakes.pi.starts(), 2, "a failed rollback is not retried");
     assert_eq!(fakes.hermes.starts(), 0);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1729,6 +1755,7 @@ async fn a_failing_target_prepare_changes_nothing() {
     // A later switch works.
     host.switch(RuntimeKind::Hermes).await;
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1769,6 +1796,7 @@ async fn a_failing_selection_write_rolls_back() {
     );
     host.switch(RuntimeKind::Hermes).await;
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// Rollback could not stop the target that had started, so it may still run: quitting stops it
@@ -1926,6 +1954,7 @@ async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
         "the crashed turn left the row dirty"
     );
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1959,6 +1988,7 @@ async fn failed_restarts_back_off_then_fail_and_restart_runtime_recovers() {
     assert_eq!(fakes.pi.starts(), backoff.attempts + 2);
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1991,6 +2021,7 @@ async fn restart_runtime_replaces_the_connection() {
     );
     assert!(fakes.pi.imports().is_empty());
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2076,6 +2107,7 @@ async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimpor
     assert_eq!(ids(&imports[0].turns), canonical);
     assert_ne!(imports[0].session_id, row.session_id);
     host.shutdown().await;
+    assert_intact(&tmp.path().join(&FX.layout.host));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2121,6 +2153,7 @@ async fn host_death_before_the_commit_discards_the_reply() {
         FX.recall.code.answer
     );
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2147,6 +2180,7 @@ async fn host_death_after_the_commit_keeps_the_turn_once_and_restart_loads_it() 
     assert!(fixture.fakes.pi.imports().is_empty());
     assert_eq!(host.turn_ids(&conv).len(), 2);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// A restart under another model keeps the canonical history but never reuses a native session
@@ -2205,6 +2239,7 @@ async fn a_model_change_on_restart_reimports_instead_of_reusing_a_session() {
     host.prompt(Some(&conv), &FX.recall.code.ask).await.ok();
     assert_eq!(fakes.pi.imports().len(), 1);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2234,6 +2269,7 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     let mut host = fixture.ready().await;
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// `evy --data-dir target/dev-hosts/a` passes a relative path; runtime launches and gate configs
@@ -2264,6 +2300,7 @@ async fn a_relative_data_dir_is_made_absolute() {
     );
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
+    assert_intact(&absolute);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2557,6 +2594,9 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     a.shutdown().await;
     s.shutdown().await;
     c.shutdown().await;
+    for dir in [dir_s, dir_a, dir_c] {
+        assert_intact(dir);
+    }
 }
 
 /// Two engines on loopback. B has the lower ID, so B dials A at A's `sync.addr`.
@@ -2591,12 +2631,11 @@ async fn synced_pair(
         },
     )
     .await;
-    let addrs: Vec<std::net::SocketAddr> =
-        std::fs::read_to_string(DataLayout::new(&dir_a).sync_addr())
-            .expect("sync.addr written")
-            .lines()
-            .map(|l| l.parse().unwrap())
-            .collect();
+    let addrs: Vec<SocketAddr> = std::fs::read_to_string(DataLayout::new(&dir_a).sync_addr())
+        .expect("sync.addr written")
+        .lines()
+        .map(|l| l.parse().unwrap())
+        .collect();
     assert!(!addrs.is_empty());
 
     let mut sync_b = SyncConfig::local_test(&FX.hosts.b);
@@ -2683,6 +2722,8 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     assert_eq!(fakes_b.hermes.stops(), 1);
     lock_released(&dir_a, "A's lock released").await;
     lock_released(&dir_b, "B's lock released").await;
+    assert_intact(&dir_a);
+    assert_intact(&dir_b);
 }
 
 fn schedule_for(host: &Host, frequency: Frequency, baseline: i64, due: i64) -> Schedule {
@@ -2746,7 +2787,8 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
         connectivity: Connectivity::Wifi,
         ..rank_a
     };
-    let (mut a, mut b, _, _, _, _) = synced_pair(tmp.path(), Some(rank_a), Some(rank_b)).await;
+    let (mut a, mut b, _, _, dir_a, dir_b) =
+        synced_pair(tmp.path(), Some(rank_a), Some(rank_b)).await;
     assert!(a.snap().host_id > b.snap().host_id);
     let now = now_ms();
     let schedule = schedule_for(
@@ -2791,6 +2833,8 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
     }
     a.shutdown().await;
     b.shutdown().await;
+    assert_intact(&dir_a);
+    assert_intact(&dir_b);
 }
 
 /// A host with a peer waits up to the peer startup grace for the peer's first offer. When the
@@ -2853,6 +2897,7 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
     assert!(waited >= grace, "ran {waited} ms after opening");
     assert!(waited < grace + late_by, "ran {waited} ms after opening");
     host.shutdown().await;
+    assert_intact(&tmp.path().join(&FX.layout.host));
 }
 
 #[tokio::test]
@@ -2927,6 +2972,7 @@ async fn one_answer_settles_every_missed_run_with_one_catch_up() {
     assert_eq!(skipped.count() as i64, missed.hours);
     let latest = host.store.run(ran).unwrap().unwrap();
     assert!(matches!(latest.state, RunState::Completed { .. }));
+    fixture.assert_intact();
 }
 
 #[tokio::test]
@@ -2967,6 +3013,7 @@ async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() 
             .iter()
             .any(|event| matches!(event, Event::TurnStarted { .. }))
     );
+    fixture.assert_intact();
 }
 
 #[tokio::test]
@@ -2994,6 +3041,7 @@ async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
     assert_eq!(runs.len(), 1);
     assert!(matches!(runs[0].state, RunState::Completed { .. }));
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test]
@@ -3094,6 +3142,7 @@ async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
     assert_eq!(schedule.prompt, data.daily["prompt"].as_str().unwrap());
     assert_eq!(schedule.revision, data.removed_revision);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// `config/fixtures/host/tools.json`: the bodies a runtime's gate sends on the permission route.
@@ -3194,6 +3243,7 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     assert_eq!(host.store.schedules().unwrap(), [schedule]);
     assert_eq!(host.store.runs().unwrap().len(), 1);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// Two engines in one process, each on its own deliberately small settings: titles, retries and
@@ -3260,6 +3310,8 @@ async fn two_engines_keep_their_own_operational_settings() {
     assert_eq!(fakes_b.pi.starts(), tuning.b.restart_attempts as usize + 1);
 
     tokio::join!(a.shutdown(), b.shutdown());
+    assert_intact(&dir_a);
+    assert_intact(&dir_b);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3717,6 +3769,21 @@ async fn approval_remember_then_decline_saves_nothing() {
 
 #[tokio::test]
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
+    use evy_host::api::RevokeOutcome;
+    async fn revoke(host: &mut Host, id: &str) -> RevokeOutcome {
+        host.send(Command::RevokeGrant {
+            grant: id.to_owned(),
+        });
+        let Event::GrantRevoked { grant, outcome } = host
+            .wait_event(|e| matches!(e, Event::GrantRevoked { .. }))
+            .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(grant, id);
+        outcome
+    }
+
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
     gate.list_pages().await;
@@ -3748,20 +3815,6 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     assert!(proceeds(&covered), "{covered}");
     assert!(host.snap().pending_approvals.is_empty());
 
-    use evy_host::api::RevokeOutcome;
-    async fn revoke(host: &mut Host, id: &str) -> RevokeOutcome {
-        host.send(Command::RevokeGrant {
-            grant: id.to_owned(),
-        });
-        let Event::GrantRevoked { grant, outcome } = host
-            .wait_event(|e| matches!(e, Event::GrantRevoked { .. }))
-            .await
-        else {
-            unreachable!()
-        };
-        assert_eq!(grant, id);
-        outcome
-    }
     let grants = host.snap().grants;
     let (first, second) = (&grants[0].id, &grants[1].id);
     let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
@@ -4179,7 +4232,7 @@ async fn approval_intent_never_runs_on_a_scheduled_turn() {
         intent: Some(script),
         ..Opts::default()
     };
-    let (_fixture, mut host) = approval_host(opts).await;
+    let (fixture, mut host) = approval_host(opts).await;
     let chat = scheduled_turn(&mut host).await.conversation_id;
     let gate = host.gate_for(&chat).await;
     // The step is decided at once, without waiting for an extraction that never starts.
@@ -4190,6 +4243,7 @@ async fn approval_intent_never_runs_on_a_scheduled_turn() {
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("expired")));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// A failed extraction (no answer, a malformed reply, evidence that is not the owner's words, a
@@ -4745,7 +4799,7 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
         settings: Some(short_approvals()),
         ..Opts::default()
     };
-    let (_fixture, mut host) = approval_host(opts).await;
+    let (fixture, mut host) = approval_host(opts).await;
     let chat = scheduled_turn(&mut host).await.conversation_id;
     let gate = host.gate_for(&chat).await;
     let waiting = gate.ask("page", call("bank_page"));
@@ -4761,6 +4815,7 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.turn_ids(&chat).is_empty());
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test]
@@ -4811,6 +4866,7 @@ async fn approval_a_restart_forgets_the_pending_question() {
     assert!(host.snap().grants.is_empty());
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 #[tokio::test]
@@ -4923,6 +4979,7 @@ async fn approval_a_native_request_on_its_own_is_the_owners_choice() {
     assert_eq!(reply.ok(), refused);
     assert!(host.snap().grants.is_empty());
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4968,6 +5025,7 @@ async fn history_lists_saved_chats_before_the_runtime_is_ready() {
     prepare.notify_one();
     host.wait_ready(RuntimeKind::Pi).await;
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// A chat whose first turn is still streaming has no saved record yet: opening it is not an
@@ -5053,6 +5111,7 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
         }]
     );
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// A held read delays only the queries behind it: the engine runs a whole turn meanwhile, the
@@ -5096,6 +5155,7 @@ async fn history_holds_a_read_skips_a_dropped_reply_and_answers_later_queries() 
     gate.release_one();
     assert_eq!(host.list().await.len(), 1);
     host.shutdown().await;
+    fixture.assert_intact();
 }
 
 /// Stopping with a read held and another queued: the running read is awaited before the lock
@@ -5178,4 +5238,5 @@ async fn history_senders_dropped_while_running_leave_prompts_working() {
     );
     host.shutdown().await;
     lock_released(&fixture.dir, "the lock released").await;
+    fixture.assert_intact();
 }

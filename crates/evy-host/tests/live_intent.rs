@@ -24,6 +24,8 @@
 //!   the turn. With `EVY_INTENT_SPLIT=tune`, only that split's cases run (for tuning without
 //!   seeing `final`); the header records the split.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -34,7 +36,7 @@ use evy_host::intent_benchmark as bench;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{percentile, unload_model};
 
@@ -217,7 +219,7 @@ async fn live_intent_benchmark() {
     let probe = bench::probe(&settings).await;
     let (prompt_version, schema_version) = bench::versions();
     let system = sysinfo::System::new_all().ok();
-    let cpus = system.as_ref().map(|s| s.cpus());
+    let cpus = system.as_ref().map(sysinfo::System::cpus);
     let cpu = cpus.and_then(|c| c.first()).map(|c| c.brand().to_owned());
     let mut header = json!({
         "model": model,

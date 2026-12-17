@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -16,7 +16,7 @@ use crate::config::{Component, SchedulerSettings};
 use crate::host_rank::{HostRank, select_host};
 use crate::record::{ConversationBody, format_utc_ms, new_id, now_ms};
 use crate::runtime::RuntimeKind;
-use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus};
+use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone};
 use crate::store::Store;
 use crate::sync::SchedulerOffer;
 use crate::tools::{Change, Tool, ToolRequest};
@@ -140,7 +140,7 @@ impl Core {
             && !self
                 .switch
                 .as_ref()
-                .is_some_and(|switch| switch.admission_closed())
+                .is_some_and(super::switch::Switch::admission_closed)
     }
 
     /// The local and remote hosts make the same choice from their current live offers. Wait for
@@ -149,7 +149,7 @@ impl Core {
         let peers = self
             .sync
             .as_ref()
-            .map_or_else(Vec::new, |sync| sync.scheduler_peers());
+            .map_or_else(Vec::new, super::super::sync::SyncService::scheduler_peers);
         let rank = self.can_dispatch_schedules().then(|| {
             self.host_rank
                 .borrow()
@@ -446,14 +446,19 @@ impl Core {
         let change = match tool {
             Tool::Time => {
                 let zone = host_time_zone();
-                let local = zone.and_then(|zone| {
-                    DateTime::<Utc>::from_timestamp_millis(now)
-                        .map(|time| time.with_timezone(&zone).to_rfc3339())
+                // RFC 3339 with the zone's numeric offset, rounded to the minute.
+                let local = zone.as_ref().and_then(|zone| {
+                    let instant = Timestamp::from_millisecond(now).ok()?;
+                    Some(
+                        instant
+                            .display_with_offset(zone.to_offset(instant))
+                            .to_string(),
+                    )
                 });
                 return Ok(json!({
                     "utc": format_utc_ms(now),
                     "local": local,
-                    "time_zone": zone.map(|zone| zone.name()),
+                    "time_zone": zone.as_ref().and_then(TimeZone::iana_name),
                 }));
             }
             Tool::List => {
@@ -512,7 +517,7 @@ fn apply_change(
                 start_local: input.starts_at,
                 timezone: input
                     .time_zone
-                    .or_else(|| host_time_zone().map(|zone| zone.name().to_owned()))
+                    .or_else(|| host_time_zone()?.iana_name().map(str::to_owned))
                     .context("The host time zone is unavailable. Supply an IANA time_zone.")?,
             };
             let due = recurrence
@@ -616,8 +621,8 @@ struct ScheduleInput {
     recurrence: Frequency,
 }
 
-fn host_time_zone() -> Option<Tz> {
-    iana_time_zone::get_timezone().ok()?.parse().ok()
+fn host_time_zone() -> Option<TimeZone> {
+    time_zone(&iana_time_zone::get_timezone().ok()?)
 }
 
 #[derive(Deserialize)]

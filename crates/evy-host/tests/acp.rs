@@ -7,6 +7,8 @@
 //! fake agent's keywords and scripted texts come from `config/fixtures/host/fake.json` ([`FAKE`]),
 //! and the generic waits from the shared test defaults ([`TIMING`]).
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -164,7 +166,10 @@ struct LateReply {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "deserialized only to accept the other test's data"
+    )]
     unit: serde::de::IgnoredAny,
     connection: Fixture,
 }
@@ -847,7 +852,7 @@ async fn permission_requests_over_the_cap_cancel_the_prompt() {
 #[tokio::test]
 async fn permission_two_requests_within_a_raised_cap() {
     let settings = evy_host::config::Settings::defaults_with(|o| {
-        o.limits.acp.pending_permissions = FX.permission.raised_cap
+        o.limits.acp.pending_permissions = FX.permission.raised_cap;
     })
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -929,7 +934,7 @@ async fn permission_decision_races_the_final_response() {
         match decided {
             Ok(()) => assert!(withdrawn(&events).is_empty(), "round {round}: {events:?}"),
             Err(ResolveError::PromptEnded) => {
-                assert_eq!(withdrawn(&events), [&request.key], "round {round}")
+                assert_eq!(withdrawn(&events), [&request.key], "round {round}");
             }
             Err(other) => panic!("round {round}: {other:?}"),
         }
@@ -1159,6 +1164,7 @@ async fn child_exit_mid_prompt_fails_turn_and_resolves_closed() {
     a.conn.shutdown(t()).await;
 }
 
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn process_exists(pid: i32) -> bool {
     // SAFETY: signal 0 only checks for existence; a zombie still exists, so this also proves
     // the child was reaped.
@@ -1229,7 +1235,7 @@ async fn spawn_fails_cleanly() {
 async fn configured_initialize_timeout_bounds_a_silent_agent() {
     let (log, _logs) = LogSink::channel();
     let settings = evy_host::config::Settings::defaults_with(|o| {
-        o.timing.operation_timeout = FX.timeouts.initialize_timeout
+        o.timing.operation_timeout = FX.timeouts.initialize_timeout;
     })
     .unwrap();
     let (program, args) = FX.commands.silent.split_first().unwrap();

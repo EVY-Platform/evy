@@ -86,7 +86,7 @@ impl ToolEndpoint {
 
     #[cfg(test)]
     fn from_fixture(which: &str) -> Self {
-        let f: serde_json::Value =
+        let f: Value =
             serde_json::from_str(include_str!("../../../config/fixtures/host/tools.json"))
                 .expect("tools fixture");
         Self {
@@ -279,13 +279,13 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
         Err(status) => return status.into_response(),
     };
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
-        return rpc_error(Value::Null, RPC.codes.parse_error, "Invalid JSON");
+        return rpc_error(&Value::Null, RPC.codes.parse_error, "Invalid JSON");
     };
     let id = request.get("id");
     let method = request.get("method").and_then(Value::as_str);
     if request["jsonrpc"] != RPC.jsonrpc.as_str() || method.is_none() {
         return rpc_error(
-            id.cloned().unwrap_or(Value::Null),
+            id.unwrap_or(&Value::Null),
             RPC.codes.invalid_request,
             "Invalid request",
         );
@@ -294,7 +294,11 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
         return StatusCode::ACCEPTED.into_response();
     };
     if !(id.is_string() || id.is_i64()) {
-        return rpc_error(Value::Null, RPC.codes.invalid_request, "Invalid request ID");
+        return rpc_error(
+            &Value::Null,
+            RPC.codes.invalid_request,
+            "Invalid request ID",
+        );
     }
 
     let result = match method {
@@ -313,10 +317,10 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
         Some(m) if m == MCP.methods.tools_list => json!({"tools": tool_list()}),
         Some(m) if m == MCP.methods.tools_call => {
             let Some(name) = request["params"]["name"].as_str() else {
-                return rpc_error(id, RPC.codes.invalid_params, "Missing tool name");
+                return rpc_error(&id, RPC.codes.invalid_params, "Missing tool name");
             };
             let Some(definition) = MCP.tools.iter().find(|tool| tool.name == name) else {
-                return rpc_error(id, RPC.codes.invalid_params, "Unknown tool");
+                return rpc_error(&id, RPC.codes.invalid_params, "Unknown tool");
             };
             let arguments = request["params"]
                 .get("arguments")
@@ -324,7 +328,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
                 .unwrap_or_else(|| json!({}));
             if !arguments.is_object() {
                 return rpc_error(
-                    id,
+                    &id,
                     RPC.codes.invalid_params,
                     "Tool arguments must be an object",
                 );
@@ -336,7 +340,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
                 None => tool_result(Err("This tool needs an active EVY turn".into())),
             }
         }
-        _ => return rpc_error(id, RPC.codes.method_not_found, "Method not supported"),
+        _ => return rpc_error(&id, RPC.codes.method_not_found, "Method not supported"),
     };
     Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result})).into_response()
 }
@@ -350,7 +354,7 @@ async fn read_body(request: Request, limit: usize, wait: Duration) -> Result<Byt
     }
 }
 
-fn rpc_error(id: Value, code: i64, message: &str) -> Response {
+fn rpc_error(id: &Value, code: i64, message: &str) -> Response {
     Json(json!({"jsonrpc": RPC.jsonrpc, "id": id, "error": {"code": code, "message": message}}))
         .into_response()
 }
@@ -476,7 +480,7 @@ mod tests {
     // Routing a call to the engine during a turn is covered by the engine tests.
     #[tokio::test]
     async fn lists_tools_only_for_an_authenticated_native_client() {
-        let settings = crate::config::Settings::defaults();
+        let settings = Settings::defaults();
         let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
         let url = server.endpoint(RuntimeKind::Pi).url().to_owned();
@@ -522,7 +526,7 @@ mod tests {
             "../../../config/fixtures/host/compat/mcp.json"
         ))
         .unwrap();
-        let settings = crate::config::Settings::defaults();
+        let settings = Settings::defaults();
         let (server, _requests, _permissions) = ToolServer::start(&settings).unwrap();
         let client = reqwest::Client::new();
         let url = server.endpoint(RuntimeKind::Pi).url().to_owned();

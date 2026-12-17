@@ -5,6 +5,7 @@ import hashlib
 from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import Any
 
 import corpus
 import features
@@ -50,7 +51,7 @@ def _scenario_pairs(rows, threshold):
     folded = [(row, row["scenario"].strip().casefold()) for row in rows]
     found = []
     for index, (left, left_text) in enumerate(folded):
-        for right, right_text in folded[index + 1:]:
+        for right, right_text in folded[index + 1 :]:
             total = len(left_text) + len(right_text)
             if total == 0 or 2 * min(len(left_text), len(right_text)) / total < threshold:
                 continue
@@ -136,11 +137,7 @@ def verify(rows, proportions, pairs=None):
     if pairs is None:
         pairs = _scenario_pairs(rows, NEAR_DUPLICATE_RATIO)
     else:
-        pairs = [
-            (left, right, ratio)
-            for left, right, ratio in pairs
-            if ratio >= NEAR_DUPLICATE_RATIO
-        ]
+        pairs = [(left, right, ratio) for left, right, ratio in pairs if ratio >= NEAR_DUPLICATE_RATIO]
     for left, right, _ratio in pairs:
         if left["split"] != right["split"]:
             raise ValueError("near-duplicate across partitions")
@@ -155,33 +152,33 @@ def verify(rows, proportions, pairs=None):
 
 def allocate(rows, proportions, seed):
     """Assign every connected group to one split. Larger groups are placed first."""
-    records = []
+    records: list[dict[str, Any]] = []
     for root, members in components(rows).items():
         families = defaultdict(set)
         for row in members:
             families[row["workflow"]].add(row["family"])
-        records.append({
-            "root": root,
-            "members": members,
-            "families": families,
-            "size": sum(len(names) for names in families.values()),
-        })
-    records.sort(key=lambda record: (
-        -record["size"],
-        hashlib.sha256(f"{seed}:{record['root']}".encode()).hexdigest(),
-    ))
+        records.append(
+            {
+                "root": root,
+                "members": members,
+                "families": families,
+                "size": sum(len(names) for names in families.values()),
+            }
+        )
+    records.sort(
+        key=lambda record: (
+            -record["size"],
+            hashlib.sha256(f"{seed}:{record['root']}".encode()).hexdigest(),
+        )
+    )
     remaining = {
-        workflow: {part: proportions[part] for part in corpus.SPLITS}
-        for workflow in {row["workflow"] for row in rows}
+        workflow: {part: proportions[part] for part in corpus.SPLITS} for workflow in {row["workflow"] for row in rows}
     }
     assigned = {}
     for record in records:
         placed = None
         for part in corpus.SPLITS:
-            fits = all(
-                remaining[workflow][part] >= len(names)
-                for workflow, names in record["families"].items()
-            )
+            fits = all(remaining[workflow][part] >= len(names) for workflow, names in record["families"].items())
             if fits:
                 placed = part
                 break
@@ -200,18 +197,12 @@ def allocate(rows, proportions, seed):
 def _unsupported(rows):
     unsupported = {}
     for target, classes in corpus.TARGETS.items():
-        present = {
-            row[target] for row in rows
-            if row["split"] == "train" and row[target] is not None
-        }
+        present = {row[target] for row in rows if row["split"] == "train" and row[target] is not None}
         missing = [label for label in classes if label not in present]
         if missing:
             raise ValueError("absent class in train: " + ", ".join(missing))
         for part in ("validation", "calibration", "test"):
-            seen = {
-                row[target] for row in rows
-                if row["split"] == part and row[target] is not None
-            }
+            seen = {row[target] for row in rows if row["split"] == part and row[target] is not None}
             gap = [label for label in classes if label not in seen]
             if gap:
                 unsupported.setdefault(target, {})[part] = gap
@@ -223,10 +214,7 @@ def _audit(rows, pairs):
     for row in rows:
         by_split[row["split"]].append(row)
     train_vectors = {tuple(features.project(row["features"])) for row in by_split["train"]}
-    train_values = {
-        name: {row["features"][name] for row in by_split["train"]}
-        for name in features.COLUMNS
-    }
+    train_values = {name: {row["features"][name] for row in by_split["train"]} for name in features.COLUMNS}
     train_services = {row["service"] for row in by_split["train"]}
     repeated = []
     vectors = defaultdict(list)
@@ -240,25 +228,24 @@ def _audit(rows, pairs):
     held = {}
     for part in ("validation", "calibration", "test"):
         subset = by_split[part]
-        new_counts[part] = sum(
-            1 for row in subset
-            if tuple(features.project(row["features"])) not in train_vectors
-        )
+        new_counts[part] = sum(1 for row in subset if tuple(features.project(row["features"])) not in train_vectors)
         held[part] = sorted({row["service"] for row in subset} - train_services)
         for name in features.COLUMNS:
             extra = sorted({row["features"][name] for row in subset} - train_values[name])
             if extra:
                 unseen.setdefault(name, {})[part] = extra
-    duplicates = []
+    duplicates: list[dict[str, Any]] = []
     for left, right, ratio in pairs:
         if left["split"] == right["split"]:
             continue
-        duplicates.append({
-            "id_a": min(left["id"], right["id"]),
-            "id_b": max(left["id"], right["id"]),
-            "ratio": round(ratio, 6),
-            "splits": sorted({left["split"], right["split"]}),
-        })
+        duplicates.append(
+            {
+                "id_a": min(left["id"], right["id"]),
+                "id_b": max(left["id"], right["id"]),
+                "ratio": round(ratio, 6),
+                "splits": sorted({left["split"], right["split"]}),
+            }
+        )
     duplicates.sort(key=lambda item: (-item["ratio"], item["id_a"], item["id_b"]))
     return {
         "repeated_vectors": repeated,
@@ -293,17 +280,13 @@ def freeze(config_path=None, manifest_path=None):
     manifest = {
         "seed": config["seed"],
         "proportions": proportions,
-        "files": {
-            f"{name}.jsonl": io_util.file_sha256(DATA / f"{name}.jsonl")
-            for name in corpus.WORKFLOWS
-        },
+        "files": {f"{name}.jsonl": io_util.file_sha256(DATA / f"{name}.jsonl") for name in corpus.WORKFLOWS},
         "contract_sha256": io_util.file_sha256(features.CONTRACT),
         "rubric_sha256": io_util.file_sha256(RUBRIC),
         "reviews_sha256": io_util.file_sha256(judge.REVIEWS),
         # Labels a review left unresolved: they neither train, calibrate nor score.
         "withheld": {
-            key: sorted(targets)
-            for key, targets in sorted(judge.withheld(judge.load_reviews(judge.REVIEWS)).items())
+            key: sorted(targets) for key, targets in sorted(judge.withheld(judge.load_reviews(judge.REVIEWS)).items())
         },
         "rows": {
             row["id"]: {

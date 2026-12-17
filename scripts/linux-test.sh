@@ -11,6 +11,9 @@
 # Images, timeouts, the test user and paths come from config/linux-test.json.
 # The Rust channel comes from rust-toolchain.toml. Requires docker and jq.
 
+# need() sets the variable it names (printf -v), which shellcheck cannot follow.
+# shellcheck disable=SC2154
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CONFIG=$ROOT/config/linux-test.json
 TOOLCHAIN=$ROOT/rust-toolchain.toml

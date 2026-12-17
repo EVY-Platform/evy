@@ -1,0 +1,50 @@
+# Hooks run on commit unless they name a stage; Clippy runs on push. CI (EVY Lint) runs the
+# commit hooks on every file, without the two cargo hooks and gitleaks.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+repos:
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all -- --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+      # The screenshots target has `test = false`, so --all-targets leaves it out.
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: >-
+          sh -c 'cargo clippy --workspace --all-targets --locked -- -D warnings
+          && cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings'
+        language: system
+        types: [rust]
+        pass_filenames: false
+        stages: [pre-push]
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 38633d9dcfcefeec97cfd6ca7d3466f08dd696d4  # frozen: v0.17.7
+    hooks:
+      # Same scope as ruff.toml's include: files passed by name are checked even outside it.
+      - id: ruff-check
+        files: ^(training/.+|runtimes/hermes/[^/]+)\.py$
+      - id: ruff-format
+        files: ^(training/.+|runtimes/hermes/[^/]+)\.py$
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: 8dc88d495a00d8777322d609d3bbeb32fe16bfda  # frozen: v0.12.0.1
+    hooks:
+      - id: shellcheck
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
+    hooks:
+      - id: actionlint
+  - repo: https://github.com/biomejs/pre-commit
+    rev: c5af139375d63013448d618854b2e095fedd2ed2  # frozen: v2.6.11
+    hooks:
+      # The hook repo's tag is the Biome version it installs (2.6.11, as in biome.json's schema).
+      # biome.json scopes Biome to runtimes/pi; passing only those files keeps the run short.
+      - id: biome-check
+        files: ^runtimes/pi/
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
+    hooks:
+      - id: gitleaks

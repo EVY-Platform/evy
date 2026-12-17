@@ -60,6 +60,7 @@ impl RuntimeKind {
     }
 
     /// The other runtime.
+    #[must_use]
     pub fn other(self) -> RuntimeKind {
         match self {
             RuntimeKind::Pi => RuntimeKind::Hermes,
@@ -255,6 +256,7 @@ impl fmt::Debug for ProgressSink {
 }
 
 /// What [`RuntimeAdapter::start`] returns: a connected, initialized ACP connection.
+#[derive(Debug)]
 pub struct StartedRuntime {
     pub conn: AcpConnection,
     pub info: AgentInfo,

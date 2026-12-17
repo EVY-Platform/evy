@@ -10,6 +10,8 @@
 //! `config/contracts/approval-text.json` (`native.edit.question`, `native.read.question`).
 //! The scenario itself is `config/fixtures/host/live_hermes_files.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::sync::{Arc, LazyLock};
 
 use evy_host::api::{
@@ -22,7 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::timeout;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
     Dir, fixture, host_config, inspect_store, send_prompt, shut_down, wait_until_ready,
@@ -278,9 +280,11 @@ fn answer_new(host: &EngineHandle, asked: &mut Vec<Asked>) {
             .collect::<Vec<_>>()
     );
     for question in fresh {
-        if question.question == QUESTIONS.read {
-            panic!("a read asked the owner: {}", question.details);
-        }
+        assert!(
+            question.question != QUESTIONS.read,
+            "a read asked the owner: {}",
+            question.details
+        );
         assert_eq!(
             question.question, QUESTIONS.edit,
             "unexpected question: {}",

@@ -138,9 +138,16 @@ clippy_all() {
 # The README's macOS command is `cargo test -p evy-host` with no `--locked`. The same
 # ignored binaries run here under `--workspace --locked`, like every other cargo command
 # in this harness, and `--no-fail-fast` so one failure does not hide the rest.
+# live_pi, live_hermes and live_engine need the model; the other three use the scripted one.
+# live_browser is left out: its throwaway browser starts Chrome and Edge from their macOS paths
+# (config/fixtures/host/live_browser.json), and this image has neither browser. live_intent and
+# live_page_subject are manual benchmarks.
 live_tests() {
     fetch_classifier || return 1
-    run_as_user cargo test --workspace --locked --no-fail-fast --test live_pi --test live_hermes --test live_engine --test live_tools -- --ignored --test-threads=1
+    run_as_user cargo test --workspace --locked --no-fail-fast \
+        --test live_pi --test live_hermes --test live_engine \
+        --test live_tools --test live_approvals --test live_hermes_files \
+        -- --ignored --test-threads=1
 }
 
 live_screenshots() {
@@ -155,10 +162,12 @@ render_screenshots() {
 # CARGO_TARGET_TMPDIR is <target>/tmp and the test joins its parent with "screenshots".
 # The target volume outlives the run, so run_root clears this before either tier.
 clear_screenshots() {
-    rm -rf "${TARGET}/${SCREENSHOTS_DIR}"
+    rm -rf "${TARGET:?}/${SCREENSHOTS_DIR}"
 }
 
 has_png() {
+    # find prints at most one line and exits, so grep -q cannot cut its output short.
+    # shellcheck disable=SC2337
     [ -d "$1" ] && find "$1" -name '*.png' -print -quit | grep -q .
 }
 
@@ -216,7 +225,7 @@ find_window() {
 # the data directory are owned by that user. X11 is selected because DISPLAY
 # is set and WAYLAND_DISPLAY is not.
 window_capture() {
-    local data=$1 bin=$2 window= elapsed=0 strangers
+    local data=$1 bin=$2 window='' elapsed=0 strangers
     [ -n "$data" ] && [ -n "$bin" ] || fail "window capture needs a data directory and the evy binary"
     [ -x "$bin" ] || fail "evy binary is not executable: $bin"
     "$bin" --data-dir "$data" >"${OUT}/evy.log" 2>&1 &

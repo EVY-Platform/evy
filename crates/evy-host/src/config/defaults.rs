@@ -266,6 +266,8 @@ pub(crate) enum EnvTarget {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     #[test]
@@ -377,12 +379,14 @@ mod tests {
             );
             let mut expected = String::new();
             for (host, port) in DEV_FX.hosts.iter().zip([&case.a, &case.b]) {
-                let runtime = host.runtime.map(RuntimeKind::as_str).unwrap_or_default();
+                let runtime = host.runtime.map_or_default(RuntimeKind::as_str);
                 let port = port.clone().unwrap_or_else(|| host.sync_port.to_string());
-                expected.push_str(&format!(
-                    "{}|{}|{runtime}|{port}\n",
+                writeln!(
+                    expected,
+                    "{}|{}|{runtime}|{port}",
                     host.label, host.data_dir
-                ));
+                )
+                .unwrap();
             }
             assert_eq!(
                 String::from_utf8(out.stdout).unwrap(),

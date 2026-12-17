@@ -47,6 +47,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 
 import {
+	type AgentToolUpdateCallback,
 	type BashOperations,
 	createBashToolDefinition,
 	createEditToolDefinition,
@@ -54,12 +55,10 @@ import {
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	type ExtensionAPI,
+	type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 
-type Messages = Record<
-	"denied" | "unavailable" | "outside" | "changed" | "different" | "not_enabled",
-	string
->;
+type Messages = Record<"denied" | "unavailable" | "outside" | "changed" | "different" | "not_enabled", string>;
 
 type Config = {
 	url: string;
@@ -161,9 +160,7 @@ async function ask(
 /** The text for a refusal EVY explained with `reason`. */
 function refusal(config: Config, reason: unknown): string {
 	const m = config.gate.messages;
-	return typeof reason === "string" && config.protocol.unavailable_reasons.includes(reason)
-		? m.unavailable
-		: m.denied;
+	return typeof reason === "string" && config.protocol.unavailable_reasons.includes(reason) ? m.unavailable : m.denied;
 }
 
 /** Arguments compared as EVY compares them: the same JSON. */
@@ -324,19 +321,17 @@ function version(config: Config, absolute: string): { exists: boolean; sha256: s
 
 type Seen = { exists: boolean; sha256: string | null };
 
-type WriteSyncFn = (
-	fd: number,
-	buffer: Buffer,
-	offset: number,
-	length: number,
-	position: number,
-) => number;
+type WriteSyncFn = (fd: number, buffer: Buffer, offset: number, length: number, position: number) => number;
 
 /** Publication uses names. Check that each still refers to the file we verified. */
 function unchanged(path: string, original: fs.BigIntStats): boolean {
 	const current = fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
-	return current?.dev === original.dev && current.ino === original.ino &&
-		current.ctimeNs === original.ctimeNs && current.size === original.size;
+	return (
+		current?.dev === original.dev &&
+		current.ino === original.ino &&
+		current.ctimeNs === original.ctimeNs &&
+		current.size === original.size
+	);
 }
 
 /** Never truncate the target. Stage in a private directory on the same filesystem. */
@@ -384,8 +379,13 @@ export function commitWorkspaceFile(
 			const original = fs.openSync(target, C.O_RDWR | C.O_NOFOLLOW | C.O_NONBLOCK);
 			try {
 				const stat = fs.fstatSync(original, { bigint: true });
-				if (!stat.isFile() || stat.nlink !== 1n || stat.uid !== staged.uid ||
-					stat.gid !== staged.gid || !insideRoot(config, located(original, join(path, leaf)))) {
+				if (
+					!stat.isFile() ||
+					stat.nlink !== 1n ||
+					stat.uid !== staged.uid ||
+					stat.gid !== staged.gid ||
+					!insideRoot(config, located(original, join(path, leaf)))
+				) {
 					throw new Refused(messages.outside);
 				}
 				if (!same(versionOf(original), seen) || !unchanged(name, staged)) throw new Refused(messages.changed);
@@ -540,8 +540,7 @@ export default function (pi: ExtensionAPI) {
 
 	/** Pi's operations for one call, confined to the workspace and claimed at their effect. */
 	function operations(id: string, tool: string, input: Record<string, unknown>) {
-		const args = (path: string, overrides: Record<string, unknown> = {}) =>
-			argumentsFor(tool, input, path, overrides);
+		const args = (path: string, overrides: Record<string, unknown> = {}) => argumentsFor(tool, input, path, overrides);
 		const openExisting = (path: string) => {
 			const fd = openFile(config, path, C.O_RDONLY);
 			if (fd === undefined) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
@@ -634,7 +633,13 @@ export default function (pi: ExtensionAPI) {
 		pi.registerTool({
 			...base,
 			defaultActive: false,
-			async execute(id, params, signal, onUpdate, ctx) {
+			async execute(
+				id: string,
+				params: unknown,
+				signal: AbortSignal | undefined,
+				onUpdate: AgentToolUpdateCallback | undefined,
+				ctx: ExtensionToolContext,
+			) {
 				const input = params as Record<string, unknown>;
 				const ops = (tool === "bash" ? shell(id, input) : operations(id, tool, input)) as never;
 				const own = create(config.workspace, { operations: ops });
@@ -707,9 +712,7 @@ export default function (pi: ExtensionAPI) {
 		const entry = browsing.get(event.toolCallId);
 		if (!browser || !entry) return undefined;
 		browsing.delete(event.toolCallId);
-		const text = event.content
-			.flatMap((part) => (part.type === "text" ? [part.text] : []))
-			.join("\n");
+		const text = event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 		const o = config.protocol.outcomes;
 		const reply = browser.reply_tools.includes(entry.tool) ? text.slice(0, browser.reply_chars) : undefined;
 		// An error may still have done something in the page.

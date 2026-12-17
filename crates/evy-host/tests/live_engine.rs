@@ -12,7 +12,10 @@
 //! Prompts are literal and assertions only look for the planted code or "pong": the model is a
 //! 2B model with thinking off.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -30,7 +33,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 
-#[allow(dead_code)] // each test binary uses a different part
+#[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
@@ -142,16 +145,10 @@ impl Host {
         let handle: EngineHandle = match build {
             Build::App => Engine::start(config).expect("engine start"),
             Build::Parts(sync) => {
-                let adapters: HashMap<RuntimeKind, Arc<dyn RuntimeAdapter>> = HashMap::from([
-                    (
-                        RuntimeKind::Pi,
-                        Arc::new(PiAdapter::new(&config)) as Arc<dyn RuntimeAdapter>,
-                    ),
-                    (
-                        RuntimeKind::Hermes,
-                        Arc::new(HermesAdapter::new(&config)) as Arc<dyn RuntimeAdapter>,
-                    ),
-                ]);
+                let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::new(&config));
+                let hermes: Arc<dyn RuntimeAdapter> = Arc::new(HermesAdapter::new(&config));
+                let adapters =
+                    HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
                 let model = Arc::new(OllamaManager::new(OllamaConfig::for_host(
                     &config.settings,
                     &config.layout(),
@@ -214,8 +211,8 @@ impl Host {
             match tokio::time::timeout_at(deadline, self.events.recv()).await {
                 Ok(Some(e)) => self.record(e),
                 Ok(None) => panic!("[{}] event channel closed waiting for {what}", self.name),
-                Err(_) => panic!(
-                    "[{}] timed out after {limit:?} waiting for {what}; snapshot: {:#?}; last \
+                Err(elapsed) => panic!(
+                    "[{}] timed out after {limit:?} waiting for {what} ({elapsed}); snapshot: {:#?}; last \
                      events: {:#?}",
                     self.name,
                     self.snapshot.borrow(),
@@ -335,8 +332,7 @@ impl Host {
             reply
                 .error
                 .as_deref()
-                .map(|e| format!(" (failed: {e})"))
-                .unwrap_or_default()
+                .map_or_default(|e| format!(" (failed: {e})"))
         );
         reply
     }
@@ -462,7 +458,7 @@ async fn wait_turns(host: &mut Host, conversation_id: &str, n: usize) {
     let conv = conversation_id.to_owned();
     let store = host.store.clone();
     host.wait_snap(&format!("{n} turns in {conv}"), TIMING.sync(), |_| {
-        store.turns(&conv).map(|t| t.len()).unwrap_or(0) >= n
+        store.turns(&conv).map_or(0, |t| t.len()) >= n
     })
     .await;
     eprintln!(
@@ -657,7 +653,8 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     guard.assert_none_left().await;
 }
 
-/// (f) While each runtime answers, `/api/ps` reports the packaged model on the runner this OS expects.
+/// (f) While each runtime answers, `/api/ps` reports the packaged model on the runner this OS expects,
+/// with the configured context window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
@@ -691,8 +688,13 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
             ps["name"], ps["runner"], ps["context_length"]
         );
         assert_eq!(ps["runner"], runner, "{ps}");
+        // The whole configured window, the one Pi plans for.
         let context = ps["context_length"].as_u64().expect("context_length");
-        assert!(context > 0);
+        let configured = live_settings().model().ollama_context();
+        assert_eq!(
+            context, configured,
+            "Ollama serves {context} tokens, not the configured {configured}"
+        );
         host.finish(&c, start, began).await.ok();
         conv = Some(c);
         let snap = host
@@ -720,10 +722,12 @@ fn peer_sync(name: &str, bind: SocketAddr, peer_id: &str, peer_addr: SocketAddr)
 }
 
 /// SIGKILL every process of the host's runtime at once, as a crash would.
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn kill_runtime(dir: &Dir) {
     let processes = processes_under(std::slice::from_ref(&dir.path));
     assert!(!processes.is_empty(), "no runtime process to kill");
     for (pid, _) in &processes {
+        // SAFETY: `kill` signals one process; no memory is involved.
         unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
     }
     eprintln!("killed {processes:?}");
@@ -731,14 +735,16 @@ fn kill_runtime(dir: &Dir) {
 
 /// `pid: command line` of every runtime process of the host.
 fn runtime_processes(dir: &Dir) -> String {
-    processes_under(std::slice::from_ref(&dir.path))
-        .into_iter()
-        .map(|(pid, cmd)| format!("{pid}: {cmd}\n"))
-        .collect()
+    let mut text = String::new();
+    for (pid, cmd) in processes_under(std::slice::from_ref(&dir.path)) {
+        writeln!(text, "{pid}: {cmd}").unwrap();
+    }
+    text
 }
 
 /// Kill only the disposable `hermes -p evy acp` process; the gateway keeps running (and keeps
 /// running the turn).
+#[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn kill_hermes_acp(dir: &Dir) {
     let acp: Vec<_> = processes_under(std::slice::from_ref(&dir.path))
         .into_iter()
@@ -746,6 +752,7 @@ fn kill_hermes_acp(dir: &Dir) {
         .collect();
     assert!(!acp.is_empty(), "no Hermes ACP process to kill");
     for (pid, _) in &acp {
+        // SAFETY: `kill` signals one process; no memory is involved.
         unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
     }
     eprintln!("killed the ACP process(es) {acp:?}");

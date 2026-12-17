@@ -5,8 +5,8 @@
 //! | | |
 //! | --- | --- |
 //! | `prepare` | install the pinned uv, Python and Hermes if missing ([`install::Installer::ensure`]); render `<hermes-data>/profiles/evy/config.yaml` from `config/runtimes/hermes/config.yaml` and the settings; create the workspace |
-//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install ([`install::Installer::locate`]); start the gateway in its own process group with `HERMES_HOME=<hermes-data>` and its lock folder in the data folder, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then retry, within the start timeout, starting `hermes -p evy acp` in the gateway's group until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
-//! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, [`IMPORT_SCRIPT`] on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
+//! | `start` | stop a gateway an earlier start (or a crashed host) left running, gracefully (a gateway left by a dead ACP process may still own a turn); check the install (`install::Installer::locate`); start the gateway in its own process group with `HERMES_HOME=<hermes-data>` and its lock folder in the data folder, output to `logs/hermes-gateway.log`, and record it in `runtimes/hermes/gateway.json`; then retry, within the start timeout, starting `hermes -p evy acp` in the gateway's group until `initialize` **and** `session/list` succeed (`hermes gateway status` can exit 0 while the gateway is down) |
+//! | `import_history` | write JSON to `<hermes-data>/<import dir>/<session_id>.json`; run the install's Python with `HERMES_HOME=<profile>` and `PYTHONPATH=<hermes source>`, `IMPORT_SCRIPT` on stdin and the file as its argument; delete the JSON. No rename call: titles stay in EVY |
 //! | `discard_session` | nothing (old sessions stay in the profile) |
 //! | `stop` | SIGTERM to the group, wait within the stop timeout, then SIGKILL; remove the record and any control-socket folder the gateway left in a temporary folder; then end every process a command left running (marked with this launch's `runtimes/hermes/commands.mark`, see [`process::MarkPlace`]) |
 //! | `cleanup` | the same for a gateway recorded by a host that crashed, if it is still that process, and what its commands left running |
@@ -134,12 +134,17 @@ pub struct HermesLaunchSpecs {
 }
 
 /// The running gateway.
+#[derive(Debug)]
 struct Gateway {
     child: tokio::process::Child,
     /// Its process group, which every ACP process joins.
     group: u32,
 }
 
+#[expect(
+    missing_debug_implementations,
+    reason = "holds the tool endpoint's bearer token, which must not be printed"
+)]
 pub struct HermesAdapter {
     layout: DataLayout,
     model: ModelSettings,
@@ -185,6 +190,7 @@ impl HermesAdapter {
     }
 
     /// The permission route the gate asks (the engine passes Hermes' adapter credential).
+    #[must_use]
     pub fn with_gate(mut self, gate: GateEndpoint) -> Self {
         self.gate = Some(gate);
         self
@@ -192,6 +198,7 @@ impl HermesAdapter {
 
     /// The same adapter with another host environment: what the runtime inherits and the owner's
     /// own `HOME` and `PATH` a command gets (tests that give commands a stand-in home).
+    #[must_use]
     pub fn with_host(mut self, host: install::HostEnvironment) -> Self {
         self.installer = self.installer.with_host(host);
         self
@@ -334,7 +341,10 @@ impl HermesAdapter {
     }
 
     fn log(&self) -> LogSink {
-        self.log.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Write the EVY-managed profile config and create Hermes' folders. Overwrites the config
@@ -374,7 +384,7 @@ impl HermesAdapter {
 
     /// Starts the gateway in its own process group, its output appended to its log, and records
     /// it.
-    async fn run_gateway(&self, spec: &LaunchSpec, installed: &Installed) -> Result<Gateway> {
+    fn run_gateway(&self, spec: &LaunchSpec, installed: &Installed) -> Result<Gateway> {
         let log_path = self.layout.logs_dir().join(&LAUNCH.log);
         std::fs::create_dir_all(self.layout.logs_dir())
             .with_context(|| format!("creating {}", self.layout.logs_dir().display()))?;
@@ -420,7 +430,13 @@ impl HermesAdapter {
                 }
             }
         }
-        process::end_recorded(&self.record_path(), self.lifecycle.stop_timeout, poll).await?;
+        process::end_recorded(
+            &self.record_path(),
+            self.lifecycle.stop_timeout,
+            self.lifecycle.exec_settle,
+            poll,
+        )
+        .await?;
         self.remove_socket_leftovers();
         // What the commands of that launch left running (a background command).
         policy::command_marks(&self.layout, RuntimeKind::Hermes)
@@ -508,6 +524,7 @@ fn socket_hash(home: &Path, chars: usize) -> String {
 }
 
 /// `path` is a real folder (not a link) of the current user.
+#[expect(unsafe_code, reason = "libc::getuid FFI call")]
 fn owned_by_us(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     // SAFETY: `getuid` has no preconditions.
@@ -547,10 +564,8 @@ impl RuntimeAdapter for HermesAdapter {
             .and_then(|installed| self.specs(&installed, None).ok());
         RuntimeDescription {
             kind: RuntimeKind::Hermes,
-            install: dir.map(|d| d.display().to_string()).unwrap_or_default(),
-            command: command
-                .map(|specs| specs.gateway.describe())
-                .unwrap_or_default(),
+            install: dir.map_or_default(|d| d.display().to_string()),
+            command: command.map_or_default(|specs| specs.gateway.describe()),
             session_cwd: self.workspace().display().to_string(),
             versions: plan
                 .and_then(|plan| plan.versions().ok())
@@ -574,7 +589,10 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn start(&self, log: LogSink) -> Result<StartedRuntime> {
-        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log.clone();
+        *self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = log.clone();
         // A supervised restart can find the gateway still running a turn (only the ACP process
         // died): stop it gracefully so it releases its session locks.
         self.stop_gateway().await?;
@@ -584,7 +602,7 @@ impl RuntimeAdapter for HermesAdapter {
         // (such as a command exception) and checks the gate again.
         let specs = self.launch_from(&installed, &log)?;
         let started = Instant::now();
-        let gateway = self.run_gateway(&specs.gateway, &installed).await?;
+        let gateway = self.run_gateway(&specs.gateway, &installed)?;
         let group = gateway.group;
         *self.gateway.lock().await = Some(gateway);
         log.info(
@@ -657,7 +675,10 @@ impl RuntimeAdapter for HermesAdapter {
     }
 
     async fn cleanup(&self, log: LogSink) -> Result<()> {
-        *self.log.lock().unwrap_or_else(|e| e.into_inner()) = log;
+        *self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = log;
         self.stop_gateway().await
     }
 }
@@ -702,7 +723,7 @@ impl HermesAdapter {
         };
         let output = tokio::time::timeout(self.lifecycle.import_timeout, run)
             .await
-            .map_err(|_| {
+            .map_err(|_elapsed| {
                 anyhow!(
                     "the Hermes import of session {session_id} took longer than {:?}",
                     self.lifecycle.import_timeout
@@ -1249,7 +1270,7 @@ mod tests {
             } else {
                 tokio::select! {
                     _ = &mut import => panic!("the stalled import finished"),
-                    _ = async {
+                    () = async {
                         while !staging.exists() {
                             tokio::time::sleep(TIMING.poll()).await;
                         }
@@ -1341,6 +1362,15 @@ mod tests {
         assert!(probes.len() <= most, "{} probes", probes.len());
     }
 
+    /// Kills process group `0` when dropped, so a failed test leaves nothing running.
+    struct KillsGroup(u32);
+
+    impl Drop for KillsGroup {
+        fn drop(&mut self) {
+            process::signal_group(self.0, libc::SIGKILL);
+        }
+    }
+
     /// A gateway a crashed host left running is ended by the next host's cleanup, and the
     /// control-socket folder it left in a temporary folder is removed; another folder of the
     /// same shape is not.
@@ -1358,11 +1388,9 @@ mod tests {
         let specs = crashed
             .launch_from(&installed, &LogSink::discard())
             .unwrap();
-        let mut gateway = crashed
-            .run_gateway(&specs.gateway, &installed)
-            .await
-            .unwrap();
+        let mut gateway = crashed.run_gateway(&specs.gateway, &installed).unwrap();
         let group = gateway.group;
+        let _gateway = KillsGroup(group);
         tokio::spawn(async move {
             let _ = gateway.child.wait().await;
         });
@@ -1519,7 +1547,7 @@ mod tests {
                 .contains(&json!(t))
         }));
 
-        crate::runtime::install::remove_path(staged.dir()).unwrap();
+        install::remove_path(staged.dir()).unwrap();
         let specs = a.launch_from(&installed, &log).unwrap();
         assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
         assert_eq!(specs.gateway.env_value(&variable), None);

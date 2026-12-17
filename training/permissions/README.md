@@ -7,10 +7,10 @@ Python 3.12 and CatBoost 1.2.8. From the repository root:
 ```sh
 uv pip compile --python-version 3.12 --generate-hashes training/permissions/requirements.in -o training/permissions/requirements.lock
 uv venv --python 3.12 training/permissions/artifacts/venv
-uv pip install --python training/permissions/artifacts/venv/bin/python --require-hashes -r training/permissions/requirements.lock
+uv pip install --python training/permissions/artifacts/venv/bin/python --require-hashes -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
 ```
 
-The virtualenv is created under `training/permissions/artifacts/`, which Git ignores.
+The virtualenv is created under `training/permissions/artifacts/`, which Git ignores. `requirements-dev.lock` adds the [ty](https://docs.astral.sh/ty/) type checker, compiled from `requirements-dev.in` the same way; `training/permissions/artifacts/venv/bin/ty check training/permissions` checks the scripts and tests.
 
 The corpus checks and exports use the system Python and the standard library only:
 

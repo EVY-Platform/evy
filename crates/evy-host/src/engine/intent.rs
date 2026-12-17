@@ -235,6 +235,8 @@ impl PageNamer for Unavailable {
 /// benchmark measures exactly what the host runs without making the engine's types public. Not
 /// for anything else.
 pub mod benchmark {
+    use std::collections::BTreeSet;
+    use std::fmt;
     use std::time::Duration;
 
     use anyhow::{Context as _, Result};
@@ -264,6 +266,7 @@ pub mod benchmark {
     }
 
     /// One naming of a page's subject.
+    #[derive(Debug)]
     pub struct Naming {
         /// The subject word, or why there is none.
         pub subject: Result<String, Failure>,
@@ -315,6 +318,20 @@ pub mod benchmark {
         pub rejected_reply: Option<String>,
         /// From sending the request to the parsed reply.
         pub elapsed: Duration,
+    }
+
+    /// The owner's words in the candidates and the model's reply stay out of logs.
+    impl fmt::Debug for Extraction {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Extraction")
+                .field("failure", &self.candidates.as_ref().err())
+                .field(
+                    "rejected_reply_bytes",
+                    &self.rejected_reply.as_ref().map(String::len),
+                )
+                .field("elapsed", &self.elapsed)
+                .finish_non_exhaustive()
+        }
     }
 
     /// Run the host's extractor once on `message` with `selections` (a JSON list of trusted
@@ -382,7 +399,7 @@ pub mod benchmark {
             serde_json::from_value(facts.clone()).context("facts")?,
             parameters.clone(),
         )?;
-        let coverage = match_intent(&candidates, &input, &op, &Default::default());
+        let coverage = match_intent(&candidates, &input, &op, &BTreeSet::new());
         let assessment = assess(&op);
         let decision = decide(&op, &assessment, &coverage, &[]).decision;
         let (decided, asks) = match &decision {

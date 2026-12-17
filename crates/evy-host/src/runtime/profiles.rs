@@ -3,7 +3,7 @@
 //! launch's tool endpoint. Templates never hold a value the settings own; rendering is
 //! structured (JSON and YAML trees, never text substitution), so any model name round-trips.
 //!
-//! With a native tool group on (an [`Activation`]), Pi's profile loads EVY's gate extension from
+//! With a native tool group on (an `Activation`), Pi's profile loads EVY's gate extension from
 //! its sealed staged policy directory, and Hermes' profile adds the group's toolsets; Hermes' saved command
 //! exceptions are emptied on every render either way.
 //!
@@ -483,7 +483,7 @@ mod tests {
         }
     }
 
-    /// PyYAML reads YAML 1.1, where a bare `off` is false: string values must stay quoted.
+    /// `PyYAML` reads YAML 1.1, where a bare `off` is false: string values must stay quoted.
     #[test]
     fn hermes_strings_stay_strings_for_yaml_1_1_readers() {
         let text = render_hermes(Settings::defaults().model(), None, None).unwrap();

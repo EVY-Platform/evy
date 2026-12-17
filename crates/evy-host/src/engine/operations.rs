@@ -1,7 +1,7 @@
 //! Operation records: check once, consume once, dispatch once, and never guess afterwards.
 //!
 //! 1. **Identify.** The host gives an intended effect one id before asking anything, and keeps
-//!    it across duplicate requests, retries and restarts. [`PermissionStore::begin`] records it
+//!    it across duplicate requests, retries and restarts. [`PermissionStore::begin_checked`] records it
 //!    as pending with the digest of its final parameters, the policy version it was decided
 //!    under and, for each kind of check, the authority it relies on: the owner's current
 //!    request, an answered question with its expiry, or a saved grant. Identical content is
@@ -503,7 +503,7 @@ fn class(op: &Operation) -> Kind {
     }
 }
 
-/// What a second [`PermissionStore::begin`] may do with a row that already has this id.
+/// What a second [`PermissionStore::begin_checked`] may do with a row that already has this id.
 enum Prior {
     /// Same digest, still pending: leave the recorded authority in place.
     Pending,
@@ -801,7 +801,7 @@ impl PermissionStore {
     pub(crate) fn record_outcome(
         &self,
         id: &str,
-        outcome: Outcome,
+        outcome: &Outcome,
         now_ms: i64,
     ) -> Result<(), Refusal> {
         let result = self.audited(|tx| -> anyhow::Result<Result<(), Code>> {
@@ -809,9 +809,8 @@ impl PermissionStore {
                 return Ok(Err(Code::UnknownOperation));
             };
             match record.state {
-                State::Dispatching => {}
-                State::Unknown if outcome == Outcome::Unknown => return Ok(Ok(())),
-                State::Unknown => {}
+                State::Unknown if *outcome == Outcome::Unknown => return Ok(Ok(())),
+                State::Dispatching | State::Unknown => {}
                 State::Completed | State::Failed => return Ok(Err(Code::NotRecordable)),
                 _ => return Ok(Err(Code::NotDispatched)),
             }
@@ -1126,7 +1125,7 @@ mod tests {
         store
             .record_outcome(
                 send.id(),
-                Outcome::Completed {
+                &Outcome::Completed {
                     provider_ref: Some(FX.secret_marker.clone()),
                 },
                 FX.now_ms,
@@ -1134,7 +1133,7 @@ mod tests {
             .unwrap();
         assert_eq!(store.state(send.id()).unwrap(), Some(State::Completed));
         assert_eq!(
-            code(store.record_outcome(send.id(), Outcome::Unknown, FX.now_ms)),
+            code(store.record_outcome(send.id(), &Outcome::Unknown, FX.now_ms)),
             Code::NotRecordable
         );
         assert_eq!(
@@ -1474,7 +1473,7 @@ mod tests {
         begin(&store, &send, &[(Kind::Action, prompt())]);
         provider.send(&claim(&store, &send).unwrap());
         store
-            .record_outcome(send.id(), Outcome::Failed { no_effect: true }, FX.now_ms)
+            .record_outcome(send.id(), &Outcome::Failed { no_effect: true }, FX.now_ms)
             .unwrap();
         assert_eq!(code(claim(&store, &send)), Code::AlreadyDispatched);
         assert_eq!(store.recover(FX.now_ms).unwrap(), Recovered::default());
@@ -1483,7 +1482,7 @@ mod tests {
         assert!(begin(&store, &send, &[(Kind::Action, prompt())]).fresh);
         provider.send(&claim(&store, &send).unwrap());
         store
-            .record_outcome(send.id(), Outcome::Failed { no_effect: false }, FX.now_ms)
+            .record_outcome(send.id(), &Outcome::Failed { no_effect: false }, FX.now_ms)
             .unwrap();
         let again = store.begin(
             &send,
@@ -1648,25 +1647,25 @@ mod tests {
         claim(&store, &send).unwrap();
         // A timeout alone is not a failure.
         store
-            .record_outcome(send.id(), Outcome::Unknown, FX.now_ms)
+            .record_outcome(send.id(), &Outcome::Unknown, FX.now_ms)
             .unwrap();
         assert_eq!(store.unresolved().unwrap(), [send.id()]);
         store
             .record_outcome(
                 send.id(),
-                Outcome::Completed { provider_ref: None },
+                &Outcome::Completed { provider_ref: None },
                 FX.now_ms,
             )
             .unwrap();
         assert!(store.unresolved().unwrap().is_empty());
         assert_eq!(
-            code(store.record_outcome(send.id(), Outcome::Failed { no_effect: true }, FX.now_ms)),
+            code(store.record_outcome(send.id(), &Outcome::Failed { no_effect: true }, FX.now_ms)),
             Code::NotRecordable
         );
         let pending = op("send-2", "send");
         begin(&store, &pending, &[(Kind::Action, prompt())]);
         assert_eq!(
-            code(store.record_outcome(pending.id(), Outcome::Unknown, FX.now_ms)),
+            code(store.record_outcome(pending.id(), &Outcome::Unknown, FX.now_ms)),
             Code::NotDispatched
         );
     }
@@ -1695,7 +1694,7 @@ mod tests {
                 &send,
                 &Event {
                     kind: Some(Kind::Action),
-                    category: category.clone(),
+                    category,
                     source: Source::Policy,
                     verdict: Verdict::Requested,
                     reason: Some(AuditReason::Policy(Reason::ConsequentialAction)),
@@ -1711,7 +1710,7 @@ mod tests {
         store
             .record_outcome(
                 send.id(),
-                Outcome::Completed {
+                &Outcome::Completed {
                     provider_ref: Some(secrets[3].clone()),
                 },
                 FX.now_ms,
@@ -1761,7 +1760,7 @@ mod tests {
         }
         // Every outcome and source reads as a sentence about the subject.
         let subject = &PERMISSION_STORE.history.subjects[category(&op("x", "send")).as_str()];
-        for outcome in crate::contracts::PERMISSION_STORE.outcomes.iter() {
+        for outcome in &PERMISSION_STORE.outcomes {
             for source in Source::ALL {
                 for kind in [None, Some(Kind::Access), Some(Kind::Action)] {
                     let checks = CheckSource::ALL.map(Some);
@@ -1793,7 +1792,7 @@ mod tests {
         store
             .record_outcome(
                 send.id(),
-                Outcome::Completed { provider_ref: None },
+                &Outcome::Completed { provider_ref: None },
                 FX.now_ms,
             )
             .unwrap();

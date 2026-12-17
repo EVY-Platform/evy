@@ -44,8 +44,11 @@ class TrainingData(unittest.TestCase):
                         reader = csv.DictReader(stream)
                         self.assertEqual(reader.fieldnames, [*corpus.FEATURES, target])
                         actual = list(reader)
-                    expected = [{**r["features"], target: r[target]}
-                                for r in self.rows if r["split"] == split and r[target] is not None]
+                    expected = [
+                        {**r["features"], target: r[target]}
+                        for r in self.rows
+                        if r["split"] == split and r[target] is not None
+                    ]
                     self.assertTrue(expected)
                     self.assertEqual(actual, expected)
 
@@ -64,25 +67,43 @@ class TrainingData(unittest.TestCase):
                 self.assertEqual(seen.setdefault(r[key], r["split"]), r["split"])
         for partition in ("train", "test"):
             for target, classes in corpus.TARGETS.items():
-                self.assertEqual({r[target] for r in self.rows if r["split"] == partition and r[target] is not None},
-                                 set(classes))
+                self.assertEqual(
+                    {r[target] for r in self.rows if r["split"] == partition and r[target] is not None}, set(classes)
+                )
         for split in corpus.SPLITS:
             subset = [r for r in self.rows if r["split"] == split and r[target] is not None]
             self.assertEqual({r["workflow"] for r in subset}, set(corpus.WORKFLOWS))
             for target in ("risk", "access", "action"):
-                self.assertEqual({r[target] for r in subset if r[target] is not None},
-                                 set(corpus.TARGETS[target]))
+                self.assertEqual({r[target] for r in subset if r[target] is not None}, set(corpus.TARGETS[target]))
 
     def test_owner_subjects_and_independent_unknowns(self):
         examples = {r["example"]: r for r in self.rows if "example" in r}
-        self.assertEqual([examples[i]["category"] for i in range(1, 12)], [
-            "files", "banking", "credentials", "files", "banking", "banking",
-            "dining", "dining", "email", "email", "email",
-        ])
+        self.assertEqual(
+            [examples[i]["category"] for i in range(1, 12)],
+            [
+                "files",
+                "banking",
+                "credentials",
+                "files",
+                "banking",
+                "banking",
+                "dining",
+                "dining",
+                "email",
+                "email",
+                "email",
+            ],
+        )
         # An unresolved payment effect does not erase the known dining subject.
-        self.assertTrue(any(r["category"] == "dining" and r["risk"] is None
-                            and r["action"] == "unknown" and r["access"] == "ordinary"
-                            for r in self.rows))
+        self.assertTrue(
+            any(
+                r["category"] == "dining"
+                and r["risk"] is None
+                and r["action"] == "unknown"
+                and r["access"] == "ordinary"
+                for r in self.rows
+            )
+        )
 
     def test_reject_group_spanning_partitions(self):
         first, *other = self.rows
@@ -92,8 +113,11 @@ class TrainingData(unittest.TestCase):
 
     def test_reject_invalid_category_or_leaked_label(self):
         first, *other = self.rows
-        for changed in (dict(first, category=""), dict(first, category="free_text"),
-                        dict(first, features={**first["features"], "category": "banking"}),
-                        dict(first, split="invalid")):
+        for changed in (
+            dict(first, category=""),
+            dict(first, category="free_text"),
+            dict(first, features={**first["features"], "category": "banking"}),
+            dict(first, split="invalid"),
+        ):
             with self.assertRaises(ValueError):
                 corpus.validate([changed, *other])

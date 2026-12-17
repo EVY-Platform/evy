@@ -1,6 +1,6 @@
 //! Sidebar: "New chat" and the conversation list (title, relative time). The list is asked of the
 //! engine when the window opens and again on `StoreChanged` and `TurnFinished`; the reply is
-//! applied when it comes (see [`crate::history`]). The selection is the chat view's, never taken
+//! applied when it comes (see `crate::history`). The selection is the chat view's, never taken
 //! from a list reply. The root view sets the width.
 
 use evy_host::api::{ConversationSummary, HistoryRequest};
@@ -26,6 +26,7 @@ pub enum SidebarEvent {
     Open(String),
 }
 
+#[derive(Debug)]
 pub struct Sidebar {
     history: UnboundedSender<HistoryRequest>,
     host_id: String,
@@ -73,7 +74,7 @@ impl Sidebar {
         self.selected.as_deref()
     }
 
-    /// Ask the engine for the list again (one read in flight at most; see [`Requests`]).
+    /// Ask the engine for the list again (one read in flight at most; see `Requests`).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let generation = self.requests.request();
         self.dispatch(generation, cx);
@@ -136,7 +137,7 @@ impl Sidebar {
             cx.notify();
         }
         if self.host_id != host_id {
-            self.host_id = host_id.to_owned();
+            host_id.clone_into(&mut self.host_id);
             let generation = self.requests.retarget(true);
             self.dispatch(generation, cx);
         }

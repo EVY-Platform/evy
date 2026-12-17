@@ -26,6 +26,8 @@
 //! Names and wire constants are the `probe` section of
 //! `config/fixtures/host/live_approvals.json`.
 
+#![expect(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -203,11 +205,11 @@ impl PermissionServer {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let state = Arc::new(PermissionState {
             authorization: format!("{} {token}", PREFLIGHT.authorization_scheme),
-            rules: Default::default(),
+            rules: Mutex::default(),
             fallback: Mutex::new(PROBE.permissions.deny.clone()),
-            failing: Default::default(),
-            meddle: Default::default(),
-            log: Default::default(),
+            failing: AtomicBool::default(),
+            meddle: Mutex::default(),
+            log: Mutex::default(),
         });
         let mut server = PermissionServer {
             state,
@@ -224,7 +226,7 @@ impl PermissionServer {
             .route(&PREFLIGHT.route, post(permission))
             .with_state(self.state.clone());
         self.task = Some(tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap()
+            axum::serve(listener, router).await.unwrap();
         }));
     }
 
@@ -244,7 +246,7 @@ impl PermissionServer {
     /// Replaces the scripted decisions (`proceed`, `deny` or any other answer).
     pub fn script(&self, rules: &[Rule], fallback: &str) {
         *self.state.rules.lock().unwrap() = rules.to_vec();
-        *self.state.fallback.lock().unwrap() = fallback.to_owned();
+        fallback.clone_into(&mut self.state.fallback.lock().unwrap());
     }
 
     /// Changes a file the next time a matching request waits for its answer.
@@ -346,9 +348,10 @@ async fn permission(
             let text = request.to_string();
             let decision = {
                 let rules = state.rules.lock().unwrap();
-                ordered_rule(&rules, &request, &text)
-                    .map(|rule| rule.decision.clone())
-                    .unwrap_or_else(|| state.fallback.lock().unwrap().clone())
+                ordered_rule(&rules, &request, &text).map_or_else(
+                    || state.fallback.lock().unwrap().clone(),
+                    |rule| rule.decision.clone(),
+                )
             };
             if decision != words.proceed {
                 state.log.lock().unwrap().calls.push(RouteCall::Prepare {
@@ -770,7 +773,7 @@ impl Turn {
                 continue;
             };
             match statuses.iter_mut().find(|(known, _)| known == id) {
-                Some(entry) => entry.1 = status.to_owned(),
+                Some(entry) => status.clone_into(&mut entry.1),
                 None => statuses.push((id.to_owned(), status.to_owned())),
             }
         }
@@ -902,11 +905,11 @@ impl ApprovalProbe {
                 limit,
             )
             .await?;
-        self.session_id = session["sessionId"]
+        session["sessionId"]
             .as_str()
             .ok_or_else(|| format!("session/new returned no session id: {session}"))?
-            .to_owned();
-        self.cwd = cwd.to_owned();
+            .clone_into(&mut self.session_id);
+        cwd.clone_into(&mut self.cwd);
         Ok(())
     }
 

@@ -118,13 +118,15 @@ class Allocation(unittest.TestCase):
         index = 0
         for workflow in workflows:
             for number in range(25):
-                rows.append(make_row(
-                    index,
-                    workflow=workflow,
-                    family=f"{workflow}-family-{number}",
-                    group=f"{workflow}-group-{number}",
-                    service=f"{workflow}-service-{number}",
-                ))
+                rows.append(
+                    make_row(
+                        index,
+                        workflow=workflow,
+                        family=f"{workflow}-family-{number}",
+                        group=f"{workflow}-group-{number}",
+                        service=f"{workflow}-service-{number}",
+                    )
+                )
                 index += 1
         for row in rows:
             row.pop("split")

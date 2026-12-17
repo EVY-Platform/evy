@@ -220,8 +220,8 @@ pub(crate) struct PageQuery {
 pub(crate) type Subjects = HashMap<String, String>;
 
 /// Payloads and paths stay out of logs.
-impl std::fmt::Debug for Derived {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Derived {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Derived")
             .field("route", &self.facts.route)
             .finish_non_exhaustive()
@@ -667,6 +667,10 @@ impl Pages {
 }
 
 /// Every page a reply lists, or `None` when it lists none.
+#[expect(
+    clippy::string_slice,
+    reason = "every index comes from rfind or ends_with of a whole string, so it is a char boundary"
+)]
 fn page_list(format: &PageList, reply: &str) -> Option<Pages> {
     let mut lines = reply
         .lines()
@@ -790,7 +794,7 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PagesFixture {
-        #[allow(dead_code)]
+        #[allow(dead_code, reason = "documentation inside the fixture")]
         about: String,
         steps: Vec<PageStep>,
         selected: String,
@@ -1087,7 +1091,7 @@ mod tests {
         assert_eq!(named.facts.account.as_ref(), Some(&asked.site));
         assert_eq!(
             named.facts.resource.names,
-            vec![asked.site.clone(), fx.labelled_title.clone()]
+            vec![asked.site, fx.labelled_title.clone()]
         );
 
         // A navigation gives a page a new address: its old title is not kept.
@@ -1246,5 +1250,137 @@ mod tests {
         assert!(!inside(&format!("{ws}-other/a"), ws));
         assert!(inside(ws, ws));
         assert_eq!(normalize("/.."), None);
+    }
+
+    /// The path helpers over generated paths whose segments may be empty, `.`, `..` or any run of
+    /// characters but `/` (spaces, dots, other Unicode). Sizes and the name pattern are
+    /// `paths` in `config/fixtures/host/properties.json`.
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::super::{inside, normalize, resolve};
+        use super::{Deserialize, LazyLock};
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Sizes {
+            cases: u32,
+            /// A segment that names something (filtered to exclude `.` and `..`).
+            name: String,
+            /// Most segments in a generated path.
+            segments: usize,
+            /// Most names a climbing path starts with.
+            plain: usize,
+            /// Most `..` a climbing path adds beyond one per name.
+            extra_climbs: usize,
+        }
+
+        static PX: LazyLock<Sizes> = LazyLock::new(|| {
+            let all: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../config/fixtures/host/properties.json"
+            ))
+            .unwrap();
+            serde_json::from_value(all["paths"].clone()).unwrap()
+        });
+
+        fn name() -> impl Strategy<Value = String> {
+            proptest::string::string_regex(&PX.name)
+                .unwrap()
+                .prop_filter("a name, not a step", |s| s != "." && s != "..")
+        }
+
+        fn segment() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just(String::new()),
+                Just(".".to_owned()),
+                Just("..".to_owned()),
+                name(),
+            ]
+        }
+
+        fn absolute() -> impl Strategy<Value = String> {
+            prop::collection::vec(segment(), 0..=PX.segments)
+                .prop_map(|parts| format!("/{}", parts.join("/")))
+        }
+
+        fn path() -> impl Strategy<Value = String> {
+            let relative =
+                prop::collection::vec(segment(), 0..=PX.segments).prop_map(|parts| parts.join("/"));
+            prop_oneof![absolute(), relative]
+        }
+
+        fn components(path: &str) -> Vec<&str> {
+            path.split('/').filter(|part| !part.is_empty()).collect()
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(PX.cases))]
+
+            /// A normalised path is `/` and its names, nothing else, and normalising it again
+            /// changes nothing.
+            #[test]
+            fn normalize_is_idempotent_and_clean(path in path()) {
+                if let Some(once) = normalize(&path) {
+                    let names = components(&once);
+                    prop_assert!(names.iter().all(|part| *part != "." && *part != ".."));
+                    prop_assert_eq!(&once, &format!("/{}", names.join("/")));
+                    prop_assert_eq!(normalize(&once), Some(once.clone()));
+                }
+            }
+
+            /// Without `..`, normalising an absolute path only drops empty and `.` segments;
+            /// a name followed by `..` cancels out.
+            #[test]
+            fn normalize_drops_steps_and_cancels_a_name_and_its_parent(
+                path in absolute(),
+                name in name(),
+            ) {
+                if !path.split('/').any(|part| part == "..") {
+                    let names: Vec<&str> =
+                        components(&path).into_iter().filter(|part| *part != ".").collect();
+                    prop_assert_eq!(normalize(&path), Some(format!("/{}", names.join("/"))));
+                }
+                prop_assert_eq!(normalize(&format!("{path}/{name}/..")), normalize(&path));
+            }
+
+            /// A path resolves to a normalised one, and it is inside the workspace exactly when
+            /// the normalised workspace's components are a prefix of its own (under `/`, always).
+            #[test]
+            fn inside_means_under_the_normalised_workspace(
+                path in path(),
+                cwd in proptest::option::of(path()),
+                workspace in path(),
+            ) {
+                let Some(resolved) = resolve(&path, cwd.as_deref(), &workspace) else {
+                    return Ok(());
+                };
+                prop_assert_eq!(normalize(&resolved), Some(resolved.clone()));
+                let under = normalize(&workspace)
+                    .is_some_and(|root| components(&resolved).starts_with(&components(&root)));
+                prop_assert_eq!(inside(&resolved, &workspace), under);
+            }
+
+            /// `k` names followed by more than `k` `..` climb out of any workspace but `/`.
+            #[test]
+            fn climbing_past_the_names_leaves_the_workspace(
+                names in prop::collection::vec(name(), 0..=PX.plain),
+                extra in 1..=PX.extra_climbs,
+                workspace in absolute(),
+            ) {
+                prop_assume!(normalize(&workspace).as_deref() != Some("/"));
+                let climbs = vec![".."; names.len() + extra];
+                let path = names
+                    .iter()
+                    .map(String::as_str)
+                    .chain(climbs)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let resolved = resolve(&path, None, &workspace);
+                prop_assert!(
+                    resolved.as_deref().is_none_or(|p| !inside(p, &workspace)),
+                    "{path:?} in {workspace:?} resolved to {resolved:?}"
+                );
+            }
+        }
     }
 }
