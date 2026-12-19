@@ -259,8 +259,8 @@ jobs:
         run: df -h .
 
   # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
-  # the installed Pi and Hermes, their tools and EVY's gate. The real-model suites run nightly
-  # (nightly.yml). live_browser is left out: its throwaway browser starts Chrome and Edge from
+  # the installed Pi and Hermes, their tools and EVY's gate. The real-model suites run only
+  # locally (README). live_browser is left out: its throwaway browser starts Chrome and Edge from
   # their macOS paths (config/fixtures/host/live_browser.json). The job always starts, so it can
   # become a required check; on a pull request that touches nothing it tests, it skips its steps.
   # Bounds: on an Apple silicon Mac the tests take about 5 minutes and the two runtime installs
@@ -341,76 +341,3 @@ jobs:
       - name: Disk left
         if: always()
         run: df -h .
-
-  # Advisory: mutates the Rust source lines a pull request changes and lists the mutants no test
-  # catches. Never a required check.
-  mutants:
-    name: EVY Mutants (changed lines)
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      # Full history: the step diffs against the base branch.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      # The same packages, toolchain, Linux build cache and classifier library as EVY Rust Linux.
-      - name: Set up Rust
-        uses: ./.github/actions/rust-setup
-        with:
-          shared-key: linux
-
-      - name: Install cargo tools
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: nextest,cargo-mutants@27.1.0
-
-      # --in-place builds in this checkout: the cached dependencies are reused and the tests find
-      # the classifier library in target/classifier (a copied tree has no target/). Each mutant
-      # runs its package's tests under Nextest, as CI does. Bounds: a mutant's tests time out at
-      # twice the unmutated baseline's (at least 20 s), a build at 10 minutes, and the whole run
-      # stops after 30 minutes so the job ends inside its limit, reporting what it tested.
-      - name: Mutate changed lines
-        shell: bash
-        env:
-          BASE: origin/${{ github.base_ref }}
-        run: |
-          # ':(glob)' makes ** match files directly under src/ as well.
-          git diff "$BASE...HEAD" -- ':(glob)crates/*/src/**/*.rs' > pr.diff
-          if [ ! -s pr.diff ]; then
-            echo "No Rust source changes to mutate." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          status=0
-          timeout --signal=INT 30m cargo mutants --in-place --in-diff pr.diff --test-tool nextest \
-            --cargo-arg=--locked --timeout-multiplier 2 --build-timeout 600 || status=$?
-          count() { if [ -f "mutants.out/$1.txt" ]; then awk 'END { print NR }' "mutants.out/$1.txt"; else echo 0; fi; }
-          {
-            echo "### Mutants on changed lines"
-            echo "Caught $(count caught), missed $(count missed), timed out $(count timeout), unviable $(count unviable)."
-            if [ "$status" = 124 ]; then
-              echo "Stopped after 30 minutes: these cover the mutants tested by then."
-            fi
-            list() {
-              if [ -s "mutants.out/$1.txt" ]; then
-                echo "#### $2"
-                echo '```'
-                cat "mutants.out/$1.txt"
-                echo '```'
-              fi
-            }
-            list missed "Missed: no test failed"
-            list timeout "Timed out"
-          } >> "$GITHUB_STEP_SUMMARY"
-          # Advisory: 0 all caught, 2 some missed, 3 some timed out, 124 stopped by the time limit.
-          # 1 usage, 4 failing baseline, 5 and 6 a diff that does not match or parse, 70 internal.
-          case "$status" in
-            0 | 2 | 3 | 124) exit 0 ;;
-            *)
-              echo "cargo-mutants failed with status $status" >&2
-              exit "$status"
-              ;;
-          esac

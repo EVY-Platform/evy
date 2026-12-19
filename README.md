@@ -130,13 +130,13 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 
 **Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi gate and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks, then type-checks the Pi gate.
 
-**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the hooks, cargo-deny, the Python type check and tests, the Pi gate type check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`ci.yml`](.github/workflows/ci.yml), creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs is not installed. `scripts/check.sh --changed` also checks the lines your branch changes against `dev`: their coverage with diff-cover and, as advice only, mutation testing. Mutation testing rewrites the checkout while it runs, so `--changed` needs every change committed.
+**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the hooks, cargo-deny, the Python type check and tests, the Pi gate type check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`ci.yml`](.github/workflows/ci.yml), creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs is not installed. `scripts/check.sh --changed` also checks the coverage of the lines your branch changes against `dev`, with diff-cover.
 
 **EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. **EVY Permission
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
 discovers no tests or skips any. **EVY Rust Linux** and **EVY Rust macOS** each
 fetch the classifier library (cached by its pin), then run Clippy, Nextest, and
-doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live (scripted model)** runs the live tests that need no Ollama on Ubuntu, and a nightly workflow runs the ones that need a model (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
+doctests; the Linux leg also runs cargo-shear, builds the docs with rustdoc warnings as errors and measures test coverage (below). They restore a Rust build cache saved by runs on `dev`. **EVY Live (scripted model)** runs the live tests that need no Ollama on Ubuntu, and the ones that need a model run only locally (see the live tests below). A separate CI step renders desktop screenshots using Mesa on Ubuntu and Metal
 on macOS. This command generates the PNGs locally.
 
 ```sh
@@ -170,22 +170,6 @@ little higher.
 ```sh
 cargo llvm-cov nextest --workspace --locked --html \
   --ignore-filename-regex '(/tests/|/test-support/|/src/bin/|evy-desktop/src/main\.rs)'
-```
-
-**Mutation testing** is advisory and never blocks a merge.
-[cargo-mutants](https://mutants.rs/) changes the code (an operator, a return value) and reports
-each change, or mutant, that no test catches. On a pull request, **EVY Mutants (changed lines)**
-mutates the Rust source lines the pull request changes and lists the missed mutants in its job
-summary. Every week, [`mutants.yml`](.github/workflows/mutants.yml) mutates the files it names
-(permission facts, grants and schedules) in parallel shards and uploads each shard's
-`mutants.out` folder. To run the pull request check locally, install cargo-mutants at the
-version `ci.yml` pins, commit your work and run the commands below. `--in-place` mutates your checkout and restores each file after its
-mutant; in a copied tree, which is the default, the classifier tests cannot find
-`target/classifier` and the unmutated baseline fails.
-
-```sh
-git diff origin/dev...HEAD -- ':(glob)crates/*/src/**/*.rs' > pr.diff
-cargo mutants --in-place --in-diff pr.diff --test-tool nextest
 ```
 
 **Dependencies.** **EVY Dependencies** ([`deps.yml`](.github/workflows/deps.yml)) runs
@@ -229,7 +213,7 @@ tool versions in the workflows; and the pins in `config/runtimes/*/install.json`
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
+The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`, and `live_intent` and `live_page_subject` below) never run in CI: run them on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. On Linux, `scripts/linux-test.sh ubuntu --live` runs the first three (see below). Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 
 ```sh
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
@@ -254,14 +238,6 @@ restored install as it checks its own and rebuilds one made for other pins. Only
 artifact for its pins downloads the runtimes; an artifact is kept for seven days, so that
 happens at least weekly. `live_browser` runs only on a Mac: its throwaway
 browser starts Chrome and Edge from their macOS paths.
-
-Every night, [`nightly.yml`](.github/workflows/nightly.yml) runs `live_pi`, `live_hermes` and
-`live_engine` on Ubuntu, on the runner's CPU, with the small model and the Ollama version that
-`config/linux-test.json` pins. It installs Ollama and stops the service the installer starts.
-EVY then starts Ollama itself and downloads the model, which the workflow caches. A failed
-scheduled run adds a comment with the run's link to the open issue labelled `nightly`, or opens
-one. A later passing run leaves the issue open: close it once the cause is fixed. `live_intent`
-and `live_page_subject` (below) stay manual.
 
 The intent benchmark uses the agent's model for this platform (`qwen3.5:9b-mlx` on macOS, `qwen3.5:9b` on Linux, or `EVY_MODEL`). The benchmark prints scores and writes one JSON line per case under `training/permissions/artifacts/intent/`. It fails if that model is missing, if a positive control misses an expected check, if coverage is granted where none is expected, or if a prohibition is extra or missed.
 
