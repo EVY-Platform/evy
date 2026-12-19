@@ -130,7 +130,7 @@ Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 
 
 **Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi gate and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks, then type-checks the Pi gate.
 
-**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the hooks, cargo-deny, the Python type check and tests, the Pi gate type check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`ci.yml`](.github/workflows/ci.yml), creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs is not installed. `scripts/check.sh --changed` also checks the lines your branch changes against `dev`: their coverage with diff-cover and, as advice only, mutation testing. Mutation testing rewrites the checkout while it runs, so `--changed` needs every change committed.
+**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the hooks, cargo-deny, the Python type check and tests, the Pi gate type check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`ci.yml`](.github/workflows/ci.yml), creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs is not installed. `scripts/check.sh --changed` also checks the coverage of the lines your branch changes against `dev`, with diff-cover.
 
 **EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. **EVY Permission
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
@@ -170,22 +170,6 @@ little higher.
 ```sh
 cargo llvm-cov nextest --workspace --locked --html \
   --ignore-filename-regex '(/tests/|/test-support/|/src/bin/|evy-desktop/src/main\.rs)'
-```
-
-**Mutation testing** is advisory and never blocks a merge.
-[cargo-mutants](https://mutants.rs/) changes the code (an operator, a return value) and reports
-each change, or mutant, that no test catches. On a pull request, **EVY Mutants (changed lines)**
-mutates the Rust source lines the pull request changes and lists the missed mutants in its job
-summary. Every week, [`mutants.yml`](.github/workflows/mutants.yml) mutates the files it names
-(permission facts, grants and schedules) in parallel shards and uploads each shard's
-`mutants.out` folder. To run the pull request check locally, install cargo-mutants at the
-version `ci.yml` pins, commit your work and run the commands below. `--in-place` mutates your checkout and restores each file after its
-mutant; in a copied tree, which is the default, the classifier tests cannot find
-`target/classifier` and the unmutated baseline fails.
-
-```sh
-git diff origin/dev...HEAD -- ':(glob)crates/*/src/**/*.rs' > pr.diff
-cargo mutants --in-place --in-diff pr.diff --test-tool nextest
 ```
 
 **Dependencies.** **EVY Dependencies** ([`deps.yml`](.github/workflows/deps.yml)) runs
