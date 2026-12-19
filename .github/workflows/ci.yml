@@ -259,8 +259,8 @@ jobs:
         run: df -h .
 
   # The live suites that run on the scripted model (support/scripted_model.rs) and need no Ollama:
-  # the installed Pi and Hermes, their tools and EVY's gate. The real-model suites run nightly
-  # (nightly.yml). live_browser is left out: its throwaway browser starts Chrome and Edge from
+  # the installed Pi and Hermes, their tools and EVY's gate. The real-model suites run only
+  # locally (README). live_browser is left out: its throwaway browser starts Chrome and Edge from
   # their macOS paths (config/fixtures/host/live_browser.json). The job always starts, so it can
   # become a required check; on a pull request that touches nothing it tests, it skips its steps.
   # Bounds: on an Apple silicon Mac the tests take about 5 minutes and the two runtime installs

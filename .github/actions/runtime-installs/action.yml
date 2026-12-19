@@ -21,8 +21,8 @@ outputs:
 # The artifact is named for a hash of every file the install's identity is computed from, and
 # holds a tar of the installs folder (a tar keeps the modes, links and dot folders an artifact's
 # zip would lose). Only artifacts made by runs of this repository's own code are used, never a
-# fork's. A run on a pull request takes the newest such artifact; a run on the default branch
-# (push, schedule, manual) takes only one the default branch made, so an install no review has
+# fork's. A run on a pull request takes the newest such artifact; a push to the default branch
+# takes only one a push to the default branch made, so an install no review has
 # passed never reaches dev's runs or the build caches they save. EVY checks what it restores as it
 # checks its own installs: one whose marker names other pins or another folder, or whose version
 # checks fail, is rebuilt. The caller's job needs `actions: read`.
@@ -63,15 +63,12 @@ runs:
         GH_REPO: ${{ github.repository }}
         REPO_ID: ${{ github.repository_id }}
         EVENT: ${{ github.event_name }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         NAME: ${{ steps.name.outputs.name }}
         FILE: ${{ steps.name.outputs.file }}
         INSTALLS: ${{ steps.name.outputs.path }}
       run: |
         [[ "$REPO_ID" =~ ^[0-9]+$ ]] || { echo "Cannot read the repository ID: $REPO_ID" >&2; exit 1; }
-        # A scheduled run's event carries no repository, so the default branch is asked for.
-        if [ "$EVENT" != pull_request ]; then
-          default_branch=$(gh api "repos/$GH_REPO" --jq .default_branch)
-        fi
         # Newest first: "<run id> <artifact id>" for each unexpired artifact of this name that a
         # run of this repository's own code made.
         candidates=$(gh api "repos/$GH_REPO/actions/artifacts?name=$NAME&per_page=100" --jq "
@@ -84,12 +81,7 @@ runs:
           [ -n "$run_id" ] || continue
           if [ "$EVENT" != pull_request ]; then
             made_by=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq '"\(.event) \(.head_branch)"')
-            read -r made_event made_branch <<<"$made_by"
-            case "$made_event" in
-              push | schedule | workflow_dispatch) ;;
-              *) continue ;;
-            esac
-            [ "$made_branch" = "$default_branch" ] || continue
+            [ "$made_by" = "push $DEFAULT_BRANCH" ] || continue
           fi
           chosen="$run_id $artifact_id"
           break
