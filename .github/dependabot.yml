@@ -11,11 +11,10 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # Exact pins that move together, by hand. See the comments in Cargo.toml. `gpui` is the
-      # alias; Dependabot names a renamed dependency by its package.
+      # gpui-kit requires one exact `gpui-pre`, so a gpui-kit update moves it through Cargo.lock.
+      # See the comments in Cargo.toml. `gpui` is the alias; Dependabot names a renamed dependency
+      # by its package.
       - dependency-name: gpui-pre
-      - dependency-name: gpui-kit
-      - dependency-name: agent-client-protocol-schema
     groups:
       rust-minor-patch:
         update-types: [minor, patch]

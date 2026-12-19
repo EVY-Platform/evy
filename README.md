@@ -218,8 +218,9 @@ patch updates in one pull request, at most three open), the actions in the workf
 `rust-version` in `Cargo.toml` is the pinned toolchain's minor
 release (`1.100` for `1.100.1`): when a toolchain pull request moves to a new minor release,
 raise it by hand in a follow-up pull request. A Biome hook update also needs the version in
-`biome.json`'s `$schema` raised by hand, in a follow-up pull request. Everything else stays manual: `gpui-pre`, `gpui-kit`
-and `agent-client-protocol-schema`, exact pins that move together (see `Cargo.toml`); the
+`biome.json`'s `$schema` raised by hand, in a follow-up pull request. Dependabot never updates
+`gpui-pre` on its own: each `gpui-kit` release requires one exact `gpui-pre`, so a `gpui-kit`
+update brings it along in `Cargo.lock` (see `Cargo.toml`). Everything else stays manual: the
 hashed Python locks in `training/permissions/`, which Dependabot cannot read (it only reads
 `.txt` requirement files), recompiled as the
 [training README](training/permissions/README.md) shows; the npm, pipx and `install-action`
