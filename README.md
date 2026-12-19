@@ -2,12 +2,6 @@
 
 EVY is an open-source personal assistant designed to work on your phone and computer. You should be able to ask “Can I still get the train to Grandma’s on Sunday?” and get an answer that accounts for both the weekend trackwork and your usual route. EVY can look up the public notice while your phone keeps Grandma’s address private.
 
-## The first milestone
-
-The first milestone is a conversation you can carry across your own devices and the channels you already use. You could ask EVY on WhatsApp to quiz you every Sunday, then answer the first question by email. Simple tasks should work offline. For more demanding work, you can choose to connect an external model provider.
-
-Later milestones build on that assistant. You could share a surf forecast app that friends can use with their own favourite spots, compare rides from independent providers, or have the porch light come on when the groceries arrive.
-
 ## Run EVY
 
 The desktop app lets you chat with a local model, switch between Pi and Hermes mid-conversation, schedule prompts and sync chats between hosts.
