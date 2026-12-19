@@ -29,7 +29,10 @@ allow = [
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+# Allowed: 105 crates resolve to more than one version, 100 of them only inside the GPUI, iroh,
+# oo7 and windows trees, which this workspace cannot unify. A warning nobody can act on hides
+# the ones that matter.
+multiple-versions = "allow"
 wildcards = "deny"
 # The workspace's own path dependency (evy-host) has no version.
 allow-wildcard-paths = true

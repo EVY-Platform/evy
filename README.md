@@ -197,7 +197,9 @@ cargo mutants --in-place --in-diff pr.diff --test-tool nextest
 [`deny.toml`](deny.toml), over the dependencies EVY builds for Apple silicon Macs and x86-64 and
 Arm Linux. On every pull request it checks that each dependency has a licence from the `allow`
 list (all compatible with shipping EVY under GPL-3.0-only), comes from crates.io, has no
-wildcard version, and that `openssl-sys` and `native-tls` stay out: EVY uses rustls. Pushes to
+wildcard version, and that `openssl-sys` and `native-tls` stay out: EVY uses rustls. Several
+versions of one crate are allowed, because nearly all of them come from the GPUI and iroh trees,
+which EVY cannot unify. Pushes to
 `dev`, a daily run and manual runs also check the [RustSec](https://rustsec.org/) advisories: a
 known vulnerability, a yanked version or an unmaintained direct dependency fails the run, and
 GitHub emails the failure. Pull requests skip the advisories, so a newly published advisory
