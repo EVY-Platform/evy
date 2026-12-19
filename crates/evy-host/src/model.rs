@@ -1822,11 +1822,12 @@ mod tests {
         let m = OllamaManager::new(config);
         m.start(LogSink::discard());
 
+        // Only the failed pull: a serve too slow to start is `Failed` too, and not managed.
         let s = wait_for(&m, "Failed pull", |s| {
-            matches!(s.state, ModelState::Failed(_))
+            matches!(&s.state, ModelState::Failed(msg) if !msg.starts_with("Ollama did not start"))
         })
         .await;
-        assert!(s.managed);
+        assert!(s.managed, "{s:?}");
         wait_for(&m, "not managed", |s| !s.managed).await;
         let s = wait_for(&m, "the replacement failed", |s| {
             matches!(&s.state, ModelState::Failed(msg) if msg.starts_with("Ollama did not start"))
