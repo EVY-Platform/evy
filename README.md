@@ -23,13 +23,13 @@ On Linux:
 Ubuntu:
 
 ```sh
-sudo apt install clang cmake pkg-config gcc libc6-dev make git curl ca-certificates zstd libzstd-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev libasound2-dev libssl-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
+sudo apt install cmake pkg-config gcc libc6-dev make git curl ca-certificates zstd libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
 ```
 
 Arch:
 
 ```sh
-sudo pacman -S clang cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig freetype2 alsa-lib openssl vulkan-icd-loader vulkan-headers vulkan-swrast ttf-dejavu
+sudo pacman -S cmake pkgconf gcc make git curl ca-certificates zstd libxkbcommon libxkbcommon-x11 wayland libxcb libx11 fontconfig freetype2 vulkan-icd-loader vulkan-headers vulkan-swrast ttf-dejavu
 ```
 
 Both systems need an internet connection the first time EVY starts each runtime. EVY needs no Docker.

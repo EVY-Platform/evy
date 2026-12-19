@@ -16,10 +16,10 @@ runs:
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          clang cmake pkg-config gcc libc6-dev make git curl ca-certificates jq \
-          zstd libzstd-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+          cmake pkg-config gcc libc6-dev make git curl ca-certificates jq \
+          zstd libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
           libxcb1-dev libx11-xcb-dev fontconfig libfontconfig1-dev libfreetype6-dev \
-          libasound2-dev libssl-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
+          libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core
 
     - name: Install Rust toolchain
       shell: bash
