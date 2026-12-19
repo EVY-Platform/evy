@@ -14,7 +14,7 @@ rust-version = "1.100"
 evy-host = { path = "crates/evy-host" }
 
 # Engine
-agent-client-protocol-schema = { version = "=1.24.0", default-features = false }
+agent-client-protocol-schema = { version = "1.24.0", default-features = false }
 anyhow = "1.0.105"
 iana-time-zone = "0.1.65"
 # Bundled time zone database: every host computes the same schedule, whatever its OS has installed.
@@ -42,11 +42,13 @@ clap = { version = "4.6.10", default-features = false, features = [
 url = "2.5.9"
 serde-saphyr = "3.0.0"
 
-# Desktop app. gpui-kit 0.13.0 is built on `gpui-pre` 0.3.16 (Longbridge's snapshot of zed@344bcda).
+# Desktop app. Each gpui-kit release requires one exact `gpui-pre` (Longbridge's snapshot of Zed's
+# GPUI), so the `gpui-pre` requirement here is only a floor: Cargo.lock holds the version gpui-kit
+# asks for, and a gpui-kit update brings its `gpui-pre` along.
 # Alias it as `gpui` so `gpui::` paths and GPUI macros resolve to the same crate gpui-kit uses.
-# Official `gpui 0.3.0` cannot be mixed with gpui-kit 0.13: do not try.
-gpui = { package = "gpui-pre", version = "=0.3.16" }
-gpui-kit = "=0.13.0"
+# Official `gpui` cannot be mixed with gpui-kit: do not try.
+gpui = { package = "gpui-pre", version = ">=0.3.16" }
+gpui-kit = "0.13.0"
 
 # Tests
 axum = "0.8.9"
