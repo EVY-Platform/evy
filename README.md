@@ -209,12 +209,11 @@ hashed Python locks in `training/permissions/`, which Dependabot cannot read (it
 `.txt` requirement files), recompiled as the
 [training README](training/permissions/README.md) shows; the npm, pipx and `install-action`
 tool versions in the workflows; and the pins in `config/runtimes/*/install.json`,
-`config/runtimes/toolchain.json`, `config/linux-test.json` and
-`config/contracts/permission-classifier.json`.
+`config/runtimes/toolchain.json` and `config/contracts/permission-classifier.json`.
 
 The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
 
-The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`, and `live_intent` and `live_page_subject` below) never run in CI: run them on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. On Linux, `scripts/linux-test.sh ubuntu --live` runs the first three (see below). Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
+The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`, and `live_intent` and `live_page_subject` below) never run in CI: run them on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 
 ```sh
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
@@ -260,29 +259,6 @@ cargo test --release --locked -p evy-host --lib classifier::replay::classifier_c
 ```
 
 `--no-fail-fast` runs every live binary even when one fails.
-
-### Test on Linux
-
-`scripts/linux-test.sh <ubuntu|arch> [--live] [--clean]` builds EVY in an Ubuntu or Arch container and runs the tests there. You only need Docker and `jq` on your machine.
-
-```sh
-scripts/linux-test.sh ubuntu
-scripts/linux-test.sh arch
-```
-
-The default run executes Nextest, doctests, `cargo clippy` and the screenshot command inside the container. Nextest uses the logical CPUs the container gives its process. It needs about 15 GB of disk per distro. Results land in `target/linux-test/<distro>/`. On Apple silicon, Arch runs under emulation, so it is slow.
-
-```sh
-scripts/linux-test.sh ubuntu --live
-```
-
-`--live` also runs the live tests and checks that the window opens. It runs `live_pi`, `live_hermes` and `live_engine` on the small model `config/linux-test.json` pins, and `live_tools`, `live_approvals` and `live_hermes_files` on the scripted model. `live_browser` is left out: the image has no Chrome or Edge, and the test starts them from their macOS paths. It adds the runtime installs and a 2 GB model.
-
-```sh
-scripts/linux-test.sh ubuntu --clean
-```
-
-`--clean` removes that distro's volumes and image, then exits. The shared model volume stays. It cannot be combined with `--live`.
 
 ## Explore the design
 
