@@ -61,24 +61,7 @@ jobs:
       # Pi loads its gate as an ES module on the Node EVY installs (24, config/runtimes/toolchain.json):
       # check it against that Node's types and the pinned Pi package, in a scratch folder.
       - name: Type-check the Pi gate
-        shell: bash
-        env:
-          TYPESCRIPT_VERSION: 7.0.2
-          TYPES_NODE_VERSION: 24.19.5
-        run: |
-          pkg=$(jq -er '.inputs.PI_PACKAGE' config/runtimes/pi/install.json)
-          ver=$(jq -er '.inputs.PI_VERSION' config/runtimes/pi/install.json)
-          work="$RUNNER_TEMP/pi-gate"
-          mkdir -p "$work"
-          cp runtimes/pi/evy-approval.ts "$work/"
-          echo '{ "type": "module" }' > "$work/package.json"
-          npm install --prefix "$work" --no-save --ignore-scripts --no-audit --no-fund \
-            "$pkg@$ver" "typescript@$TYPESCRIPT_VERSION" "@types/node@$TYPES_NODE_VERSION"
-          cd "$work"
-          node_modules/.bin/tsc --noEmit --strict --noUncheckedIndexedAccess --noImplicitReturns \
-            --noImplicitOverride --noFallthroughCasesInSwitch --noUnusedLocals --noUnusedParameters \
-            --erasableSyntaxOnly --verbatimModuleSyntax --target es2024 --module nodenext \
-            --types node --skipLibCheck evy-approval.ts
+        run: scripts/pi-gate-check.sh "$RUNNER_TEMP/pi-gate"
 
   permission-tests:
     name: EVY Permission tests
@@ -91,24 +74,15 @@ jobs:
           persist-credentials: false
 
       - name: Install locked training dependencies
+        shell: bash
         run: |
-          python3.12 -m venv "$RUNNER_TEMP/permissions"
+          . scripts/versions.env
+          "python$PYTHON_VERSION" -m venv "$RUNNER_TEMP/permissions"
           "$RUNNER_TEMP/permissions/bin/python" -m pip install --require-hashes \
             -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
-          echo "$RUNNER_TEMP/permissions/bin" >> "$GITHUB_PATH"
 
-      - name: Type-check the training scripts
-        run: ty check training/permissions
-
-      - name: Run permission tests
-        shell: python3 {0}
-        run: |
-          import unittest
-
-          suite = unittest.defaultTestLoader.discover("training/permissions/tests")
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or result.skipped:
-              raise SystemExit(1)
+      - name: Type-check and test the training scripts
+        run: scripts/python-tests.sh "$RUNNER_TEMP/permissions"
 
   rust:
     name: ${{ matrix.name }}
@@ -122,10 +96,6 @@ jobs:
             os: ubuntu-24.04
           - name: EVY Rust macOS
             os: macos-26
-    env:
-      # Coverage leaves out test code, the test helper crate, the fake agent binary and the
-      # desktop entry point. Widening it is the only way around the gates, in a reviewed PR.
-      COVERAGE_IGNORE: (/tests/|/test-support/|/src/bin/|evy-desktop/src/main\.rs)
     steps:
       # Full history: "Coverage of changed lines" diffs against the base branch.
       - name: Checkout
@@ -157,11 +127,8 @@ jobs:
       - name: Check available disk space
         run: df -h .
 
-      # The screenshots target has `test = false`, so --all-targets leaves it out.
       - name: Clippy
-        run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings
+        run: scripts/clippy.sh
 
       # Source scanning ignores cfg, so one platform covers both.
       - name: Unused dependencies
@@ -214,18 +181,17 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          . scripts/versions.env
           coverage_env=$(cargo llvm-cov show-env --sh)
           eval "$coverage_env"
           cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex "$COVERAGE_IGNORE"
 
-      # Workspace line coverage must stay at or above the floor: the measured share when it
-      # was set, rounded down, minus one. Raise it as coverage grows.
+      # Workspace line coverage must stay at or above the floor in scripts/versions.env.
       - name: Coverage floor
         if: runner.os == 'Linux'
         shell: bash
-        env:
-          COVERAGE_FLOOR: "91"
         run: |
+          . scripts/versions.env
           coverage_env=$(cargo llvm-cov show-env --sh)
           eval "$coverage_env"
           # No pipe here: a pipe would hide the gate's exit status.
@@ -240,8 +206,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-      # At least 80% of the measured lines a pull request adds or changes must run in a test.
-      # Runs even when the floor fails, so both results show.
+      # A share of the measured lines a pull request adds or changes must run in a test
+      # (CHANGED_LINES_FLOOR in scripts/versions.env). Runs even when the floor fails, so both
+      # results show.
       - name: Coverage of changed lines
         if: ${{ !cancelled() && steps.coverage.outcome == 'success' && github.event_name == 'pull_request' }}
         shell: bash
@@ -249,8 +216,7 @@ jobs:
           BASE: origin/${{ github.base_ref }}
         run: |
           status=0
-          pipx run --spec "diff-cover==12.0.0" diff-cover lcov.info --compare-branch "$BASE" \
-            --fail-under 80 --format "markdown:diff-cover.md" || status=$?
+          scripts/changed-lines.sh lcov.info "$BASE" --format "markdown:diff-cover.md" || status=$?
           cat diff-cover.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
