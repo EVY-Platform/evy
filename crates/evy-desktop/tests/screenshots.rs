@@ -463,7 +463,6 @@ fn rich_snapshot(store: &Store) -> HostSnapshot {
     s.schedule_rank = ScheduleRank::Ranked {
         position: 1,
         eligible: 2,
-        legacy: false,
     };
     s.runtime.description = Some(RuntimeDescription {
         kind: RuntimeKind::Pi,

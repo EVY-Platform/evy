@@ -24,7 +24,9 @@ CREATE TABLE grants (
     policy_version INTEGER NOT NULL,
     issued_at_ms INTEGER NOT NULL,
     revoked_at_ms INTEGER,
-    disconnected_at_ms INTEGER
+    disconnected_at_ms INTEGER,
+    -- Set once at issue.
+    expires_at_ms INTEGER
 ) STRICT;
 CREATE INDEX grants_by_subject ON grants(owner, host);
 CREATE INDEX grants_by_account ON grants(account);
@@ -51,6 +53,7 @@ CREATE TABLE authorities (
     grant_id TEXT REFERENCES grants(id),
     expires_at_ms INTEGER,
     spent INTEGER NOT NULL,
+    check_source TEXT,
     PRIMARY KEY (operation, kind)
 ) STRICT;
 CREATE INDEX authorities_by_grant ON authorities(grant_id) WHERE grant_id IS NOT NULL;
@@ -65,17 +68,10 @@ CREATE TABLE audit (
     policy_version INTEGER NOT NULL,
     source TEXT NOT NULL,
     reason TEXT,
-    outcome TEXT NOT NULL
+    outcome TEXT NOT NULL,
+    -- Which answer required each check (`check_sources` in permission-store.json): the decision
+    -- table, the local classifier or both. Empty for events and authorities that concern no
+    -- check.
+    check_source TEXT
 ) STRICT;
 CREATE INDEX audit_by_time ON audit(ts_ms);
-
--- version: 2
--- Set once at issue. The store backfills legacy grants from their original issue time.
-ALTER TABLE grants ADD COLUMN expires_at_ms INTEGER;
-
--- version: 3
--- Which answer required each check (`check_sources` in permission-store.json): the decision
--- table, the local classifier or both. Empty for events and authorities that concern no check,
--- and for rows written before the classifier joined the table.
-ALTER TABLE audit ADD COLUMN check_source TEXT;
-ALTER TABLE authorities ADD COLUMN check_source TEXT;

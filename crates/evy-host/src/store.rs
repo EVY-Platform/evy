@@ -491,16 +491,15 @@ impl Store {
     }
 
     /// Record the model identity `digest` that `runtime`'s cached sessions are for. When it
-    /// differs from the recorded one (a missing key counts as `legacy`, the identity before
-    /// identities were recorded), every session of that runtime is marked dirty in the same
-    /// transaction, so none is reused for another model. Local only: settings never sync.
+    /// differs from the recorded one, or none is recorded, every session of that runtime is
+    /// marked dirty in the same transaction, so none is reused for another model. Local only:
+    /// settings never sync.
     /// Returns whether any cached session was invalidated.
     pub fn reconcile_runtime_identity(
         &self,
         runtime: RuntimeKind,
         key: &str,
         digest: &str,
-        legacy: &str,
     ) -> Result<bool> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -509,16 +508,13 @@ impl Store {
                 r.get(0)
             })
             .optional()?;
-        let previous = recorded.as_deref().unwrap_or(legacy);
-        let invalidated = if previous == digest {
-            0
-        } else {
-            tx.execute(
+        let changed = recorded.as_deref() != Some(digest);
+        let mut invalidated = 0;
+        if changed {
+            invalidated = tx.execute(
                 "UPDATE runtime_sessions SET dirty = 1 WHERE runtime = ?1 AND dirty = 0",
                 params![runtime.as_str()],
-            )?
-        };
-        if recorded.as_deref() != Some(digest) {
+            )?;
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -711,128 +707,4 @@ fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod compat_tests {
-    use serde_json::{Value, json};
-
-    use super::*;
-    use crate::config::Settings;
-
-    fn golden(text: &str) -> Value {
-        serde_json::from_str(text).unwrap()
-    }
-
-    /// A fresh store has exactly the objects, with the exact SQL, that the starting revision
-    /// created (`config/fixtures/host/compat/storage.json`).
-    #[test]
-    fn fresh_schema_matches_the_recorded_objects() {
-        let golden = golden(include_str!(
-            "../../../config/fixtures/host/compat/storage.json"
-        ));
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Store::open(
-            &tmp.path().join("evy.db"),
-            &Settings::defaults().engine().store,
-        )
-        .unwrap();
-        let conn = store.lock();
-        let mut stmt = conn
-            .prepare("SELECT name, type, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL")
-            .unwrap();
-        let objects: serde_json::Map<String, Value> = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    json!({"type": row.get::<_, String>(1)?, "table": row.get::<_, String>(2)?,
-                           "sql": row.get::<_, String>(3)?}),
-                ))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(Value::Object(objects), golden["sqlite_master"]["objects"]);
-        for (pragma, value) in &STORAGE.pragmas {
-            assert_eq!(golden["pragmas"][pragma], value.as_str(), "{pragma}");
-        }
-        let keys = &golden["settings_keys"];
-        assert_eq!(settings_keys::selected_runtime(), keys["SELECTED_RUNTIME"]);
-        assert_eq!(settings_keys::peers(), keys["PEERS"]);
-        assert_eq!(settings_keys::name(), keys["NAME"]);
-    }
-
-    /// A store written by the starting revision reopens with every record, projection, setting,
-    /// session and schedule intact (`config/fixtures/host/compat/legacy_seed.{sql,json}`).
-    #[test]
-    fn legacy_store_reopens_unchanged() {
-        let want = golden(include_str!(
-            "../../../config/fixtures/host/compat/legacy_seed.json"
-        ));
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("evy.db");
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(include_str!(
-                "../../../config/fixtures/host/compat/legacy_seed.sql"
-            ))
-            .unwrap();
-        let store = Store::open(&path, &Settings::defaults().engine().store).unwrap();
-        let origin = want["inputs"]["origin"].as_str().unwrap();
-
-        let counts = store.counts().unwrap();
-        let expected = &want["store_counts"];
-        assert_eq!(counts.conversations, expected["conversations"]);
-        assert_eq!(counts.turns, expected["turns"]);
-        assert_eq!(counts.records, expected["records"]);
-        assert_eq!(counts.runtime_sessions, expected["runtime_sessions"]);
-
-        let conversation_id = want["conversation"]["id"].as_str().unwrap();
-        let conversation = store.conversation(conversation_id).unwrap().unwrap();
-        assert_eq!(
-            serde_json::to_value(&conversation).unwrap(),
-            want["conversation"]
-        );
-        assert_eq!(json!(store.turns(conversation_id).unwrap()), want["turns"]);
-        let ids = store.turn_ids(conversation_id).unwrap();
-        assert_eq!(json!(ids), want["turn_ids_visible"]);
-        assert_eq!(Store::history_hash(&ids), want["history_hash_turn_1_2"]);
-
-        for (key, value) in want["settings"].as_object().unwrap() {
-            assert_eq!(
-                store.get_setting(key).unwrap().as_deref(),
-                value.as_str(),
-                "{key}"
-            );
-        }
-        let session = &want["runtime_session"];
-        let runtime: RuntimeKind = serde_json::from_value(session["runtime"].clone()).unwrap();
-        let got = store
-            .runtime_session(conversation_id, runtime)
-            .unwrap()
-            .unwrap();
-        assert_eq!(serde_json::to_value(&got).unwrap(), *session);
-        assert_eq!(json!(store.cursors().unwrap()), want["cursors"]);
-
-        assert_eq!(json!(store.schedules().unwrap()), want["schedules"]);
-        let runs = store.runs().unwrap();
-        assert_eq!(runs.len() as u64, want["runs_count"]);
-        for expected in want["runs_by_occurrence"].as_array().unwrap() {
-            let run = runs
-                .iter()
-                .find(|r| r.occurrence.due_ms == expected["due_ms"])
-                .unwrap();
-            assert_eq!(json!(run.state), expected["state"], "{expected}");
-            assert_eq!(run.version, expected["version"]);
-            assert_eq!(run.at_ms, expected["at_ms"]);
-        }
-        assert_eq!(
-            json!(store.requested_runs().unwrap()),
-            want["requested_runs"]
-        );
-        assert_eq!(
-            json!(store.open_attempts(origin).unwrap()),
-            want["open_attempts"]
-        );
-    }
 }

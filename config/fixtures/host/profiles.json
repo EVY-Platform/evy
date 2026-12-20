@@ -247,10 +247,6 @@
     "pi": "1e42ab5822be7977c194cf49e83c3deafe5be8e4d87fe6a67dd3a0fe47e033f2",
     "hermes": "93c0c486da3a4cf14a549a08d85c56968f84500780e650407a3cc9349a231f8a"
   },
-  "legacy_identity_digests": {
-    "pi": "24fc45c351ffecadb30bb5f545a123ba64a97713b6d2f5d970bb110e26e683c8",
-    "hermes": "c00087db3b90329929364da398c16167e8e155f13e71f6b7a7815b09b4de9deb"
-  },
   "native_tools": {
     "hermes_acp": ["file", "evy-schedule"]
   }

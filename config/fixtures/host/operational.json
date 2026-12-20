@@ -67,7 +67,6 @@
   "enough_memory_bytes": 1073741824,
   "low_memory_bytes": 536870912,
   "session_id_bytes": 128,
-  "legacy_pi_session_id_bytes": 200,
   "log_sources": {
     "engine": "engine",
     "scheduler": "scheduler",

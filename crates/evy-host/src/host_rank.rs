@@ -13,14 +13,12 @@ use crate::config::HostRankSettings;
 use crate::config::operational::{ConnectivityProbe, MemoryProbe, PowerProbe};
 use crate::record::now_ms;
 
-/// Field order is preference order. Old offers contain only power and memory.
+/// Field order is preference order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct HostRank {
     pub plugged_in: bool,
     pub enough_memory: bool,
-    #[serde(default, skip_serializing_if = "is_default")]
     pub connectivity: Connectivity,
-    #[serde(default, skip_serializing_if = "is_default")]
     pub compute: Compute,
 }
 
@@ -48,19 +46,6 @@ impl HostRank {
     pub(crate) fn key(self, id: &str) -> (Self, Reverse<&str>) {
         (self, Reverse(id))
     }
-
-    /// What peers predating compute and connectivity see in an offer.
-    pub(crate) fn legacy(self) -> Self {
-        Self {
-            plugged_in: self.plugged_in,
-            enough_memory: self.enough_memory,
-            ..Self::default()
-        }
-    }
-}
-
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
 }
 
 /// Select among eligible hosts. Stable IDs break ties consistently across peers.

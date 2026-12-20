@@ -254,11 +254,8 @@ pub struct PiLifecycle {
     /// How long a recorded pi-acp that shows no command line is read again before it is taken
     /// for another process.
     pub exec_settle: Duration,
-    /// Longest session id accepted for a new import (it becomes a file name).
+    /// Longest session id (it becomes a file name).
     pub session_id_bytes: usize,
-    /// Longest id of a session file an earlier version may have written, still found and
-    /// discarded.
-    pub legacy_session_id_bytes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -363,7 +360,6 @@ impl Operational {
                 stop_poll: t.poll,
                 exec_settle: t.exec_settle,
                 session_id_bytes: l.session_id_bytes,
-                legacy_session_id_bytes: crate::contracts::PI_SESSION.legacy_session_id_bytes,
             },
             hermes: HermesLifecycle {
                 ready_timeout: t.startup_timeout,
@@ -539,10 +535,6 @@ mod tests {
         );
         assert_eq!(s.pi().session_id_bytes, count("session_id_bytes"));
         assert_eq!(s.hermes().session_id_bytes, count("session_id_bytes"));
-        assert_eq!(
-            s.pi().legacy_session_id_bytes,
-            count("legacy_pi_session_id_bytes")
-        );
         assert_eq!(
             s.engine().scheduler.limits.missed_listed,
             count("missed_listed")

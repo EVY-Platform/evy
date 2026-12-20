@@ -819,7 +819,6 @@ async fn a_scheduler_offer_arrives_after_the_records_written_before_it() {
             connectivity: Connectivity::Ethernet,
             compute: scenario.compute,
         }),
-        extended_rank: true,
         selected_host: Some(aid.clone()),
         generation,
         seen: seen

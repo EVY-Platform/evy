@@ -346,7 +346,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Recurrence semantics, prompt text and serialized forms recorded at the starting revision
+    /// Recurrence semantics, prompt text and serialized forms
     /// (`config/fixtures/host/compat/schedules.json`).
     #[test]
     fn schedule_semantics_match_the_recorded_values() {

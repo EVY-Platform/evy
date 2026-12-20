@@ -267,10 +267,9 @@ impl PiAdapter {
 
     /// Where `import_history` writes `session_id`.
     /// Finds the files of a session to discard: the imported file, or else the native file whose
-    /// header names it. A file an earlier version wrote may have an id up to the legacy length,
-    /// longer than a new import may use; any other id finds nothing (`None`).
+    /// header names it. An id no import could have used finds nothing (`None`).
     fn session_lookup(&self, session_id: &str) -> Option<impl FnOnce() -> Vec<PathBuf> + use<>> {
-        if !valid_session_id(session_id, self.lifecycle.legacy_session_id_bytes) {
+        if !valid_session_id(session_id, self.lifecycle.session_id_bytes) {
             return None;
         }
         let sessions = self.agent_dir().join(&PI_SESSION.layout.sessions_dir);
@@ -883,30 +882,21 @@ mod tests {
         assert_eq!(found, vec![native]);
     }
 
-    /// New imports take ids up to the shared limit; files an earlier version wrote with ids up to
-    /// the legacy length are still found and discarded; longer ids find nothing. Pi itself
-    /// reopens a session by the id in its file header, so reopening checks no length.
+    /// Imports take ids up to the shared limit, and only such ids are found for discarding. Pi
+    /// itself reopens a session by the id in its file header, so reopening checks no length.
     #[tokio::test]
     async fn session_id_lengths_for_import_and_discard() {
         let tmp = tempfile::tempdir().unwrap();
         let a = adapter_in(tmp.path());
         let id = |len: usize| FX.session_ids.filler.repeat(len);
-        let new = a.lifecycle.session_id_bytes;
-        let legacy = a.lifecycle.legacy_session_id_bytes;
-        assert!(new < legacy);
-        a.import_history(&id(new), &[]).await.unwrap();
-        assert!(a.import_history(&id(new + 1), &[]).await.is_err());
-        for len in [new + 1, legacy, legacy + 1] {
-            std::fs::write(a.import_path(&id(len)), b"").unwrap();
-        }
-        for len in [new, new + 1, legacy] {
-            let lookup = a.session_lookup(&id(len)).expect("a findable id");
-            assert_eq!(lookup(), vec![a.import_path(&id(len))], "{len} bytes");
-        }
-        assert!(a.session_lookup(&id(legacy + 1)).is_none());
-        for len in [new + 1, legacy, legacy + 1] {
-            assert!(a.import_path(&id(len)).exists(), "{len} bytes");
-        }
+        let max = a.lifecycle.session_id_bytes;
+        a.import_history(&id(max), &[]).await.unwrap();
+        assert!(a.import_history(&id(max + 1), &[]).await.is_err());
+        std::fs::write(a.import_path(&id(max + 1)), b"").unwrap();
+        let lookup = a.session_lookup(&id(max)).expect("a findable id");
+        assert_eq!(lookup(), vec![a.import_path(&id(max))]);
+        assert!(a.session_lookup(&id(max + 1)).is_none());
+        assert!(a.import_path(&id(max + 1)).exists());
     }
 
     #[test]

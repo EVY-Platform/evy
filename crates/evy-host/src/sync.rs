@@ -938,9 +938,6 @@ pub struct SchedulerOffer {
     pub open_since_ms: i64,
     /// Only hosts that can currently dispatch advertise a rank.
     pub rank: Option<HostRank>,
-    /// Even a busy peer must agree on how eligible hosts are compared.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub extended_rank: bool,
     pub selected_host: Option<String>,
     /// Changes when this host's availability or choice changes. Peers echo the offer they saw.
     pub generation: String,
@@ -1155,8 +1152,8 @@ mod tests {
         .unwrap()
     }
 
-    /// Every frame type encodes to the bytes peers exchanged at the starting revision, so hosts
-    /// on either side of this change still sync (`config/fixtures/host/compat/sync.json`).
+    /// Every frame type encodes to the recorded wire bytes
+    /// (`config/fixtures/host/compat/sync.json`).
     #[test]
     fn frames_match_the_recorded_wire_bytes() {
         let golden = golden();

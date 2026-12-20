@@ -1557,8 +1557,8 @@ mod tests {
         .unwrap()
     }
 
-    /// The history Hermes imports and the uids it keys messages by, as recorded at the starting
-    /// revision (`config/fixtures/host/compat/hermes_session.json`). The gateway call now
+    /// The history Hermes imports and the uids it keys messages by, as recorded in
+    /// `config/fixtures/host/compat/hermes_session.json`. The gateway call
     /// travels in the import file under `import`, and the cwd is the caller's (the workspace);
     /// everything else is unchanged.
     #[test]

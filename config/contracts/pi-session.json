@@ -21,6 +21,5 @@
     "settings": "settings.json",
     "mcp": "mcp.json",
     "system_prompt": "SYSTEM.md"
-  },
-  "legacy_session_id_bytes": 200
+  }
 }
