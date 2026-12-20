@@ -3,14 +3,13 @@
 //! Verification needs no native code, so it runs (and is tested) in every build. A bundle is
 //! accepted only when everything it records agrees with what this host was compiled with: the
 //! feature and policy contract versions and digests, the feature names and order, each head's
-//! classes (the recorded order is the order the model scores in), its calibrated policy and the
-//! digest of that policy, and each model file's digest. Any disagreement is a specific
-//! [`LoadError`] and blocks activation. The host verifies the bundle compiled into it
-//! ([`embedded`]), whose manifest must also be the pinned one, and hands the model bytes to the
-//! worker that owns the native handles.
+//! classes (the recorded order is the order the model scores in), its calibrated policy, and each
+//! model file's digest. Any disagreement is a specific [`LoadError`] and blocks activation. The
+//! host verifies the bundle compiled into it ([`embedded`]), whose manifest must also be the
+//! pinned one, and hands the model bytes to the worker that owns the native handles. The pin is
+//! what protects the thresholds and margins from being edited.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use anyhow::{Result, ensure};
@@ -19,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Contract, Head, LoadError, features};
 use crate::config::Os;
-use crate::contracts::{FeatureKind, PERMISSION_FEATURES, PERMISSIONS, wire_name};
+use crate::contracts::{FeatureKind, PERMISSION_FEATURES, PERMISSIONS};
 
 pub(super) static CONTRACT: LazyLock<ClassifierContract> = LazyLock::new(|| {
     let name = "config/contracts/permission-classifier.json";
@@ -46,7 +45,7 @@ static POLICY_SHA256: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// How the host runs the exported models: the pinned native library, the heads and what each
-/// one flags, and the tolerances shared with `training/permissions/calibrate.py`.
+/// one flags, and the tolerances.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ClassifierContract {
@@ -134,7 +133,7 @@ pub(super) struct ClassInfoContract {
     pub names: String,
 }
 
-/// Python's `math.isclose` tolerances.
+/// How close two margins must be to count as equal.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MarginTolerance {
@@ -263,7 +262,6 @@ struct Manifest {
     features: Vec<ManifestFeature>,
     golden: Vec<Golden>,
     heads: Vec<ManifestHead>,
-    policy_sha256: String,
     /// The frozen split the models were trained on. Training provenance only.
     #[allow(dead_code, reason = "training provenance, never read by the host")]
     split_manifest_sha256: String,
@@ -296,11 +294,11 @@ struct ManifestFeature {
 struct ManifestHead {
     abstain_classes: Vec<String>,
     classes: Vec<String>,
-    margin: Option<serde_json::Number>,
+    margin: Option<f64>,
     mode: Mode,
     model_sha256: String,
     name: String,
-    threshold: Option<serde_json::Number>,
+    threshold: Option<f64>,
 }
 
 /// An exported vector and the probabilities recorded for each head, in class order.
@@ -423,10 +421,7 @@ pub(super) fn verify<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle,
     let mut policies = Vec::with_capacity(Head::ALL.len());
     for (head, entry) in Head::ALL.into_iter().zip(&manifest.heads) {
         check_classes(head, &entry.classes)?;
-        policies.push(policy(head, entry)?);
-    }
-    if policy_sha256(&manifest.heads) != manifest.policy_sha256 {
-        return Err(LoadError::AlteredPolicy);
+        policies.push(policy(head, entry.calibration())?);
     }
 
     let mut models = Vec::with_capacity(Head::ALL.len());
@@ -524,15 +519,41 @@ pub(super) fn check_classes(head: Head, classes: &[String]) -> Result<(), LoadEr
     Err(LoadError::ClassOrder(head))
 }
 
-fn policy(head: Head, entry: &ManifestHead) -> Result<HeadPolicy, LoadError> {
+/// What calibration froze for one head, as the manifest records it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Calibration {
+    pub classes: Vec<String>,
+    pub mode: Mode,
+    pub threshold: Option<f64>,
+    pub margin: Option<f64>,
+    pub abstain_classes: Vec<String>,
+}
+
+impl ManifestHead {
+    fn calibration(&self) -> Calibration {
+        Calibration {
+            classes: self.classes.clone(),
+            mode: self.mode,
+            threshold: self.threshold,
+            margin: self.margin,
+            abstain_classes: self.abstain_classes.clone(),
+        }
+    }
+}
+
+pub(super) fn policy(head: Head, entry: Calibration) -> Result<HeadPolicy, LoadError> {
     let invalid = |reason: &str| LoadError::Policy(head, reason.to_owned());
-    let number =
-        |value: &Option<serde_json::Number>| value.as_ref().and_then(serde_json::Number::as_f64);
-    let threshold = number(&entry.threshold);
-    let margin = number(&entry.margin);
+    let Calibration {
+        classes,
+        mode,
+        threshold,
+        margin,
+        abstain_classes,
+    } = entry;
     // Only a head with a class to flag has a threshold; category is gated by its margin.
     let flags = CONTRACT.head(head).positive.is_some();
-    if entry.mode == Mode::Threshold && ((flags && threshold.is_none()) || margin.is_none()) {
+    if mode == Mode::Threshold && ((flags && threshold.is_none()) || margin.is_none()) {
         return Err(invalid("a calibrated head needs a threshold and a margin"));
     }
     if !flags && threshold.is_some() {
@@ -544,130 +565,21 @@ fn policy(head: Head, entry: &ManifestHead) -> Result<HeadPolicy, LoadError> {
     if margin.is_some_and(|m| !(0.0..=1.0).contains(&m)) {
         return Err(invalid("the margin is not a probability difference"));
     }
-    if let Some(class) = entry
-        .abstain_classes
-        .iter()
-        .find(|c| !entry.classes.contains(c))
-    {
+    if let Some(class) = abstain_classes.iter().find(|c| !classes.contains(c)) {
         return Err(invalid(&format!("cannot abstain on {class}")));
     }
     let contract = &*CONTRACT;
-    let index = |name: &str| entry.classes.iter().position(|c| c == name);
+    let index = |name: &str| classes.iter().position(|c| c == name);
     Ok(HeadPolicy {
         head,
-        classes: entry.classes.clone(),
-        mode: entry.mode,
+        mode,
         threshold,
         margin,
-        abstain_classes: entry.abstain_classes.clone(),
         positive: contract.head(head).positive.as_deref().and_then(index),
         unknown: index(&contract.unknown_class),
+        classes,
+        abstain_classes,
     })
-}
-
-/// `export.policy_sha256`: the SHA-256 of the canonical JSON Python writes for the heads'
-/// policies (`json.dumps(..., sort_keys=True, separators=(",", ":"))`).
-fn policy_sha256(heads: &[ManifestHead]) -> String {
-    let mut documents = BTreeMap::new();
-    for head in heads {
-        let strings = |items: &[String]| {
-            let quoted: Vec<String> = items.iter().map(|s| python_string(s)).collect();
-            format!("[{}]", quoted.join(","))
-        };
-        let number = |value: &Option<serde_json::Number>| match value {
-            None => python_null(),
-            Some(n) if n.is_f64() => python_float(n.as_f64().unwrap_or_default()),
-            Some(n) => n.to_string(),
-        };
-        let mut fields = BTreeMap::new();
-        fields.insert("abstain_classes", strings(&head.abstain_classes));
-        fields.insert("classes", strings(&head.classes));
-        fields.insert("margin", number(&head.margin));
-        fields.insert("mode", python_string(&wire_name(&head.mode)));
-        fields.insert("threshold", number(&head.threshold));
-        documents.insert(head.name.clone(), object(&fields));
-    }
-    let document = object(&documents);
-    sha256(document.as_bytes())
-}
-
-fn object<K: AsRef<str>>(fields: &BTreeMap<K, String>) -> String {
-    let members: Vec<String> = fields
-        .iter()
-        .map(|(key, value)| format!("{}:{value}", python_string(key.as_ref())))
-        .collect();
-    format!("{{{}}}", members.join(","))
-}
-
-fn python_null() -> String {
-    serde_json::Value::Null.to_string()
-}
-
-/// A string as Python's `json.dumps` writes it with its default `ensure_ascii`: printable
-/// ASCII as is, everything else escaped (`\uXXXX`, surrogate pairs above the BMP).
-fn python_string(text: &str) -> String {
-    let mut out = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            ' '..='~' => out.push(c),
-            _ => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    let _ = write!(out, "\\u{unit:04x}");
-                }
-            }
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// A float as Python's `repr` writes it: the shortest digits that read back exactly, positional
-/// for decimal exponents from -4 to 15 (always with a fractional part), scientific otherwise
-/// with a signed exponent of at least two digits.
-#[expect(clippy::string_slice, reason = "`digits` holds ASCII digits only")]
-fn python_float(value: f64) -> String {
-    let scientific = format!("{value:e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or_default();
-    let (sign, mantissa) = match mantissa.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", mantissa),
-    };
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let body = if (-4..16).contains(&exponent) {
-        let point = exponent + 1;
-        if point <= 0 {
-            format!("0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
-        } else {
-            let point = point as usize;
-            if point >= digits.len() {
-                format!("{digits}{}.0", "0".repeat(point - digits.len()))
-            } else {
-                format!("{}.{}", &digits[..point], &digits[point..])
-            }
-        }
-    } else {
-        let (first, rest) = digits.split_at(1);
-        let fraction = if rest.is_empty() {
-            String::new()
-        } else {
-            format!(".{rest}")
-        };
-        let exponent_sign = if exponent < 0 { '-' } else { '+' };
-        format!(
-            "{first}{fraction}e{exponent_sign}{:02}",
-            exponent.unsigned_abs()
-        )
-    };
-    format!("{sign}{body}")
 }
 
 #[cfg(test)]
@@ -736,7 +648,6 @@ pub(super) mod tests {
         FeatureOrder,
         ClassOrder,
         Policy,
-        AlteredPolicy,
         Checksum,
         UnknownValue,
     }
@@ -751,7 +662,6 @@ pub(super) mod tests {
             LoadError::FeatureOrder(_) => Kind::FeatureOrder,
             LoadError::ClassOrder(_) => Kind::ClassOrder,
             LoadError::Policy(..) => Kind::Policy,
-            LoadError::AlteredPolicy => Kind::AlteredPolicy,
             LoadError::Checksum(_) => Kind::Checksum,
             LoadError::UnknownValue(_) => Kind::UnknownValue,
             _ => return None,
@@ -772,7 +682,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn synthetic_bundle_verifies_with_pythons_policy_digest() {
+    fn synthetic_bundle_verifies() {
         let bundle = verify(&synthetic(|_| {})).unwrap();
         assert_eq!(bundle.models.len(), Head::ALL.len());
         assert_eq!(

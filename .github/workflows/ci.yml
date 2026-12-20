@@ -81,12 +81,19 @@ jobs:
   permission-tests:
     name: EVY Permission tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The training scripts call the host's reference binary, which the test script builds:
+      # the same packages, toolchain and Linux build cache as EVY Rust Linux.
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          shared-key: linux
 
       - name: Install locked training dependencies
         shell: bash

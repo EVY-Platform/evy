@@ -7,36 +7,48 @@ from pathlib import Path
 
 import corpus
 import features
+import host_ref
 import io_util
 import train
 
 _CLASSIFIER = io_util.read_json(features.REPO / "config/contracts/permission-classifier.json")
 POSITIVE = {head["name"]: head["positive"] for head in _CLASSIFIER["heads"] if head["positive"] is not None}
-PROBABILITY_SUM_TOLERANCE = _CLASSIFIER["probability_sum_tolerance"]
-MARGIN_TOLERANCE = _CLASSIFIER["margin_tolerance"]
+UNKNOWN = _CLASSIFIER["unknown_class"]
+# The host's reasons for a head whose scores or evidence cannot be used at all.
+UNUSABLE = frozenset({"invalid_scores", "missing_evidence"})
 
 
 def freeze_margin(rows):
     margins = [
         row["margin"]
         for row in rows
-        if row["evidence_ok"] and row["predicted"] == row["label"] and row["predicted"] != "unknown"
+        if row["evidence_ok"] and row["predicted"] == row["label"] and row["predicted"] != UNKNOWN
     ]
     if not margins:
         raise ValueError("could not freeze a margin on validation")
     return min(margins)
 
 
-def unresolved(*, evidence, predicted, margin, frozen_margin, finite):
-    if not finite:
-        return "invalid scores"
-    if evidence != "verified":
-        return "missing critical evidence"
-    if predicted == "unknown":
-        return "unknown"
-    if frozen_margin is not None and margin < frozen_margin:
-        return "low margin"
-    return None
+def resolve(target, classes, scores, evidence, frozen_margin):
+    """How the host resolves these scores before the head has a threshold.
+
+    The head is asked as shadow only, so the answer carries the winning class, its lead and
+    the host's reason for abstaining, with no threshold applied.
+    """
+    policy = {
+        "classes": list(classes),
+        "mode": "shadow_only",
+        "margin": frozen_margin,
+        "threshold": None,
+        "abstain_classes": [],
+    }
+    return host_ref.resolve_head(target, policy, scores, evidence)
+
+
+def unresolved(*, target, classes, scores, evidence, frozen_margin):
+    """The host's reason these scores resolve nothing, or None when only a threshold is missing."""
+    reason = resolve(target, classes, scores, evidence, frozen_margin)["reason"]
+    return None if reason == "shadow_only" else reason
 
 
 def choose_threshold(resolved, positive):
@@ -86,39 +98,19 @@ def reliability(probabilities, outcomes):
     return bins
 
 
-def _finite(scores):
-    total = 0.0
-    for value in scores:
-        if value != value or value in {float("inf"), float("-inf")}:
-            return False
-        total += value
-    return abs(total - 1) <= PROBABILITY_SUM_TOLERANCE
-
-
 def _describe(model, rows, target, classes, frozen_margin):
     matrix = train.predict_proba(model, rows)
     described = []
     for row, scores in zip(rows, matrix):
-        pairs = sorted(zip(classes, scores), key=lambda item: item[1], reverse=True)
-        predicted = pairs[0][0]
-        margin = pairs[0][1] - pairs[1][1]
-        finite = _finite(scores)
-        state = unresolved(
-            evidence=row["features"]["evidence"],
-            predicted=predicted,
-            margin=margin,
-            frozen_margin=frozen_margin,
-            finite=finite,
-        )
+        resolved = resolve(target, classes, scores, row["features"]["evidence"], frozen_margin)
         described.append(
             {
                 "id": row["id"],
                 "label": row[target],
-                "predicted": predicted,
-                "margin": margin,
+                "predicted": resolved["top"],
+                "margin": resolved["margin"],
                 "probabilities": {label: score for label, score in zip(classes, scores)},
-                "unresolved": state,
-                "evidence": row["features"]["evidence"],
+                "unresolved": None if resolved["reason"] == "shadow_only" else resolved["reason"],
             }
         )
     return described
@@ -144,7 +136,7 @@ def calibrate_target(model, classes, rows, target, manifest):
                     "predicted": item["predicted"],
                     "label": item["label"],
                     "margin": item["margin"],
-                    "evidence_ok": item["evidence"] == "verified" and item["unresolved"] != "invalid scores",
+                    "evidence_ok": item["unresolved"] not in UNUSABLE,
                 }
                 for item in probed
             ]

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Type-check the training scripts and run their tests with the Python environment given
 # (training/permissions/requirements.lock and requirements-dev.lock installed in it).
+# The scripts ask the host for its classifier and decision logic, so the host's reference
+# binary is built first and named in EVY_PERMISSION_REF.
 # No tests found and a skipped test both fail. Then the cases the Hermes gate shares with the Pi
 # gate (config/fixtures/gates/cases.json), which need no Hermes.
 #
@@ -12,6 +14,9 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 env_dir=$(cd "$1" && pwd)
 
 cd "$ROOT"
+cargo build --locked -p evy-host --bin evy-permission-ref
+target_dir=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.target_directory')
+export EVY_PERMISSION_REF="$target_dir/debug/evy-permission-ref"
 "$env_dir/bin/ty" check training/permissions
 "$env_dir/bin/python" - <<'PY'
 import unittest

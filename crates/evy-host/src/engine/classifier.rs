@@ -5,10 +5,10 @@
 //! the model bytes with the pinned native library ([`native`]). The worker owns all native
 //! handles.
 //!
-//! The worker checks probability drift against the export, then applies the same Rust
-//! decision function to both sets of scores. Even drift within tolerance can change a
-//! decision. Separate fixtures check labels against Python's `apply_head`. A shadow-only
-//! head keeps a resolved label for comparison and abstains.
+//! The worker checks probability drift against the export, then applies the same decision
+//! function to both sets of scores. Even drift within tolerance can change a decision. A
+//! shadow-only head keeps a resolved label for comparison and abstains. The training scripts
+//! resolve heads, encode features and decide through [`reference`], so these rules exist once.
 //!
 //! The bounded queue rejects excess jobs immediately. The timeout includes queueing,
 //! and the worker skips queued jobs whose callers have gone away.
@@ -21,6 +21,7 @@ mod bundle;
 mod features;
 mod native;
 pub(crate) mod projection;
+pub mod reference;
 #[cfg(test)]
 mod replay;
 
@@ -36,6 +37,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::Serialize;
 #[cfg(test)]
 use serde_json::Map;
 use serde_json::Value;
@@ -99,8 +101,6 @@ pub(crate) enum LoadError {
     },
     /// A threshold, margin, mode or abstention list is missing or impossible.
     Policy(Head, String),
-    /// The calibrated policy differs from the one the manifest's digest covers.
-    AlteredPolicy,
     Checksum(Head),
     /// A value outside this field's vocabulary.
     UnknownValue(String),
@@ -151,9 +151,6 @@ impl fmt::Display for LoadError {
                 "the {head} model scores {found} classes where the bundle records {expected}"
             ),
             LoadError::Policy(head, reason) => write!(f, "the {head} policy is invalid: {reason}"),
-            LoadError::AlteredPolicy => {
-                f.write_str("the calibrated thresholds differ from the manifest's policy digest")
-            }
             LoadError::Checksum(head) => write!(f, "the {head} model's digest differs"),
             LoadError::UnknownValue(field) => {
                 write!(f, "{field} has a value outside its vocabulary")
@@ -205,7 +202,8 @@ impl fmt::Display for PredictError {
 
 impl std::error::Error for PredictError {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Abstention {
     /// Not finite, or not summing to one.
     InvalidScores,
@@ -231,8 +229,7 @@ enum Decision {
 #[derive(Clone, Debug, PartialEq)]
 struct HeadPrediction {
     pub probabilities: Vec<f64>,
-    /// The label `apply_head` resolves: the flagged class at or above the threshold, else the
-    /// top class. `None` when the head abstains for a reason other than being shadow only.
+    /// The resolved label: the flagged class at or above the threshold, else the top class. `None` when the head abstains for a reason other than being shadow only.
     /// A shadow-only head keeps this label and still abstains.
     pub label: Option<String>,
     pub decision: Decision,
@@ -317,22 +314,28 @@ fn softmax(raw: &[f64]) -> Vec<f64> {
     exps.into_iter().map(|e| e / sum).collect()
 }
 
-/// Python's `math.isclose`.
+/// Whether two margins are within the contract's tolerance of each other, relative to the
+/// larger or absolute, whichever allows more.
 fn is_close(a: f64, b: f64) -> bool {
     let t = &CONTRACT.margin_tolerance;
     (a - b).abs() <= f64::max(t.relative * f64::max(a.abs(), b.abs()), t.absolute)
 }
 
-/// Resolve one head as `evaluate.apply_head` does; shadow-only heads then abstain.
-fn decide(policy: &HeadPolicy, probabilities: Vec<f64>, evidence_verified: bool) -> HeadPrediction {
-    let p = &probabilities;
+/// The winning class and its lead over the runner-up. Equal probabilities keep class order.
+fn lead(p: &[f64]) -> (usize, f64) {
     let mut order: Vec<usize> = (0..p.len()).collect();
-    // Stable: equal probabilities keep class order, as Python's sorted does.
     order.sort_by(|&a, &b| p[b].partial_cmp(&p[a]).unwrap_or(std::cmp::Ordering::Equal));
     let top = order.first().copied().unwrap_or_default();
     let best = p.get(top).copied().unwrap_or(f64::NAN);
     let second = order.get(1).map_or_default(|&i| p[i]);
-    let margin = best - second;
+    (top, best - second)
+}
+
+/// Resolve one head: abstain on scores, evidence or a margin that cannot be trusted, else flag
+/// the positive class at its threshold or keep the winner. A shadow-only head then abstains.
+fn decide(policy: &HeadPolicy, probabilities: Vec<f64>, evidence_verified: bool) -> HeadPrediction {
+    let p = &probabilities;
+    let (top, margin) = lead(p);
     let finite = !p.is_empty()
         && p.len() == policy.classes.len()
         && p.iter().all(|x| x.is_finite())
@@ -415,7 +418,7 @@ impl ParityReport {
 }
 
 /// Score every golden vector. Drift beyond tolerance is refused. Both probability vectors are
-/// resolved here, so a decision that moves is refused too; this is not Python's evaluator.
+/// resolved here, so a decision that moves is refused too.
 fn check_parity(
     scorer: &mut dyn Scorer,
     policies: &[HeadPolicy],
@@ -652,7 +655,7 @@ mod tests {
     use super::*;
 
     /// `config/fixtures/host/classifier.json`: a synthetic bundle, the mismatches it must
-    /// refuse, and decisions computed by `training/permissions/evaluate.py`.
+    /// refuse, and head decisions at their boundaries.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(super) struct Fixture {
@@ -722,7 +725,7 @@ mod tests {
         pub head: Head,
         pub probabilities: Vec<f64>,
         pub evidence: String,
-        /// `None`: Python abstains.
+        /// `None`: the head abstains for a reason other than being shadow only.
         pub label: Option<String>,
     }
 
@@ -826,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn boundary_labels_match_python_and_shadow_only_heads_abstain() {
+    fn boundary_labels_resolve_and_shadow_only_heads_abstain() {
         let bundle = verified_synthetic();
         for case in &FX.decisions {
             let policy = policy(&bundle, case.head);

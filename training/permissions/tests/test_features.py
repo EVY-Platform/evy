@@ -13,7 +13,6 @@ import features
 REPO = Path(__file__).resolve().parents[3]
 CONTRACT = REPO / "config/contracts/permission-features.json"
 FIXTURES = REPO / "config/fixtures/host/permission-features.json"
-PROJECTION = REPO / "config/contracts/permission-projection.json"
 ORDER = (
     "route",
     "operation",
@@ -136,25 +135,18 @@ class FeatureContract(unittest.TestCase):
             features.project({**TAX_RETURN, "button_caption": "Continue"})
 
     def test_reordered_or_duplicated_fields(self):
+        # The host orders the inputs by the contract, whatever order the facts arrive in.
         items = list(TAX_RETURN.items())
         items[0], items[1] = items[1], items[0]
-        with self.assertRaises(ValueError):
-            features.project(dict(items))
+        self.assertEqual(features.project(dict(items)), features.project(TAX_RETURN))
 
-        document = json.loads(CONTRACT.read_text(encoding="utf-8"))
-        reordered = json.loads(json.dumps(document))
-        reordered["fields"][0], reordered["fields"][1] = reordered["fields"][1], reordered["fields"][0]
-        duplicated = json.loads(json.dumps(document))
+        duplicated = json.loads(CONTRACT.read_text(encoding="utf-8"))
         duplicated["fields"].append(json.loads(json.dumps(duplicated["fields"][0])))
-        for broken in (reordered, duplicated):
-            with (
-                self.subTest(fields=[field["name"] for field in broken["fields"]]),
-                tempfile.TemporaryDirectory() as tmp,
-            ):
-                path = Path(tmp) / "permission-features.json"
-                path.write_text(json.dumps(broken), encoding="utf-8")
-                with self.assertRaises(ValueError):
-                    features.load_contract(path)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "permission-features.json"
+            path.write_text(json.dumps(duplicated), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                features.load_contract(path)
 
     def test_missing_source_becomes_unknown(self):
         row = self.examples["missing_source"]
@@ -203,8 +195,7 @@ class FeatureContract(unittest.TestCase):
 
 
 class HostProjection(unittest.TestCase):
-    """The host's projected features encode here as in Rust, and its evidence rule names only
-    words of the contract."""
+    """The host's projected features encode to its vectors and carry its evidence."""
 
     def test_host_features_encode_to_the_hosts_vectors(self):
         document = json.loads(FIXTURES.read_text(encoding="utf-8"))
@@ -214,16 +205,8 @@ class HostProjection(unittest.TestCase):
                 self.assertEqual(list(row["features"]), list(features.COLUMNS))
                 self.assertEqual(features.project(row["features"]), row["vector"])
 
-    def test_projection_rejects_words_outside_the_contract(self):
-        features.load_projection()
-        document = json.loads(PROJECTION.read_text(encoding="utf-8"))
-        broken = json.loads(json.dumps(document))
-        broken["evidence"]["verified"] = "teleport"
-        unknown = json.loads(json.dumps(document))
-        unknown["evidence"]["requires"].append("button_caption")
-        for rules in (broken, unknown):
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "permission-projection.json"
-                path.write_text(json.dumps(rules), encoding="utf-8")
-                with self.assertRaises(ValueError):
-                    features.load_projection(path)
+    def test_evidence_is_the_hosts_for_every_projected_vector(self):
+        document = json.loads(FIXTURES.read_text(encoding="utf-8"))
+        for row in document["projections"]:
+            with self.subTest(name=row["name"]):
+                self.assertEqual(features.host_evidence(row["features"]), row["features"]["evidence"])

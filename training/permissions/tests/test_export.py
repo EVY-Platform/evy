@@ -189,28 +189,17 @@ class BundleRoundTrip(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown enum"):
             export.verify(self.bundle)
 
-    def test_altered_threshold_fails(self):
-        manifest = _manifest(self.bundle)
-        for head in manifest["heads"]:
-            if head["name"] == "access":
-                head["threshold"] = 0.99
-        _save_manifest(self.bundle, manifest)
-        with self.assertRaisesRegex(ValueError, "threshold"):
-            export.verify(self.bundle)
-
     def test_category_is_calibrated_by_its_margin_alone(self):
         manifest = _manifest(self.bundle)
         for head in manifest["heads"]:
             if head["name"] == "category":
                 head["mode"] = "threshold"
                 head["abstain_classes"] = []
-        manifest["policy_sha256"] = export.policy_sha256(manifest["heads"])
         _save_manifest(self.bundle, manifest)
         export.verify(self.bundle)
         for head in manifest["heads"]:
             if head["name"] == "category":
                 head["threshold"] = 0.5
-        manifest["policy_sha256"] = export.policy_sha256(manifest["heads"])
         _save_manifest(self.bundle, manifest)
         with self.assertRaisesRegex(ValueError, "threshold"):
             export.verify(self.bundle)

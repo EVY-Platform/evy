@@ -54,6 +54,12 @@ path = "src/lib.rs"
 name = "evy-fake-agent"
 path = "src/bin/evy-fake-agent.rs"
 
+# The host's classifier and decision logic over JSON lines, for the training scripts
+# (`training/permissions/host_ref.py`, `EVY_PERMISSION_REF`).
+[[bin]]
+name = "evy-permission-ref"
+path = "src/bin/evy-permission-ref.rs"
+
 [[test]]
 name = "store"
 path = "tests/store.rs"

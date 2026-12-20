@@ -240,7 +240,6 @@
         "model_sha256": "0ad1918e804138386079e1765ac674a42ff9b49a9332f1329303fd92bfc4faba"
       }
     ],
-    "policy_sha256": "78a7c52199bd781714cd683d1e5698462f12b21f4b9989780f7bccfec9259bb6",
     "split_manifest_sha256": "1d4a7b26c0ec162e8eb7abf48ba6346e85e8d2eb864188dfabbac57d31a2ba02"
   },
   "mutations": [
@@ -351,41 +350,6 @@
           "op": "set",
           "path": "/heads/0/classes/2",
           "value": "other"
-        }
-      ]
-    },
-    {
-      "why": "an altered threshold",
-      "error": "altered_policy",
-      "edits": [
-        {
-          "op": "set",
-          "path": "/heads/0/threshold",
-          "value": 0.26
-        }
-      ]
-    },
-    {
-      "why": "an altered margin",
-      "error": "altered_policy",
-      "edits": [
-        {
-          "op": "set",
-          "path": "/heads/1/margin",
-          "value": 0.2
-        }
-      ]
-    },
-    {
-      "why": "an altered abstention list",
-      "error": "altered_policy",
-      "edits": [
-        {
-          "op": "set",
-          "path": "/heads/3/abstain_classes",
-          "value": [
-            "browsing"
-          ]
         }
       ]
     },

@@ -12,6 +12,15 @@ uv pip install --python training/permissions/artifacts/venv/bin/python --require
 
 The virtualenv is created under `training/permissions/artifacts/`, which Git ignores. `requirements-dev.lock` adds the [ty](https://docs.astral.sh/ty/) type checker, compiled from `requirements-dev.in` the same way; `training/permissions/artifacts/venv/bin/ty check training/permissions` checks the scripts and tests.
 
+The host owns the classifier and decision logic: how facts are encoded, the evidence a vector carries, how a head's scores resolve, and what the host decides for a set of labels. Every script here asks the host for them through `evy-permission-ref`, a binary of the host crate that `host_ref.py` starts from `EVY_PERMISSION_REF`. Build it and name it before running anything else; without it the scripts stop.
+
+```sh
+cargo build --locked -p evy-host --bin evy-permission-ref
+export EVY_PERMISSION_REF="$PWD/target/debug/evy-permission-ref"
+```
+
+`scripts/python-tests.sh training/permissions/artifacts/venv` does both, then type-checks the scripts and runs their tests.
+
 The corpus checks and exports use the system Python and the standard library only:
 
 ```sh
@@ -62,15 +71,15 @@ training/permissions/artifacts/venv/bin/python training/permissions/evaluate.py 
 
 ## Rust parity
 
-The classifier worker scores the exported golden vectors with CatBoost 1.2.8. Loading fails if any probability differs from the Python export by more than `parity_tolerance` (1e-6), or if applying the same Rust rules to both sets of probabilities yields a different label or decision. Even a smaller change can cross a threshold.
+The classifier worker scores the exported golden vectors with CatBoost 1.2.8. Loading fails if any probability differs from the Python export by more than `parity_tolerance` (1e-6), or if resolving both sets of probabilities yields a different label or decision. Even a smaller change can cross a threshold.
 
-Python and Rust independently check the labels in [the shared boundary cases](../../config/fixtures/host/classifier.json). Python's `apply_head` can return a label for a shadow-only head. Rust retains that label and abstains, so that head never adds a check.
+Resolving a head is the host's code on both sides: `evaluate.py` and `calibrate.py` call it through `evy-permission-ref`. A shadow-only head keeps its label and abstains, so it never adds a check, and a lead within `margin_tolerance` of the frozen margin is not a low margin. The manifest's SHA-256, pinned in `permission-classifier.json`, is what fixes the thresholds and margins of the approved bundle.
 
 Run the synthetic checks from the repository root without a bundle or native library.
 
 ```sh
 cargo test --locked -p evy-host --lib classifier
-training/permissions/artifacts/venv/bin/python -B -m unittest discover -s training/permissions/tests -p test_evaluate.py
+scripts/python-tests.sh training/permissions/artifacts/venv
 ```
 
 The host loads the CatBoost model library at runtime. [`permission-classifier.json`](../../config/contracts/permission-classifier.json) pins one file per platform from the 1.2.8 release (macOS universal, Linux x86_64 and aarch64) with its SHA-256. The release publishes no checksum, so each pin records the first download. `scripts/fetch-classifier.sh` downloads the file for this platform into `target/classifier` (or `$CARGO_TARGET_DIR/classifier`, or a folder given as its argument) and refuses one whose digest differs.

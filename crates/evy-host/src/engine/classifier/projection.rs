@@ -1,6 +1,7 @@
 //! From the facts the host verified about one operation ([`Facts`]) to the classifier inputs of
 //! `config/contracts/permission-features.json`, by the mapping in
-//! `config/contracts/permission-projection.json` (the Python tests read its evidence rule).
+//! `config/contracts/permission-projection.json`. The training scripts ask for its evidence rule
+//! through [`super::reference`].
 //!
 //! Only what the host established goes in. A fact it could not establish takes the field's
 //! `missing` value. Paths, addresses, accounts, names, recipients, amounts and the owner's words
@@ -371,6 +372,13 @@ fn evidence<'a>(rule: &'a Evidence, inputs: &Map<String, Value>, kind: Option<&s
     } else {
         &rule.partial
     }
+}
+
+/// The evidence word the projection gives inputs keyed by their contract names, whose resource
+/// kind is the one among them.
+pub(super) fn evidence_of(inputs: &Map<String, Value>) -> &'static str {
+    let kind = inputs.get("resource_kind").and_then(Value::as_str);
+    evidence(&PROJECTION.evidence, inputs, kind)
 }
 
 /// The classifier inputs for `facts`, in contract order.

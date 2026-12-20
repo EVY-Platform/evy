@@ -34,7 +34,7 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -1294,6 +1294,61 @@ fn rule(op: &Operation, joined: &Joined, coverage: &Coverage, grants: &[Grant]) 
     }
 }
 
+/// A decision in the short spelling the training scripts and the replay fixtures use: `proceed`,
+/// `pause`, `deny`, the kinds asked joined by `+`, or `confirm` for a high-risk operation with
+/// neither flag.
+pub(crate) fn spelled(decision: &Decision) -> String {
+    match decision {
+        Decision::Proceed => "proceed".into(),
+        Decision::Pause(_) => "pause".into(),
+        Decision::Deny(_) => "deny".into(),
+        Decision::Ask(checks) => match &checks[..] {
+            [only] if only.reason == Reason::ElevatedRisk && only.risk == Risk::High => {
+                "confirm".into()
+            }
+            checks => {
+                let kinds: Vec<_> = checks.iter().map(|c| c.kind.as_str()).collect();
+                kinds.join("+")
+            }
+        },
+    }
+}
+
+/// The kinds a [`spelled`] decision asks the owner about: none when it proceeds, `None` when
+/// nothing is asked because the step is held or refused.
+pub(crate) fn asked_kinds(spelled: &str) -> Result<Option<Vec<Kind>>> {
+    match spelled {
+        "pause" | "deny" => Ok(None),
+        "proceed" => Ok(Some(Vec::new())),
+        "confirm" => Ok(Some(vec![Kind::Action])),
+        kinds => {
+            let asked = (kinds.split('+'))
+                .map(|kind| serde_json::from_value(kind.into()))
+                .collect::<Result<Vec<Kind>, _>>()
+                .with_context(|| format!("unexpected decision: {spelled}"))?;
+            Ok(Some(asked))
+        }
+    }
+}
+
+/// A grant for a whole category, keyed as the replay fixtures spell it (`access.email`), for
+/// the owner, host and account of `op`.
+pub(crate) fn category_grant(key: &str, op: &Operation) -> Result<Grant> {
+    let (kind, category) = key
+        .split_once('.')
+        .with_context(|| format!("{key} is not <kind>.<category>"))?;
+    Ok(Grant {
+        owner: op.owner().to_owned(),
+        host: op.host().to_owned(),
+        account: op.account().map(str::to_owned),
+        category: Category::try_from(category.to_owned())?,
+        kind: serde_json::from_value(kind.into()).with_context(|| format!("grant {key}"))?,
+        selector: None,
+        operation: None,
+        revoked: false,
+    })
+}
+
 /// The priced offers a payment request may mean: the ones `target` names, else every one.
 ///
 /// Between several offers only the owner's own words choose: `evidence` must say what sets the
@@ -1597,7 +1652,7 @@ pub(crate) mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct Fixture {
-        turn: serde_json::Value,
+        pub(crate) turn: serde_json::Value,
         pub(crate) operations: BTreeMap<String, Labelled>,
         pub(crate) grants: BTreeMap<String, Grant>,
         digest: DigestCase,
@@ -1650,8 +1705,8 @@ pub(crate) mod tests {
     pub(crate) struct Labelled {
         /// The authored training example this operation reproduces, whose labels must agree.
         corpus: Option<String>,
-        facts: serde_json::Value,
-        parameters: serde_json::Value,
+        pub(crate) facts: serde_json::Value,
+        pub(crate) parameters: serde_json::Value,
         expect: Assessment,
     }
 
@@ -2381,46 +2436,12 @@ pub(crate) mod tests {
         store: Vec<String>,
     }
 
-    /// The reference's name for a decision: `proceed`, `pause`, the kinds joined by `+`, or
-    /// `confirm` for a high-risk operation with neither flag.
-    pub(crate) fn spelled(decision: &Decision) -> String {
-        match decision {
-            Decision::Proceed => "proceed".into(),
-            Decision::Pause(_) => "pause".into(),
-            Decision::Deny(_) => "deny".into(),
-            Decision::Ask(checks) => match &checks[..] {
-                [only] if only.reason == Reason::ElevatedRisk && only.risk == Risk::High => {
-                    "confirm".into()
-                }
-                checks => {
-                    let kinds: Vec<_> = checks.iter().map(|c| c.kind.as_str()).collect();
-                    kinds.join("+")
-                }
-            },
-        }
-    }
-
-    /// A grant for a whole category, keyed as the reference spells it (`access.email`).
-    pub(crate) fn category_grant(key: &str, op: &Operation) -> Grant {
-        let (kind, category) = key.split_once('.').unwrap();
-        Grant {
-            owner: op.owner().to_owned(),
-            host: op.host().to_owned(),
-            account: op.account().map(str::to_owned),
-            category: Category::try_from(category.to_owned()).unwrap(),
-            kind: serde_json::from_value(kind.into()).unwrap(),
-            selector: None,
-            operation: None,
-            revoked: false,
-        }
-    }
-
     fn grant_key(kind: Kind, category: &Category) -> String {
         format!("{}.{}", kind.as_str(), category.as_str())
     }
 
     #[test]
-    fn policy_replays_agree_with_the_python_reference() {
+    fn policy_replays_decide_and_store_as_recorded() {
         let replays: Vec<Replay> = serde_json::from_str(include_str!(
             "../../../../training/permissions/tests/permission_replays.json"
         ))
@@ -2431,7 +2452,7 @@ pub(crate) mod tests {
         for replay in &replays {
             let default = operation(&replay.name, &setup.operation, &none, RuntimeKind::Pi);
             let mut grants: Vec<Grant> = (replay.initial.iter())
-                .map(|key| category_grant(key, &default))
+                .map(|key| category_grant(key, &default).unwrap())
                 .collect();
             for (index, step) in replay.steps.iter().enumerate() {
                 let at = format!("{} step {index}", replay.name);
@@ -2446,7 +2467,8 @@ pub(crate) mod tests {
                     let revoked = category_grant(
                         key,
                         &operation(&at, &setup.operation, vary, RuntimeKind::Pi),
-                    );
+                    )
+                    .unwrap();
                     let grant = (grants.iter_mut())
                         .find(|g| **g == revoked)
                         .unwrap_or_else(|| panic!("{at}: nothing to revoke"));
@@ -2482,12 +2504,12 @@ pub(crate) mod tests {
                     }
                 }
                 assert_eq!(saved, step.store, "{at}: stored grants");
-                grants.extend(saved.iter().map(|key| category_grant(key, &op)));
+                grants.extend(saved.iter().map(|key| category_grant(key, &op).unwrap()));
             }
         }
     }
 
-    /// The reference's sweep: for every authored example, an explicit request for both kinds,
+    /// For every authored example, an explicit request for both kinds,
     /// a first encounter and a repeat with both category grants.
     #[test]
     fn policy_request_and_grant_precedence_across_the_corpus() {
@@ -2495,8 +2517,8 @@ pub(crate) mod tests {
         let op = base(name);
         let ask_kinds = ["access", "action", "access+action", "confirm"];
         for (id, (assessment, _)) in corpus() {
-            let both =
-                Kind::ALL.map(|kind| category_grant(&grant_key(kind, &assessment.category), &op));
+            let both = Kind::ALL
+                .map(|kind| category_grant(&grant_key(kind, &assessment.category), &op).unwrap());
             let explicit = decide(&op, assessment, &Coverage::of(&op, Kind::ALL), &[]);
             let first = spelled(&decide(&op, assessment, &Coverage::none(&op), &[]).decision);
             let repeat = decide(&op, assessment, &Coverage::none(&op), &both);

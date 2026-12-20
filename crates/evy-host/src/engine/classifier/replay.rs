@@ -29,12 +29,10 @@ use super::bundle::{self, CONTRACT};
 use super::tests::{read_bundle, real_bundle, real_library};
 use super::*;
 use crate::contracts::wire_name;
-use crate::engine::policy::tests::{
-    Case, FX, Replay, category_grant, corpus, merge, operation, spelled,
-};
+use crate::engine::policy::tests::{Case, FX, Replay, corpus, merge, operation};
 use crate::engine::policy::{
     AccessLabel, ActionLabel, CheckSource, Coverage, Decision as Ruled, Grant, Joined, Kind,
-    Operation, assess, decide_gate, join,
+    Operation, assess, category_grant, decide_gate, join, spelled,
 };
 use crate::runtime::RuntimeKind;
 
@@ -438,7 +436,7 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
     for sequence in &sequences {
         let default = base(&sequence.name, &Value::Null);
         let mut grants: Vec<Grant> = (sequence.initial.iter())
-            .map(|key| category_grant(key, &default))
+            .map(|key| category_grant(key, &default).unwrap())
             .collect();
         for (index, step) in sequence.steps.iter().enumerate() {
             let at = format!("{} step {index}", sequence.name);
@@ -448,7 +446,7 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
             };
             let op = base(&at, &vary);
             if let Some(key) = &step.revoke {
-                let revoked = category_grant(key, &op);
+                let revoked = category_grant(key, &op).unwrap();
                 if let Some(grant) = grants.iter_mut().find(|g| **g == revoked) {
                     grant.revoked = true;
                 }
@@ -532,7 +530,7 @@ async fn replay_sequences(classifier: &Classifier) -> Sequences {
                     if coverage.kinds.contains(&check.kind) {
                         counts.grants_from_requests += 1;
                     }
-                    grants.push(category_grant(&key, &op));
+                    grants.push(category_grant(&key, &op).unwrap());
                 }
             }
         }

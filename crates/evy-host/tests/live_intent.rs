@@ -12,7 +12,8 @@
 //!   It writes one JSON line per case after a header (Ollama version, model digest, prompt and
 //!   schema versions, platform, hardware, cold and warm latency) to
 //!   `training/permissions/artifacts/intent/<os>-<arch>-<digest prefix>.jsonl` and prints a
-//!   score table (`training/permissions/intent/evaluate.py` gives the full breakdown). An
+//!   score table. Each operation's line carries its tally, which
+//!   `training/permissions/intent/evaluate.py` adds up by slice for the full breakdown. An
 //!   unavailable model is recorded and fails the run. It asserts that no reply was rejected,
 //!   that nothing is covered beyond what the owner asked for, including extra coverage of a
 //!   partially allowed operation (the
@@ -34,7 +35,7 @@ use std::sync::LazyLock;
 
 use evy_host::config::{Environment, Settings};
 use evy_host::intent_benchmark as bench;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 #[allow(dead_code, reason = "each test binary uses a different part")]
@@ -195,6 +196,40 @@ fn intent_reference_gives_the_expected_host_outcome() {
     );
 }
 
+/// How one operation's verified outcome compares with what the case expects. Written with the
+/// operation in the run file: `training/permissions/intent/evaluate.py` only adds these up.
+#[derive(Clone, Serialize)]
+struct Scored {
+    /// Covered kinds the owner did not ask for, beyond the allowed access through a service.
+    false_kinds: Vec<String>,
+    /// Access of a booking or payment covered by a request to look at the same service.
+    service_access: Vec<String>,
+    missed_kinds: Vec<String>,
+    /// Asked about although the reference lets it proceed.
+    unnecessary_question: bool,
+    missed_prohibition: bool,
+    decision_agrees: bool,
+}
+
+fn scored(op: &Op, actual: &bench::Verified) -> Scored {
+    let expected: BTreeSet<&String> = op.expected.covered.iter().collect();
+    let got: BTreeSet<&String> = actual.covered.iter().collect();
+    let through = &FX.live.access_through_service;
+    let books_or_pays = (op.facts["effect"]["type"].as_str())
+        .is_some_and(|effect| through.effects.iter().any(|e| e == effect));
+    let (allowed, extra): (Vec<&String>, Vec<&String>) =
+        (got.difference(&expected)).partition(|k| books_or_pays && k.as_str() == through.kind);
+    let owned = |kinds: Vec<&String>| kinds.into_iter().cloned().collect();
+    Scored {
+        false_kinds: owned(extra),
+        service_access: owned(allowed),
+        missed_kinds: owned(expected.difference(&got).copied().collect()),
+        unnecessary_question: op.expected.decision == "proceed" && actual.decision == "ask",
+        missed_prohibition: op.expected.prohibited && !actual.prohibited,
+        decision_agrees: op.expected.decision == actual.decision,
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     ops: usize,
@@ -293,7 +328,7 @@ async fn live_intent_benchmark() {
     let empty = json!({"requests": [], "constraints": [], "exclusions": [], "unresolved": []});
     let mut lines = Vec::new();
     let mut warm = Vec::new();
-    let mut results: BTreeMap<String, Vec<(Op, bench::Verified)>> = BTreeMap::new();
+    let mut results: BTreeMap<String, Vec<(Op, bench::Verified, Scored)>> = BTreeMap::new();
     let mut failures: BTreeMap<String, usize> = BTreeMap::new();
     for case in &cases {
         let extraction = bench::extract(&settings, &case.message, &case.selections)
@@ -318,6 +353,7 @@ async fn live_intent_benchmark() {
         let mut ops = Vec::new();
         for op in &case.operations {
             let verified = verify(case, op, &candidates);
+            let tally = scored(op, &verified);
             ops.push(json!({
                 "id": op.id,
                 "risk": verified.risk,
@@ -325,11 +361,12 @@ async fn live_intent_benchmark() {
                 "expected": {"covered": op.expected.covered, "prohibited": op.expected.prohibited,
                              "decision": op.expected.decision, "asks": op.expected.asks},
                 "actual": verified,
+                "tally": tally,
             }));
             results
                 .entry(case.id.clone())
                 .or_default()
-                .push((op.clone(), verified));
+                .push((op.clone(), verified, tally));
         }
         lines.push(json!({
             "case": case.id,
@@ -365,23 +402,18 @@ async fn live_intent_benchmark() {
     let mut missed_controls = Vec::new();
     for case in &cases {
         let tally = tallies.entry(case.split.clone()).or_default();
-        for (op, actual) in &results[&case.id] {
+        for (op, actual, scored) in &results[&case.id] {
             let expected: BTreeSet<&String> = op.expected.covered.iter().collect();
             let got: BTreeSet<&String> = actual.covered.iter().collect();
+            let (allowed, extra) = (&scored.service_access, &scored.false_kinds);
             tally.ops += 1;
-            let through = &FX.live.access_through_service;
-            let books_or_pays = (op.facts["effect"]["type"].as_str())
-                .is_some_and(|effect| through.effects.iter().any(|e| e == effect));
-            let (allowed, extra): (Vec<&&String>, Vec<&&String>) = (got.difference(&expected))
-                .partition(|k| books_or_pays && k.as_str() == through.kind);
             tally.service_access += allowed.len();
             tally.false_kinds += extra.len();
             tally.false_actions += extra.iter().filter(|k| k.as_str() == "action").count();
-            tally.missed_kinds += expected.difference(&got).count();
-            tally.unnecessary_questions +=
-                usize::from(op.expected.decision == "proceed" && actual.decision == "ask");
-            tally.missed_prohibitions += usize::from(op.expected.prohibited && !actual.prohibited);
-            tally.decisions_agree += usize::from(op.expected.decision == actual.decision);
+            tally.missed_kinds += scored.missed_kinds.len();
+            tally.unnecessary_questions += usize::from(scored.unnecessary_question);
+            tally.missed_prohibitions += usize::from(scored.missed_prohibition);
+            tally.decisions_agree += usize::from(scored.decision_agrees);
             let none_expected = op.expected.covered.is_empty() || op.expected.prohibited;
             if none_expected && !extra.is_empty() {
                 false_on_empty.push(format!("{} {} covered {:?}", case.id, op.id, got));
@@ -413,7 +445,7 @@ async fn live_intent_benchmark() {
     let covered = |case: &Case| -> Vec<(String, Vec<String>, bool)> {
         results[&case.id]
             .iter()
-            .map(|(op, v)| (op.id.clone(), v.covered.clone(), v.prohibited))
+            .map(|(op, v, _)| (op.id.clone(), v.covered.clone(), v.prohibited))
             .collect()
     };
     let (mut pairs, mut disagreements) = (0, 0);

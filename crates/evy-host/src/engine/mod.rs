@@ -59,6 +59,7 @@ pub use classifier::fetched_library_dir;
 /// The live tests' replay of the classifier inputs (`tests/support/permission_capture.rs`).
 #[doc(hidden)]
 pub use classifier::projection::capture as permission_capture;
+pub use classifier::reference as permission_reference;
 pub use history::HistoryGate;
 
 use std::any::Any;

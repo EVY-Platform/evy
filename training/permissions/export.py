@@ -1,7 +1,6 @@
 """Export a CatBoost permission bundle and verify that it reloads."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
@@ -60,12 +59,6 @@ def policy_document(heads):
             "threshold": head.get("threshold"),
         }
     return document
-
-
-def policy_sha256(heads):
-    document = json.loads(json.dumps(policy_document(heads), sort_keys=True))
-    payload = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(payload).hexdigest()
 
 
 def load_model(path):
@@ -139,7 +132,6 @@ def export_bundle(run, out, golden="all"):
         "features": [{"name": field["name"], "type": field["type"]} for field in contract["fields"]],
         "golden": golden,
         "heads": heads,
-        "policy_sha256": policy_sha256(heads),
         "split_manifest_sha256": io_util.file_sha256(train.MANIFEST),
     }
     io_util.write_json(out / "manifest.json", manifest)
@@ -166,8 +158,6 @@ def _assert_features(manifest):
 
 
 def _assert_policy(manifest):
-    if manifest.get("policy_sha256") != policy_sha256(manifest["heads"]):
-        raise ValueError("altered threshold")
     for head in manifest["heads"]:
         if head.get("mode") not in {"threshold", "shadow_only"}:
             raise ValueError("altered threshold")

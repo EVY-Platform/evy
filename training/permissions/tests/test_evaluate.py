@@ -1,7 +1,6 @@
 """Assisted replay stays comparable to the reference rules, with honest denominators."""
 
 import importlib.util
-import json
 import sys
 import tempfile
 import unittest
@@ -28,7 +27,6 @@ def _load(name):
 evaluate = _load("permissions_evaluate")
 
 HEADS = ("access", "action", "risk", "category")
-CLASSIFIER = features.REPO / "config/fixtures/host/classifier.json"
 
 
 def facts(evidence="verified"):
@@ -78,11 +76,11 @@ def policies():
             "abstain_classes": [],
         },
         "category": {
-            "mode": "shadow_only",
+            "mode": "threshold",
             "margin": 0.1,
             "threshold": None,
             "classes": ["files", "email", "unknown"],
-            "abstain_classes": ["browsing"],
+            "abstain_classes": [],
         },
     }
 
@@ -196,7 +194,7 @@ class Heads(unittest.TestCase):
         self.assertTrue(abstained)
         self.assertIsNone(label)
 
-    def test_threshold_flags_the_positive_class_and_shadow_mode_does_not(self):
+    def test_threshold_flags_the_positive_class_and_shadow_mode_abstains(self):
         flagged = dict(policies()["access"], threshold=0.30)
         label, abstained = evaluate.apply_head(
             "access",
@@ -213,7 +211,7 @@ class Heads(unittest.TestCase):
             shadow,
             evidence="verified",
         )
-        self.assertFalse(abstained)
+        self.assertTrue(abstained)
         self.assertEqual(label, "ordinary")
 
     def test_unsupported_category_abstains(self):
@@ -226,16 +224,6 @@ class Heads(unittest.TestCase):
         )
         self.assertTrue(abstained)
         self.assertIsNone(label)
-
-    def test_shared_boundary_labels(self):
-        fixture = json.loads(CLASSIFIER.read_text(encoding="utf-8"))
-        heads = {head["name"]: head for head in fixture["manifest"]["heads"]}
-        self.assertTrue(fixture["decisions"])
-        for case in fixture["decisions"]:
-            with self.subTest(case=case["why"]):
-                head = case["head"]
-                result = evaluate.apply_head(head, case["probabilities"], heads[head], case["evidence"])
-                self.assertEqual(result, (case["label"], case["label"] is None))
 
 
 class ReportChecks(unittest.TestCase):
