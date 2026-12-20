@@ -402,7 +402,7 @@ class Gate:
         self.evy_tools = evy_tools  # Hermes' prefix of every tool of EVY's server
         self.messages = config["gate"]["messages"]
         self.keys = config["gate"]["argument_keys"]
-        enabled = set(config["tools"]) - set(config["blocked"])
+        enabled = set(config["tools"])
         self.changes = set(config["changes"])
         self.commands = set(config["command_tools"]) & enabled
         self.browsing = browser_tools(config)

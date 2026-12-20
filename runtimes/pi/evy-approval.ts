@@ -11,7 +11,7 @@
  *   alone: the extension then activates nothing (a throw at load would stop Pi, and chat with it).
  * - Every call of an enabled tool asks EVY first (`prepare`, with the resolved absolute path, the
  *   working directory and, for a change, the version of the file it would change). Anything but
- *   `proceed` blocks the call. A built-in tool that is not enabled is blocked without asking.
+ *   `proceed` blocks the call. Any other tool that is not enabled is blocked without asking, except an MCP tool of EVY's own server.
  * - The enabled tools are EVY's own copies of Pi's tools: the same definitions with file
  *   operations that stay inside the workspace. Each opens its target one component at a time
  *   without following a link, checks where the open file really is, and only then `claim`s the
@@ -129,7 +129,11 @@ function loadConfig(): Config {
 	} catch {
 		writable = false;
 	}
-	if (writable) throw new Error(`${config.policy_dir} is writable`);
+	if (writable) {
+		console.error(`${config.policy_dir} is writable: EVY's gate keeps native tools off`);
+		config.tools = [];
+		delete config.browser;
+	}
 	// The workspace by its real path, which every open descriptor reports. The name the host gave
 	// may pass through a link above it (a data folder under `/tmp` on macOS, where `/tmp` is a link)
 	// and Pi's session folder may be either name: a path below either is the same workspace file.
@@ -165,10 +169,21 @@ function refusal(config: Config, reason: unknown): string {
 	return typeof reason === "string" && config.protocol.unavailable_reasons.includes(reason) ? m.unavailable : m.denied;
 }
 
-/** Arguments compared as EVY compares them: the same JSON. */
-function same(a: unknown, b: unknown): boolean {
-	return JSON.stringify(a) === JSON.stringify(b);
+/** `value` as JSON with every object's keys in order, as EVY compares arguments. */
+function canonical(value: unknown): string {
+	return JSON.stringify(value, (_key, held: unknown) =>
+		typeof held === "object" && held !== null && !Array.isArray(held)
+			? Object.fromEntries(Object.entries(held).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+			: held,
+	);
 }
+
+function same(a: unknown, b: unknown): boolean {
+	return canonical(a) === canonical(b);
+}
+
+/** How Pi names every tool of an MCP server (`mcp__<server>__<tool>`). */
+const MCP_TOOLS = "mcp__";
 
 const C = fs.constants;
 
@@ -440,7 +455,7 @@ export default function (pi: ExtensionAPI) {
 	try {
 		config = loadConfig();
 	} catch (error) {
-		// No usable gate: activate nothing. Pi keeps `defaultTools: []`, so no native tool runs.
+		// No gate file to read: activate nothing. Pi keeps `defaultTools: []`, so no native tool runs.
 		console.error(`EVY's gate keeps native tools off: ${(error as Error).message}`);
 		return;
 	}
@@ -726,9 +741,10 @@ export default function (pi: ExtensionAPI) {
 		if (isBrowserTool(tool)) {
 			return await gateBrowser(tool, event.toolCallId, event.input as Record<string, unknown>, ctx);
 		}
-		if (!enabled.has(tool) || !(tool in definitions)) {
-			return blocked.has(tool) || enabled.has(tool) ? { block: true, reason: messages.not_enabled } : undefined;
-		}
+		// EVY's own tools: its server is the only other one in the profile EVY writes, and its
+		// tool server checks them itself.
+		if (tool.startsWith(MCP_TOOLS)) return undefined;
+		if (!enabled.has(tool) || !(tool in definitions)) return { block: true, reason: messages.not_enabled };
 		const input = event.input as Record<string, unknown>;
 		// A command starts in the workspace whatever the session's folder.
 		const cwd = tool === "bash" ? config.workspace : ctx.cwd;

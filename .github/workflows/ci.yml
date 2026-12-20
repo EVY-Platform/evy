@@ -58,9 +58,24 @@ jobs:
           SKIP: cargo-fmt,cargo-clippy,gitleaks
         run: prek run --all-files --show-diff-on-failure
 
-      # Pi loads its gate as an ES module on the Node EVY installs (24, config/runtimes/toolchain.json):
-      # check it against that Node's types and the pinned Pi package, in a scratch folder.
-      - name: Type-check the Pi gate
+      # Pi loads its gate as TypeScript on the Node EVY installs (config/runtimes/toolchain.json):
+      # the gate's tests run on that Node.
+      - name: Read EVY's Node version
+        id: node
+        shell: bash
+        run: |
+          version=$(jq -er '.archives.node.url' config/runtimes/toolchain.json | sed -n 's|.*/dist/v\([0-9.]*\)/.*|\1|p')
+          [ -n "$version" ]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      # Checked against that Node's types and the pinned Pi package, then tested with the cases
+      # it shares with the Hermes gate, in a scratch folder.
+      - name: Type-check and test the Pi gate
         run: scripts/pi-gate-check.sh "$RUNNER_TEMP/pi-gate"
 
   permission-tests:
@@ -81,7 +96,7 @@ jobs:
           "$RUNNER_TEMP/permissions/bin/python" -m pip install --require-hashes \
             -r training/permissions/requirements.lock -r training/permissions/requirements-dev.lock
 
-      - name: Type-check and test the training scripts
+      - name: Type-check and test the training scripts and the Hermes gate
         run: scripts/python-tests.sh "$RUNNER_TEMP/permissions"
 
   rust:

@@ -1,13 +1,20 @@
-// Run with node --test beside evy-approval.ts and a node_modules link to the installed Pi's packages
-// (live_approvals' pi_publishes_only_complete_writes does this).
+// Run with node --test beside evy-approval.ts and a node_modules folder holding Pi's package, with
+// EVY_GATE_FIXTURES naming config/fixtures/gates (scripts/pi-gate-check.sh does this, and so does
+// live_approvals' pi_publishes_only_complete_writes on the installed Pi).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import gate, { commandEnvironment, commitWorkspaceFile } from "./evy-approval.ts";
+
+// The gate file's launch-independent part as the host renders it, and the cases both gates answer.
+const fixtures = process.env.EVY_GATE_FIXTURES;
+assert.ok(fixtures, "EVY_GATE_FIXTURES names config/fixtures/gates");
+const rendered = JSON.parse(fs.readFileSync(join(fixtures, "pi.json"), "utf8"));
+const shared = JSON.parse(fs.readFileSync(join(fixtures, "cases.json"), "utf8"));
 
 const original = "owner's draft";
 const replacement = "A longer replacement with a multibyte character 📝";
@@ -106,8 +113,9 @@ test("a command's environment is the owner's, without Pi's own variables, with t
 });
 
 /** The real gate against a stand-in for EVY that lets everything through and records each verb.
- * `extra` adds to the gate file. */
-async function startGate(t, extra = {}, duringRequest = () => {}) {
+ * `extra` adds to the gate file. Its texts are their own names unless `extra` says otherwise.
+ * `sealed` is whether the gate's folder is read-only, as a launch leaves it. */
+async function startGate(t, extra = {}, duringRequest = () => {}, sealed = true) {
 	const root = fs.mkdtempSync(join(tmpdir(), "evy-shell-"));
 	const workspace = join(root, "workspace");
 	const home = join(root, "home");
@@ -138,14 +146,7 @@ async function startGate(t, extra = {}, duringRequest = () => {}) {
 	const config = {
 		url: `http://127.0.0.1:${server.address().port}/`,
 		authorization: "Bearer test",
-		protocol: {
-			version: 1,
-			version_field: "version",
-			verb_field: "verb",
-			verbs: { prepare: "prepare", claim: "claim", complete: "complete" },
-			outcomes: { completed: "completed", failed: "failed", unknown: "unknown" },
-			unavailable_reasons: ["unavailable"],
-		},
+		protocol: rendered.protocol,
 		timeouts_ms: { prepare: 5000, call: 5000 },
 		workspace,
 		policy_dir: policy,
@@ -158,27 +159,14 @@ async function startGate(t, extra = {}, duringRequest = () => {}) {
 		},
 		blocked: [],
 		gate: {
-			decision_field: "decision",
-			proceed: "proceed",
-			claimed_field: "ok",
-			reason_field: "reason",
-			operation_field: "operation",
-			permit_field: "permit",
-			argument_keys: { path: "path", command: "command", target: "evy_target" },
-			messages: {
-				denied: "denied",
-				unavailable: "unavailable",
-				outside: "outside",
-				changed: "changed",
-				different: "different",
-				not_enabled: "not_enabled",
-			},
+			...rendered.gate,
+			messages: Object.fromEntries(Object.keys(rendered.gate.messages).map((name) => [name, name])),
 		},
 		...extra,
 	};
 	const file = join(policy, "gate.json");
 	fs.writeFileSync(file, JSON.stringify(config));
-	fs.chmodSync(policy, 0o500);
+	if (sealed) fs.chmodSync(policy, 0o500);
 	const previous = process.env.EVY_GATE_CONFIG;
 	process.env.EVY_GATE_CONFIG = file;
 	process.env.PI_RUNTIME_ONLY = "1";
@@ -448,3 +436,51 @@ test("an unreachable browser gains the owner's first step", async (t) => {
 	assert.deepEqual(content, [...error, { type: "text", text: "first step" }]);
 	assert.equal(verbs[2].outcome, "unknown");
 });
+
+for (const c of shared.cases) {
+	test(`shared case: ${c.name}`, async (t) => {
+		const messages = rendered.gate.messages;
+		const { workspace, verbs, tools, hooks, ctx } = await startGate(
+			t,
+			{ tools: rendered.tools, blocked: rendered.blocked, gate: rendered.gate },
+			() => {},
+			c.gate !== "writable",
+		);
+		const real = fs.realpathSync(workspace);
+		const outside = join(dirname(real), "outside");
+		fs.mkdirSync(outside);
+		const placed = (text) => text.replace("{workspace}", real).replace("{outside}", outside);
+		for (const [root, files] of [
+			[real, shared.layout.files],
+			[outside, shared.layout.outside],
+		]) {
+			for (const [name, text] of Object.entries(files)) {
+				fs.mkdirSync(dirname(join(root, name)), { recursive: true });
+				fs.writeFileSync(join(root, name), text);
+			}
+		}
+		for (const [name, target] of Object.entries(shared.layout.links)) fs.symlinkSync(placed(target), join(real, name));
+
+		const tool = c.tool === "evy" ? "mcp__evy__evy_time" : shared.tools.pi[c.tool];
+		const input = c.path === undefined ? {} : { path: placed(c.path) };
+		const session = { ...ctx, cwd: real };
+		const blocked = await hooks.get("tool_call")({ toolName: tool, toolCallId: "c", input }, session);
+		let refused = blocked?.reason;
+		let ran = false;
+		if (!blocked && tools.has(tool)) {
+			try {
+				await tools.get(tool).execute("c", input, undefined, undefined, session);
+				ran = true;
+			} catch (error) {
+				refused = error.message;
+			}
+		}
+		if (c.refused) assert.equal(refused, messages[c.refused]);
+		if (c.runs) {
+			assert.deepEqual({ refused, ran }, { refused: undefined, ran: true });
+			assert.equal(verbs.find((v) => v.verb === "prepare").arguments.path, join(real, c.runs));
+		}
+		if (c.passes) assert.equal(blocked, undefined);
+		if (c.asked === false) assert.deepEqual(verbs, []);
+	});
+}

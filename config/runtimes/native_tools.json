@@ -139,16 +139,9 @@
     }
   },
   "gate": {
-    "decision_field": "decision",
-    "proceed": "proceed",
-    "claimed_field": "ok",
-    "reason_field": "reason",
-    "operation_field": "operation",
-    "permit_field": "permit",
     "argument_keys": {
       "path": "path",
-      "command": "command",
-      "target": "evy_target"
+      "command": "command"
     },
     "messages": {
       "denied": "EVY did not allow this.",

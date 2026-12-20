@@ -718,7 +718,7 @@ sequenceDiagram
         <tr><td class="k"><code>files</code></td><td><code>read</code>, <code>write</code>, <code>edit</code></td><td><code>read_file</code>, <code>write_file</code>, <code>patch</code>, <code>search_files</code></td><td>On by default.</td></tr>
         <tr><td class="k"><code>shell</code></td><td><code>bash</code></td><td><code>terminal</code></td><td>On by default. Commands run as the owner, in the workspace. Phase 1 does not isolate them (below).</td></tr>
         <tr><td class="k"><code>browser</code></td><td colspan="2">The 37 tools of the browser's own MCP server, named <code>mcp__chrome_devtools__&lt;tool&gt;</code> by both runtimes (<code>navigate_page</code>, <code>click</code>, <code>fill</code>, <code>evaluate_script</code>, ...).</td><td>On by default; remove it from a runtime's list to turn it off. Drives my own browser (below).</td></tr>
-        <tr><td class="k">None</td><td>Other built-in tools</td><td><code>process_manage</code> and any other registry tool</td><td>In no group. The gate refuses them without asking. EVY's MCP tools pass through and are checked by the tool server.</td></tr>
+        <tr><td class="k">None</td><td><code>grep</code>, <code>find</code>, <code>ls</code> and any other tool</td><td><code>process_manage</code> and any other registry tool</td><td>In no group. The gate refuses them without asking. EVY's MCP tools pass through and are checked by the tool server.</td></tr>
       </tbody>
     </table>
   </div>
