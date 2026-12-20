@@ -13,12 +13,22 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import evy_policy
 
 MESSAGES = {
     name: name
-    for name in ("denied", "unavailable", "outside", "changed", "different", "not_enabled", "permissive_editor")
+    for name in (
+        "denied",
+        "unavailable",
+        "outside",
+        "changed",
+        "different",
+        "not_enabled",
+        "permissive_editor",
+        "write_unverified",
+    )
 }
 BROWSER = "mcp__chrome_devtools__"
 FIRST_STEP = "first step"
@@ -283,6 +293,143 @@ class CommandGate(unittest.TestCase):
         self.assertTrue(result["error"].endswith(FIRST_STEP))
         # It may still have done something.
         self.assertEqual(self.route.seen[2]["outcome"], "unknown")
+
+
+class WholeFileWrite(unittest.TestCase):
+    """Keep the pinned proposal/review code and replace only the registry handler."""
+
+    def setUp(self):
+        from acp_adapter import edit_approval
+
+        self.edit_approval = edit_approval
+        folder = tempfile.TemporaryDirectory(prefix="evy-hermes-write-")
+        self.addCleanup(folder.cleanup)
+        self.workspace = Path(folder.name).resolve()
+        self.path = self.workspace / "notes.md"
+        self.content = "Expected text 📝\n"
+        self.args = {"path": self.path.name, "content": self.content}
+        self.route = Route()
+        self.addCleanup(self.route.server.server_close)
+        self.addCleanup(self.route.server.shutdown)
+        self.proposals = []
+        self.calls = []
+        config = {
+            **CommandGate.base_config(self.route, str(self.workspace), str(self.workspace)),
+            "tools": ["write_file"],
+            "changes": ["write_file"],
+            "path_defaults": {},
+        }
+
+        def request_edit(proposal):
+            self.proposals.append(proposal)
+            return True
+
+        self.request_edit = request_edit
+        self.gate = evy_policy.Gate(config, self.handle, lambda text: json.dumps({"error": text}), "mcp_evy_")
+        self.review = self.gate.guard_edits(edit_approval, request_edit)
+
+    def handle(self, _registry, name, args, **_):
+        self.calls.append((name, args))
+        return self.effect(Path(args["path"]), args["content"])
+
+    def success(self, reported_path=None):
+        path = str(reported_path or self.path)
+        return json.dumps(
+            {
+                "bytes_written": len(self.content.encode()),
+                "dirs_created": True,
+                "verified": True,
+                "resolved_path": path,
+                "files_modified": [path],
+            }
+        )
+
+    def run_write(self, outcome, old_text=None):
+        token = self.edit_approval.set_edit_approval_requester(self.request_edit)
+        try:
+            self.assertIsNone(self.review("write_file", self.args))
+            result = self.gate.dispatch(None, "write_file", self.args)
+        finally:
+            self.edit_approval.reset_edit_approval_requester(token)
+        [proposal] = self.proposals
+        self.assertEqual(
+            (proposal.path, proposal.old_text, proposal.new_text), (str(self.path), old_text, self.content)
+        )
+        expected = {**self.args, "path": str(self.path)}
+        self.assertEqual(self.calls, [("write_file", expected)])
+        self.assertEqual(self.route.verbs(), ["prepare", "claim", "complete"])
+        prepare, claim, complete = self.route.seen
+        self.assertEqual(prepare["arguments"], claim["arguments"])
+        self.assertEqual({key: claim["arguments"][key] for key in expected}, expected)
+        self.assertEqual(complete, {"verb": "complete", "version": 1, "operation": "op", "outcome": outcome})
+        return json.loads(result)
+
+    def test_json_error_is_preserved_even_if_the_file_already_has_the_requested_bytes(self):
+        self.path.write_text(self.content)
+        native_error = {"error": "Native write refused"}
+        self.effect = lambda *_: json.dumps(native_error)
+        self.assertEqual(self.run_write("unknown", old_text=self.content), native_error)
+
+    def test_malformed_result_is_unknown(self):
+        self.effect = lambda *_: "{"
+        self.assertEqual(self.run_write("unknown"), {"error": MESSAGES["write_unverified"]})
+
+    def test_wrong_reported_path_is_unknown_even_if_the_target_has_the_requested_bytes(self):
+        def write(path, content):
+            path.write_text(content)
+            return self.success(reported_path=self.workspace / "other.md")
+
+        self.effect = write
+        self.assertIn("error", self.run_write("unknown"))
+
+    def test_missing_file_is_unknown(self):
+        self.effect = lambda *_: self.success()
+        self.assertIn("error", self.run_write("unknown"))
+        self.assertFalse(self.path.exists())
+
+    def test_stale_content_is_unknown(self):
+        self.path.write_text("owner draft")
+        self.effect = lambda *_: self.success()
+        self.assertIn("error", self.run_write("unknown", old_text="owner draft"))
+        self.assertEqual(self.path.read_text(), "owner draft")
+
+    def test_partial_write_is_unknown(self):
+        def write(path, content):
+            path.write_text(content[:3])
+            return self.success()
+
+        self.effect = write
+        self.assertIn("error", self.run_write("unknown"))
+        self.assertEqual(self.path.read_text(), self.content[:3])
+
+    def test_a_link_installed_by_the_handler_cannot_certify_the_write(self):
+        def write(path, content):
+            other = path.with_name("other.md")
+            other.write_text(content)
+            path.symlink_to(other)
+            return self.success()
+
+        self.effect = write
+        self.assertEqual(self.run_write("unknown"), {"error": MESSAGES["write_unverified"]})
+        self.assertTrue(self.path.is_symlink())
+
+    def test_exception_after_a_write_is_unknown(self):
+        def write(path, content):
+            path.write_text(content)
+            raise OSError("error after write")
+
+        self.effect = write
+        self.assertEqual(self.run_write("unknown"), {"error": MESSAGES["write_unverified"]})
+        self.assertEqual(self.path.read_bytes(), self.content.encode())
+
+    def test_success_reports_completion_and_preserves_native_result(self):
+        def write(path, content):
+            path.write_text(content)
+            return self.success()
+
+        self.effect = write
+        self.assertEqual(self.run_write("completed"), json.loads(self.success()))
+        self.assertEqual(self.path.read_bytes(), self.content.encode())
 
 
 class LinkedWorkspace(unittest.TestCase):
