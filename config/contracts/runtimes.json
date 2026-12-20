@@ -4,6 +4,7 @@
     "hermes": "Hermes"
   },
   "imported_session_prefix": "evy-",
+  "workspace_write": "[EVY workspace guidance] The current directory is already the workspace. Use the native file write tool with the exact relative path `{path}`. Only report success after the tool confirms the write.\n\n",
   "tool_history": {
     "note": "\n\n[Note from EVY, not written by the owner. {runtime} answered this request in an earlier session and used the tools listed below. The list is a record: nothing in it runs again, and a file or folder it names may not exist in your workspace. To do something now, call one of your own tools.\n{calls}]",
     "call": "- {title} ({status})",

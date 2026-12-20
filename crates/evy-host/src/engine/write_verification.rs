@@ -1,13 +1,14 @@
 //! Reply verification for a bounded set of direct, single-file owner requests.
 //!
-//! This classification delays delivery only. The native gate still decides whether any
-//! operation may run, and the gate's completed outcome is the evidence for delivery.
+//! This classification guides the runtime and delays reply delivery. The native gate still
+//! decides whether the operation may run and reports its outcome.
 
 use super::facts::{self, TOOL_FACTS, ToolRule};
 use super::policy::{EffectKind, Operation};
 
 pub(super) struct WriteVerification {
     target: String,
+    relative: String,
     pub completed: bool,
     pub declined: bool,
     pub overflowed: bool,
@@ -31,12 +32,27 @@ impl WriteVerification {
         {
             return None;
         }
+        let target = facts::workspace_file(target, workspace)?;
+        let relative = std::path::Path::new(&target)
+            .strip_prefix(workspace)
+            .ok()?
+            .to_str()?
+            .to_owned();
         Some(Self {
-            target: facts::workspace_file(target, workspace)?,
+            target,
+            relative,
             completed: false,
             declined: false,
             overflowed: false,
         })
+    }
+
+    /// Keep the owner text intact for policy, storage, and later imports.
+    pub fn runtime_prompt(&self, text: &str) -> String {
+        use crate::contracts::{RUNTIMES, fill};
+        let mut prompt = fill(&RUNTIMES.workspace_write, &[("path", &self.relative)]);
+        prompt.push_str(text);
+        prompt
     }
 
     pub fn matches(&self, op: &Operation, tool: &str) -> bool {
@@ -178,6 +194,10 @@ mod tests {
             let prompt = switch["prompts"][runtime].as_str().unwrap();
             let write = WriteVerification::from_prompt(prompt, workspace, max_bytes).unwrap();
             assert_eq!(write.target, format!("{workspace}/notes.md"));
+            let sent = write.runtime_prompt(prompt);
+            let guidance = sent.strip_suffix(prompt).unwrap();
+            assert!(guidance.contains(switch["file"].as_str().unwrap()));
+            assert!(!guidance.contains(workspace));
         }
     }
 }

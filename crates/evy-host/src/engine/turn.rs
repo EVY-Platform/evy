@@ -481,6 +481,14 @@ impl Core {
                 }
             }
             occurrence.prompt_text(&text)
+        } else if let Some(write) = &turn.write_verification
+            && self
+                .config
+                .settings
+                .native_tools(turn.runtime)
+                .contains(&crate::runtime::policy::ToolGroup::Files)
+        {
+            write.runtime_prompt(&text)
         } else {
             text
         };
