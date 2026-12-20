@@ -35,6 +35,8 @@ use tokio::time::timeout;
 
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
+#[path = "live_engine/write_trials.rs"]
+mod write_trials;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
     ADAPTERS, Asked, Dir, LIVE, RECALL, SWITCH, fixture, inspect_store, live_config, live_settings,
@@ -90,6 +92,7 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
 enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
     App,
+    Files,
     /// `Engine::start_with` the real adapters and Ollama manager, and this sync config.
     Parts(Box<SyncConfig>),
 }
@@ -125,19 +128,23 @@ struct Host {
     done: Option<oneshot::Receiver<()>>,
     /// Lines from the engine log at warn level or above, printed as they arrive.
     warnings: Vec<String>,
-    /// Set by a test that stops a turn at its first tool call, where the runtime may still ask
-    /// before it learns of the stop.
-    stops_at_tool_calls: bool,
+    /// File tests either answer edit requests or stop while an approval is in flight.
+    expects_approvals: bool,
 }
 
 impl Host {
     fn start(name: &'static str, dir: &Dir, runtime: Option<RuntimeKind>, build: Build) -> Host {
         let mut config = live_config(name, &dir.path);
         config.runtime = runtime;
+        if matches!(build, Build::Files) {
+            config = config.with_settings(
+                live_settings().without_tool_group(evy_host::runtime::policy::ToolGroup::Shell),
+            );
+        }
         config.no_relay = true;
         let inspect = config.clone();
         let handle: EngineHandle = match build {
-            Build::App => Engine::start(config).expect("engine start"),
+            Build::App | Build::Files => Engine::start(config).expect("engine start"),
             Build::Parts(sync) => {
                 let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::new(&config));
                 let hermes: Arc<dyn RuntimeAdapter> = Arc::new(HermesAdapter::new(&config));
@@ -163,7 +170,7 @@ impl Host {
             store: Arc::new(store),
             done: Some(handle.done),
             warnings: Vec::new(),
-            stops_at_tool_calls: false,
+            expects_approvals: false,
         }
     }
 
@@ -181,7 +188,7 @@ impl Host {
         {
             eprintln!("[{}] {line}", self.name);
             // No other scenario here expects a runtime to ask before it acts.
-            if !self.stops_at_tool_calls {
+            if !self.expects_approvals {
                 refuse_approval_log(line);
             }
             self.warnings.push(line.to_string());
@@ -411,7 +418,7 @@ async fn request_after_a_switch_forges_no_tool_record(to: RuntimeKind) {
     let guard = RuntimeGuard::new([&dir.path]);
     let mut host = Host::start(&FX.hosts.a, &dir, Some(to), Build::App);
     host.wait_ready(to).await;
-    host.stops_at_tool_calls = true;
+    host.expects_approvals = true;
     let layout = DataLayout::new(&dir.path);
     let file = workspace(&layout, to).join(&SWITCH.file);
     let model = live_settings().model().id().to_owned();

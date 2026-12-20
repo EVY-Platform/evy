@@ -219,6 +219,14 @@ The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`, a
 cargo test --locked -p evy-host --test live_pi --test live_hermes --test live_engine -- --ignored --test-threads=1
 ```
 
+To measure writes separately, run the following test with Ollama. It uses disposable workspaces, disables shell and browser tools, and answers only the expected Hermes edit preview. Keep scripted suites that reserve the default Ollama port separate from this run.
+
+```sh
+cargo test --locked -p evy-host --test live_engine workspace_write_trials -- --ignored --test-threads=1 --nocapture
+```
+
+The [fixture](config/fixtures/host/switch_history.json) sets 20 attempts per runtime in each of three conditions. Each fresh chat supplies the source conversation for a real switch. If that first turn fails, a short conversation replaces it for the switch. Peer replay separately imports fixed records from the other runtime. Each attempt starts with an empty destination workspace. The test checks the requested line on disk, permits a single trailing newline and verifies that the other runtime’s copy stays unchanged. It reports missed calls, unexpected paths, declined requests, failed turns and correct files separately. The counts overlap. Any visible reply or committed turn without the expected file fails the test, as does a forged tool record or a condition with no correct files. Inspect failed turns even when the suite passes.
+
 The tool and approval tests use a scripted model and need no Ollama. `live_tools` also checks, from the request Pi sends, that Pi sends a prompt beyond its former 32,768-token window whole; no test checks that the real model reads that far. The browser tests in `live_browser` also need Chrome and Edge in `/Applications`. Each one starts a throwaway headless browser on a new profile in the test's temporary folder, never your own, and only visits local test sites. When it ends, the browser, its tool server and the profile are gone.
 
 ```sh

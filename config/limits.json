@@ -1,7 +1,9 @@
 {
   "engine": {
     "max_tool_activities": 32,
-    "title_chars": 60
+    "title_chars": 60,
+    "write_request_bytes": 8192,
+    "buffered_reply_bytes": 262144
   },
   "scheduler": {
     "missed_listed": 100

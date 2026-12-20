@@ -98,6 +98,9 @@
   "revoke_failed": "EVY couldn't withdraw this permission.",
   "refresh_failed": "EVY withdrew this permission, but couldn't refresh the list.",
   "turn_errors": {
+    "unverified_write": "I couldn't verify the write. Check the file before retrying.",
+    "declined_write": "You declined permission for this write.",
+    "buffered_reply_too_large": "EVY couldn't save this reply because it was too large. Check the file before retrying.",
     "expired": "A permission question was not answered in time, so EVY stopped this reply.",
     "too_many_questions": "EVY needed too many permission answers at once, so it stopped this reply."
   }

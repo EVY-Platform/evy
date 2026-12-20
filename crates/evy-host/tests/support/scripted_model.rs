@@ -253,6 +253,25 @@ impl ModelFixture {
         bodies.iter().filter(|body| body.contains(needle)).count()
     }
 
+    /// The message lists for completions whose latest user message is this prompt.
+    pub fn messages_for(&self, prompt: &str) -> Vec<Vec<Value>> {
+        self.state
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|body| {
+                let request: Value = serde_json::from_str(body).unwrap();
+                let messages = request["messages"].as_array()?;
+                let latest = messages.iter().rfind(|message| message["role"] == "user")?;
+                latest["content"]
+                    .to_string()
+                    .contains(prompt)
+                    .then(|| messages.clone())
+            })
+            .collect()
+    }
+
     pub fn advertised(&self) -> Vec<String> {
         let mut names = self.state.advertised.lock().unwrap().clone();
         names.sort();

@@ -86,7 +86,411 @@ struct Fixture {
     history: HistoryData,
     per_host_settings: PerHostSettings,
     approvals: ApprovalData,
+    write_verification: WriteVerificationFixture,
     rollback: Rollback,
+}
+
+#[derive(Deserialize)]
+struct WriteVerificationFixture {
+    prompt: String,
+    fallback: String,
+    denied: String,
+    done: String,
+    split: String,
+    fabricated: String,
+    clarification: String,
+    ambiguous: String,
+    wrong_target: String,
+}
+
+/// A normal end without a claimed write must send neither message chunks nor a canonical reply.
+#[tokio::test]
+async fn write_verification_no_call_leaves_no_reply() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    let reply = host.prompt(None, &FX.write_verification.prompt).await;
+    assert_eq!(
+        reply.error.as_deref(),
+        Some(FX.write_verification.fallback.as_str()),
+        "message delivered: {:?}; canonical turn ids: {:?}",
+        reply.text,
+        host.turn_ids(&reply.conversation_id),
+    );
+    assert!(reply.text.is_empty());
+    assert!(host.turn_ids(&reply.conversation_id).is_empty());
+    host.shutdown().await;
+}
+
+async fn held_write_turn(
+    host: &mut Host,
+    conversation: Option<&str>,
+    prompt: &str,
+) -> (String, Gate) {
+    let chat = host.begin(conversation, prompt).await;
+    host.wait_event(|e| {
+        matches!(e, Event::Chunk { conversation_id, kind: evy_host::api::ChunkKind::Thought, .. } if conversation_id == &chat)
+    })
+    .await;
+    let gate = host.gate(host.snap().runtime.session_id.expect("live session"));
+    (chat, gate)
+}
+
+fn assert_unverified(host: &Host, reply: &TurnReply, cause: &str) {
+    assert!(!reply.cancelled, "{reply:?}");
+    assert!(reply.turn_id.is_none(), "{reply:?}");
+    assert!(reply.text.is_empty(), "{reply:?}");
+    assert_eq!(reply.error.as_deref(), Some(cause), "{reply:?}");
+    assert!(host.snap().pending_approvals.is_empty());
+}
+
+fn publish_fake_write(adapter: &FakeAdapter, write: &Value) -> PathBuf {
+    let workspace = PathBuf::from(adapter.describe().session_cwd);
+    let path = workspace.join(write["arguments"]["path"].as_str().unwrap());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, write["arguments"]["content"].as_str().unwrap()).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn write_verification_blocks_text_only_success_and_preexisting_bytes() {
+    let fx = &FX.write_verification;
+    for text in [&fx.done, &fx.split, &fx.fabricated] {
+        let fixture = HostFixture::new();
+        let pi = &fixture.fakes.pi;
+        pi.hold_replies(text);
+        publish_fake_write(pi, call("workspace_write"));
+        let mut host = fixture.ready().await;
+        let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+        pi.release_reply(&gate.session).unwrap();
+        let reply = host.finish(&chat).await;
+        assert_unverified(&host, &reply, &fx.fallback);
+        assert!(host.turn_ids(&chat).is_empty());
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn write_verification_requires_a_completed_whole_file_write_at_the_requested_target() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.split);
+    let mut host = fixture.ready().await;
+    let write = call("workspace_write");
+    let mut wrong = write.clone();
+    wrong["arguments"]["path"] = json!(fx.wrong_target);
+    for scenario in [
+        "read",
+        "wrong target",
+        "failed",
+        "unknown",
+        "unknown then completed",
+    ] {
+        let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+        match scenario {
+            "read" => {
+                gate.run(scenario, call("workspace_read")).await;
+            }
+            "wrong target" => {
+                gate.run(scenario, &wrong).await;
+            }
+            _ => {
+                let permit = gate.prepare(scenario, write).await;
+                assert!(proceeds(&permit), "{permit}");
+                assert!(claimed(&gate.claim(&permit, write).await));
+                let outcome = if scenario == "failed" {
+                    "failed"
+                } else {
+                    "unknown"
+                };
+                assert!(gate.complete_with(&permit, json!(outcome)).await.is_some());
+                if scenario == "unknown then completed" {
+                    // Reconciliation can update the audit without certifying the reply.
+                    assert!(gate.complete(&permit).await.is_some());
+                }
+            }
+        }
+        pi.release_reply(&gate.session).unwrap();
+        let reply = host.finish(&chat).await;
+        assert_unverified(&host, &reply, &fx.fallback);
+        assert!(host.turn_ids(&chat).is_empty());
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_verification_keeps_approval_live_without_treating_it_as_completion() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.split);
+    let mut host = fixture.ready().await;
+    let mut overwrite = call("workspace_write").clone();
+    overwrite["arguments"]["evy_target"] = json!({"exists": true, "sha256": "a".repeat(64)});
+    for (decision, expected) in [
+        (OwnerDecision::Approve, &fx.fallback),
+        (OwnerDecision::Decline, &fx.denied),
+    ] {
+        let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+        let waiting = gate.ask("overwrite", &overwrite);
+        let question = host.questions(1).await;
+        assert_eq!(question.conversation_id, chat);
+        assert_eq!(question.kind, ApprovalKind::Action);
+        host.answer(&question, decision);
+        let answer = waiting.await.unwrap().unwrap();
+        if decision == OwnerDecision::Approve {
+            assert!(proceeds(&answer), "{answer}");
+            assert!(gate.complete(&answer).await.is_none());
+        } else {
+            assert!(denied(&answer, reason("declined")), "{answer}");
+        }
+        pi.release_reply(&gate.session).unwrap();
+        let reply = host.finish(&chat).await;
+        assert_unverified(&host, &reply, expected);
+        assert!(host.turn_ids(&chat).is_empty());
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_verification_releases_once_then_rebuilds_after_unverified_reply() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.split);
+    let mut host = fixture.ready().await;
+    let sent = std::time::Instant::now();
+    let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+    let write = call("workspace_write");
+    let permit = gate.prepare("write", write).await;
+    assert!(proceeds(&permit), "{permit}");
+    assert!(claimed(&gate.claim(&permit, write).await));
+    let path = publish_fake_write(pi, write);
+    assert!(gate.complete(&permit).await.is_some());
+    host.wait_snap("the held agent has sent all chunks", |s| {
+        s.runtime.context_used.is_some()
+    })
+    .await;
+    assert!(host.turn_ids(&chat).is_empty());
+    while let Ok(event) = host.events.try_recv() {
+        host.seen.push(event);
+    }
+    assert!(!host.seen.iter().any(|e| is_message_chunk(e, &chat)));
+    let released = std::time::Instant::now();
+    pi.release_reply(&gate.session).unwrap();
+    host.wait_chunk(&chat).await;
+    eprintln!(
+        "Verified reply prompt to first message: {:?}; release to first message: {:?}",
+        sent.elapsed(),
+        released.elapsed()
+    );
+    let reply = host.finish(&chat).await;
+    assert_eq!(reply.ok(), fx.split);
+    let chunks = host.seen[host.started_at..host.pos]
+        .iter()
+        .filter(|e| is_message_chunk(e, &chat))
+        .count();
+    assert_eq!(chunks, 1);
+    let turns = host.store.turns(&chat).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].assistant_text, fx.split);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        write["arguments"]["content"].as_str().unwrap()
+    );
+
+    // A prior completed operation (including a duplicate report on a reused session) is stale.
+    let (_, cached) = held_write_turn(&mut host, Some(&chat), &fx.prompt).await;
+    assert_eq!(cached.session, gate.session);
+    assert!(cached.complete(&permit).await.is_none());
+    pi.release_reply(&cached.session).unwrap();
+    let reply = host.finish(&chat).await;
+    assert_unverified(&host, &reply, &fx.fallback);
+    assert_eq!(host.store.turns(&chat).unwrap(), turns);
+
+    let (_, rebuilt) = held_write_turn(&mut host, Some(&chat), &fx.ambiguous).await;
+    assert_ne!(rebuilt.session, cached.session);
+    let imports = pi.imports();
+    let [imported] = imports.as_slice() else {
+        panic!("expected one import, got {imports:?}");
+    };
+    assert_eq!(imported.turns.len(), 1);
+    assert_eq!(imported.turns[0].assistant_text, fx.split);
+    host.wait_chunk(&chat).await;
+    pi.release_reply(&rebuilt.session).unwrap();
+    assert_eq!(host.finish(&chat).await.ok(), fx.split);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_verification_stop_and_switch_do_not_share_late_effects() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.split);
+    let mut host = fixture.ready().await;
+    let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+    let write = call("workspace_write");
+    let permit = gate.prepare("delayed", write).await;
+    assert!(proceeds(&permit), "{permit}");
+    assert!(claimed(&gate.claim(&permit, write).await));
+    host.wait_snap("the held agent has sent all chunks", |s| {
+        s.runtime.context_used.is_some()
+    })
+    .await;
+    host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
+    host.wait_snap("switch is draining the buffered turn", |s| {
+        s.switch
+            .as_ref()
+            .is_some_and(|s| s.step == SwitchStep::Drain)
+    })
+    .await;
+    let stopped = host.stop(&chat).await;
+    assert!(stopped.cancelled);
+    assert!(stopped.text.is_empty());
+    assert!(host.turn_ids(&chat).is_empty());
+    host.wait_ready(RuntimeKind::Hermes).await;
+
+    let path = publish_fake_write(pi, write);
+    assert!(gate.complete(&permit).await.is_some());
+    let future = host.prompt(Some(&chat), &fx.prompt).await;
+    assert_eq!(future.runtime, RuntimeKind::Hermes);
+    assert_unverified(&host, &future, &fx.fallback);
+    assert!(path.exists());
+    assert!(host.turn_ids(&chat).is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_verification_isolates_hosts_and_accepts_a_memory_only_claim() {
+    let fx = &FX.write_verification;
+    let first = HostFixture::new();
+    let second = HostFixture::new();
+    first.fakes.pi.hold_replies(&fx.done);
+    second.fakes.pi.hold_replies(&fx.done);
+    // A directory in place of SQLite makes the audit store unavailable.
+    let db = DataLayout::new(&first.dir).permissions_db();
+    std::fs::create_dir_all(db).unwrap();
+    let (mut verified, mut skipped) = tokio::join!(first.ready(), second.ready());
+    let ((a, gate), (b, other)) = tokio::join!(
+        held_write_turn(&mut verified, None, &fx.prompt),
+        held_write_turn(&mut skipped, None, &fx.prompt),
+    );
+    let write = call("workspace_write");
+    let permit = gate.prepare("write", write).await;
+    assert!(proceeds(&permit), "{permit}");
+    assert!(claimed(&gate.claim(&permit, write).await));
+    publish_fake_write(&first.fakes.pi, write);
+    assert!(gate.complete(&permit).await.is_some());
+    first.fakes.pi.release_reply(&gate.session).unwrap();
+    second.fakes.pi.release_reply(&other.session).unwrap();
+    let (good, bad) = tokio::join!(verified.finish(&a), skipped.finish(&b));
+    assert_eq!(good.ok(), fx.done);
+    assert_unverified(&skipped, &bad, &fx.fallback);
+    tokio::join!(verified.shutdown(), skipped.shutdown());
+}
+
+#[tokio::test]
+async fn write_verification_keeps_ordinary_clarifications_streaming() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    fixture.fakes.pi.hold_replies(&fx.clarification);
+    let mut host = fixture.ready().await;
+    let sent = std::time::Instant::now();
+    let (chat, gate) = held_write_turn(&mut host, None, &fx.ambiguous).await;
+    host.wait_chunk(&chat).await;
+    eprintln!(
+        "Ordinary reply prompt to first message: {:?}",
+        sent.elapsed()
+    );
+    fixture.fakes.pi.release_reply(&gate.session).unwrap();
+    assert_eq!(host.finish(&chat).await.ok(), fx.clarification);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_verification_bounds_the_message_buffer() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.split);
+    let opts = Opts {
+        settings: Some(
+            evy_host::config::Settings::defaults_with(|o| {
+                o.limits.engine.buffered_reply_bytes = fx.done.len();
+            })
+            .unwrap(),
+        ),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
+    let (chat, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+    let write = call("workspace_write");
+    let permit = gate.prepare("write", write).await;
+    assert!(proceeds(&permit), "{permit}");
+    assert!(claimed(&gate.claim(&permit, write).await));
+    publish_fake_write(pi, write);
+    assert!(gate.complete(&permit).await.is_some());
+    pi.release_reply(&gate.session).unwrap();
+    let reply = host.finish(&chat).await;
+    assert_unverified(
+        &host,
+        &reply,
+        TEXT["turn_errors"]["buffered_reply_too_large"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(host.turn_ids(&chat).is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_verification_leaves_two_queued_schedule_conversations_independent() {
+    let fx = &FX.write_verification;
+    let fixture = HostFixture::new();
+    let pi = &fixture.fakes.pi;
+    pi.hold_replies(&fx.done);
+    let mut host = fixture.ready().await;
+    let (active, gate) = held_write_turn(&mut host, None, &fx.prompt).await;
+    let baseline = now_ms();
+    let due = baseline + FX.scheduling.scheduled_tool_due_in_ms;
+    let chats = [new_id(), new_id()];
+    for id in &chats {
+        host.store
+            .create_schedule(
+                &host.snap().host_id,
+                &ConversationBody {
+                    id: id.clone(),
+                    title: FX.schedule.title.clone(),
+                    created_at_ms: baseline,
+                },
+                Recurrence {
+                    frequency: Frequency::Once,
+                    start_local: format_utc_ms(due).trim_end_matches('Z').into(),
+                    timezone: FX.schedule.timezone.clone(),
+                },
+                &fx.prompt,
+                baseline,
+            )
+            .unwrap();
+    }
+    pi.release_reply(&gate.session).unwrap();
+    let reply = host.finish(&active).await;
+    assert_unverified(&host, &reply, &fx.fallback);
+    for _ in &chats {
+        let (chat, _) = host.wait_started().await;
+        assert!(chats.contains(&chat));
+        assert!(
+            matches!(&host.seen[host.started_at], Event::TurnStarted { scheduled: true, user_text, .. } if user_text == &fx.prompt)
+        );
+        // Scheduled work carries no current owner text for verification and streams normally.
+        host.wait_chunk(&chat).await;
+        let session = host.snap().runtime.session_id.unwrap();
+        pi.release_reply(&session).unwrap();
+        assert_eq!(host.finish(&chat).await.ok(), fx.done);
+    }
+    assert!(chats.iter().all(|chat| host.turn_ids(chat).len() == 1));
+    host.shutdown().await;
 }
 
 /// Turning native tools off and on again over one data folder: the groups each run gives both
@@ -3425,11 +3829,16 @@ impl Gate {
     }
 
     async fn complete(&self, proceed: &Value) -> Option<Value> {
+        self.complete_with(proceed, GATE["complete"]["outcome"].clone())
+            .await
+    }
+
+    async fn complete_with(&self, proceed: &Value, outcome: Value) -> Option<Value> {
         self.send(json!({
             "version": GATE["complete"]["version"],
             "verb": GATE["complete"]["verb"],
             "operation": proceed["operation"],
-            "outcome": GATE["complete"]["outcome"],
+            "outcome": outcome,
         }))
         .await
     }

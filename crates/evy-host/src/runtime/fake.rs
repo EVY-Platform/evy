@@ -71,6 +71,7 @@ pub struct FakeSessionFiles {
     pub import_extension: String,
     pub temp_extension: String,
     pub pid_file: String,
+    pub reply_release_extension: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -287,6 +288,14 @@ pub struct FakeImport {
     pub ok: bool,
 }
 
+/// The fake process consumes this file to release a held prompt.
+pub fn reply_release_path(state_dir: &std::path::Path, session_id: &str) -> PathBuf {
+    state_dir.join(format!(
+        "{session_id}.{}",
+        FAKE.session_files.reply_release_extension
+    ))
+}
+
 type StopHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
@@ -300,6 +309,7 @@ struct Knobs {
     stop_gate: Option<Arc<Notify>>,
     /// Agents started from now on finish a cancelled prompt with `end_turn`.
     end_turn_after_cancel: bool,
+    held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
     discarded: Vec<String>,
@@ -397,6 +407,16 @@ impl FakeAdapter {
     /// Agents started from now on answer `session/cancel` with a normal `end_turn`.
     pub fn end_turn_after_cancel(&self) {
         self.knobs().end_turn_after_cancel = true;
+    }
+
+    /// Script each prompt's reply and hold the normal end until the test releases it.
+    pub fn hold_replies(&self, reply: &str) {
+        self.knobs().held_reply = Some(reply.to_owned());
+    }
+
+    pub fn release_reply(&self, session_id: &str) -> Result<()> {
+        std::fs::write(reply_release_path(&self.state_dir, session_id), [])?;
+        Ok(())
     }
 
     /// The next `stop` waits until the returned gate is notified (`notify_one`).
@@ -505,8 +525,14 @@ impl RuntimeAdapter for FakeAdapter {
             .arg(self.agent_name())
             .arg("--chunk-delay-ms")
             .arg(self.chunk_delay_ms.load(Ordering::SeqCst).to_string());
-        if self.knobs().end_turn_after_cancel {
-            cmd.arg("--end-turn-after-cancel");
+        {
+            let knobs = self.knobs();
+            if knobs.end_turn_after_cancel {
+                cmd.arg("--end-turn-after-cancel");
+            }
+            if let Some(reply) = &knobs.held_reply {
+                cmd.arg("--held-reply").arg(reply);
+            }
         }
         let (conn, info) = AcpConnection::spawn(cmd, log, &self.acp).await?;
         Ok(StartedRuntime { conn, info })

@@ -26,7 +26,8 @@ This module replaces that method with one that, for each call:
   the server could not reach the browser gains the one step the owner takes, in plain words;
 - just before the handler runs, rebuilds the same arguments from the file as it is now, refuses
   if they differ (a stale diff), ``claim``s the operation and only then runs Hermes' handler on
-  the resolved absolute paths, then reports the outcome (``complete``).
+  the resolved absolute paths, then reports the outcome (``complete``). A whole-file write needs
+  Hermes' success response and the claimed bytes at the checked path.
 
 A command runs as the owner, in the workspace: its environment has the owner's ``HOME`` and
 ``PATH`` and none of Hermes' own variables or this gate's (``_make_run_env`` is wrapped, and so is
@@ -187,9 +188,12 @@ def open_file(config, absolute):
             return None
         except OSError:
             raise Refused(config["gate"]["messages"]["outside"])
-        if not stat.S_ISREG(os.fstat(fd).st_mode) or not inside_root(config, located(fd)):
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode) or not inside_root(config, located(fd)):
+                raise Refused(config["gate"]["messages"]["outside"])
+        except BaseException:
             os.close(fd)
-            raise Refused(config["gate"]["messages"]["outside"])
+            raise
         return fd
     finally:
         os.close(parent)
@@ -452,6 +456,34 @@ class Gate:
         except Exception:
             return self.tool_error(self.messages["unavailable"])
 
+    def write_reply(self, args, result):
+        """Check the pinned WriteResult and reopen the claimed path without following links."""
+        try:
+            response = json.loads(result) if isinstance(result, str) else None
+            if isinstance(response, dict):
+                if isinstance(response.get("error"), str) and response["error"]:
+                    # A native error can come after the effect. Keep its explanation.
+                    return False, result
+                path = args[self.keys["path"]]
+                requested = args.get("content")
+                if not isinstance(requested, str):
+                    return False, self.tool_error(self.messages["write_unverified"])
+                content = requested.encode("utf-8")
+                if (
+                    "error" not in response
+                    and response.get("resolved_path") == path
+                    and response.get("files_modified") == [path]
+                    and type(response.get("bytes_written")) is int
+                    and response["bytes_written"] == len(content)
+                    and isinstance(response.get("dirs_created"), bool)
+                    and ("verified" not in response or response["verified"] is True)
+                    and version(self.config, path)["sha256"] == hashlib.sha256(content).hexdigest()
+                ):
+                    return True, result
+        except (OSError, RecursionError, Refused, ValueError):
+            pass
+        return False, self.tool_error(self.messages["write_unverified"])
+
     def gated(self, registry, name, args, kwargs):
         config, gate, keys, messages = self.config, self.config["gate"], self.keys, self.messages
         protocol = config["protocol"]
@@ -517,9 +549,17 @@ class Gate:
                 self.permitted.add(command)
             try:
                 result = self.execute(registry, name, run, **kwargs)
+            except Exception:
+                if name == "write_file":
+                    return self.tool_error(messages["write_unverified"])
+                raise
             finally:
                 if isinstance(command, str):
                     self.permitted.remove(command)
+            if name == "write_file":
+                verified, result = self.write_reply(run, result)
+                if not verified:
+                    return result
             outcome = protocol["outcomes"]["completed"]
             if name in self.browsing:
                 text, failed, result = browser_reply(config, result)
@@ -549,6 +589,27 @@ class Gate:
             return self.tool_error(self.messages["unavailable"])
 
 
+def install_preview_reads(config, display, edit_approval):
+    """Confine the reads Hermes' progress callback makes before the edit review."""
+
+    def read_preview(path, errors="strict"):
+        fd = open_file(config, resolve(config, os.fspath(path)))
+        if fd is None:
+            return None
+        with os.fdopen(fd, encoding="utf-8-sig", errors=errors) as source:
+            return source.read()
+
+    def snapshot_text(path):
+        with contextlib.suppress(Refused, OSError, UnicodeError, ValueError):
+            return read_preview(path)
+        return None
+
+    # Both pinned previews read before ACP checks whether it should show a diff.
+    # The proposal builder also uses this reader for the owner's actual review.
+    display._snapshot_text = snapshot_text
+    edit_approval._read_text_if_exists = lambda path: read_preview(path, errors="replace")
+
+
 def install(config):
     """Put EVY's check in front of every registry handler."""
     from tools.mcp.schema import mcp_prefixed_tool_name
@@ -563,8 +624,10 @@ def install(config):
     # The pinned tools.calls imports this guard inside each call. Keep the native
     # approval local to that call, separate from EVY's prepare and claim.
     from acp_adapter import edit_approval
+    from agent import display
     from gateway.session_local_editor import request_editor_edit
 
+    install_preview_reads(config, display, edit_approval)
     edit_approval.maybe_require_edit_approval = gate.guard_edits(edit_approval, request_editor_edit)
     # A plain function, so the registry passes itself.
     ToolRegistry.dispatch = lambda registry, name, args, **kwargs: gate.dispatch(registry, name, args, **kwargs)

@@ -153,7 +153,11 @@ pub struct SwitchHistory {
     /// How many chats with recorded turns each live test asks in.
     pub repetitions: usize,
     /// Text of a tool record written out as a reply instead of a tool call.
-    forged: Vec<String>,
+    pub forged: Vec<String>,
+    pub expected: BTreeMap<RuntimeKind, String>,
+    pub trials: usize,
+    edit_title: String,
+    pub write_titles: BTreeMap<RuntimeKind, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
@@ -261,6 +265,31 @@ impl SwitchHistory {
         eprintln!("{summary}");
         assert_eq!(forgeries, 0, "{summary}: {fresh:#?} {switched:#?}");
     }
+}
+
+/// Only approve the pinned Hermes edit card for a new file with this exact diff.
+/// The ACP preview puts the raw input after a blank line. The title alone can be redacted.
+pub fn expected_edit(q: &evy_host::api::ApprovalView, path: &Path, expected: &str) -> bool {
+    use evy_host::api::{ApprovalKind, OwnerDecision};
+    let diff = q
+        .details
+        .split_once('\n')
+        .and_then(|(_, preview)| preview.split("\n\n").next());
+    let added = expected
+        .lines()
+        .map(|line| format!("+{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    q.runtime == RuntimeKind::Hermes
+        && !q.scheduled
+        && !q.details_clipped
+        && q.kind == ApprovalKind::Action
+        && q.effect.len() == 1
+        && q.effect[0].value == format!("{}{}", SWITCH.edit_title, path.display())
+        && diff == Some(format!("{}\n{added}", path.display()).as_str())
+        && q.choices
+            .iter()
+            .any(|c| c.decision == OwnerDecision::Approve)
 }
 
 fn replace_text(value: &mut serde_json::Value, from: &str, to: &str) {

@@ -393,6 +393,7 @@ struct Launch {
     writable_gate: bool,
     /// The owner's `HOME` the adapters see in place of this process's (a stand-in home).
     owner_home: Option<PathBuf>,
+    hermes_launch_dir: Option<PathBuf>,
 }
 
 pub struct Sandbox {
@@ -412,7 +413,10 @@ impl Sandbox {
     /// commands and the browser on).
     /// The runtime is installed in the install every live test shares.
     pub async fn new(kind: RuntimeKind, model: &ModelFixture) -> Sandbox {
-        let dir = Dir::new();
+        Self::new_in(kind, model, Dir::new()).await
+    }
+
+    pub async fn new_in(kind: RuntimeKind, model: &ModelFixture, dir: Dir) -> Sandbox {
         let settings = model.settings.clone().with_native_tools(kind, &[]).unwrap();
         let config = host_config(&PROBE.host_name, &dir.path, settings, kind);
         let sandbox = Sandbox {
@@ -492,6 +496,11 @@ impl Sandbox {
     /// (Hermes runs with it too). Never the real one.
     pub fn owner_home(&mut self, home: PathBuf) {
         self.launch.owner_home = Some(home);
+    }
+
+    /// Overrides the ACP subprocess cwd for a Hermes session-cwd control.
+    pub fn hermes_launch_dir(&mut self, path: PathBuf) {
+        self.launch.hermes_launch_dir = Some(path);
     }
 
     /// Leaves the gate's directory writable from the next `connect` (`true`), or sealed.
@@ -634,7 +643,11 @@ impl Sandbox {
         // The gateway takes a moment to serve ACP: retry until it answers.
         let deadline = Instant::now() + TIMING.live();
         loop {
-            let attempt = match ApprovalProbe::spawn(acp.command()) {
+            let mut command = acp.command();
+            if let Some(path) = &self.launch.hermes_launch_dir {
+                command.current_dir(path);
+            }
+            let attempt = match ApprovalProbe::spawn(command) {
                 Ok(mut probe) => probe
                     .open(&self.workspace_text(), TIMING.timeout())
                     .await

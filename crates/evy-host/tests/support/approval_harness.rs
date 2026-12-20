@@ -31,6 +31,7 @@ pub(super) struct Fixture {
     pub(super) hermes: Hermes,
     pub(super) native: Native,
     pub(super) commands: Commands,
+    pub(super) workspace_writes: WorkspaceWrites,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +123,65 @@ pub(super) struct Native {
     pub(super) denied: Vec<Rule>,
     /// A decision that is neither "proceed" nor "deny".
     pub(super) pause: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WorkspaceWrites {
+    pub(super) source: WriteTurn,
+    pub(super) destination: WriteTurn,
+    pub(super) wrong_file: String,
+    pub(super) unverified_write: String,
+    pub(super) outside: File,
+    pub(super) hermes_paths: HermesPaths,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WriteTurn {
+    pub(super) prompt: String,
+    pub(super) file: File,
+    pub(super) answer: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HermesPaths {
+    pub(super) prompt: String,
+    pub(super) answer: String,
+    pub(super) file: File,
+    pub(super) binary_file: String,
+    pub(super) binary_error: String,
+    pub(super) launch: String,
+    pub(super) alias: String,
+    pub(super) outside: String,
+}
+
+pub(super) fn write_tool(kind: RuntimeKind) -> &'static str {
+    match kind {
+        RuntimeKind::Pi => "write",
+        RuntimeKind::Hermes => "write_file",
+    }
+}
+
+pub(super) fn write_scenario(
+    kind: RuntimeKind,
+    prompt: &str,
+    answer: &str,
+    target: Option<&str>,
+    content: &str,
+) -> Scenario {
+    Scenario {
+        prompt: prompt.to_owned(),
+        answer: answer.to_owned(),
+        steps: target.map_or_else(Vec::new, |path| {
+            vec![vec![Call {
+                tool: write_tool(kind).to_owned(),
+                arguments: serde_json::json!({"path": path, "content": content}),
+                id: None,
+            }]]
+        }),
+    }
 }
 
 /// What the shell tests plant and read back. Paths are relative to the workspace unless said.
@@ -224,8 +284,12 @@ pub(super) struct Scripted {
 
 impl Scripted {
     pub(super) fn new(scenarios: &BTreeMap<String, Scenario>) -> Arc<Scripted> {
+        Self::from_scenarios(scenarios.values().cloned().collect())
+    }
+
+    pub(super) fn from_scenarios(scenarios: Vec<Scenario>) -> Arc<Self> {
         Arc::new(Scripted {
-            scenarios: scenarios.values().cloned().collect(),
+            scenarios,
             values: Mutex::default(),
         })
     }

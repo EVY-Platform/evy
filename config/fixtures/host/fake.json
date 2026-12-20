@@ -4,6 +4,7 @@
     "import_extension": "json.import",
     "temp_extension": "json.tmp",
     "pid_file": "agent.pid",
+    "reply_release_extension": "release-reply",
     "corrupt": "{ this is not a session",
     "user_role": "user",
     "assistant_role": "assistant"

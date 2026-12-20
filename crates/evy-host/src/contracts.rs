@@ -996,6 +996,8 @@ impl SchedulesContract {
 pub struct RuntimesContract {
     pub labels: BTreeMap<RuntimeKind, String>,
     pub imported_session_prefix: String,
+    /// Guidance for an explicit workspace write, prepended only to the live prompt.
+    pub workspace_write: String,
     pub tool_history: ToolHistory,
 }
 
@@ -1024,6 +1026,7 @@ impl RuntimesContract {
         for kind in RuntimeKind::ALL {
             ensure!(self.labels.contains_key(&kind), "no label for {kind:?}");
         }
+        placeholders(&self.workspace_write, &["path"])?;
         let history = &self.tool_history;
         placeholders(&history.note, &["runtime", "calls"])?;
         placeholders(&history.call, &["title", "status"])?;

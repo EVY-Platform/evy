@@ -107,7 +107,7 @@ test("a command's environment is the owner's, without Pi's own variables, with t
 
 /** The real gate against a stand-in for EVY that lets everything through and records each verb.
  * `extra` adds to the gate file. */
-async function startGate(t, extra = {}) {
+async function startGate(t, extra = {}, duringRequest = () => {}) {
 	const root = fs.mkdtempSync(join(tmpdir(), "evy-shell-"));
 	const workspace = join(root, "workspace");
 	const home = join(root, "home");
@@ -123,6 +123,7 @@ async function startGate(t, extra = {}) {
 		request.on("end", () => {
 			const message = JSON.parse(body);
 			verbs.push(message);
+			duringRequest(message);
 			const answer =
 				message.verb === "prepare"
 					? { decision: "proceed", operation: "op", permit: "permit" }
@@ -260,7 +261,7 @@ test("a command that differs from the one EVY checked does not run", async (t) =
 
 /** The gate on a workspace named through a link above it, as EVY's data folder under `/tmp` is on
  * macOS: the gate file names `<link>/workspace`, Pi's session folder is the real path. */
-async function linkedGate(t, cwd = "real") {
+async function linkedGate(t, cwd = "real", duringRequest) {
 	const top = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "evy-linked-")));
 	t.after(() => fs.rmSync(top, { recursive: true, force: true }));
 	const data = join(top, "data");
@@ -270,7 +271,7 @@ async function linkedGate(t, cwd = "real") {
 	const named = join(top, "link", "workspace");
 	const outside = join(top, "outside");
 	fs.mkdirSync(outside);
-	const gate = await startGate(t, { workspace: named, tools: ["read", "write"] });
+	const gate = await startGate(t, { workspace: named, tools: ["read", "write"] }, duringRequest);
 	gate.ctx.cwd = cwd === "real" ? real : named;
 	const call = async (id, tool, input) => {
 		const blocked = await gate.hooks.get("tool_call")({ toolName: tool, toolCallId: id, input }, gate.ctx);
@@ -283,6 +284,39 @@ async function linkedGate(t, cwd = "real") {
 	};
 	return { ...gate, real, named, outside, call };
 }
+
+test("a write completes only after publication", async (t) => {
+	const published = [];
+	const { real, verbs, call } = await linkedGate(t, "real", (message) => {
+		if (message.verb === "complete") published.push(fs.readFileSync(path, "utf8"));
+	});
+	const path = join(real, "notes.md");
+	const { result, blocked, error } = await call("w1", "write", { path: "notes.md", content: replacement });
+	assert.ok(result);
+	assert.deepEqual({ blocked, error }, { blocked: undefined, error: undefined });
+	assert.deepEqual(
+		verbs.map(({ verb }) => verb),
+		["prepare", "claim", "complete"],
+	);
+	assert.equal(verbs[2].outcome, "completed");
+	assert.deepEqual(published, [replacement]);
+});
+
+test("a failed publication after claim reports an unknown outcome and preserves the owner file", async (t) => {
+	const { real, verbs, call } = await linkedGate(t, "real", (message) => {
+		if (message.verb === "claim") fs.writeFileSync(path, original);
+	});
+	const path = join(real, "notes.md");
+	const { result, blocked, error } = await call("w1", "write", { path: "notes.md", content: replacement });
+	assert.deepEqual({ result, blocked, error }, { result: undefined, blocked: undefined, error: "changed" });
+	assert.deepEqual(
+		verbs.map(({ verb }) => verb),
+		["prepare", "claim", "complete"],
+	);
+	assert.equal(verbs[2].outcome, "unknown");
+	assert.deepEqual(fs.readdirSync(real), ["notes.md"]);
+	assert.equal(fs.readFileSync(path, "utf8"), original);
+});
 
 for (const cwd of ["real", "named"]) {
 	test(`a workspace under a link takes relative and absolute paths (session folder: ${cwd} path)`, async (t) => {

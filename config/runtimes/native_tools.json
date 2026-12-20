@@ -153,6 +153,7 @@
     "messages": {
       "denied": "EVY did not allow this.",
       "unavailable": "EVY could not check this, so it did not run.",
+      "write_unverified": "EVY could not verify the write. Check the file before retrying.",
       "outside": "EVY keeps this tool inside the workspace, so it did not run.",
       "changed": "The file changed after EVY checked it, so nothing was written.",
       "different": "This is not the operation EVY checked, so it did not run.",

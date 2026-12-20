@@ -15,7 +15,8 @@
 //!    turn and `TurnFinished` all carry it, so the UI can tell this turn's saved copy from others.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
-//! 3. Send the prompt; forward chunks to the UI in order.
+//! 3. Send the prompt; forward chunks to the UI in order. For a covered write request, hold
+//!    message chunks until the matching native write completes and the reply commits.
 //! 4. On `Done(EndTurn)`: `Store::commit_turn` (conversation record if this is its first turn,
 //!    turn record, projections, session row clean only if nothing else arrived since admission).
 //!    Only then publish `TurnFinished`.
@@ -29,9 +30,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-use super::approval::Approvals;
+use super::approval::{Approvals, turn_errors};
 use super::intent::Selection;
 use super::scheduler::ScheduledTurn;
+use super::write_verification::WriteVerification;
 use super::{Core, Exit, Runtime, TaskMsg, hook_set};
 use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
@@ -55,6 +57,7 @@ pub(super) struct Turn {
     pub base: Vec<String>,
     pub cancelling: bool,
     pub reply: String,
+    pub write_verification: Option<WriteVerification>,
     pub phase: TurnPhase,
     pub generation: u64,
     pub scheduled: Option<ScheduledTurn>,
@@ -75,6 +78,22 @@ pub(super) enum TurnPhase {
 }
 
 impl Turn {
+    fn write_reply_error(&self) -> Option<String> {
+        let write = self.write_verification.as_ref()?;
+        let errors = turn_errors();
+        if write.completed && write.overflowed {
+            Some(errors.buffered_reply_too_large.clone())
+        } else if !write.completed {
+            Some(if write.declined && !self.approvals.claimed_write(write) {
+                errors.declined_write.clone()
+            } else {
+                errors.unverified_write.clone()
+            })
+        } else {
+            None
+        }
+    }
+
     fn started_event(&self) -> Event {
         Event::TurnStarted {
             conversation_id: self.conversation_id.clone(),
@@ -331,8 +350,15 @@ impl Core {
             ),
         );
         let adapter = self.adapter(kind);
+        let cwd = adapter.describe().session_cwd;
+        let limits = self.config.settings.engine().limits;
+        let write_verification = if scheduled.is_none() {
+            WriteVerification::from_prompt(&text, &cwd, limits.write_request_bytes)
+        } else {
+            None
+        };
         let job = SessionJob {
-            cwd: adapter.describe().session_cwd,
+            cwd,
             adapter,
             conn,
             store: self.store.clone(),
@@ -369,6 +395,7 @@ impl Core {
             base,
             cancelling: false,
             reply: String::new(),
+            write_verification,
             phase: TurnPhase::Session { op },
             generation: op,
             scheduled,
@@ -454,6 +481,14 @@ impl Core {
                 }
             }
             occurrence.prompt_text(&text)
+        } else if let Some(write) = &turn.write_verification
+            && self
+                .config
+                .settings
+                .native_tools(turn.runtime)
+                .contains(&crate::runtime::policy::ToolGroup::Files)
+        {
+            write.runtime_prompt(&text)
         } else {
             text
         };
@@ -494,12 +529,24 @@ impl Core {
         let conversation_id = turn.conversation_id.clone();
         match event {
             Some(TurnEvent::MessageChunk(text)) => {
-                turn.reply.push_str(&text);
-                self.emit(Event::Chunk {
-                    conversation_id,
-                    kind: ChunkKind::Message,
-                    text,
-                });
+                if let Some(write) = &mut turn.write_verification {
+                    let limit = self.config.settings.engine().limits.buffered_reply_bytes;
+                    if !write.overflowed {
+                        if text.len() <= limit.saturating_sub(turn.reply.len()) {
+                            turn.reply.push_str(&text);
+                        } else {
+                            turn.reply.clear();
+                            write.overflowed = true;
+                        }
+                    }
+                } else {
+                    turn.reply.push_str(&text);
+                    self.emit(Event::Chunk {
+                        conversation_id,
+                        kind: ChunkKind::Message,
+                        text,
+                    });
+                }
             }
             Some(TurnEvent::ThoughtChunk(text)) => self.emit(Event::Chunk {
                 conversation_id,
@@ -546,6 +593,11 @@ impl Core {
                 if turn.cancelling || turn.approvals.interrupted {
                     let end = stopped(turn.approvals.end_error.take());
                     self.finish_turn(end);
+                } else if let Some(error) = turn.write_reply_error() {
+                    self.finish_turn(TurnEnd::Failed {
+                        error,
+                        cancelled: false,
+                    });
                 } else {
                     self.commit();
                 }
@@ -613,6 +665,13 @@ impl Core {
             Ok(_) => {
                 self.snap.runtime.last_turn_ms =
                     Some((body.completed_at_ms - body.started_at_ms) as u64);
+                if turn.write_verification.is_some() && !body.assistant_text.is_empty() {
+                    self.emit(Event::Chunk {
+                        conversation_id: body.conversation_id,
+                        kind: ChunkKind::Message,
+                        text: body.assistant_text,
+                    });
+                }
                 self.finish_turn(TurnEnd::Committed { turn_id: body.id });
             }
             Err(e) => {
