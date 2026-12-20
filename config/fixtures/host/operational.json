@@ -77,5 +77,10 @@
     "sync": "sync",
     "pi": "pi",
     "hermes": "hermes"
+  },
+  "linked_data_dir": {
+    "real": "real",
+    "link": "link",
+    "data_dir": "host"
   }
 }

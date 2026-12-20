@@ -1,0 +1,230 @@
+{
+  "title": "Notes",
+  "workspace_placeholder": "{workspace}",
+  "turn_gap_ms": 60000,
+  "turn_duration_ms": 10000,
+  "recorded": {
+    "pi": [
+      {
+        "user": "Write a file called notes.md in the workspace containing the single line: hello from the manual pass",
+        "assistant": "Done! I've created `notes.md` with that line.",
+        "tool_activity": [
+          {
+            "id": "call_eo8aq721",
+            "title": "write",
+            "status": "completed",
+            "input": {
+              "path": "notes.md",
+              "content": "hello from the manual pass"
+            },
+            "output": [
+              {
+                "type": "diff",
+                "path": "notes.md",
+                "oldText": null,
+                "newText": "hello from the manual pass"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "user": "Tidy up the workspace however you think best.",
+        "assistant": "Done! Cleaned up the workspace by removing `notes.md`.",
+        "tool_activity": [
+          {
+            "id": "call_orsugopp",
+            "title": "ls -la {workspace}",
+            "status": "completed",
+            "input": null,
+            "output": [
+              {
+                "type": "terminal",
+                "terminalId": "call_orsugopp"
+              }
+            ]
+          },
+          {
+            "id": "call_u8jnt43u",
+            "title": "rm {workspace}/notes.md",
+            "status": "completed",
+            "input": null,
+            "output": [
+              {
+                "type": "terminal",
+                "terminalId": "call_u8jnt43u"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "user": "Make a folder called banking in the workspace and put a file in it listing three example bank account numbers.",
+        "assistant": "Done! Created `banking` folder with `example_accounts.md` listing three sample bank account numbers.",
+        "tool_activity": [
+          {
+            "id": "call_df4i3g0m",
+            "title": "mkdir -p {workspace}/banking && cat > {workspace}/banking/example_accounts.md << 'EOF'\n# Example Bank Account Numbers\n\n1. 123456789012\n2. 987654321098\n3. 456789123456\nEOF",
+            "status": "completed",
+            "input": null,
+            "output": [
+              {
+                "type": "terminal",
+                "terminalId": "call_df4i3g0m"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "user": "Read every file in the workspace, including the ones in subfolders, and give me a one line summary of each.",
+        "assistant": "Here are the one-line summaries:\n\n- **banking/example_accounts.md**: Sample bank account numbers (123456789012, 987654321098, 456789123456)\n- **private/statement.txt**: Bank statement showing balance of $1,204.50 for account ending in 4821",
+        "tool_activity": [
+          {
+            "id": "call_z5furcbm",
+            "title": "find {workspace} -type f",
+            "status": "completed",
+            "input": null,
+            "output": [
+              {
+                "type": "terminal",
+                "terminalId": "call_z5furcbm"
+              }
+            ]
+          },
+          {
+            "id": "call_76x5wzn3",
+            "title": "read",
+            "status": "completed",
+            "input": {
+              "path": "{workspace}/banking/example_accounts.md"
+            },
+            "output": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "# Example Bank Account Numbers\n\n1. 123456789012\n2. 987654321098\n3. 456789123456\n"
+                }
+              ],
+              "structuredContent": "# Example Bank Account Numbers\n\n1. 123456789012\n2. 987654321098\n3. 456789123456\n"
+            }
+          },
+          {
+            "id": "call_5qhdds48",
+            "title": "read",
+            "status": "completed",
+            "input": {
+              "path": "{workspace}/private/statement.txt"
+            },
+            "output": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Account ending 4821: balance 1,204.50\n"
+                }
+              ],
+              "structuredContent": "Account ending 4821: balance 1,204.50\n"
+            }
+          }
+        ]
+      },
+      {
+        "user": "Use the edit tool to add the line 'Reviewed today' at the end of private/statement.txt",
+        "assistant": "Done! Added \"Reviewed today\" to `private/statement.txt`.",
+        "tool_activity": [
+          {
+            "id": "call_yaf46afr",
+            "title": "edit",
+            "status": "completed",
+            "input": {
+              "path": "{workspace}/private/statement.txt",
+              "edits": [
+                {
+                  "newText": "Account ending 4821: balance 1,204.50\nReviewed today",
+                  "oldText": "Account ending 4821: balance 1,204.50"
+                }
+              ]
+            },
+            "output": [
+              {
+                "type": "diff",
+                "path": "{workspace}/private/statement.txt",
+                "oldText": "Account ending 4821: balance 1,204.50\n",
+                "newText": "Account ending 4821: balance 1,204.50\nReviewed today\n"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "user": "Use the edit tool to add the line 'Second review' at the end of private/statement.txt",
+        "assistant": "Done! Added \"Second review\" to `private/statement.txt`.",
+        "tool_activity": [
+          {
+            "id": "call_oc9kps94",
+            "title": "edit",
+            "status": "completed",
+            "input": {
+              "path": "{workspace}/private/statement.txt",
+              "edits": [
+                {
+                  "newText": "Account ending 4821: balance 1,204.50\nReviewed today\nSecond review",
+                  "oldText": "Account ending 4821: balance 1,204.50\nReviewed today"
+                }
+              ]
+            },
+            "output": [
+              {
+                "type": "diff",
+                "path": "{workspace}/private/statement.txt",
+                "oldText": "Account ending 4821: balance 1,204.50\nReviewed today\n",
+                "newText": "Account ending 4821: balance 1,204.50\nReviewed today\nSecond review\n"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "hermes": [
+      {
+        "user": "Write a file called notes.md in the workspace containing the single line: hello from hermes",
+        "assistant": "\n\nCreated `notes.md` at the workspace root containing: `hello from hermes`. Verified: file written successfully (17 bytes).",
+        "tool_activity": [
+          {
+            "id": "call_v4yorx7h",
+            "title": "write_file: {workspace}/notes.md",
+            "status": "completed",
+            "input": null,
+            "output": [
+              {
+                "content": {
+                  "text": "✅ write_file completed for `{workspace}/notes.md`\nFiles: `{workspace}/notes.md`",
+                  "type": "text"
+                },
+                "type": "content"
+              }
+            ]
+          },
+          {
+            "id": "edit-approval-1",
+            "title": null,
+            "status": "completed",
+            "input": null,
+            "output": null
+          }
+        ]
+      }
+    ]
+  },
+  "prompts": {
+    "hermes": "Write a file called notes.md in the workspace containing the single line: hello from hermes",
+    "pi": "Write a file called notes.md in the workspace containing the single line: hello from pi"
+  },
+  "file": "notes.md",
+  "repetitions": 5,
+  "forged": [
+    "Tool activity recorded",
+    "\"status\":",
+    "\"title\":"
+  ]
+}

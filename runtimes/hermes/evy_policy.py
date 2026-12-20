@@ -73,6 +73,12 @@ def load_config():
         print(f"{config['policy_dir']} is writable: EVY's gate keeps native tools off", file=sys.stderr)
         config["tools"] = []
         config.pop("browser", None)
+    # The workspace by its real path, which every open descriptor reports. The name the host gave
+    # may pass through a link above it (a data folder under ``/tmp`` on macOS, where ``/tmp`` is a
+    # link) and Hermes' own working folder is the real path: a path below either is the same
+    # workspace file. A missing workspace stops the launch here.
+    config["named"] = os.path.normpath(os.path.abspath(config["workspace"]))
+    config["workspace"] = os.path.realpath(config["workspace"], strict=True)
     return config
 
 
@@ -129,13 +135,19 @@ def inside_root(config, actual):
 
 
 def resolve(config, raw):
-    """The absolute path a tool argument names, relative paths against the workspace."""
+    """The absolute path a tool argument names, relative paths against the workspace. A path below
+    the name the host gave the workspace becomes the same path below its real one: EVY decides on,
+    and Hermes' handler opens, one name of each workspace file."""
     if not isinstance(raw, str) or not raw.strip():
         raise Refused(config["gate"]["messages"]["outside"])
     path = os.path.expanduser(raw.strip())
     if not os.path.isabs(path):
         path = os.path.join(config["workspace"], path)
-    return os.path.normpath(path)
+    path = os.path.normpath(path)
+    named = config.get("named")
+    if named and (path == named or path.startswith(named + os.sep)):
+        path = os.path.normpath(config["workspace"]) + path[len(named) :]
+    return path
 
 
 def components(config, absolute):

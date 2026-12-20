@@ -319,6 +319,45 @@ mod tests {
         assert_eq!(out, render_golden());
     }
 
+    /// A turn that used tools reaches Pi as two text messages: the tool record is in the
+    /// request and the assistant message is the reply alone.
+    #[test]
+    fn tool_calls_stay_out_of_the_assistant_message() {
+        let f = crate::runtime::tests::tool_history();
+        let model = SessionModel {
+            provider: &f.model.provider,
+            api: &f.model.api,
+            model: &f.model.id,
+        };
+        let turns = [HistoryTurn::from(f.turn.clone())];
+        let out = render(&f.session_id, &f.cwd, model, &turns, 0);
+        let messages: Vec<Value> = (out.lines())
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|entry| entry["type"] == PI_SESSION.entry_types.message.as_str())
+            .map(|entry| entry["message"].clone())
+            .collect();
+        let sent: Vec<(&str, &str)> = (messages.iter())
+            .map(|m| {
+                let content = m["content"].as_array().unwrap();
+                assert_eq!(content.len(), 1);
+                (
+                    m["role"].as_str().unwrap(),
+                    content[0]["text"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (SESSIONS.roles.user.as_str(), f.user_text.as_str()),
+                (
+                    SESSIONS.roles.assistant.as_str(),
+                    f.turn.assistant_text.as_str()
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn ids_depend_on_the_session() {
         let syn = &FX.synthetic;

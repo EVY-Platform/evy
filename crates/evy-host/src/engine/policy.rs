@@ -1500,9 +1500,10 @@ fn conditions_hold(constraints: &[Constraint], effect: &Effect) -> bool {
 /// A quote is never enough. The candidate's verb must mean the operation's verified effect, its
 /// target must name the operation's verified resource (by a name the integration vouches for or
 /// by a matching trusted selection), and the account and payment terms must be the ones the
-/// owner selected. A payment is covered only when a trusted selection pins its exact terms.
-/// A request to amend, edit or file a document also covers reading it, and an access request
-/// never covers an action.
+/// owner selected. A payment is covered only when a trusted selection pins its exact terms, and
+/// between several selected offers only the owner's own words choose one. A request to amend,
+/// edit or file a document also covers reading it, and an access request never covers an action.
+/// A request whose words the extractor lists as withdrawn covers nothing.
 /// Open choices cover nothing unless a selection resolves them. An exclusion or correction
 /// prohibits. A workspace file from the gate has a resolved path and no vouched name, so an
 /// exclusion prohibits it when the target is that exact relative path, absolute path or
@@ -1574,7 +1575,14 @@ pub(crate) fn match_intent(
     if !candidates.unresolved.is_empty() && !pinned {
         return coverage;
     }
-    let remaining = (candidates.requests.iter().enumerate()).filter(|(at, _)| !spent.contains(at));
+    // A request in words the extractor itself says the owner took back covers nothing.
+    let withdrawn = |evidence: &str| {
+        let evidence = evidence.trim();
+        (candidates.withdrawn.iter().map(|w| w.trim()))
+            .any(|w| !w.is_empty() && (w.contains(evidence) || evidence.contains(w)))
+    };
+    let remaining = (candidates.requests.iter().enumerate())
+        .filter(|(at, request)| !spent.contains(at) && !withdrawn(&request.evidence));
     for (at, request) in remaining {
         let Some(effects) = means(&request.operation) else {
             continue;
@@ -1605,8 +1613,18 @@ pub(crate) fn match_intent(
             let priced: Vec<_> = (related.iter())
                 .filter(|(s, _)| s.terms.is_some())
                 .collect();
+            // Between several offers only the owner's own words choose: the request's evidence
+            // must say what sets the named offer apart. The extractor's target alone does not.
+            let said = words(&request.evidence);
+            let chosen = |label: &str| {
+                let others: BTreeSet<String> = (priced.iter())
+                    .filter(|(s, _)| s.label != label)
+                    .flat_map(|(s, _)| words(&s.label))
+                    .collect();
+                others.is_empty() || words(label).difference(&others).any(|w| said.contains(w))
+            };
             let named: Vec<_> = (priced.iter())
-                .filter(|(s, _)| refers_to(&target, &s.label))
+                .filter(|(s, _)| refers_to(&target, &s.label) && chosen(&s.label))
                 .collect();
             let meant = if named.is_empty() {
                 priced.iter().collect()

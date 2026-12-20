@@ -307,12 +307,7 @@ fn start_inner(
     // Reject an invalid configuration before creating directories, opening the database,
     // binding listeners or launching anything.
     config.validate()?;
-    // Runtime launches, gate configs and installs need absolute paths, and the snapshot should
-    // show where the data really is.
-    config.data_dir = std::path::absolute(&config.data_dir)
-        .with_context(|| format!("resolving {}", config.data_dir.display()))?;
-    let layout = config.layout();
-    layout.create_dirs()?;
+    let layout = data_folder(&mut config)?;
     let lock = layout.lock()?;
     let store = Arc::new(Store::open(&layout.db(), &config.settings.engine().store)?);
     let secret_key = layout.load_or_create_secret_key()?;
@@ -1644,6 +1639,21 @@ fn hook_set(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
 }
 
+/// Creates the data folder and its folders, and names it in `config` by its real path from then
+/// on. Runtime launches, gate configs and installs need absolute paths, and the snapshot should
+/// show where the data really is. A link above it (on macOS `/tmp` is one) would otherwise give
+/// each workspace two names: the one EVY tells the gates and decides on, and the real one the
+/// runtimes work in and every open file reports, which the gates then take for outside it.
+/// The folder may not exist before this, so it is created first.
+fn data_folder(config: &mut HostConfig) -> Result<crate::config::DataLayout> {
+    config.data_dir = std::path::absolute(&config.data_dir)
+        .with_context(|| format!("resolving {}", config.data_dir.display()))?;
+    config.layout().create_dirs()?;
+    config.data_dir = std::fs::canonicalize(&config.data_dir)
+        .with_context(|| format!("resolving {}", config.data_dir.display()))?;
+    Ok(config.layout())
+}
+
 /// Restart delays: a hook's own list wins over the delays derived from the settings.
 fn restart_delays(hook: Option<&[Duration]>, settings: &EngineSettings) -> Vec<Duration> {
     hook.map_or_else(|| settings.restart_backoff.clone(), <[Duration]>::to_vec)
@@ -1677,5 +1687,37 @@ mod tests {
         assert_eq!(restart_delays(None, engine), millis("restart_delays_ms"));
         let hook = millis("hook_restart_delays_ms");
         assert_eq!(restart_delays(Some(&hook), engine), hook);
+    }
+
+    /// A data folder named through a link above it, not created yet: the engine creates it and
+    /// from then on names it, and so each workspace the runtimes, their gates and the engine's own
+    /// path facts use, by its real path.
+    #[test]
+    fn a_data_folder_under_a_link_is_named_by_its_real_path() {
+        let names = &fixture()["linked_data_dir"];
+        let name = |key: &str| names[key].as_str().unwrap().to_owned();
+        let tmp = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(tmp.path()).unwrap();
+        let real = top.join(name("real"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, top.join(name("link"))).unwrap();
+        let named = top.join(name("link")).join(name("data_dir"));
+        let mut config = HostConfig::new("linked", &named);
+
+        let layout = data_folder(&mut config).unwrap();
+        let data = real.join(name("data_dir"));
+        assert_eq!(config.data_dir, data);
+        assert_eq!(layout, config.layout());
+        for workspace in [layout.pi_workspace(), layout.hermes_workspace()] {
+            assert!(workspace.starts_with(&data), "{}", workspace.display());
+            assert_eq!(std::fs::canonicalize(&workspace).unwrap(), workspace);
+        }
+        let pi = PiAdapter::new(&config).describe();
+        let hermes = HermesAdapter::new(&config).describe();
+        assert_eq!(pi.session_cwd, layout.pi_workspace().display().to_string());
+        assert_eq!(
+            hermes.session_cwd,
+            layout.hermes_workspace().display().to_string()
+        );
     }
 }

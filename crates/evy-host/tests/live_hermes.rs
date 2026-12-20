@@ -23,8 +23,8 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, refuse_approval,
-    shared_installs,
+    ADAPTERS, LIVE, RECALL, collect_reply, fixture, imported_session_id, live_settings,
+    refuse_approval, shared_installs,
 };
 use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
@@ -93,7 +93,7 @@ impl Harness {
             .prefix(&FX.dir_prefix)
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
-        let settings = Settings::resolve(&Environment::from_process()).expect("settings");
+        let settings = live_settings();
         let config = shared_installs(
             HostConfig::new(&ADAPTERS.host_name, dir.path()).with_settings(settings),
         );

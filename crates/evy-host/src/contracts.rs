@@ -1030,8 +1030,29 @@ pub struct RuntimesContract {
     pub labels: BTreeMap<RuntimeKind, String>,
     /// Prefix of a session id EVY chose for an import.
     pub imported_session_prefix: String,
-    /// Separates a turn's reply from its recorded tool activity in imported history.
-    pub tool_history_heading: String,
+    pub tool_history: ToolHistory,
+}
+
+/// How a turn's recorded tool calls read in imported history. The record goes after the owner's
+/// request and never into the reply: a model repeats what its earlier replies look like, so a
+/// record there comes back as text in place of a tool call.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolHistory {
+    /// Appended to the request. `{runtime}` ran the turn; `{calls}` is one line per call.
+    pub note: String,
+    /// One call: its `{title}` and `{status}`.
+    pub call: String,
+    /// Follows a call that recorded its `{input}` (JSON).
+    pub input: String,
+    /// Follows a call that recorded its `{output}` (JSON).
+    pub output: String,
+    /// Between two calls.
+    pub separator: String,
+    /// Title of a call that recorded none.
+    pub untitled: String,
+    /// Status of a call that recorded none.
+    pub no_status: String,
 }
 
 impl RuntimesContract {
@@ -1039,6 +1060,11 @@ impl RuntimesContract {
         for kind in RuntimeKind::ALL {
             ensure!(self.labels.contains_key(&kind), "no label for {kind:?}");
         }
+        let history = &self.tool_history;
+        placeholders(&history.note, &["runtime", "calls"])?;
+        placeholders(&history.call, &["title", "status"])?;
+        placeholders(&history.input, &["input"])?;
+        placeholders(&history.output, &["output"])?;
         Ok(())
     }
 }

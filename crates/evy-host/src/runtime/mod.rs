@@ -25,8 +25,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
-use crate::api::LogSink;
-use crate::contracts::{RUNTIMES, wire_names};
+use crate::api::{LogSink, ToolActivity};
+use crate::contracts::{RUNTIMES, fill, wire_names};
 use crate::record::TurnBody;
 
 pub use fake::FakeAdapter;
@@ -120,26 +120,58 @@ pub struct HistoryTurn {
 
 impl From<TurnBody> for HistoryTurn {
     fn from(t: TurnBody) -> Self {
-        let user_text = match t.scheduled {
+        let mut user_text = match t.scheduled {
             Some(occurrence) => occurrence.prompt_text(&t.user_text),
             None => t.user_text,
         };
-        let mut assistant_text = t.assistant_text;
-        if !t.tool_activity.is_empty() {
-            // Canonical ACP updates may be partial, and a different runtime can use different
-            // model tool IDs. Keep each call and its result together as historical data.
-            assistant_text.push_str(&RUNTIMES.tool_history_heading);
-            assistant_text.push_str(
-                &serde_json::to_string(&t.tool_activity).expect("tool activity always serializes"),
-            );
+        // The reply stays what the runtime said. The tool record follows the request instead.
+        if let Some(note) = tool_note(t.runtime, &t.tool_activity) {
+            user_text.push_str(&note);
         }
         HistoryTurn {
             turn_id: t.id,
             user_text,
-            assistant_text,
+            assistant_text: t.assistant_text,
             completed_at_ms: t.completed_at_ms,
         }
     }
+}
+
+/// The note that tells the importing runtime which tools `runtime` used in a turn
+/// (`tool_history` in `config/contracts/runtimes.json`). `None` when nothing was recorded.
+///
+/// The canonical record holds what ACP showed, not the model's own call: a shell call has its
+/// command as the title and no input, and tool names differ between runtimes. So the calls are
+/// not rebuilt as native tool calls of the importing runtime.
+fn tool_note(runtime: RuntimeKind, calls: &[ToolActivity]) -> Option<String> {
+    let text = &RUNTIMES.tool_history;
+    let json = |value: &serde_json::Value| value.to_string();
+    let lines: Vec<String> = calls
+        .iter()
+        // A permission question leaves an entry with only an id.
+        .filter(|call| call.title.is_some() || call.input.is_some() || call.output.is_some())
+        .map(|call| {
+            // Recorded text goes in last, so braces in it are never read as placeholders.
+            let status = call.status.as_deref().unwrap_or(&text.no_status);
+            let title = call.title.as_deref().unwrap_or(&text.untitled);
+            let mut line = fill(&text.call, &[("status", status), ("title", title)]);
+            if let Some(input) = &call.input {
+                line.push_str(&fill(&text.input, &[("input", &json(input))]));
+            }
+            if let Some(output) = &call.output {
+                line.push_str(&fill(&text.output, &[("output", &json(output))]));
+            }
+            line
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let calls = lines.join(&text.separator);
+    Some(fill(
+        &text.note,
+        &[("runtime", runtime.display_name()), ("calls", &calls)],
+    ))
 }
 
 /// Write `bytes` to `path` atomically: write `<path>.tmp` (for Pi not `*.jsonl`, so pi-acp never
@@ -304,6 +336,34 @@ mod tests {
         kind_spellings: KindSpellings,
         atomic_write: AtomicWrite,
         progress: Progress,
+        tool_history: ToolHistoryFixture,
+    }
+
+    /// A turn that used tools, and what the importing runtime is given for it.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ToolHistoryFixture {
+        pub turn: TurnBody,
+        /// The request followed by the note about the turn's tool calls.
+        pub user_text: String,
+        /// Tool activity that records nothing but a permission question.
+        only_a_question: Vec<ToolActivity>,
+        pub session_id: String,
+        pub cwd: String,
+        pub model: ModelFixture,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct ModelFixture {
+        pub provider: String,
+        pub api: String,
+        pub id: String,
+    }
+
+    /// `tool_history` of the fixture, for the tests of each runtime's import format.
+    pub(crate) fn tool_history() -> &'static ToolHistoryFixture {
+        &FX.tool_history
     }
 
     #[derive(Deserialize)]
@@ -351,6 +411,28 @@ mod tests {
             RuntimeKind::Hermes
         );
         assert!(spellings.unknown.parse::<RuntimeKind>().is_err());
+    }
+
+    /// A reply is imported as the runtime wrote it. The turn's tool calls follow the request,
+    /// where a model reads them and does not take them for its own way of answering.
+    #[test]
+    fn tool_calls_are_imported_after_the_request_and_never_in_the_reply() {
+        let f = &FX.tool_history;
+        let imported = HistoryTurn::from(f.turn.clone());
+        assert_eq!(imported.assistant_text, f.turn.assistant_text);
+        assert_eq!(imported.user_text, f.user_text);
+        assert!(imported.user_text.starts_with(&f.turn.user_text));
+
+        // Nothing is added for a turn without tool calls, or with only a permission question.
+        for tool_activity in [Vec::new(), f.only_a_question.clone()] {
+            let turn = TurnBody {
+                tool_activity,
+                ..f.turn.clone()
+            };
+            let imported = HistoryTurn::from(turn);
+            assert_eq!(imported.user_text, f.turn.user_text);
+            assert_eq!(imported.assistant_text, f.turn.assistant_text);
+        }
     }
 
     #[test]

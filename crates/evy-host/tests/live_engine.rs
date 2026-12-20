@@ -22,12 +22,12 @@ use std::time::{Duration, Instant};
 
 use evy_host::api::{Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeState};
 use evy_host::config::operational::millis;
-use evy_host::config::{Os, PerOs};
+use evy_host::config::{DataLayout, Os, PerOs};
 use evy_host::contracts::OLLAMA;
 use evy_host::engine::{Engine, EngineHandle, EngineParts};
 use evy_host::model::{OllamaConfig, OllamaManager};
 use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind};
-use evy_host::store::Store;
+use evy_host::store::{InsertOutcome, Store};
 use evy_host::sync::SyncConfig;
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -37,8 +37,8 @@ use tokio::time::timeout;
 mod support;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
-    ADAPTERS, Dir, LIVE, RECALL, fixture, inspect_store, live_config, live_settings,
-    refuse_approval_log,
+    ADAPTERS, Asked, Dir, LIVE, RECALL, SWITCH, fixture, inspect_store, live_config, live_settings,
+    refuse_approval_log, workspace,
 };
 use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
@@ -134,6 +134,9 @@ struct Host {
     done: Option<oneshot::Receiver<()>>,
     /// Lines from the engine log at warn level or above, printed as they arrive.
     warnings: Vec<String>,
+    /// Set by a test that stops a turn at its first tool call, where the runtime may still ask
+    /// before it learns of the stop.
+    stops_at_tool_calls: bool,
 }
 
 impl Host {
@@ -169,6 +172,7 @@ impl Host {
             store: Arc::new(store),
             done: Some(handle.done),
             warnings: Vec::new(),
+            stops_at_tool_calls: false,
         }
     }
 
@@ -185,8 +189,10 @@ impl Host {
             && line.level >= LogLevel::Warn
         {
             eprintln!("[{}] {line}", self.name);
-            // No scenario here expects a runtime to ask before it acts.
-            refuse_approval_log(line);
+            // No other scenario here expects a runtime to ask before it acts.
+            if !self.stops_at_tool_calls {
+                refuse_approval_log(line);
+            }
             self.warnings.push(line.to_string());
         }
         self.seen.push(event);
@@ -378,6 +384,41 @@ impl Host {
         took
     }
 
+    /// Sends the request for a file, in `chat` or in a new chat. Stops the turn at its first
+    /// tool call: whether the runtime called a tool is the answer.
+    async fn ask_for_a_file(&mut self, chat: Option<&str>, to: RuntimeKind) -> Asked {
+        let text = &SWITCH.prompts[&to];
+        eprintln!("[{}] > {text}", self.name);
+        self.send_prompt(chat, text);
+        let after_history = chat.is_some();
+        let (chat, _, start) = self.wait_started().await;
+        let event = self
+            .wait_event("a tool call or the turn's end", TIMING.live(), |e| {
+                is_turn_end(e, &chat) || matches!(e, Event::ToolActivity { .. })
+            })
+            .await;
+        let called_a_tool = matches!(event, Event::ToolActivity { .. });
+        if called_a_tool {
+            self.send(Command::CancelTurn);
+            self.wait_event("turn end", TIMING.live(), |e| is_turn_end(e, &chat))
+                .await;
+        }
+        let reply = (self.seen[start..self.pos].iter())
+            .filter(|e| is_message_chunk(e, &chat))
+            .filter_map(|e| match e {
+                Event::Chunk { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let asked = Asked {
+            after_history,
+            reply,
+            called_a_tool,
+        };
+        eprintln!("[{}] {to}: {asked:?}", self.name);
+        asked
+    }
+
     fn runtimes(&self, conversation_id: &str) -> Vec<RuntimeKind> {
         self.store
             .turns(conversation_id)
@@ -386,6 +427,61 @@ impl Host {
             .map(|t| t.runtime)
             .collect()
     }
+}
+
+/// `to` runs a chat that holds the other runtime's turns and their tool calls, as after a
+/// switch. Asked for a file, it never writes a tool record out as its reply. How often it calls
+/// a tool, there and in a new chat, is printed.
+async fn request_after_a_switch_forges_no_tool_record(to: RuntimeKind) {
+    let dir = Dir::new();
+    let guard = RuntimeGuard::new([&dir.path]);
+    let mut host = Host::start(&FX.hosts.a, &dir, Some(to), Build::App);
+    host.wait_ready(to).await;
+    host.stops_at_tool_calls = true;
+    let layout = DataLayout::new(&dir.path);
+    let file = workspace(&layout, to).join(&SWITCH.file);
+    let model = live_settings().model().id().to_owned();
+    // The turns arrive as a paired host's records, so the test controls what they hold.
+    let peer = Dir::new();
+    let mut seq = 0;
+
+    let mut asked = vec![host.ask_for_a_file(None, to).await];
+    for _ in 0..SWITCH.repetitions {
+        // A call that needed no question may have run before the turn stopped.
+        let _ = std::fs::remove_file(&file);
+        let from = to.other();
+        let (chat, records) = SWITCH.records(
+            from,
+            &workspace(&layout, from),
+            &model,
+            &peer.host_id,
+            &mut seq,
+        );
+        for record in &records {
+            let outcome = host.store.insert_remote(record).unwrap();
+            assert_eq!(outcome, InsertOutcome::Inserted);
+        }
+        asked.push(host.ask_for_a_file(Some(&chat), to).await);
+    }
+    assert!(!asked[0].after_history && asked[1..].iter().all(|one| one.after_history));
+
+    host.shutdown().await;
+    guard.assert_none_left().await;
+    SWITCH.assert_no_forged_record(to, &asked);
+}
+
+/// (n) Hermes after a switch from Pi.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Ollama, and installs the runtimes"]
+async fn hermes_forges_no_tool_record_after_a_switch_from_pi() {
+    request_after_a_switch_forges_no_tool_record(RuntimeKind::Hermes).await;
+}
+
+/// (o) Pi after a switch from Hermes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Ollama, and installs the runtimes"]
+async fn pi_forges_no_tool_record_after_a_switch_from_hermes() {
+    request_after_a_switch_forges_no_tool_record(RuntimeKind::Pi).await;
 }
 
 /// `/api/ps` entry for the model, if loaded.

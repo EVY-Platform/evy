@@ -153,7 +153,7 @@ pub struct Settings {
     classifier: ClassifierSettings,
     live_scenes: bool,
     /// The native tool groups each runtime may use behind EVY's gate (`native_tools` in
-    /// `config/host.json`, packaged with `files` and `shell`).
+    /// `config/host.json`, packaged with `files`, `shell` and `browser`).
     native_tools: BTreeMap<RuntimeKind, Vec<ToolGroup>>,
 }
 
@@ -554,7 +554,7 @@ impl Settings {
     }
 
     /// The native tool groups `kind` may use, behind EVY's gate. The packaged settings give
-    /// `files`; an empty list means the runtime's native tools are off.
+    /// `files`, `shell` and `browser`; an empty list means the runtime's native tools are off.
     pub(crate) fn native_tools(&self, kind: RuntimeKind) -> &[ToolGroup] {
         self.native_tools.get(&kind).map_or(&[], Vec::as_slice)
     }
@@ -569,6 +569,17 @@ impl Settings {
         self.native_tools.insert(kind, groups.to_vec());
         self.validate()?;
         Ok(self)
+    }
+
+    /// The same settings with `group` off for every runtime. How a test keeps a group the
+    /// packaged default turns on out of a run that is not about it: only the browser tests turn
+    /// the browser on, with a throwaway browser, so no other test reaches the owner's browser.
+    #[must_use]
+    pub fn without_tool_group(mut self, group: ToolGroup) -> Settings {
+        for groups in self.native_tools.values_mut() {
+            groups.retain(|g| *g != group);
+        }
+        self
     }
 
     pub(crate) fn tools(&self) -> ToolSettings {

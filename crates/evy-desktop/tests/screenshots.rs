@@ -1557,9 +1557,11 @@ mod live {
         // Both hosts' runtime processes, ended on drop (also when a scene fails).
         let runtimes = RuntimeGuard::new(&dirs);
         let addrs = [free_loopback_addr()?, free_loopback_addr()?];
-        // The machine's own settings, as the app resolves them, so overrides apply.
+        // The machine's own settings, as the app resolves them, so overrides apply. The browser
+        // group is off: the scenes never reach the owner's own browser.
         let settings =
-            evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?;
+            evy_host::config::Settings::resolve(&evy_host::config::Environment::from_process())?
+                .without_tool_group(evy_host::runtime::policy::ToolGroup::Browser);
         let config = |me: usize, name: &str, runtime: RuntimeKind| {
             let other = 1 - me;
             let mut c = HostConfig::new(name, &dirs[me]).with_settings(settings.clone());

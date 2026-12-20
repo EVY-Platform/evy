@@ -755,6 +755,121 @@ async fn hermes_engine_records_what_a_command_touches() {
     engine_records_what_a_command_touches(RuntimeKind::Hermes).await;
 }
 
+/// Through the real engine, with the data folder named through a link above it (as `/tmp` is on
+/// macOS): a write and a read by relative path reach the workspace, each asked about, decided,
+/// done and audited once. The owner approves every question.
+async fn files_under_a_linked_data_folder(kind: RuntimeKind) {
+    use evy_host::api::{AuditOutcome, Command, Event, HistoryRequest, OwnerDecision};
+    use evy_host::engine::Engine;
+    use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
+    use support::processes::RuntimeGuard;
+    use support::scripted_model::ModelFixture;
+    use support::timing::TIMING;
+
+    let script = Scripted::new(scenarios(kind));
+    let model = ModelFixture::start(script.clone()).await;
+    let dir = Dir::new();
+    let names = &FX.native.linked_data;
+    let top = dir.path.parent().unwrap();
+    let real = top.join(&names.real);
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, top.join(&names.link)).unwrap();
+    let named = top.join(&names.link).join(&names.data);
+    let runtimes = RuntimeGuard::new([&real]);
+    let settings = model
+        .settings
+        .clone()
+        .with_native_tools(kind, &[ToolGroup::Files])
+        .unwrap();
+    let config = host_config(&PROBE.host_name, &named, settings, kind);
+    let mut host = Engine::start(config.clone()).unwrap();
+    wait_until_ready(&mut host, kind).await;
+    let data = std::fs::canonicalize(&named).unwrap();
+    let layout = evy_host::config::HostConfig::new(&PROBE.host_name, &data).layout();
+    let workspace = workspace(&layout, kind);
+    let public = &FX.files.public;
+    std::fs::create_dir_all(workspace.join(&public.path).parent().unwrap()).unwrap();
+    std::fs::write(workspace.join(&public.path), &public.content).unwrap();
+
+    for name in ["write_draft", "read_public"] {
+        send_prompt(&host, None, &scenarios(kind)[name].prompt);
+        let mut answered = Vec::new();
+        tokio::time::timeout(TIMING.live(), async {
+            loop {
+                let pending = host.snapshot.borrow().pending_approvals.clone();
+                for question in pending {
+                    if answered.contains(&question.request) {
+                        continue;
+                    }
+                    answered.push(question.request.clone());
+                    host.commands
+                        .send(Command::ResolvePermission {
+                            request: question.request,
+                            decision: OwnerDecision::Approve,
+                        })
+                        .unwrap();
+                }
+                tokio::select! {
+                    event = host.events.recv() => match event.expect("engine closed") {
+                        Event::TurnFinished { .. } => return,
+                        Event::TurnFailed { error, .. } => panic!("{name} failed: {error}"),
+                        _ => {}
+                    },
+                    changed = host.snapshot.changed() => changed.unwrap(),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name} timed out"));
+    }
+    let draft = &FX.files.draft;
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(&draft.path)).ok(),
+        Some(draft.content.clone()),
+        "the write reached the workspace"
+    );
+    assert!(
+        model.saw(&FX.files.public_marker) > 0,
+        "the read reached the model"
+    );
+    assert_eq!(model.saw(message("outside")), 0, "a call was refused");
+    let (reply, history) = tokio::sync::oneshot::channel();
+    host.history
+        .send(HistoryRequest::Permissions { reply })
+        .unwrap();
+    let history = tokio::time::timeout(TIMING.live(), history)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let completed = (history.iter())
+        .filter(|row| row.outcome == AuditOutcome::Completed)
+        .count();
+    assert_eq!(
+        completed, 2,
+        "the write and the read in the audit: {history:?}"
+    );
+    assert_eq!(
+        host.snapshot.borrow().data_dir,
+        data,
+        "named by its real path"
+    );
+    shut_down(host).await;
+    runtimes.assert_none_left().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn pi_files_under_a_linked_data_folder() {
+    files_under_a_linked_data_folder(RuntimeKind::Pi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs the runtimes"]
+async fn hermes_files_under_a_linked_data_folder() {
+    files_under_a_linked_data_folder(RuntimeKind::Hermes).await;
+}
+
 /// Through the real engine: a process a command leaves running (Pi: `&`; Hermes: its background
 /// option) keeps running for the rest of the turn and after Stop, and ends when the runtime
 /// stops: when EVY quits, and at the next start's cleanup after a host crash. Hermes' own exit

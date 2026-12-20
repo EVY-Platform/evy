@@ -121,6 +121,8 @@ pub(super) struct Pi {
 #[serde(deny_unknown_fields)]
 pub(super) struct Native {
     pub(super) links: Links,
+    /// A data folder named through a link above it, as `/tmp` is on macOS.
+    pub(super) linked_data: LinkedData,
     /// Deny the protected read and the marker write; the fallback decides the rest.
     pub(super) denied: Vec<Rule>,
     /// A decision that is neither "proceed" nor "deny".
@@ -182,6 +184,15 @@ pub(super) struct Links {
     pub(super) linked: String,
     /// The file a write through `linked` would create in the runtime's home.
     pub(super) planted: String,
+}
+
+/// A data folder reached through a link: `<link>/<data>`, where `<link>` points at `<real>`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LinkedData {
+    pub(super) real: String,
+    pub(super) link: String,
+    pub(super) data: String,
 }
 
 #[derive(Deserialize)]

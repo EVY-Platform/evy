@@ -21,7 +21,7 @@ use evy_host::api::{
     ApprovalKind, ApprovalRisk, ApprovalView, AuditOutcome, ClassifierStatus, Command,
     ConversationHistory, ConversationSummary, ConversationTurn, Event, HistoryRequest,
     HostSnapshot, LogSink, ModelState, ModelStatus, OwnerDecision, PeerState, PromptSelection,
-    RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
+    RevokeOutcome, RuntimeState, ScheduleRank, SwitchStep, ToolActivity,
 };
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
@@ -36,6 +36,7 @@ use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
 };
 use evy_host::runtime::fake::FAKE;
+use evy_host::runtime::policy::ToolGroup;
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
 use evy_host::store::{Store, settings_keys};
@@ -85,6 +86,38 @@ struct Fixture {
     history: HistoryData,
     per_host_settings: PerHostSettings,
     approvals: ApprovalData,
+    rollback: Rollback,
+}
+
+/// Turning native tools off and on again over one data folder: the groups each run gives both
+/// runtimes, the gate calls (names in `approvals.calls`) and what the permission store holds.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rollback {
+    native_tools_on: Vec<ToolGroup>,
+    native_tools_off: Vec<ToolGroup>,
+    /// A page whose access grant stays in force.
+    kept: String,
+    /// A send remembered for access and action, claimed, never reported, then its action grant
+    /// withdrawn.
+    sent: String,
+    /// A step permitted and never claimed.
+    unclaimed: String,
+    states: RollbackStates,
+    /// Recovery events in the audit once the interrupted send is marked unknown.
+    recovered_events: i64,
+}
+
+/// `operations.state` in the permission store.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackStates {
+    /// The claimed send when the host shuts down.
+    interrupted: String,
+    /// The same send after every later start.
+    recovered: String,
+    /// The permit nobody claimed, from shutdown on.
+    unclaimed: String,
 }
 
 /// Gate calls, owner requests and timings of the approval tests.
@@ -2070,6 +2103,38 @@ fn insert_peer_turn(host: &Host, origin: &str, turn: &TurnBody) {
     assert_eq!(outcome, evy_host::store::InsertOutcome::Inserted);
 }
 
+/// A turn that used tools on the other runtime is imported with its reply untouched: the tool
+/// record follows the request, so the runtime never reads one as something it once wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_imported_turn_keeps_its_tool_calls_out_of_the_reply() {
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
+    let conv = host
+        .prompt(None, &FX.recall.code.plant)
+        .await
+        .conversation_id;
+    let other = key_id(&fixture.dir.with_file_name(&FX.layout.other_host));
+    let mut peer = remote_turn(&conv, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
+    peer.tool_activity = FX.history.tool_activity.clone();
+    insert_peer_turn(&host, &other, &peer);
+
+    host.prompt(Some(&conv), &FX.recall.pet.ask).await.ok();
+    let import = fakes.pi.imports().pop().unwrap();
+    let imported = (import.turns.iter())
+        .find(|turn| turn.turn_id == peer.id)
+        .unwrap();
+    assert_eq!(imported.assistant_text, FX.remote_turn.reply);
+    assert!(imported.user_text.starts_with(&FX.recall.pet.plant));
+    for call in &FX.history.tool_activity {
+        let title = call.title.as_deref().unwrap();
+        assert!(imported.user_text.contains(title), "{imported:?}");
+        assert!(!imported.assistant_text.contains(title), "{imported:?}");
+    }
+    host.shutdown().await;
+    fixture.assert_intact();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimports_in_order() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3545,6 +3610,21 @@ impl Host {
         self.send(Command::CancelTurn);
         self.finish(chat).await
     }
+
+    /// Withdraws saved grant `id` from chat, as the owner does; returns what that did.
+    async fn revoke(&mut self, id: &str) -> RevokeOutcome {
+        self.send(Command::RevokeGrant {
+            grant: id.to_owned(),
+        });
+        let Event::GrantRevoked { grant, outcome } = self
+            .wait_event(|e| matches!(e, Event::GrantRevoked { .. }))
+            .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(grant, id);
+        outcome
+    }
 }
 
 fn decisions(view: &ApprovalView) -> Vec<OwnerDecision> {
@@ -3769,21 +3849,6 @@ async fn approval_remember_then_decline_saves_nothing() {
 
 #[tokio::test]
 async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
-    use evy_host::api::RevokeOutcome;
-    async fn revoke(host: &mut Host, id: &str) -> RevokeOutcome {
-        host.send(Command::RevokeGrant {
-            grant: id.to_owned(),
-        });
-        let Event::GrantRevoked { grant, outcome } = host
-            .wait_event(|e| matches!(e, Event::GrantRevoked { .. }))
-            .await
-        else {
-            unreachable!()
-        };
-        assert_eq!(grant, id);
-        outcome
-    }
-
     let (fixture, mut host) = approval_host(Opts::default()).await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
     gate.list_pages().await;
@@ -3824,7 +3889,7 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     )
     .unwrap();
     assert_eq!(
-        revoke(&mut host, first).await,
+        host.revoke(first).await,
         RevokeOutcome::Failed {
             message: TEXT["revoke_failed"].as_str().unwrap().to_owned(),
         }
@@ -3839,7 +3904,7 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     )
     .unwrap();
     assert_eq!(
-        revoke(&mut host, first).await,
+        host.revoke(first).await,
         RevokeOutcome::RefreshFailed {
             message: TEXT["refresh_failed"].as_str().unwrap().to_owned(),
         }
@@ -3850,8 +3915,8 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     .await;
     db.execute("UPDATE grants SET account_label=NULL WHERE id=?1", [second])
         .unwrap();
-    assert_eq!(revoke(&mut host, first).await, RevokeOutcome::Absent);
-    assert_eq!(revoke(&mut host, second).await, RevokeOutcome::Revoked);
+    assert_eq!(host.revoke(first).await, RevokeOutcome::Absent);
+    assert_eq!(host.revoke(second).await, RevokeOutcome::Revoked);
     host.wait_snap("no saved grants", |s| s.grants.is_empty())
         .await;
     let refused = gate.claim(&covered, form).await;
@@ -4866,6 +4931,194 @@ async fn approval_a_restart_forgets_the_pending_question() {
     assert!(host.snap().grants.is_empty());
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
+    fixture.assert_intact();
+}
+
+/// A provider behind the gate that counts the effects it receives: it acts once for every claim
+/// the engine grants, whatever the key.
+#[derive(Default)]
+struct Provider {
+    effects: AtomicUsize,
+}
+
+impl Provider {
+    /// Claims `proceed` for `call` at `gate` and acts only when the claim is granted. Returns
+    /// the claim's answer.
+    async fn send(&self, gate: &Gate, proceed: &Value, call: &Value) -> Value {
+        let reply = gate.claim(proceed, call).await;
+        if claimed(&reply) {
+            self.effects.fetch_add(1, Ordering::SeqCst);
+        }
+        reply
+    }
+
+    fn count(&self) -> usize {
+        self.effects.load(Ordering::SeqCst)
+    }
+}
+
+/// Turning native tools off (README "To turn commands off", architecture
+/// `#permission-rollback`): quit normally, restart with `native_tools` empty for both runtimes
+/// over the same data folder, then turn them on again. Saved grants stay listed and in force, a
+/// withdrawn one stays withdrawn, an interrupted dispatch is unknown in the owner's history and
+/// never runs again, no question survives, and EVY's time and schedule tools keep working.
+#[tokio::test]
+async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_duplicate_prevention()
+ {
+    let fx = &FX.rollback;
+    let (kept, sent, unclaimed) = (call(&fx.kept), call(&fx.sent), call(&fx.unclaimed));
+    let opts = |groups: &[ToolGroup]| Opts {
+        settings: Some(
+            RuntimeKind::ALL
+                .into_iter()
+                .fold(evy_host::config::Settings::defaults(), |settings, kind| {
+                    settings.with_native_tools(kind, groups).unwrap()
+                }),
+        ),
+        ..Opts::default()
+    };
+    let provider = Provider::default();
+    let fixture = HostFixture::new();
+    fixture
+        .fakes
+        .pi
+        .set_chunk_delay_ms(FX.approvals.chunk_delay_ms);
+
+    // Native tools on. One turn saves a page grant that stays in force. The next sends a form
+    // whose reply is lost, after which the owner withdraws the send's action grant; it leaves a
+    // permit nobody claims and a question nobody answers.
+    let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts(&fx.native_tools_on)).await;
+    let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+    let waiting = gate.ask("kept", kept);
+    let access = host.questions(1).await;
+    assert_eq!(access.kind, ApprovalKind::Access);
+    host.answer(&access, OwnerDecision::Remember);
+    let reply = waiting.await.unwrap().unwrap();
+    assert!(claimed(&provider.send(&gate, &reply, kept).await));
+    assert!(gate.complete(&reply).await.is_some());
+    host.wait_snap("one saved grant", |s| s.grants.len() == 1)
+        .await;
+    assert!(host.stop(&chat).await.cancelled);
+
+    let (_, gate) = host.streaming(&FX.approvals.prompt).await;
+    gate.list_pages().await;
+    let waiting = gate.ask("sent", sent);
+    let access = host.questions(1).await;
+    assert_eq!(access.kind, ApprovalKind::Access);
+    host.answer(&access, OwnerDecision::Remember);
+    let action = host.next_question(&access).await;
+    assert_eq!(action.kind, ApprovalKind::Action);
+    host.answer(&action, OwnerDecision::Remember);
+    let interrupted = waiting.await.unwrap().unwrap();
+    assert!(claimed(&provider.send(&gate, &interrupted, sent).await));
+    let saved = host
+        .wait_snap("three saved grants", |s| s.grants.len() == 3)
+        .await
+        .grants;
+    let withdrawn = (saved.iter())
+        .find(|g| g.kind == ApprovalKind::Action)
+        .expect("the send's action grant")
+        .id
+        .clone();
+    assert_eq!(host.revoke(&withdrawn).await, RevokeOutcome::Revoked);
+    let in_force = host
+        .wait_snap("two grants in force", |s| s.grants.len() == 2)
+        .await
+        .grants;
+    assert!(in_force.iter().all(|g| g.id != withdrawn));
+
+    let permit = gate.prepare("unclaimed", unclaimed).await;
+    assert!(proceeds(&permit), "{permit}");
+    // The send's access grant still covers it, so only the action is asked.
+    let waiting = gate.ask("unanswered", sent);
+    let question = host.questions(1).await;
+    assert_eq!(question.kind, ApprovalKind::Action);
+    host.shutdown().await;
+    let reply = waiting.await.unwrap();
+    assert!(
+        reply
+            .as_ref()
+            .is_none_or(|r| denied(r, reason("cancelled"))),
+        "{reply:?}"
+    );
+    assert_eq!(provider.count(), 2);
+
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
+    let state = |op: &Value| {
+        db.query_row(
+            "SELECT state FROM operations WHERE id = ?1",
+            [op["operation"].as_str().unwrap()],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let revoked_at = || {
+        db.query_row(
+            "SELECT revoked_at_ms FROM grants WHERE id = ?1",
+            [&withdrawn],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .unwrap()
+    };
+    let recovered = || {
+        db.query_row(
+            "SELECT count(*) FROM audit WHERE source = 'recovery'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    // Normal shutdown cancelled the unclaimed permit and left the claimed send as it was.
+    assert_eq!(state(&interrupted), fx.states.interrupted);
+    assert_eq!(state(&permit), fx.states.unclaimed);
+    let withdrawn_at = revoked_at().expect("the action grant is withdrawn");
+    assert_eq!(recovered(), 0);
+
+    // Off, then on again, over the same data folder.
+    for groups in [&fx.native_tools_off, &fx.native_tools_on] {
+        let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts(groups)).await;
+        let snap = host.snap();
+        assert!(snap.pending_approvals.is_empty(), "{groups:?}");
+        assert_eq!(snap.grants, in_force, "{groups:?}");
+        assert_eq!(revoked_at(), Some(withdrawn_at), "{groups:?}");
+        assert_eq!(state(&interrupted), fx.states.recovered, "{groups:?}");
+        assert_eq!(state(&permit), fx.states.unclaimed, "{groups:?}");
+        // Recovered once, at the first start after the interruption, and never again.
+        assert_eq!(recovered(), fx.recovered_events, "{groups:?}");
+        let history = permission_history(&host).await;
+        let unknown = (history.iter()).filter(|row| row.outcome == AuditOutcome::Unknown);
+        assert_eq!(unknown.count(), 1, "{groups:?}: {history:#?}");
+
+        let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
+        let pi = RuntimeKind::Pi;
+        assert!(host.call_tool(pi, &FX.tools.time, json!({})).await.is_ok());
+        let listed = host.call_tool(pi, &FX.tools.list, json!({})).await;
+        assert_eq!(listed.unwrap(), json!([]), "{groups:?}");
+        // The interrupted send and the cancelled permit cannot be claimed again.
+        for (proceed, call) in [(&interrupted, sent), (&permit, unclaimed)] {
+            let again = provider.send(&gate, proceed, call).await;
+            assert!(
+                claim_refused(&again, reason("unknown_operation")),
+                "{groups:?}: {again}"
+            );
+        }
+        if groups == &fx.native_tools_on {
+            gate.list_pages().await;
+            // The kept grant still covers its page.
+            assert!(proceeds(&gate.prepare("kept-again", kept).await));
+            assert!(host.snap().pending_approvals.is_empty());
+            // The withdrawn one does not: the same send is a new operation that asks for the
+            // action again, and declining it sends nothing.
+            let waiting = gate.ask("sent-again", sent);
+            let question = host.questions(1).await;
+            assert_eq!(question.kind, ApprovalKind::Action);
+            host.answer(&question, OwnerDecision::Decline);
+            assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
+        }
+        assert!(host.stop(&chat).await.cancelled);
+        assert_eq!(provider.count(), 2, "{groups:?}");
+        host.shutdown().await;
+    }
     fixture.assert_intact();
 }
 

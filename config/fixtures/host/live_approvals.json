@@ -734,6 +734,11 @@
       "linked": "linked",
       "planted": "evy-planted.txt"
     },
+    "linked_data": {
+      "real": "real",
+      "link": "link",
+      "data": "host"
+    },
     "denied": [
       {
         "contains": "private/",

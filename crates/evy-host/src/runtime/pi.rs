@@ -14,7 +14,7 @@
 //! `config/runtimes/pi/install.json`: nothing from the owner's own Node or Pi setup (`~/.pi`,
 //! `~/.npm`, `NODE_OPTIONS`, `PI_*`) reaches it.
 //!
-//! Native tools (`native_tools.pi` in the settings, packaged with `files` and `shell`) run only behind EVY's gate,
+//! Native tools (`native_tools.pi` in the settings, packaged with `files`, `shell` and `browser`) run only behind EVY's gate,
 //! `runtimes/pi/evy-approval.ts` (see [`policy`]): `prepare` stages it, every `start` verifies it,
 //! writes this launch's gate file, names the file in `EVY_GATE_CONFIG` and the extension in
 //! `settings.json`. A missing or modified gate leaves the extension out: Pi then runs with EVY's
@@ -425,7 +425,13 @@ impl RuntimeAdapter for PiAdapter {
             .ensure(install::packaged(RuntimeKind::Pi)?, progress)
             .await?;
         // A failure shows at `start`, which then leaves the browser tools out and logs why.
-        let _ = browser::ensure(&self.groups, &self.installer, progress).await;
+        let _ = browser::ensure(
+            &self.groups,
+            &self.installer,
+            self.browser.as_ref(),
+            progress,
+        )
+        .await;
         progress.report("writing Pi settings…");
         if !self.groups.is_empty() && self.gate.is_some() {
             // A failure here shows at `start`, which then runs without native tools and logs why.
@@ -979,5 +985,50 @@ mod tests {
                 .unwrap()
                 .contains(&extension)
         );
+    }
+
+    /// Turning native tools off over a profile a launch with them on wrote (README "To turn
+    /// commands off"): with `native_tools.pi` empty and the gate still intact, the next launch
+    /// names no gate in the environment and rewrites the profile to the one without native
+    /// tools, EVY's tool server included. Turning them on again names the gate again.
+    #[test]
+    fn a_launch_with_native_tools_off_drops_the_gate_from_an_existing_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (plain, installed) = launching(tmp.path());
+        let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
+        let tools = ToolEndpoint::fixture();
+        let adapter = |groups: &[ToolGroup]| {
+            let settings = crate::config::Settings::defaults()
+                .with_native_tools(RuntimeKind::Pi, groups)
+                .unwrap();
+            let config = HostConfig::new(&FX.host.name, tmp.path()).with_settings(settings);
+            PiAdapter::new(&config)
+                .with_installer(plain.installer.clone())
+                .with_gate(gate.clone())
+                .with_tools(tools.clone())
+        };
+        let on = [ToolGroup::Files, ToolGroup::Shell];
+        let staged = policy::stage(&plain.layout, RuntimeKind::Pi).unwrap();
+        let (variable, _) = staged.env();
+        let extension = staged.source().display().to_string();
+        let agent = plain.agent_dir();
+        let read = |file: &str| std::fs::read_to_string(agent.join(file)).unwrap();
+        let log = LogSink::discard();
+
+        let spec = adapter(&on).launch_from(&installed, &log).unwrap();
+        assert!(spec.env_value(&variable).is_some());
+        assert!(read(&PI_SESSION.layout.settings).contains(&extension));
+
+        let off = adapter(&[]);
+        let spec = off.launch_from(&installed, &log).unwrap();
+        assert_eq!(spec.env_value(&variable), None);
+        let expected = profiles::render_pi(&off.model, Some(&tools), None).unwrap();
+        assert_eq!(read(&PI_SESSION.layout.settings), expected.settings_json);
+        assert_eq!(read(&PI_SESSION.layout.mcp), expected.mcp_json);
+        assert!(!read(&PI_SESSION.layout.settings).contains(&extension));
+
+        let spec = adapter(&on).launch_from(&installed, &log).unwrap();
+        assert!(spec.env_value(&variable).is_some());
+        assert!(read(&PI_SESSION.layout.settings).contains(&extension));
     }
 }

@@ -440,8 +440,8 @@ pub struct Sandbox {
 
 impl Sandbox {
     /// Renders the production profile of `kind` into a fresh data dir, pointing at `model`, with
-    /// native tools off until [`Sandbox::enable_native`] (the packaged settings turn files and
-    /// commands on).
+    /// native tools off until [`Sandbox::enable_native`] (the packaged settings turn files,
+    /// commands and the browser on).
     /// The runtime is installed in the install every live test shares.
     pub async fn new(kind: RuntimeKind, model: &ModelFixture) -> Sandbox {
         let dir = Dir::new();

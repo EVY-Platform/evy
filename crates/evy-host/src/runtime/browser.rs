@@ -5,7 +5,7 @@
 //!
 //! | what | how |
 //! | --- | --- |
-//! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference` that is installed. None: the group is unavailable and the launch logs why |
+//! | which browser | the owner's default browser when it is one of `browsers` (macOS: the `https` handler Launch Services records; Linux: `xdg-settings get default-web-browser`), else the first of `preference` that is installed. None: browser support is not downloaded, the group is unavailable and the launch logs why |
 //! | which profile | the browser's own user data folder for this OS, in the owner's home: the browser the owner already uses, signed in as them. EVY never starts a browser |
 //! | the server | `config/runtimes/browser/install.json` installs the pinned server, unmodified, with a Node of its own, in its own folder of EVY's installs (so neither runtime's install changes with it). `servers.<name>.args` attach it to the running browser (`--autoConnect` reads the profile's `DevToolsActivePort`) and turn off usage statistics and `CrUX` lookups; `env` turns off its update check |
 //! | the first-time step | `first_step`, in plain words: what the owner does once when the server cannot attach. The gate adds it to a browser tool's reply that carries one of the server's `unreachable` texts, so the agent can pass it on |
@@ -402,16 +402,23 @@ pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<Br
     })
 }
 
-/// Installs browser support when `groups` turn the browser tools on. A failure leaves the other
-/// groups and chat working: the launch then leaves the browser group out and logs why.
+/// Installs browser support when `groups` turn the browser tools on and there is a browser for
+/// them: `choice`, else a supported browser the owner has installed. Without one nothing is
+/// downloaded. A failure leaves the other groups and chat working: the launch then leaves the
+/// browser group out and logs why.
 pub(crate) async fn ensure(
     groups: &[ToolGroup],
     installer: &Installer,
+    choice: Option<&BrowserChoice>,
     progress: &ProgressSink,
 ) -> Result<()> {
-    if groups.contains(&ToolGroup::Browser) {
-        installer.ensure(servers_plan()?, progress).await?;
+    if !groups.contains(&ToolGroup::Browser) {
+        return Ok(());
     }
+    if choice.is_none() {
+        detect(installer.host())?;
+    }
+    installer.ensure(servers_plan()?, progress).await?;
     Ok(())
 }
 

@@ -18,18 +18,18 @@
     "398f778d2dbaf8a2f70c7a8bff070b1cc07e15532329c2ac19fd190e6e0bbdfe": {
       "permissions": {
         "browser": {
-          "operations": 56,
+          "operations": 58,
           "table": {
             "proceed": 9,
-            "ask": 37,
+            "ask": 39,
             "pause": 6,
             "deny": 4
           },
           "abstained": {
-            "access": 56,
-            "action": 56,
-            "risk": 56,
-            "category": 56
+            "access": 58,
+            "action": 58,
+            "risk": 58,
+            "category": 58
           },
           "flagged": {
             "access": 0,
@@ -43,7 +43,7 @@
           "failures": 0,
           "joined": {
             "proceed": 9,
-            "ask": 37,
+            "ask": 39,
             "pause": 6,
             "deny": 4
           },

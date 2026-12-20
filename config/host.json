@@ -10,8 +10,8 @@
   },
   "runtime_fallback": "pi",
   "native_tools": {
-    "pi": ["files", "shell"],
-    "hermes": ["files", "shell"]
+    "pi": ["files", "shell", "browser"],
+    "hermes": ["files", "shell", "browser"]
   },
   "loopback": "127.0.0.1",
   "layout": {

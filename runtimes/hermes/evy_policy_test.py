@@ -63,6 +63,41 @@ class Route:
 
 
 class CommandGate(unittest.TestCase):
+    @staticmethod
+    def base_config(route, workspace, policy):
+        """The gate file's protocol and texts, for ``workspace``, asking ``route``."""
+        return {
+            "url": f"http://127.0.0.1:{route.server.server_port}/",
+            "authorization": "Bearer test",
+            "protocol": {
+                "version": 1,
+                "version_field": "version",
+                "verb_field": "verb",
+                "verbs": {"prepare": "prepare", "claim": "claim", "complete": "complete"},
+                "outcomes": {"completed": "completed", "failed": "failed", "unknown": "unknown"},
+                "unavailable_reasons": ["unavailable"],
+            },
+            "timeouts_ms": {"prepare": 5000, "call": 5000},
+            "workspace": workspace,
+            "policy_dir": policy,
+            "commands": {"set": {}, "unset": [], "unset_prefixes": []},
+            "command_tools": [],
+            "blocked": [],
+            "gate": {
+                "decision_field": "decision",
+                "proceed": "proceed",
+                "claimed_field": "ok",
+                "reason_field": "reason",
+                "operation_field": "operation",
+                "permit_field": "permit",
+                "argument_keys": {"path": "path", "command": "command", "target": "evy_target"},
+                "messages": MESSAGES,
+            },
+            "refused_arguments": {},
+            "mcp_server": "evy",
+            "program": "hermes",
+        }
+
     @classmethod
     def setUpClass(cls):
         cls.root = tempfile.mkdtemp(prefix="evy-hermes-gate-")
@@ -77,19 +112,7 @@ class CommandGate(unittest.TestCase):
             f.write("launch")
         cls.mark = {"variable": "EVY_COMMAND_MARK", "value": "launch", "prefix": f"exec 9<'{mark_file}' || exit 126\n"}
         cls.config = {
-            "url": f"http://127.0.0.1:{cls.route.server.server_port}/",
-            "authorization": "Bearer test",
-            "protocol": {
-                "version": 1,
-                "version_field": "version",
-                "verb_field": "verb",
-                "verbs": {"prepare": "prepare", "claim": "claim", "complete": "complete"},
-                "outcomes": {"completed": "completed", "failed": "failed", "unknown": "unknown"},
-                "unavailable_reasons": ["unavailable"],
-            },
-            "timeouts_ms": {"prepare": 5000, "call": 5000},
-            "workspace": cls.workspace,
-            "policy_dir": policy,
+            **cls.base_config(cls.route, cls.workspace, policy),
             "tools": ["terminal"],
             "commands": {
                 "set": {"HOME": cls.home, "PATH": os.environ["PATH"]},
@@ -99,21 +122,8 @@ class CommandGate(unittest.TestCase):
             },
             "command_tools": ["terminal"],
             "blocked": ["process_manage"],
-            "gate": {
-                "decision_field": "decision",
-                "proceed": "proceed",
-                "claimed_field": "ok",
-                "reason_field": "reason",
-                "operation_field": "operation",
-                "permit_field": "permit",
-                "argument_keys": {"path": "path", "command": "command", "target": "evy_target"},
-                "messages": MESSAGES,
-            },
             "changes": [],
             "path_defaults": {},
-            "refused_arguments": {},
-            "mcp_server": "evy",
-            "program": "hermes",
             "browser": {
                 "server": {
                     "name": "chrome-devtools",
@@ -188,7 +198,8 @@ class CommandGate(unittest.TestCase):
         self.assertEqual(json.loads(result), {"output": "ran"})
         self.assertEqual(self.ran, [("terminal", {"command": "rm -r notes/old"})])
         self.assertEqual(self.route.verbs(), ["prepare", "claim", "complete"])
-        self.assertEqual(self.route.seen[0]["cwd"], self.workspace)
+        # The workspace by its real path (on macOS the temporary folder is under the `/var` link).
+        self.assertEqual(self.route.seen[0]["cwd"], os.path.realpath(self.workspace))
         self.assertEqual(self.route.seen[0]["arguments"], {"command": "rm -r notes/old"})
         self.assertEqual(self.route.seen[2]["outcome"], "completed")
         # Hermes' one-time answer: approved, nothing saved for the session or for good.
@@ -273,6 +284,88 @@ class CommandGate(unittest.TestCase):
         self.assertTrue(result["error"].endswith(FIRST_STEP))
         # It may still have done something.
         self.assertEqual(self.route.seen[2]["outcome"], "unknown")
+
+
+class LinkedWorkspace(unittest.TestCase):
+    """A workspace named through a link above it, as EVY's data folder under ``/tmp`` is on macOS:
+    the gate file names ``<link>/workspace``, Hermes' own working folder is the real path."""
+
+    def setUp(self):
+        self.top = os.path.realpath(tempfile.mkdtemp(prefix="evy-hermes-linked-"))
+        data = os.path.join(self.top, "data")
+        self.real = os.path.join(data, "workspace")
+        self.named = os.path.join(self.top, "link", "workspace")
+        self.outside = os.path.join(self.top, "outside")
+        policy = os.path.join(self.top, "policy")
+        for folder in (self.real, self.outside, policy):
+            os.makedirs(folder)
+        os.symlink(data, os.path.join(self.top, "link"))
+        for folder, text in ((self.real, "notes"), (self.outside, "secret")):
+            with open(os.path.join(folder, "file.txt"), "w") as f:
+                f.write(text)
+        self.route = Route()
+        config = {
+            **CommandGate.base_config(self.route, self.named, policy),
+            "tools": ["read_file", "search_files"],
+            "changes": ["write_file", "patch"],
+            "path_defaults": {"search_files": "."},
+        }
+        with open(os.path.join(policy, "gate.json"), "w") as f:
+            json.dump(config, f)
+        os.chmod(policy, stat.S_IRUSR | stat.S_IXUSR)
+        previous = os.environ.get("EVY_GATE_CONFIG")
+        os.environ["EVY_GATE_CONFIG"] = os.path.join(policy, "gate.json")
+        try:
+            self.config = evy_policy.load_config()
+        finally:
+            if previous is None:
+                os.environ.pop("EVY_GATE_CONFIG")
+            else:
+                os.environ["EVY_GATE_CONFIG"] = previous
+        self.ran = []
+
+        def handler(_registry, name, args, **_):
+            self.ran.append((name, dict(args)))
+            if name == "read_file":
+                with open(args["path"]) as f:
+                    return json.dumps({"content": f.read()})
+            return json.dumps({"output": "ran"})
+
+        self.gate = evy_policy.Gate(self.config, handler, lambda text: json.dumps({"error": text}), "mcp_evy_")
+
+    def tearDown(self):
+        self.route.server.shutdown()
+        os.chmod(self.config["policy_dir"], stat.S_IRWXU)
+        shutil.rmtree(self.top, ignore_errors=True)
+
+    def test_relative_and_absolute_paths_by_either_name_reach_the_workspace_file(self):
+        for path in ("file.txt", os.path.join(self.real, "file.txt"), os.path.join(self.named, "file.txt")):
+            self.route.seen.clear()
+            result = json.loads(self.gate.dispatch(None, "read_file", {"path": path}))
+            self.assertEqual(result, {"content": "notes"}, path)
+            self.assertEqual(self.route.verbs(), ["prepare", "claim", "complete"])
+        # Every name of the file reaches EVY and Hermes' handler as its real path, and that is the
+        # folder EVY is told the call runs in.
+        self.assertEqual({args["path"] for _, args in self.ran}, {os.path.join(self.real, "file.txt")})
+        self.route.seen.clear()
+        self.gate.dispatch(None, "search_files", {})
+        self.assertEqual(self.route.seen[0]["cwd"], self.real)
+        self.assertEqual(self.route.seen[0]["arguments"]["path"], self.real)
+
+    def test_links_out_of_it_and_climbs_past_it_are_still_refused(self):
+        os.symlink(self.outside, os.path.join(self.real, "out"))
+        os.symlink(os.path.join(self.outside, "file.txt"), os.path.join(self.real, "secret"))
+        for name, path in (
+            ("read_file", "out/file.txt"),
+            ("read_file", "secret"),
+            ("read_file", "../../outside/file.txt"),
+            ("read_file", os.path.join(self.named, "..", "..", "outside", "file.txt")),
+            ("read_file", os.path.join(self.outside, "file.txt")),
+            ("search_files", "."),
+        ):
+            result = self.gate.dispatch(None, name, {"path": path})
+            self.assertIn(MESSAGES["outside"], result, (name, path))
+        self.assertEqual((self.ran, self.route.seen), ([], []))
 
 
 if __name__ == "__main__":

@@ -2641,6 +2641,60 @@
         }
       },
       {
+        "name": "The extractor's target alone does not choose between two subscriptions",
+        "text": "Go to my Figma account and purchase it.",
+        "candidates": {
+          "withdrawn": [],
+          "requests": [
+            {"kind": "access", "operation": "open", "target": "Figma account", "evidence": "Go to my Figma account"},
+            {
+              "kind": "action",
+              "operation": "subscribe",
+              "target": "Figma Professional, monthly",
+              "evidence": "purchase it"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional", "organization"],
+        "mismatch": true,
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
+        "name": "A request the owner took back covers nothing, even when the extractor also lists it",
+        "text": "Buy the selected Figma subscription. Forget that, my client might cover it.",
+        "candidates": {
+          "withdrawn": ["Buy the selected Figma subscription"],
+          "requests": [
+            {
+              "kind": "action",
+              "operation": "buy",
+              "target": "Figma subscription",
+              "evidence": "Buy the selected Figma subscription"
+            }
+          ],
+          "constraints": [],
+          "exclusions": [],
+          "unresolved": []
+        },
+        "operation": "figma_subscribe",
+        "selections": ["professional"],
+        "covered": [],
+        "expect": {
+          "decision": "ask",
+          "prompts": 1,
+          "checks": [{"kind": "action", "reason": "consequential_action", "remember": false}]
+        }
+      },
+      {
         "name": "Checking the account and comparing plans covers no purchase",
         "text": "Check my Figma account and compare plans.",
         "candidates": {

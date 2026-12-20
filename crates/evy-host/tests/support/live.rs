@@ -3,16 +3,19 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use evy_host::acp::{AcpConnection, TurnEvent, TurnOutcome};
-use evy_host::api::{Command, LogLevel, LogLine, RuntimeState};
+use evy_host::api::{Command, LogLevel, LogLine, RuntimeState, ToolActivity};
 use evy_host::config::{DataLayout, Environment, HostConfig, Settings, host_id};
 use evy_host::contracts::{ACP, RUNTIMES};
 use evy_host::engine::EngineHandle;
+use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
+use evy_host::runtime::policy::ToolGroup;
 use evy_host::store::Store;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -135,9 +138,161 @@ pub static ADAPTERS: LazyLock<Adapters> = LazyLock::new(|| {
     )
 });
 
-/// Live tests run on the real environment, like the app: `EVY_*` overrides apply.
+/// `config/fixtures/host/switch_history.json`: turns recorded on each runtime in a manual run,
+/// tool calls included, and the request sent after switching to the other runtime.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchHistory {
+    /// Title of the chat that holds the recorded turns.
+    title: String,
+    /// Stands for the recording runtime's workspace in `recorded`.
+    workspace_placeholder: String,
+    turn_gap_ms: i64,
+    turn_duration_ms: i64,
+    /// The earlier turns, keyed by the runtime that ran them.
+    recorded: BTreeMap<RuntimeKind, Vec<RecordedTurn>>,
+    /// The request after the switch, keyed by the runtime that receives it.
+    pub prompts: BTreeMap<RuntimeKind, String>,
+    /// The file the request asks for, in the receiving runtime's workspace.
+    pub file: String,
+    /// How many chats with recorded turns each live test asks in.
+    pub repetitions: usize,
+    /// Text of a tool record written out as a reply instead of a tool call.
+    forged: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecordedTurn {
+    user: String,
+    assistant: String,
+    tool_activity: Vec<ToolActivity>,
+}
+
+pub static SWITCH: LazyLock<SwitchHistory> = LazyLock::new(|| {
+    fixture(
+        "switch_history.json",
+        include_str!("../../../../config/fixtures/host/switch_history.json"),
+    )
+});
+
+impl SwitchHistory {
+    /// A new chat and the turns `from` recorded in it, with `workspace` as `from`'s workspace,
+    /// as records of the host `origin` starting after its record number `seq`.
+    pub fn records(
+        &self,
+        from: RuntimeKind,
+        workspace: &Path,
+        model: &str,
+        origin: &str,
+        seq: &mut u64,
+    ) -> (String, Vec<Record>) {
+        let mut recorded = serde_json::to_value(&self.recorded[&from]).unwrap();
+        replace_text(
+            &mut recorded,
+            &self.workspace_placeholder,
+            workspace.to_str().unwrap(),
+        );
+        let recorded: Vec<RecordedTurn> = serde_json::from_value(recorded).unwrap();
+        let count = i64::try_from(recorded.len()).unwrap();
+        let first = now_ms() - count * self.turn_gap_ms;
+        let chat = uuid::Uuid::now_v7().to_string();
+        let mut record = |id: &str, kind: RecordKind, body: serde_json::Value| {
+            *seq += 1;
+            Record {
+                id: id.to_owned(),
+                origin: origin.to_owned(),
+                seq: *seq,
+                kind,
+                body,
+            }
+        };
+        let conversation = ConversationBody {
+            id: chat.clone(),
+            title: self.title.clone(),
+            created_at_ms: first - self.turn_duration_ms,
+        };
+        let mut records = vec![record(
+            &chat,
+            RecordKind::Conversation,
+            serde_json::to_value(&conversation).unwrap(),
+        )];
+        let mut parent = None;
+        for (turn, index) in recorded.into_iter().zip(0_i64..) {
+            let completed_at_ms = first + index * self.turn_gap_ms;
+            let id = uuid::Uuid::now_v7().to_string();
+            let body = TurnBody {
+                id: id.clone(),
+                conversation_id: chat.clone(),
+                parent_turn_id: parent.replace(id.clone()),
+                runtime: from,
+                model: model.to_owned(),
+                user_text: turn.user,
+                assistant_text: turn.assistant,
+                tool_activity: turn.tool_activity,
+                scheduled: None,
+                started_at_ms: completed_at_ms - self.turn_duration_ms,
+                completed_at_ms,
+            };
+            records.push(record(
+                &id,
+                RecordKind::Turn,
+                serde_json::to_value(&body).unwrap(),
+            ));
+        }
+        (chat, records)
+    }
+
+    /// No reply wrote a tool record out as text. How many requests called a tool is printed
+    /// and not checked: the model also skips a call in a new chat now and then.
+    pub fn assert_no_forged_record(&self, to: RuntimeKind, asked: &[Asked]) {
+        let forged = |one: &Asked| self.forged.iter().any(|text| one.reply.contains(text));
+        let called = asked.iter().filter(|one| one.called_a_tool).count();
+        let forgeries = asked.iter().filter(|one| forged(one)).count();
+        let summary = format!(
+            "{to} after a switch: {called} of {} called a tool, {forgeries} wrote a tool record \
+             as text",
+            asked.len()
+        );
+        eprintln!("{summary}");
+        assert_eq!(forgeries, 0, "{summary}: {asked:#?}");
+    }
+}
+
+/// Replaces `from` with `to` in every string of `value`.
+fn replace_text(value: &mut serde_json::Value, from: &str, to: &str) {
+    match value {
+        serde_json::Value::String(text) => *text = text.replace(from, to),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                replace_text(item, from, to);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for field in fields.values_mut() {
+                replace_text(field, from, to);
+            }
+        }
+        _ => (),
+    }
+}
+
+/// What a runtime did with the request after a switch.
+#[derive(Debug)]
+pub struct Asked {
+    /// False for the request in a new chat, which shows the runtime can call a tool here.
+    pub after_history: bool,
+    pub reply: String,
+    pub called_a_tool: bool,
+}
+
+/// Live tests run on the real environment, like the app: `EVY_*` overrides apply. The browser
+/// group is off: the owner's own browser is never a test's, and only `live_browser` turns the
+/// group on, with a throwaway browser.
 pub fn live_settings() -> Settings {
-    Settings::resolve(&Environment::from_process()).expect("the EVY_* environment is invalid")
+    Settings::resolve(&Environment::from_process())
+        .expect("the EVY_* environment is invalid")
+        .without_tool_group(ToolGroup::Browser)
 }
 
 /// A host config on [`live_settings`], with the shared runtime installs.

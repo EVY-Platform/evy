@@ -16,7 +16,7 @@
 //! (`~/.hermes`, `HERMES_*`, `PYTHONPATH`) reaches it, and the gateway never takes the per-user
 //! lock in `~/.local/state/hermes`.
 //!
-//! Native tools (`native_tools.hermes` in the settings, packaged with `files` and `shell`) run only behind EVY's
+//! Native tools (`native_tools.hermes` in the settings, packaged with `files`, `shell` and `browser`) run only behind EVY's
 //! gate, `runtimes/hermes/evy_policy.py` (see [`policy`]): `prepare` stages it; every `start`
 //! verifies it, rewrites the gate file with the existing token, adds the group's toolsets to the
 //! profile, names the gate file in `EVY_GATE_CONFIG` and launches the gateway *through* the gate
@@ -634,7 +634,13 @@ impl RuntimeAdapter for HermesAdapter {
             .ensure(install::packaged(RuntimeKind::Hermes)?, progress)
             .await?;
         // A failure shows at `start`, which then leaves the browser tools out and logs why.
-        let _ = browser::ensure(&self.groups, &self.installer, progress).await;
+        let _ = browser::ensure(
+            &self.groups,
+            &self.installer,
+            self.browser.as_ref(),
+            progress,
+        )
+        .await;
         progress.report("writing Hermes config…");
         if !self.groups.is_empty() && self.gate.is_some() {
             // A failure here shows at `start`, which then runs without native tools and logs why.
@@ -1199,6 +1205,28 @@ mod tests {
         );
     }
 
+    /// A turn that used tools reaches Hermes as two text messages: the tool record is in the
+    /// request and the assistant message is the reply alone.
+    #[test]
+    fn tool_calls_stay_out_of_the_assistant_message() {
+        let f = crate::runtime::tests::tool_history();
+        let turns = [HistoryTurn::from(f.turn.clone())];
+        let spec = import_spec(&f.session_id, &f.cwd, &turns);
+        let sent: Vec<(&str, &str)> = (spec["turns"].as_array().unwrap().iter())
+            .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (SESSIONS.roles.user.as_str(), f.user_text.as_str()),
+                (
+                    SESSIONS.roles.assistant.as_str(),
+                    f.turn.assistant_text.as_str()
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn message_uids_are_deterministic_unique_and_hermes_shaped() {
         let f = &FX.message_uids;
@@ -1675,5 +1703,62 @@ mod tests {
         let profile: Value =
             serde_saphyr::from_str(&std::fs::read_to_string(a.config_path()).unwrap()).unwrap();
         assert_eq!(profile["platform_toolsets"]["acp"], json!([]));
+    }
+
+    /// Turning native tools off over a profile a launch with them on wrote (README "To turn
+    /// commands off"): with `native_tools.hermes` empty and the gate still intact, the next
+    /// launch runs the plain gateway with no gate in its environment and rewrites the profile to
+    /// the one without native tools, EVY's tool server included. Turning them on again runs the
+    /// gateway through the gate again.
+    #[test]
+    fn a_launch_with_native_tools_off_drops_the_gate_from_an_existing_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gate = GateEndpoint::from(crate::tools::permissions::PermissionEndpoint::fixture());
+        let tools = ToolEndpoint::fixture();
+        let adapter = |groups: &[ToolGroup]| {
+            let settings = crate::config::Settings::defaults()
+                .with_native_tools(RuntimeKind::Hermes, groups)
+                .unwrap();
+            hosted(tmp.path(), settings, &[])
+                .with_gate(gate.clone())
+                .with_tools(tools.clone())
+        };
+        let on = [ToolGroup::Files, ToolGroup::Shell];
+        let off = adapter(&[]);
+        let installed = seeded(&off, "", "");
+        let bin = at(&FX.launch.bin, &installed);
+        let staged = policy::stage(&off.layout, RuntimeKind::Hermes).unwrap();
+        let (variable, _) = staged.env();
+        let log = LogSink::discard();
+        let profile = || -> Value {
+            serde_saphyr::from_str(&std::fs::read_to_string(off.config_path()).unwrap()).unwrap()
+        };
+        let native = |profile: &Value| {
+            let acp = profile["platform_toolsets"]["acp"]
+                .as_array()
+                .unwrap()
+                .clone();
+            (policy::hermes_toolsets(&on).iter()).any(|t| acp.contains(&json!(t)))
+        };
+
+        let specs = adapter(&on).launch_from(&installed, &log).unwrap();
+        assert_eq!(specs.gateway.program, bin.join(&LAUNCH.python));
+        assert!(specs.gateway.env_value(&variable).is_some());
+        assert!(native(&profile()));
+
+        let specs = off.launch_from(&installed, &log).unwrap();
+        assert_eq!(specs.gateway.program, bin.join(&LAUNCH.executable));
+        assert_eq!(specs.gateway.args, LAUNCH.gateway);
+        assert_eq!(specs.gateway.env_value(&variable), None);
+        assert_eq!(
+            std::fs::read_to_string(off.config_path()).unwrap(),
+            profiles::render_hermes(&off.model, Some(&tools), None).unwrap()
+        );
+        assert!(!native(&profile()));
+        assert!(profile()["mcp_servers"][tools.server_name()].is_object());
+
+        let specs = adapter(&on).launch_from(&installed, &log).unwrap();
+        assert_eq!(specs.gateway.program, bin.join(&LAUNCH.python));
+        assert!(native(&profile()));
     }
 }

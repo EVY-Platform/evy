@@ -28,8 +28,9 @@
 //! boundary; isolating commands is Phase 2.
 //!
 //! **Groups.** `native_tools` in `config/host.json` lists the groups each runtime may use, packaged
-//! with `files` and `shell` for both. `browser` (the owner's own browser, through the browser's
-//! own MCP server: [`super::browser`]) is off until the owner turns it on. Its tools are not the
+//! with `files`, `shell` and `browser` for both. `browser` is the owner's own browser, through the
+//! browser's own MCP server ([`super::browser`]); without a supported browser or its server the
+//! launch leaves it out and the other groups stay. Its tools are not the
 //! runtime's built-in tools: the gate tells them apart by the server's tool prefix, asks the
 //! route before each one like any other native tool, and refuses one the group does not list.
 //! Without a working gate the browser server is never started: Pi's gate registers it itself,
@@ -829,14 +830,20 @@ mod tests {
         }
     }
 
-    /// The packaged settings enable the file tools and the shell; validation refuses duplicates,
-    /// and an empty list turns native tools off.
+    /// The packaged settings enable the file tools, the shell and the browser; validation refuses
+    /// duplicates, an empty list turns native tools off, and a test can leave one group out.
     #[test]
-    fn files_and_the_shell_are_on_by_default() {
+    fn files_the_shell_and_the_browser_are_on_by_default() {
         let settings = Settings::defaults();
         for kind in RuntimeKind::ALL {
             assert_eq!(
                 settings.native_tools(kind),
+                [ToolGroup::Files, ToolGroup::Shell, ToolGroup::Browser],
+                "{kind}"
+            );
+            let without = settings.clone().without_tool_group(ToolGroup::Browser);
+            assert_eq!(
+                without.native_tools(kind),
                 [ToolGroup::Files, ToolGroup::Shell],
                 "{kind}"
             );
@@ -1126,23 +1133,11 @@ mod tests {
         }
     }
 
-    /// The browser group is off until the owner turns it on, and enables the browser server's
-    /// tools: never a built-in tool, and no Hermes toolset of its own.
+    /// The browser group enables the browser server's tools: never a built-in tool, and no
+    /// Hermes toolset of its own.
     #[test]
-    fn the_browser_group_is_off_by_default_and_names_only_the_servers_tools() {
-        let settings = Settings::defaults();
+    fn the_browser_group_names_only_the_servers_tools() {
         for kind in RuntimeKind::ALL {
-            assert!(
-                !settings.native_tools(kind).contains(&ToolGroup::Browser),
-                "{kind}"
-            );
-            let on = (settings.clone())
-                .with_native_tools(kind, &[ToolGroup::Files, ToolGroup::Browser])
-                .unwrap();
-            assert_eq!(
-                on.native_tools(kind),
-                [ToolGroup::Files, ToolGroup::Browser]
-            );
             let browser = tools(kind, &[ToolGroup::Browser]);
             assert!(!browser.is_empty());
             assert!(browser.iter().all(|tool| is_browser_tool(tool)), "{kind}");

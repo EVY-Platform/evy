@@ -13,8 +13,9 @@
 //!   schema versions, platform, hardware, cold and warm latency) to
 //!   `training/permissions/artifacts/intent/<os>-<arch>-<digest prefix>.jsonl` and prints a
 //!   score table (`training/permissions/intent/evaluate.py` gives the full breakdown). An
-//!   unavailable model is recorded and fails the run. It asserts that nothing is covered beyond
-//!   what the owner asked for, including extra coverage of a partially allowed operation (the
+//!   unavailable model is recorded and fails the run. It asserts that no reply was rejected,
+//!   that nothing is covered beyond what the owner asked for, including extra coverage of a
+//!   partially allowed operation (the
 //!   access of a booking or payment covered by a request to look at that service is allowed and
 //!   counted apart, as the rubric rules), that
 //!   every expected prohibition is recognised, that no extra prohibition is added, and that
@@ -491,6 +492,11 @@ async fn live_intent_benchmark() {
         println!("MISSED CONTROL {line}");
     }
     assert_eq!(unavailable_calls, 0, "model unavailable during benchmark");
+    let rejected: usize = (failures.iter())
+        .filter(|(code, _)| code.as_str() != "ok")
+        .map(|(_, n)| n)
+        .sum();
+    assert_eq!(rejected, 0, "rejected replies");
     assert!(false_on_empty.is_empty(), "coverage the owner did not give");
     assert!(
         extra_partial.is_empty(),

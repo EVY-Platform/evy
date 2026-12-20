@@ -468,5 +468,18 @@
       "unnamed.example.test": null
     },
     "slow_site": "slow.example.test"
+  },
+  "rollback": {
+    "native_tools_on": ["files", "shell"],
+    "native_tools_off": [],
+    "kept": "taxly_page",
+    "sent": "mail_send",
+    "unclaimed": "workspace_write",
+    "states": {
+      "interrupted": "dispatching",
+      "recovered": "unknown",
+      "unclaimed": "cancelled"
+    },
+    "recovered_events": 1
   }
 }

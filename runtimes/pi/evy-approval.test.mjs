@@ -234,7 +234,8 @@ test("a command EVY checked runs in the workspace as the owner, and is claimed f
 		verbs.map((v) => v.verb),
 		["prepare", "claim", "complete"],
 	);
-	assert.equal(verbs[0].cwd, workspace);
+	// The workspace by its real path (on macOS the temporary folder is under the `/var` link).
+	assert.equal(verbs[0].cwd, fs.realpathSync(workspace));
 	assert.equal(verbs[2].outcome, "completed");
 });
 
@@ -260,6 +261,78 @@ test("a command that differs from the one EVY checked does not run", async (t) =
 		verbs.map((v) => v.verb),
 		["prepare"],
 	);
+});
+
+// ---------------------------------------------------------------------------------------------
+// A workspace reached through a link above it
+// ---------------------------------------------------------------------------------------------
+
+/** The gate on a workspace named through a link above it, as EVY's data folder under `/tmp` is on
+ * macOS: the gate file names `<link>/workspace`, Pi's session folder is the real path. */
+async function linkedGate(t, cwd = "real") {
+	const top = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "evy-linked-")));
+	t.after(() => fs.rmSync(top, { recursive: true, force: true }));
+	const data = join(top, "data");
+	fs.mkdirSync(join(data, "workspace"), { recursive: true });
+	fs.symlinkSync(data, join(top, "link"));
+	const real = join(data, "workspace");
+	const named = join(top, "link", "workspace");
+	const outside = join(top, "outside");
+	fs.mkdirSync(outside);
+	const gate = await startGate(t, { workspace: named, tools: ["read", "write"] });
+	gate.ctx.cwd = cwd === "real" ? real : named;
+	const call = async (id, tool, input) => {
+		const blocked = await gate.hooks.get("tool_call")({ toolName: tool, toolCallId: id, input }, gate.ctx);
+		if (blocked) return { blocked };
+		try {
+			return { result: await gate.tools.get(tool).execute(id, input, undefined, undefined, gate.ctx) };
+		} catch (error) {
+			return { error: error.message };
+		}
+	};
+	return { ...gate, real, named, outside, call };
+}
+
+for (const cwd of ["real", "named"]) {
+	test(`a workspace under a link takes relative and absolute paths (session folder: ${cwd} path)`, async (t) => {
+		const { real, named, verbs, call } = await linkedGate(t, cwd);
+		const session = cwd === "real" ? real : named;
+		const relative = await call("w1", "write", { path: "notes.md", content: "relative" });
+		assert.deepEqual({ ...relative, result: undefined }, { result: undefined }, JSON.stringify(relative));
+		assert.equal(fs.readFileSync(join(real, "notes.md"), "utf8"), "relative");
+		const prepared = verbs.find((v) => v.verb === "prepare");
+		assert.equal(prepared.cwd, session);
+		assert.equal(prepared.arguments.path, join(session, "notes.md"));
+		for (const [i, root] of [real, named].entries()) {
+			const path = join(root, `absolute-${i}.md`);
+			const { blocked, error } = await call(`w${i + 2}`, "write", { path, content: "absolute" });
+			assert.deepEqual({ blocked, error }, { blocked: undefined, error: undefined });
+			assert.equal(fs.readFileSync(join(real, `absolute-${i}.md`), "utf8"), "absolute");
+		}
+		const { result } = await call("r1", "read", { path: "notes.md" });
+		assert.match(result.content[0].text, /relative/);
+	});
+}
+
+test("a workspace under a link still refuses links out of it and climbs past it", async (t) => {
+	const { real, outside, verbs, call } = await linkedGate(t);
+	fs.writeFileSync(join(outside, "secret"), "secret");
+	fs.symlinkSync(outside, join(real, "out"));
+	fs.symlinkSync(join(outside, "secret"), join(real, "secret"));
+	for (const [id, tool, path] of [
+		["x1", "write", "out/planted"],
+		["x2", "read", "secret"],
+		["x3", "read", "out/secret"],
+		["x4", "write", "../../outside/planted"],
+		["x5", "read", join(real, "..", "..", "outside", "secret")],
+	]) {
+		const { blocked, error, result } = await call(id, tool, { path, content: "planted" });
+		const refused = blocked?.reason ?? error ?? "";
+		assert.match(refused, /outside/, `${tool} ${path}: ${JSON.stringify(result)}`);
+	}
+	assert.deepEqual(fs.readdirSync(outside), ["secret"]);
+	assert.equal(fs.readFileSync(join(outside, "secret"), "utf8"), "secret");
+	assert.ok(!verbs.some((v) => v.verb === "claim"), "a refused call was claimed");
 });
 
 const BROWSER = "mcp__chrome_devtools__";

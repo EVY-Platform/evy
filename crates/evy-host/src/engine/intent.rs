@@ -56,6 +56,11 @@ pub(crate) struct Selection {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Candidates {
+    /// Requests the owner took back later in the same message, in their words. The extractor
+    /// writes them first, so that it sets them apart before listing requests. They grant and
+    /// forbid nothing.
+    #[serde(default)]
+    pub withdrawn: Vec<String>,
     pub requests: Vec<Candidate>,
     pub constraints: Vec<Constraint>,
     pub exclusions: Vec<Exclusion>,

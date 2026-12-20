@@ -72,7 +72,9 @@ type Config = {
 		unavailable_reasons: string[];
 	};
 	timeouts_ms: { prepare: number; call: number };
+	/** The workspace. At load it becomes its real path; the name the host gave stays in `named`. */
 	workspace: string;
+	named?: string;
 	policy_dir: string;
 	tools: string[];
 	/** How a command runs: the owner's own variables, Pi's, which it does not see, and this
@@ -129,6 +131,12 @@ function loadConfig(): Config {
 		writable = false;
 	}
 	if (writable) throw new Error(`${config.policy_dir} is writable`);
+	// The workspace by its real path, which every open descriptor reports. The name the host gave
+	// may pass through a link above it (a data folder under `/tmp` on macOS, where `/tmp` is a link)
+	// and Pi's session folder may be either name: a path below either is the same workspace file.
+	// A missing workspace stops the gate here.
+	config.named = resolve(config.workspace);
+	config.workspace = fs.realpathSync(config.workspace);
 	return config;
 }
 
@@ -183,13 +191,18 @@ function resolveLike(raw: string, cwd: string): string {
 	return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
 }
 
-/** Path components of `absolute` below the workspace root, or a refusal if it is not inside. */
+/**
+ * Path components of `absolute` below the workspace root, named by its real path or by the name
+ * the host gave, or a refusal if it is not inside. The components are then opened from the real
+ * root one at a time without following a link, wherever that name points by then.
+ */
 function components(config: Config, absolute: string): string[] {
-	const root = resolve(config.workspace);
 	const path = resolve(absolute);
-	if (path === root) return [];
-	if (!path.startsWith(root + sep)) throw new Refused(config.gate.messages.outside);
-	return path.slice(root.length + 1).split(sep);
+	for (const root of new Set([resolve(config.workspace), config.named ?? resolve(config.workspace)])) {
+		if (path === root) return [];
+		if (path.startsWith(root + sep)) return path.slice(root.length + 1).split(sep);
+	}
+	throw new Refused(config.gate.messages.outside);
 }
 
 /** macOS has no `/proc`: there a name is looked up in a directory through `/.vol/<dev>/<inode>`. */

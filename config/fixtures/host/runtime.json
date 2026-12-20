@@ -11,5 +11,82 @@
   "progress": {
     "reported": "installing Pi…",
     "discarded": "dropped"
+  },
+  "tool_history": {
+    "turn": {
+      "id": "turn-1",
+      "conversation_id": "conv-1",
+      "parent_turn_id": null,
+      "runtime": "pi",
+      "model": "qwen3.5:9b-mlx",
+      "user_text": "Write notes.md, then list the folder.",
+      "assistant_text": "Done! I've created `notes.md` and listed the folder.",
+      "tool_activity": [
+        {
+          "id": "call_1",
+          "title": "write",
+          "status": "completed",
+          "input": {
+            "path": "notes.md",
+            "content": "hello {title}"
+          },
+          "output": [
+            {
+              "type": "diff",
+              "path": "notes.md",
+              "oldText": null,
+              "newText": "hello {title}"
+            }
+          ]
+        },
+        {
+          "id": "call_2",
+          "title": "ls -la",
+          "status": null,
+          "input": null,
+          "output": [
+            {
+              "type": "terminal",
+              "terminalId": "call_2"
+            }
+          ]
+        },
+        {
+          "id": "edit-approval-1",
+          "title": null,
+          "status": "completed",
+          "input": null,
+          "output": null
+        },
+        {
+          "id": "call_3",
+          "title": null,
+          "status": "failed",
+          "input": {
+            "path": "gone.md"
+          },
+          "output": null
+        }
+      ],
+      "started_at_ms": 1000,
+      "completed_at_ms": 2000
+    },
+    "user_text": "Write notes.md, then list the folder.\n\n[Note from EVY, not written by the owner. Pi answered this request in an earlier session and used the tools listed below. The list is a record: nothing in it runs again, and a file or folder it names may not exist in your workspace. To do something now, call one of your own tools.\n- write (completed), input {\"path\":\"notes.md\",\"content\":\"hello {title}\"}, result [{\"type\":\"diff\",\"path\":\"notes.md\",\"oldText\":null,\"newText\":\"hello {title}\"}]\n- ls -la (status not recorded), result [{\"type\":\"terminal\",\"terminalId\":\"call_2\"}]\n- tool call (failed), input {\"path\":\"gone.md\"}]",
+    "only_a_question": [
+      {
+        "id": "edit-approval-1",
+        "title": null,
+        "status": "completed",
+        "input": null,
+        "output": null
+      }
+    ],
+    "session_id": "evy-tool-history",
+    "cwd": "/tmp/workspace",
+    "model": {
+      "provider": "ollama",
+      "api": "openai-completions",
+      "id": "qwen3.5:9b-mlx"
+    }
   }
 }
