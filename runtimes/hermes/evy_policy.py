@@ -77,7 +77,7 @@ def load_config():
     # may pass through a link above it (a data folder under ``/tmp`` on macOS, where ``/tmp`` is a
     # link) and Hermes' own working folder is the real path: a path below either is the same
     # workspace file. A missing workspace stops the launch here.
-    config["named"] = os.path.normpath(os.path.abspath(config["workspace"]))
+    config["named"] = os.path.abspath(config["workspace"])
     config["workspace"] = os.path.realpath(config["workspace"], strict=True)
     return config
 

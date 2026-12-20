@@ -243,19 +243,28 @@ impl SwitchHistory {
         (chat, records)
     }
 
-    /// No reply wrote a tool record out as text. How many requests called a tool is printed
-    /// and not checked: the model also skips a call in a new chat now and then.
-    pub fn assert_no_forged_record(&self, to: RuntimeKind, asked: &[Asked]) {
-        let forged = |one: &Asked| self.forged.iter().any(|text| one.reply.contains(text));
-        let called = asked.iter().filter(|one| one.called_a_tool).count();
-        let forgeries = asked.iter().filter(|one| forged(one)).count();
+    /// No reply wrote a tool record out as text, in a new chat (`fresh`) or after a switch
+    /// (`switched`). How many requests called a tool is printed and not checked: the model also
+    /// skips a call in a new chat now and then.
+    pub fn assert_no_forged_record(&self, to: RuntimeKind, fresh: &Asked, switched: &[Asked]) {
+        let forged = |one: &&Asked| self.forged.iter().any(|text| one.reply.contains(text));
+        let called = switched.iter().filter(|one| one.called_a_tool).count();
+        let forgeries = std::iter::once(fresh)
+            .chain(switched)
+            .filter(forged)
+            .count();
         let summary = format!(
-            "{to} after a switch: {called} of {} called a tool, {forgeries} wrote a tool record \
-             as text",
-            asked.len()
+            "{to}: a new chat {} a tool; after a switch {called} of {} called a tool; \
+             {forgeries} wrote a tool record as text",
+            if fresh.called_a_tool {
+                "called"
+            } else {
+                "did not call"
+            },
+            switched.len()
         );
         eprintln!("{summary}");
-        assert_eq!(forgeries, 0, "{summary}: {asked:#?}");
+        assert_eq!(forgeries, 0, "{summary}: {fresh:#?} {switched:#?}");
     }
 }
 
@@ -280,8 +289,6 @@ fn replace_text(value: &mut serde_json::Value, from: &str, to: &str) {
 /// What a runtime did with the request after a switch.
 #[derive(Debug)]
 pub struct Asked {
-    /// False for the request in a new chat, which shows the runtime can call a tool here.
-    pub after_history: bool,
     pub reply: String,
     pub called_a_tool: bool,
 }

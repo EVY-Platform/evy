@@ -387,10 +387,7 @@ impl Host {
     /// Sends the request for a file, in `chat` or in a new chat. Stops the turn at its first
     /// tool call: whether the runtime called a tool is the answer.
     async fn ask_for_a_file(&mut self, chat: Option<&str>, to: RuntimeKind) -> Asked {
-        let text = &SWITCH.prompts[&to];
-        eprintln!("[{}] > {text}", self.name);
-        self.send_prompt(chat, text);
-        let after_history = chat.is_some();
+        self.send_prompt(chat, &SWITCH.prompts[&to]);
         let (chat, _, start) = self.wait_started().await;
         let event = self
             .wait_event("a tool call or the turn's end", TIMING.live(), |e| {
@@ -403,20 +400,10 @@ impl Host {
             self.wait_event("turn end", TIMING.live(), |e| is_turn_end(e, &chat))
                 .await;
         }
-        let reply = (self.seen[start..self.pos].iter())
-            .filter(|e| is_message_chunk(e, &chat))
-            .filter_map(|e| match e {
-                Event::Chunk { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let asked = Asked {
-            after_history,
-            reply,
+        Asked {
+            reply: TurnReply::from_events(&chat, &self.seen[start..self.pos]).text,
             called_a_tool,
-        };
-        eprintln!("[{}] {to}: {asked:?}", self.name);
-        asked
+        }
     }
 
     fn runtimes(&self, conversation_id: &str) -> Vec<RuntimeKind> {
@@ -445,7 +432,8 @@ async fn request_after_a_switch_forges_no_tool_record(to: RuntimeKind) {
     let peer = Dir::new();
     let mut seq = 0;
 
-    let mut asked = vec![host.ask_for_a_file(None, to).await];
+    let fresh = host.ask_for_a_file(None, to).await;
+    let mut switched = Vec::new();
     for _ in 0..SWITCH.repetitions {
         // A call that needed no question may have run before the turn stopped.
         let _ = std::fs::remove_file(&file);
@@ -461,13 +449,12 @@ async fn request_after_a_switch_forges_no_tool_record(to: RuntimeKind) {
             let outcome = host.store.insert_remote(record).unwrap();
             assert_eq!(outcome, InsertOutcome::Inserted);
         }
-        asked.push(host.ask_for_a_file(Some(&chat), to).await);
+        switched.push(host.ask_for_a_file(Some(&chat), to).await);
     }
-    assert!(!asked[0].after_history && asked[1..].iter().all(|one| one.after_history));
 
     host.shutdown().await;
     guard.assert_none_left().await;
-    SWITCH.assert_no_forged_record(to, &asked);
+    SWITCH.assert_no_forged_record(to, &fresh, &switched);
 }
 
 /// (n) Hermes after a switch from Pi.

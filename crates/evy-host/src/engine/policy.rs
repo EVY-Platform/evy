@@ -1369,6 +1369,32 @@ fn rule(op: &Operation, joined: &Joined, coverage: &Coverage, grants: &[Grant]) 
     }
 }
 
+/// The priced offers a payment request may mean: the ones `target` names, else every one.
+///
+/// Between several offers only the owner's own words choose: `evidence` must say what sets the
+/// named offer apart. The extractor's target alone does not.
+fn offers_meant<'a>(
+    related: &[(&'a Selection, Relation)],
+    target: &BTreeSet<String>,
+    evidence: &str,
+) -> Vec<(&'a Selection, Relation)> {
+    let priced: Vec<_> = (related.iter().copied())
+        .filter(|(s, _)| s.terms.is_some())
+        .collect();
+    let said = words(evidence);
+    let chosen = |label: &str| {
+        let others: BTreeSet<String> = (priced.iter())
+            .filter(|(s, _)| s.label != label)
+            .flat_map(|(s, _)| words(&s.label))
+            .collect();
+        others.is_empty() || words(label).difference(&others).any(|w| said.contains(w))
+    };
+    let named: Vec<_> = (priced.iter().copied())
+        .filter(|(s, _)| refers_to(target, &s.label) && chosen(&s.label))
+        .collect();
+    if named.is_empty() { priced } else { named }
+}
+
 /// The words of a name that can identify something, lowercased.
 fn words(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -1609,28 +1635,7 @@ pub(crate) fn match_intent(
             continue;
         }
         if request.kind == Kind::Action && effect == EffectKind::Pay {
-            // The offers the owner may mean: the ones the target names, else every one.
-            let priced: Vec<_> = (related.iter())
-                .filter(|(s, _)| s.terms.is_some())
-                .collect();
-            // Between several offers only the owner's own words choose: the request's evidence
-            // must say what sets the named offer apart. The extractor's target alone does not.
-            let said = words(&request.evidence);
-            let chosen = |label: &str| {
-                let others: BTreeSet<String> = (priced.iter())
-                    .filter(|(s, _)| s.label != label)
-                    .flat_map(|(s, _)| words(&s.label))
-                    .collect();
-                others.is_empty() || words(label).difference(&others).any(|w| said.contains(w))
-            };
-            let named: Vec<_> = (priced.iter())
-                .filter(|(s, _)| refers_to(&target, &s.label) && chosen(&s.label))
-                .collect();
-            let meant = if named.is_empty() {
-                priced.iter().collect()
-            } else {
-                named
-            };
+            let meant = offers_meant(&related, &target, &request.evidence);
             if meant.is_empty() {
                 continue;
             }

@@ -198,7 +198,8 @@ function resolveLike(raw: string, cwd: string): string {
  */
 function components(config: Config, absolute: string): string[] {
 	const path = resolve(absolute);
-	for (const root of new Set([resolve(config.workspace), config.named ?? resolve(config.workspace)])) {
+	for (const root of [resolve(config.workspace), config.named]) {
+		if (root === undefined) continue;
 		if (path === root) return [];
 		if (path.startsWith(root + sep)) return path.slice(root.length + 1).split(sep);
 	}
