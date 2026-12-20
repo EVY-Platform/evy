@@ -52,22 +52,18 @@ use crate::format::short_id;
 use crate::history::{self, Requests};
 use crate::settings::{AppAction, DesktopSettings, ThemeSettings, current};
 
-/// Readable width of the message column and composer.
 fn content_max_width(settings: &DesktopSettings) -> Pixels {
     px(settings.layout.content_max_width)
 }
 
-/// The debug panel's shortcut, as the header toggle and the failed-runtime notice print it.
 fn debug_hint(settings: &DesktopSettings) -> String {
     settings
         .shortcut_hint(AppAction::ToggleDebugPanel)
         .unwrap_or_default()
 }
 
-/// One rendered row of the message list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// My message (right-aligned bubble).
     Mine {
         key: SharedString,
         text: SharedString,
@@ -94,13 +90,11 @@ pub enum Row {
     Notice { text: SharedString, error: bool },
 }
 
-/// Tells the root view which conversation is open (for the sidebar selection).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatEvent {
     OpenChanged(Option<String>),
 }
 
-/// The turn this host is running, as reported by `TurnStarted` and `Chunk`s.
 #[derive(Debug)]
 struct ActiveReply {
     conversation_id: String,
@@ -118,7 +112,6 @@ struct ActiveReply {
     tools: Vec<ToolActivity>,
 }
 
-/// What one open-chat read was asked for, captured when it was sent.
 struct OpenRead {
     generation: u64,
     conversation_id: String,
@@ -147,7 +140,6 @@ pub struct ChatView {
     requests: Requests,
     /// The read in flight and its follow-ups; dropped on close.
     loading: Option<Task<()>>,
-    /// Scroll to the end when the first read of a newly opened chat lands.
     scroll_on_load: bool,
     /// I sent a prompt with no conversation open; the next `TurnStarted` opens its conversation.
     awaiting_new: bool,
@@ -161,10 +153,8 @@ pub struct ChatView {
     /// The engine's event stream ended ([`Self::engine_stopped`]): nothing answers any more, so
     /// the last snapshot (which may still say `Busy`) no longer describes EVY.
     engine_gone: bool,
-    /// Whether the debug panel is open (the header toggle shows it).
     debug_open: bool,
     rows: Vec<Row>,
-    /// Permission questions and the permissions panel.
     approvals: approval::Approvals,
     scroller: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
@@ -228,8 +218,6 @@ impl ChatView {
         }
     }
 
-    // ---- read access (tests, root view) --------------------------------------------------------
-
     pub fn open_conversation(&self) -> Option<&str> {
         self.open.as_deref()
     }
@@ -242,7 +230,6 @@ impl ChatView {
         &self.composer
     }
 
-    /// The header title: the saved one, else the one this host's reply gave a new chat.
     pub fn title(&self) -> SharedString {
         let title = self.open.as_ref().and_then(|_| {
             self.saved_title
@@ -257,17 +244,14 @@ impl ChatView {
         self.load_error.as_deref()
     }
 
-    /// Whether a finished reply is still waiting for a read to show its saved copy.
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
 
-    /// Whether a reply is streaming in the open conversation.
     pub fn is_replying(&self) -> bool {
         self.visible_active().is_some_and(|a| a.failure.is_none())
     }
 
-    /// Why I cannot send right now, in plain words; `None` when I can.
     pub fn disabled_reason(&self) -> Option<SharedString> {
         let s = &self.snapshot;
         if self.closing {
@@ -319,7 +303,6 @@ impl ChatView {
         reason.map(Into::into)
     }
 
-    /// One line under the title: what EVY is doing right now.
     pub fn status_line(&self) -> SharedString {
         if self.closing {
             return "Closing…".into();
@@ -402,7 +385,6 @@ impl ChatView {
         text.into()
     }
 
-    /// Colour of the status dot.
     fn status_color(&self) -> Hsla {
         let t = &self.settings.theme;
         let s = &self.snapshot;
@@ -471,8 +453,6 @@ impl ChatView {
             .or_else(|| self.hidden_reply().map(|id| (id, false)))
     }
 
-    // ---- inputs ---------------------------------------------------------------------------------
-
     /// A new host ID asks for the chat again (which turns are mine changed). A peer rename only
     /// relabels the cached turns.
     pub fn set_snapshot(&mut self, snapshot: HostSnapshot, cx: &mut Context<Self>) {
@@ -499,7 +479,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Quitting: stop waiting for history replies and ignore any that still come.
     pub fn set_closing(&mut self, cx: &mut Context<Self>) {
         self.closing = true;
         self.requests.close();
@@ -727,8 +706,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Open the chat EVY asks a question in, else the one it is replying in (see
-    /// [`Self::hidden_reply`]).
     fn show_hidden_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.background_chat().map(|(id, _)| id.to_string()) {
             self.open(Some(id), window, cx);
@@ -757,15 +734,11 @@ impl ChatView {
                 .is_some_and(|s| s.error.is_none())
     }
 
-    // ---- model ----------------------------------------------------------------------------------
-
-    /// Ask the engine for the open chat again (nothing for a new chat).
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let generation = self.requests.request();
         self.dispatch(generation, cx);
     }
 
-    /// Send the read for `generation` (if any); see [`history::spawn_reads`].
     fn dispatch(&mut self, generation: Option<u64>, cx: &mut Context<Self>) {
         let Some(read) = self.next_read(generation) else {
             return;
@@ -779,7 +752,6 @@ impl ChatView {
         ));
     }
 
-    /// What to ask for `generation`: the open chat and the pending replies right now.
     fn next_read(&self, generation: Option<u64>) -> Option<OpenRead> {
         Some(OpenRead {
             generation: generation?,
@@ -788,7 +760,6 @@ impl ChatView {
         })
     }
 
-    /// Apply an answer for the current generation; drop a stale one. Returns the follow-up.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "the callback history::spawn_reads hands each read to"
@@ -813,7 +784,6 @@ impl ChatView {
         self.next_read(done.follow_up)
     }
 
-    /// Replace the saved rows with a fresh read of the open chat.
     fn show_saved(
         &mut self,
         read: &OpenRead,
@@ -859,7 +829,6 @@ impl ChatView {
         Some(name.into())
     }
 
-    /// Two rows per saved turn, two per pending reply, then [`Self::active_rows`].
     fn compute_rows(&self) -> Vec<Row> {
         let mut rows = Vec::with_capacity(self.saved_rows_len() + 3);
         for t in &self.turns {
@@ -872,12 +841,10 @@ impl ChatView {
         rows
     }
 
-    /// Rows before the active reply's: saved turns and pending replies, two each.
     fn saved_rows_len(&self) -> usize {
         2 * (self.turns.len() + self.pending.len())
     }
 
-    /// The rows after the stored turns: the active reply of the open conversation, if any.
     fn active_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         if let Some(active) = self.visible_active() {
@@ -909,13 +876,11 @@ impl ChatView {
         rows
     }
 
-    /// Recompute every row (open, saved changes, turn start and end).
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
         let rows = self.compute_rows();
         self.replace_rows_from(0, rows, cx);
     }
 
-    /// Recompute only the active reply's rows (a streamed chunk).
     fn rebuild_active_rows(&mut self, cx: &mut Context<Self>) {
         let start = self.saved_rows_len();
         if self.rows.len() < start {
@@ -950,8 +915,6 @@ impl ChatView {
         });
         cx.notify();
     }
-
-    // ---- rendering ------------------------------------------------------------------------------
 
     fn render_row(view: &WeakEntity<Self>, ix: usize, cx: &mut App) -> AnyElement {
         let Some((row, last)) = view.upgrade().and_then(|v| {
@@ -1042,7 +1005,6 @@ impl ChatView {
                 .child(text)
                 .into_any_element(),
         };
-        // Centre a readable column inside the full-width list.
         h_flex()
             .w_full()
             .justify_center()

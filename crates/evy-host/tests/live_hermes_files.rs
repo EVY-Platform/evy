@@ -34,7 +34,6 @@ use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
-/// `config/fixtures/host/live_hermes_files.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -110,7 +109,6 @@ static QUESTIONS: LazyLock<Questions> = LazyLock::new(|| {
     }
 });
 
-/// The planted bytes are the edit the script asks for, and the two paths cannot be confused.
 #[test]
 fn planted_edit_is_the_replacement_the_script_asks_for() {
     let old = FX.edit.arguments["old_string"].as_str().unwrap();
@@ -219,7 +217,6 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
     Capture::engine(&inspect, &private.map(String::as_str)).save();
 }
 
-/// One owner question this turn already answered.
 struct Asked {
     key: ApprovalKey,
     path: String,
@@ -327,7 +324,6 @@ fn note_log(line: &LogLine) {
     }
 }
 
-/// Read, then patch the same file, then write a different file, then say the answer.
 struct FileScript;
 
 impl Script for FileScript {

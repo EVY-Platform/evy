@@ -264,7 +264,6 @@ class CommandGate(unittest.TestCase):
         self.assertEqual(self.route.seen[0]["arguments"], {})
         complete = self.route.seen[2]
         self.assertEqual(complete["outcome"], "completed")
-        # At most the configured characters of the reply.
         self.assertEqual(complete["reply"], self.browser_result["result"][:16])
 
     def test_a_browser_step_whose_reply_lists_no_pages_reports_no_reply(self):

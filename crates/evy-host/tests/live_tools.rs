@@ -34,7 +34,6 @@ use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
 use support::timing::TIMING;
 
-/// `config/fixtures/host/live_tools.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -133,7 +132,6 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
     );
     assert_eq!(host.snapshot.borrow().model.model, expected.id());
     wait_until_ready(&mut host, RuntimeKind::Pi).await;
-    // Both managed profiles point at the fixture through the resolved runtime URL.
     let base = expected.runtime_base().as_str();
     let pi_models = dir.path.join(&FX.profiles.pi_models);
     let pi_models: Value = serde_json::from_slice(&std::fs::read(pi_models).unwrap()).unwrap();
@@ -296,7 +294,6 @@ async fn pi_sends_a_prompt_beyond_its_former_window_whole() {
     );
 }
 
-/// The text of a chat message's content: a string, or the text of its parts.
 fn text_of(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
@@ -317,7 +314,6 @@ fn token_floor(text: &str) -> usize {
         .count()
 }
 
-/// Answers every completion with the code and keeps every request Pi sent.
 #[derive(Default)]
 struct RecordingScript {
     requests: Mutex<Vec<Value>>,
@@ -330,7 +326,6 @@ impl Script for RecordingScript {
     }
 }
 
-/// The next turn to finish, as `store` holds it.
 async fn wait_turn(host: &mut EngineHandle, store: &Store, scheduled: bool) -> TurnBody {
     let turn = timeout(TIMING.live(), async {
         let mut started = false;

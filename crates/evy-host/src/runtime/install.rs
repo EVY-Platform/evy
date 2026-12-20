@@ -44,7 +44,6 @@ const TOOLCHAIN_JSON: &str = include_str!("../../../../config/runtimes/toolchain
 const PI_RECIPE: &str = include_str!("../../../../config/runtimes/pi/install.json");
 const HERMES_RECIPE: &str = include_str!("../../../../config/runtimes/hermes/install.json");
 
-/// `kind`'s packaged install recipe.
 pub(crate) fn recipe(kind: RuntimeKind) -> &'static str {
     match kind {
         RuntimeKind::Pi => PI_RECIPE,
@@ -71,7 +70,6 @@ static PACKAGED: LazyLock<BTreeMap<RuntimeKind, std::result::Result<Plan, String
             .collect()
     });
 
-/// `kind`'s packaged install for this machine.
 pub fn packaged(kind: RuntimeKind) -> Result<&'static Plan> {
     PACKAGED[&kind].as_ref().map_err(|e| anyhow!("{e}"))
 }
@@ -88,7 +86,6 @@ pub(crate) fn launch_section<L: DeserializeOwned>(recipe: &str) -> Result<L> {
     serde_json::from_value(recipe["launch"].clone()).context("the install recipe's launch section")
 }
 
-/// The packaged toolchain.
 pub(crate) static TOOLCHAIN: LazyLock<Toolchain> = LazyLock::new(|| {
     let toolchain: Toolchain = serde_json::from_str(TOOLCHAIN_JSON)
         .unwrap_or_else(|e| panic!("config/runtimes/toolchain.json: {e}"));
@@ -98,7 +95,6 @@ pub(crate) static TOOLCHAIN: LazyLock<Toolchain> = LazyLock::new(|| {
     toolchain
 });
 
-/// `config/runtimes/toolchain.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Toolchain {
@@ -190,7 +186,6 @@ impl Toolchain {
     }
 }
 
-/// The platform key of this machine (`<os>-<arch>`).
 pub(crate) fn platform() -> Result<String> {
     Ok(format!(
         "{}-{}",
@@ -199,7 +194,6 @@ pub(crate) fn platform() -> Result<String> {
     ))
 }
 
-/// A recipe, `config/runtimes/<kind>/install.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recipe {
@@ -228,19 +222,28 @@ struct StepEnvironment {
 #[serde(untagged, deny_unknown_fields)]
 enum Step {
     /// Download a named archive, check its SHA-256, unpack it into `into`.
-    Unpack { unpack: String, into: String },
-    /// Run a command in `cwd`.
-    Run { run: Vec<String>, cwd: String },
+    Unpack {
+        unpack: String,
+        into: String,
+    },
+    Run {
+        run: Vec<String>,
+        cwd: String,
+    },
     /// Remove files or folders (missing ones are fine).
-    Remove { remove: Vec<String> },
+    Remove {
+        remove: Vec<String>,
+    },
     /// Remove everything in `in` except these entries.
     Keep {
         keep: Vec<String>,
         #[serde(rename = "in")]
         dir: String,
     },
-    /// Write a text file.
-    Write { write: String, text: String },
+    Write {
+        write: String,
+        text: String,
+    },
     /// Write `value`, its strings filled, as one line of compact JSON. `why` says why it holds
     /// what it holds.
     WriteJson {
@@ -305,7 +308,6 @@ struct MinimumCheck {
     what: String,
 }
 
-/// The recorded state of a finished install.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Marker {
@@ -314,7 +316,6 @@ struct Marker {
     versions: BTreeMap<String, String>,
 }
 
-/// One runtime's install on this platform: what it is and how it is built.
 #[derive(Debug)]
 pub struct Plan {
     /// Folder prefix and the name in messages (`pi`, `hermes`).
@@ -410,7 +411,6 @@ impl Plan {
         })
     }
 
-    /// The pinned versions, for display.
     pub fn versions(&self) -> Result<BTreeMap<String, String>> {
         versions(self, &self.values(Path::new(""))?)
     }
@@ -421,7 +421,6 @@ impl Plan {
         &self.identity
     }
 
-    /// The install folder below `installs`.
     pub(crate) fn dir(&self, installs: &Path) -> PathBuf {
         let short = self
             .identity
@@ -434,7 +433,6 @@ impl Plan {
         format!("{}-", self.name)
     }
 
-    /// Every value a template may name for the install in `root`.
     fn values(&self, root: &Path) -> Result<Values> {
         let mut known: BTreeMap<String, String> = self.toolchain_values.clone();
         known.insert("root".to_owned(), path_text(root)?.to_owned());
@@ -474,7 +472,6 @@ fn fill_pairs(template: &str, pairs: &[(String, String)]) -> String {
         })
 }
 
-/// Filled values for one install folder.
 #[derive(Clone, Debug)]
 struct Values {
     pairs: Vec<(String, String)>,
@@ -487,7 +484,6 @@ impl Values {
         Ok(text)
     }
 
-    /// `text` names no placeholder this install knows.
     fn check_filled(&self, text: &str) -> Result<()> {
         for (name, _) in &self.pairs {
             ensure!(
@@ -517,7 +513,6 @@ impl Values {
     }
 }
 
-/// A finished, verified install.
 #[derive(Clone, Debug)]
 pub struct Installed {
     dir: PathBuf,
@@ -535,7 +530,6 @@ impl Installed {
         })
     }
 
-    /// The install folder.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
@@ -586,14 +580,12 @@ pub struct HostEnvironment {
 }
 
 impl HostEnvironment {
-    /// This process's environment.
     pub fn from_process() -> HostEnvironment {
         HostEnvironment {
             vars: std::env::vars_os().collect(),
         }
     }
 
-    /// Given variables (tests).
     pub fn from_vars(vars: impl IntoIterator<Item = (OsString, OsString)>) -> HostEnvironment {
         HostEnvironment {
             vars: vars.into_iter().collect(),
@@ -650,7 +642,6 @@ impl HostEnvironment {
     }
 }
 
-/// Builds and finds runtime installs below one installs folder.
 #[derive(Clone, Debug)]
 pub struct Installer {
     installs: PathBuf,
@@ -667,7 +658,6 @@ impl Installer {
         }
     }
 
-    /// The same installer with another host environment (tests).
     #[must_use]
     pub fn with_host(mut self, host: HostEnvironment) -> Installer {
         self.host = host;
@@ -751,7 +741,6 @@ impl Installer {
         Ok(Installed { dir, values })
     }
 
-    /// The install of `plan`, built first if it is missing or not intact.
     pub async fn ensure(&self, plan: &Plan, progress: &ProgressSink) -> Result<Installed> {
         std::fs::create_dir_all(&self.installs)
             .with_context(|| format!("creating {}", self.installs.display()))?;
@@ -778,7 +767,6 @@ impl Installer {
         Ok(installed)
     }
 
-    /// Removes the other installs of `plan`'s runtime.
     fn tidy(&self, plan: &Plan, keep: &Path) -> Result<()> {
         let prefix = plan.prefix();
         for entry in std::fs::read_dir(&self.installs)
@@ -961,7 +949,6 @@ impl Installer {
         self.run(&argv, into, &env).await
     }
 
-    /// Runs `argv` in its own process group, with exactly `env`, bounded by the step timeout.
     async fn run(&self, argv: &[String], cwd: &Path, env: &[(OsString, OsString)]) -> Result<()> {
         let output = command_output(argv, cwd, env, self.settings.step_timeout).await?;
         if !output.status.success() {
@@ -1010,7 +997,6 @@ async fn command_output(
     }
 }
 
-/// The install's versions, for display.
 fn versions(plan: &Plan, values: &Values) -> Result<BTreeMap<String, String>> {
     plan.recipe
         .versions
@@ -1019,7 +1005,6 @@ fn versions(plan: &Plan, values: &Values) -> Result<BTreeMap<String, String>> {
         .collect()
 }
 
-/// A file check, made before every activation.
 fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
     let label = &plan.label;
     match check {
@@ -1056,7 +1041,6 @@ fn run_check(plan: &Plan, values: &Values, check: &Check) -> Result<()> {
 }
 
 impl Installer {
-    /// An install check: a version minimum, by running the installed program.
     async fn install_check(
         &self,
         plan: &Plan,
@@ -1089,7 +1073,6 @@ impl Installer {
     }
 }
 
-/// Dotted versions, compared part by part as numbers.
 fn version_at_least(found: &str, minimum: &str) -> Result<bool> {
     let parse = |text: &str| -> Result<Vec<u64>> {
         text.split('.')
@@ -1102,12 +1085,10 @@ fn version_at_least(found: &str, minimum: &str) -> Result<bool> {
     Ok(parse(found)? >= parse(minimum)?)
 }
 
-/// Hex SHA-256 of `bytes`.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
-/// Sets `path`'s permission bits to `mode`.
 pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))

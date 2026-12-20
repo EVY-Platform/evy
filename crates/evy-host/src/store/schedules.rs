@@ -564,7 +564,6 @@ static TEST_FX: std::sync::LazyLock<TestFixture> = std::sync::LazyLock::new(|| {
 
 #[cfg(test)]
 impl Store {
-    /// An hourly schedule from the epoch, created by the fixture's host in its chat.
     pub(crate) fn hourly_fixture(&self) -> Schedule {
         let h = &TEST_FX.hourly;
         let conversation = ConversationBody {
@@ -639,7 +638,6 @@ mod tests {
                 .request_run(a, &late, &s.version, &older, now)
                 .unwrap()
         };
-        // Not due yet: nothing is queued and nothing is skipped.
         assert!(!run_latest(1));
         assert!(store.runs().unwrap().is_empty());
         assert!(run_latest(hour));
@@ -699,7 +697,6 @@ mod tests {
         );
         assert_eq!(store.counts().unwrap().records, records);
 
-        // A run stopped before it reached the runtime settles its backlog the same way.
         let [third, fourth] = [3, 4].map(|h| occurrence(&s, h * hour));
         let older = [third.clone()];
         let stopped = store.decline_run(a, &fourth, &s.version, &older, None, 4 * hour);

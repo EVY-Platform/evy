@@ -486,7 +486,6 @@ mod tests {
             }
         }
 
-        /// A frequency, a zone and an instant in the fixture's years.
         fn basics() -> impl Strategy<Value = (Frequency, TimeZone, i64)> {
             let [first, last] = PX.years;
             let zones: Vec<TimeZone> = TimeZoneDatabase::bundled()

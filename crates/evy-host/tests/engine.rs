@@ -101,7 +101,6 @@ struct Rollback {
     /// A send remembered for access and action, claimed, never reported, then its action grant
     /// withdrawn.
     sent: String,
-    /// A step permitted and never claimed.
     unclaimed: String,
     states: RollbackStates,
     /// Recovery events in the audit once the interrupted send is marked unknown.
@@ -120,7 +119,6 @@ struct RollbackStates {
     unclaimed: String,
 }
 
-/// Gate calls, owner requests and timings of the approval tests.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalData {
@@ -139,9 +137,7 @@ struct ApprovalData {
     /// Arguments a runtime might send at claim instead of the prepared ones.
     changed_arguments: Value,
     intents: BTreeMap<String, IntentCase>,
-    /// What the scripted classifier answers, by name.
     predictions: BTreeMap<String, Value>,
-    /// An extractor reply that is not in the agreed shape.
     malformed_intent: String,
 }
 
@@ -156,7 +152,6 @@ struct ShortApprovals {
     page_subject_timeout_ms: Duration,
 }
 
-/// An owner request, what the owner selected and what the scripted extractor proposes for it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IntentCase {
@@ -252,7 +247,6 @@ struct SessionPrefixes {
     imported: String,
 }
 
-/// A fact told to the fake agent, the prompt that recalls it and the expected reply.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recall {
@@ -395,7 +389,6 @@ struct Statuses {
     removed: String,
 }
 
-/// Saved chats read back through the engine's history queries.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HistoryData {
@@ -422,7 +415,6 @@ struct HostTuning {
     /// The shared tick: the first restart delay, among others.
     #[serde(rename = "tick_ms", deserialize_with = "millis")]
     tick: Duration,
-    /// Growth of the restart delays.
     backoff_multiplier: u32,
     /// The shared grace: shutdown's wait for a cancelled turn, among others.
     #[serde(rename = "grace_ms", deserialize_with = "millis")]
@@ -445,10 +437,6 @@ impl HostTuning {
         .unwrap()
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------------------------
 
 /// The two fake runtimes of one host (state dirs live next to the data dir).
 #[derive(Clone)]
@@ -480,7 +468,6 @@ impl Fakes {
     }
 }
 
-/// Owns the data directory and fake runtimes for a single host, including across restarts.
 struct HostFixture {
     dir: PathBuf,
     fakes: Fakes,
@@ -508,8 +495,6 @@ impl HostFixture {
     }
 }
 
-/// SQLite's checks on the store and the permission database in the data dir `dir`, once a
-/// test has written records.
 fn assert_intact(dir: &Path) {
     let layout = DataLayout::new(dir);
     integrity::assert_intact(&layout.db());
@@ -524,7 +509,6 @@ struct Opts {
     model: Arc<dyn ModelManager>,
     /// `--peer` (also what `--peer-addr` allowlists). Merged with saved peers at startup.
     peers: Vec<String>,
-    /// `--peer-addr`.
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
     /// Resolved configuration (packaged defaults when `None`).
     settings: Option<evy_host::config::Settings>,
@@ -561,7 +545,6 @@ impl Default for Opts {
 struct Host {
     commands: Option<mpsc::UnboundedSender<Command>>,
     events: mpsc::UnboundedReceiver<Event>,
-    /// Every event received so far.
     seen: Vec<Event>,
     /// Index of the next event `wait_event` looks at.
     pos: usize,
@@ -630,7 +613,6 @@ impl Host {
         }
     }
 
-    /// Start and wait until `kind` is ready.
     async fn ready(dir: &Path, fakes: &Fakes, opts: Opts) -> Host {
         let kind = opts.runtime.unwrap_or(
             evy_host::config::Settings::defaults()
@@ -751,7 +733,6 @@ impl Host {
         });
     }
 
-    /// Waits for the `TurnStarted` of a prompt already sent; returns its conversation id.
     async fn wait_started(&mut self) -> (String, RuntimeKind) {
         let e = self.wait_event(is_admission).await;
         match e {
@@ -772,7 +753,6 @@ impl Host {
         self.wait_started().await.0
     }
 
-    /// Waits for the end of the turn in `conversation_id` started last.
     async fn finish(&mut self, conversation_id: &str) -> TurnReply {
         let start = self.started_at;
         self.wait_event(|e| is_turn_end(e, conversation_id)).await;
@@ -784,7 +764,6 @@ impl Host {
         self.finish(&conv).await
     }
 
-    /// Sends a prompt that must be refused; returns the error.
     async fn refused(&mut self, conversation_id: Option<&str>, text: &str) -> String {
         self.send_prompt(conversation_id, text);
         match self.wait_event(is_admission).await {
@@ -793,7 +772,6 @@ impl Host {
         }
     }
 
-    /// Waits for the next message chunk of `conversation_id`.
     async fn wait_chunk(&mut self, conversation_id: &str) {
         self.wait_event(|e| is_message_chunk(e, conversation_id))
             .await;
@@ -816,7 +794,6 @@ impl Host {
             .await
             .expect("engine did not stop in time")
             .expect("engine exited without signalling done");
-        // Collect what the engine sent before it stopped.
         while let Ok(e) = self.events.try_recv() {
             self.seen.push(e);
         }
@@ -845,14 +822,12 @@ impl Host {
             .expect("history worker gone");
     }
 
-    /// Sends a chat-list query; the answer arrives on the returned receiver.
     fn ask_list(&self) -> Answer<Vec<ConversationSummary>> {
         let (reply, answer) = oneshot::channel();
         self.ask(HistoryRequest::List { reply });
         answer
     }
 
-    /// Sends an open-chat query; the answer arrives on the returned receiver.
     fn ask_open(&self, conversation_id: &str) -> Answer<ConversationHistory> {
         let (reply, answer) = oneshot::channel();
         self.ask(HistoryRequest::Open {
@@ -862,7 +837,6 @@ impl Host {
         answer
     }
 
-    /// Every saved chat, as the chat list asks for it.
     async fn list(&self) -> Vec<ConversationSummary> {
         answered("the chat list", self.ask_list())
             .await
@@ -870,7 +844,6 @@ impl Host {
             .expect("the chat list failed")
     }
 
-    /// One chat, as the chat view asks for it.
     async fn open(&self, conversation_id: &str) -> ConversationHistory {
         answered(
             &format!("chat {conversation_id}"),
@@ -881,7 +854,6 @@ impl Host {
         .expect("opening the chat failed")
     }
 
-    /// What the store holds for `conversation_id`, in the shape an open query returns.
     fn saved_turns(&self, conversation_id: &str) -> Vec<ConversationTurn> {
         self.store
             .turn_rows(conversation_id)
@@ -955,7 +927,6 @@ impl Host {
     }
 }
 
-/// Where one history query is answered.
 type Answer<T> = oneshot::Receiver<Result<T, String>>;
 
 /// The query's answer (`Err` if the engine dropped its reply). Panics if none comes in time.
@@ -998,7 +969,6 @@ impl HistoryGate {
         .await;
     }
 
-    /// Lets one read through.
     fn release_one(&self) {
         self.release.send(()).expect("the engine dropped the gate");
     }
@@ -1063,16 +1033,11 @@ fn ids(turns: &[evy_host::runtime::HistoryTurn]) -> Vec<String> {
     turns.iter().map(|t| t.turn_id.clone()).collect()
 }
 
-/// Runs `template` (a [`Faults`] SQL template) for the setting `key` on `db`.
 fn inject(db: &rusqlite::Connection, templates: &[&str], name: &str, key: &str) {
     for template in templates {
         db.execute_batch(&Faults::sql(template, name, key)).unwrap();
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Turns
-// ---------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prompt_streams_then_commits_conversation_and_turn() {
@@ -1081,7 +1046,6 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     fakes.pi.set_chunk_delay_ms(FX.chunk_delays.streaming_ms);
     let mut host = Host::start(&fixture.dir, fakes, Opts::default());
 
-    // Record every runtime state the snapshot passes through.
     let states = Arc::new(Mutex::new(Vec::<RuntimeState>::new()));
     let mut rx = host.snapshot.clone();
     let recorder = {
@@ -1156,7 +1120,6 @@ async fn prompt_streams_then_commits_conversation_and_turn() {
     assert!(seen[pos_busy..].contains(&RuntimeState::Ready), "{seen:?}");
     recorder.abort();
 
-    // Logs reach the UI and logs/host.log.
     host.wait_logged("committed").await;
     let log = std::fs::read_to_string(DataLayout::new(&fixture.dir).host_log()).unwrap();
     assert!(log.contains("engine: turn"), "{log}");
@@ -1263,7 +1226,6 @@ async fn cancelled_turn_writes_nothing_and_the_next_prompt_reimports() {
     assert_eq!(fakes.pi.discarded(), vec![before.session_id.clone()]);
     assert!(!fakes.pi.session_file(&before.session_id).exists());
 
-    // A cancelled first turn of a new chat leaves nothing behind either.
     let conv2 = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv2).await;
     host.send(Command::CancelTurn);
@@ -1354,10 +1316,6 @@ async fn a_failing_load_after_import_is_retried_under_a_new_session_id() {
     host.shutdown().await;
     fixture.assert_intact();
 }
-
-// ---------------------------------------------------------------------------------------------
-// Hot-swap
-// ---------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hot_swap_keeps_the_conversation_in_both_directions() {
@@ -1662,7 +1620,6 @@ async fn a_failed_stop_rolls_back_and_a_later_switch_succeeds() {
     fixture.assert_intact();
 }
 
-/// Rollback still restarts Pi when stopping the never-started target fails (warn-and-continue).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails() {
     let fixture = HostFixture::new();
@@ -1695,7 +1652,6 @@ async fn a_failed_stop_rolls_back_when_stopping_the_unstarted_target_also_fails(
     fixture.assert_intact();
 }
 
-/// Stop of the old runtime fails, then the rollback start fails: nothing is left running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_stop_and_a_failed_rollback_start_leaves_the_runtime_failed() {
     let fixture = HostFixture::new();
@@ -1785,7 +1741,6 @@ async fn a_failing_target_prepare_changes_nothing() {
         RuntimeKind::Pi
     );
 
-    // A later switch works.
     host.switch(RuntimeKind::Hermes).await;
     host.shutdown().await;
     fixture.assert_intact();
@@ -1926,7 +1881,6 @@ async fn quitting_during_a_rollback_stops_both_runtimes() {
     lock_released(&fixture.dir, "lock released").await;
 }
 
-/// The second runtime's stop fails during quit: the host still stops and releases its lock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
     let fixture = HostFixture::new();
@@ -1946,10 +1900,6 @@ async fn quitting_still_finishes_when_stopping_the_second_runtime_fails() {
     assert!(!alive(pid));
     lock_released(&fixture.dir, "lock released").await;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Supervision
-// ---------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_crash_mid_turn_fails_the_turn_and_restarts_the_runtime() {
@@ -2084,11 +2034,6 @@ async fn a_planned_stop_during_a_switch_is_not_supervised() {
     host.shutdown().await;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Sync, host death, restart
-// ---------------------------------------------------------------------------------------------
-
-/// Saves a turn under `origin` as if sync had delivered it from that peer.
 fn insert_peer_turn(host: &Host, origin: &str, turn: &TurnBody) {
     let outcome = host
         .store
@@ -2146,7 +2091,6 @@ async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimpor
 
     host.begin(Some(&conv), &FX.prompts.long).await;
     host.wait_chunk(&conv).await;
-    // A turn for the same conversation arrives from another host while Pi is answering.
     let other = key_id(&tmp.path().join(&FX.layout.other_host));
     let remote = remote_turn(&conv, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
     insert_peer_turn(&host, &other, &remote);
@@ -2313,7 +2257,6 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     let fakes = &fixture.fakes;
     let mut host = fixture.ready().await;
     let pid = fakes.pi.agent_pid().unwrap();
-    // The lock is held while the engine runs.
     assert!(DataLayout::new(&fixture.dir).lock().is_err());
 
     let conv = host.begin(None, &FAKE.keywords.slow).await;
@@ -2330,7 +2273,6 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     lock_released(&fixture.dir, "lock released").await;
     drop(host);
 
-    // The same data dir starts again.
     let mut host = fixture.ready().await;
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
@@ -2344,7 +2286,6 @@ async fn a_relative_data_dir_is_made_absolute() {
     let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let fakes = Fakes::new(tmp.path());
     let absolute = tmp.path().join(&FX.layout.host);
-    // The same directory, relative to the test's working directory.
     let cwd = std::env::current_dir().unwrap();
     let common = cwd
         .ancestors()
@@ -2459,14 +2400,12 @@ async fn peers_are_saved_and_applied_live() {
     host.shutdown().await;
     drop(host);
 
-    // Saved peers are allowlisted again on the next start.
     let mut host = Host::ready(&dir, &fakes, opts()).await;
     let snap = host.wait_snap("saved peer", |s| s.peers.len() == 1).await;
     assert_eq!(snap.peers[0].id, peer2);
     host.shutdown().await;
 }
 
-/// A peer id that is not a host id (or is this host) is refused before the saved list is rewritten.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2735,7 +2674,6 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut a, mut b, fakes_a, fakes_b, dir_a, dir_b) = synced_pair(tmp.path(), None, None).await;
 
-    // A turn on A appears on B.
     let told = a.prompt(None, &FX.recall.code.plant).await;
     assert_eq!(told.runtime, RuntimeKind::Pi);
     let conv = told.conversation_id.clone();
@@ -2750,7 +2688,6 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
         FX.recall.code.plant
     );
 
-    // B continues the conversation with the other runtime kind.
     let recalled = b.prompt(Some(&conv), &FX.recall.code.ask).await;
     assert_eq!(recalled.runtime, RuntimeKind::Hermes);
     assert_eq!(recalled.ok(), FX.recall.code.answer);
@@ -2760,7 +2697,6 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     })
     .await;
 
-    // Both prompt the same conversation at once.
     a.send_prompt(Some(&conv), &FX.recall.pet.plant);
     b.send_prompt(Some(&conv), &FX.recall.car.plant);
     let (ca, _) = a.wait_started().await;
@@ -2780,7 +2716,6 @@ async fn two_synced_engines_share_turns_and_continue_on_the_other_runtime() {
     let last = fakes_a.pi.imports().pop().unwrap();
     assert_eq!(ids(&last.turns), b.turn_ids(&conv)[..4].to_vec());
 
-    // Shutdown stops adapters, releases the lock and resolves done.
     a.shutdown().await;
     b.shutdown().await;
     assert_eq!(fakes_a.pi.stops(), 1);
@@ -2821,7 +2756,6 @@ fn schedule_in(
         .unwrap()
 }
 
-/// Schedules one run due shortly and waits until its turn starts.
 async fn scheduled_turn(host: &mut Host) -> Schedule {
     let now = now_ms();
     let due = now + FX.scheduling.scheduled_tool_due_in_ms;
@@ -3260,7 +3194,6 @@ async fn approval_state_refuses_calls_outside_the_live_turn() {
         host.ask_gate(RuntimeKind::Hermes, &GATE["claim"]).await,
         (200, refuse(outside))
     );
-    // The MCP tools still answer in the same turn.
     let time = host.call_tool(pi, &FX.tools.time, json!({})).await;
     assert!(time.is_ok());
 
@@ -3353,7 +3286,6 @@ async fn two_engines_keep_their_own_operational_settings() {
     assert!(title(&a).chars().count() <= short);
     assert_eq!(title(&b), prompt);
 
-    // Every restart fails: each host gives up after its own number of attempts.
     fakes_a.pi.fail_next_starts(tuning.failing_starts);
     fakes_b.pi.fail_next_starts(tuning.failing_starts);
     let crash = FAKE.keywords.crash.as_str();
@@ -3379,18 +3311,12 @@ async fn two_engines_keep_their_own_operational_settings() {
     assert_intact(&dir_b);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Approvals: the test acts as the runtime's gate on the private permission route
-// ---------------------------------------------------------------------------------------------
-
-/// The reason words the engine answers a gate with (`config/contracts/tool-facts.json`).
 static REASONS: LazyLock<Value> = LazyLock::new(|| {
     let facts: Value =
         serde_json::from_str(include_str!("../../../config/contracts/tool-facts.json")).unwrap();
     facts["reasons"].clone()
 });
 
-/// The owner-facing question text (`config/contracts/approval-text.json`).
 static TEXT: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../config/contracts/approval-text.json")).unwrap()
 });
@@ -3440,7 +3366,6 @@ fn claim_refused(reply: &Value, why: &str) -> bool {
     reply["ok"] == GATE["replies"]["refused"]["ok"] && reply["reason"] == why
 }
 
-/// A runtime's gate in one native session.
 #[derive(Clone)]
 struct Gate {
     url: String,
@@ -3527,7 +3452,6 @@ impl Gate {
         assert!(listed.is_some());
     }
 
-    /// Prepare, claim and complete one step that needs no question.
     async fn run(&self, call_id: &str, call: &Value) -> Value {
         let reply = self.prepare(call_id, call).await;
         assert!(proceeds(&reply), "{call_id}: {reply}");
@@ -3538,7 +3462,6 @@ impl Gate {
 }
 
 impl Host {
-    /// Pi's gate for the native session `session`.
     fn gate(&self, session: String) -> Gate {
         let (url, authorization) =
             &self.permission_endpoints.get().expect("engine started")[&RuntimeKind::Pi];
@@ -3549,7 +3472,6 @@ impl Host {
         }
     }
 
-    /// Waits until the turn in `chat` streams; returns its gate.
     async fn gate_for(&mut self, chat: &str) -> Gate {
         self.wait_event(
             |e| matches!(e, Event::Chunk { conversation_id, .. } if conversation_id == chat),
@@ -3559,14 +3481,12 @@ impl Host {
         self.gate(session)
     }
 
-    /// Starts an owner turn and waits until it streams.
     async fn streaming(&mut self, text: &str) -> (String, Gate) {
         let chat = self.begin(None, text).await;
         let gate = self.gate_for(&chat).await;
         (chat, gate)
     }
 
-    /// Sends an owner request with its selections and waits until the turn streams.
     async fn streaming_request(&mut self, case: &IntentCase) -> (String, Gate) {
         self.send(Command::SendPromptWithSelections {
             conversation_id: None,
@@ -3578,7 +3498,6 @@ impl Host {
         (chat, gate)
     }
 
-    /// Waits until exactly `count` questions wait; returns the newest.
     async fn questions(&mut self, count: usize) -> ApprovalView {
         let snap = self
             .wait_snap(&format!("{count} pending questions"), |s| {
@@ -3588,7 +3507,6 @@ impl Host {
         snap.pending_approvals.last().cloned().expect("a question")
     }
 
-    /// Waits for a question other than `answered`.
     async fn next_question(&mut self, answered: &ApprovalView) -> ApprovalView {
         let key = answered.request.clone();
         let snap = self
@@ -3611,7 +3529,6 @@ impl Host {
         self.finish(chat).await
     }
 
-    /// Withdraws saved grant `id` from chat, as the owner does; returns what that did.
     async fn revoke(&mut self, id: &str) -> RevokeOutcome {
         self.send(Command::RevokeGrant {
             grant: id.to_owned(),
@@ -3642,7 +3559,6 @@ async fn approval_host(opts: Opts) -> (HostFixture, Host) {
     (fixture, host)
 }
 
-/// Settings whose questions expire quickly.
 fn short_approvals() -> evy_host::config::Settings {
     let short = &FX.approvals.short;
     evy_host::config::Settings::defaults_with(|o| {
@@ -3675,7 +3591,6 @@ fn scripted_pages() -> (PageScript, Arc<Mutex<Vec<String>>>) {
     (script, asked)
 }
 
-/// The scripted extractor: each fixture request's candidates, matched by its text.
 fn scripted_intent() -> IntentScript {
     Arc::new(|text: &str| {
         let answer = FX
@@ -3854,7 +3769,6 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     gate.list_pages().await;
     let form = call("mail_send");
 
-    // Access before action, each remembered at medium risk.
     let waiting = gate.ask("first", form);
     let access = host.questions(1).await;
     assert_eq!(
@@ -3875,7 +3789,6 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     host.wait_snap("two saved grants", |s| s.grants.len() == 2)
         .await;
 
-    // The same step again asks nothing.
     let covered = gate.prepare("second", form).await;
     assert!(proceeds(&covered), "{covered}");
     assert!(host.snap().pending_approvals.is_empty());
@@ -3922,7 +3835,6 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
     let refused = gate.claim(&covered, form).await;
     assert_eq!(refused["ok"], GATE["replies"]["refused"]["ok"], "{refused}");
 
-    // And the next one asks again.
     let waiting = gate.ask("third", form);
     host.questions(1).await;
     assert!(host.stop(&chat).await.cancelled);
@@ -3994,7 +3906,6 @@ async fn approval_page_subjects_decide_browser_steps() {
     gate.run("public-again", call("public_page")).await;
     assert!(host.snap().pending_approvals.is_empty());
 
-    // Reading a bank page: high risk, asked each time, nothing to remember.
     for attempt in ["first", "second"] {
         let waiting = gate.ask(attempt, call("bank_page"));
         let question = host.questions(1).await;
@@ -4018,7 +3929,6 @@ async fn approval_page_subjects_decide_browser_steps() {
     }
     assert!(host.snap().grants.is_empty());
 
-    // Acting on the open bank page.
     gate.list_pages().await;
     let waiting = gate.ask("click", call("bank_click"));
     let access = host.questions(1).await;
@@ -4043,7 +3953,6 @@ async fn approval_page_subjects_decide_browser_steps() {
     host.answer(&action, OwnerDecision::Decline);
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
 
-    // A password page asks as well.
     let waiting = gate.ask("vault", call("vault_page"));
     let question = host.questions(1).await;
     assert_eq!(
@@ -4054,7 +3963,6 @@ async fn approval_page_subjects_decide_browser_steps() {
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("declined")));
     assert!(host.snap().grants.is_empty());
 
-    // Each site was named once, however many steps it took.
     let asked = asked.lock().unwrap().clone();
     let mut sites = asked.clone();
     sites.sort();
@@ -4065,7 +3973,6 @@ async fn approval_page_subjects_decide_browser_steps() {
     host.shutdown().await;
 }
 
-/// How many audit rows record a step whose resource EVY could not establish.
 fn unestablished_rows(dir: &Path) -> i64 {
     let db = rusqlite::Connection::open(DataLayout::new(dir).permissions_db()).unwrap();
     db.query_row(
@@ -4101,7 +4008,6 @@ async fn approval_a_page_the_model_cannot_name_goes_ahead() {
     host.shutdown().await;
     assert_eq!(unestablished_rows(&fixture.dir), pages.len() as i64);
 
-    // No namer: even a bank page goes ahead, recorded as not established.
     let fixture = HostFixture::new();
     fixture
         .fakes
@@ -4188,7 +4094,6 @@ async fn approval_a_bank_page_asks_even_when_requested() {
         )
         .await;
     assert_eq!(changed["ok"], GATE["replies"]["refused"]["ok"], "{changed}");
-    // A wrong permit is refused.
     let mut forged = reply.clone();
     forged["permit"] = GATE["claim"]["permit"].clone();
     assert!(claim_refused(
@@ -4196,11 +4101,9 @@ async fn approval_a_bank_page_asks_even_when_requested() {
         reason("wrong_permit")
     ));
     assert!(claimed(&gate.claim(&reply, page).await));
-    // One permit, one dispatch.
     let twice = gate.claim(&reply, page).await;
     assert_eq!(twice["ok"], GATE["replies"]["refused"]["ok"], "{twice}");
 
-    // Confirming one read does not cover the next. That one asks again, at high risk.
     let waiting = gate.ask("open-again", page);
     let question = host.questions(1).await;
     assert_eq!(question.risk, ApprovalRisk::High);
@@ -4240,7 +4143,6 @@ async fn approval_a_request_naming_the_site_covers_its_page() {
     host.shutdown().await;
 }
 
-/// A scripted extractor that records each call.
 fn counted_intent(
     answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
 ) -> (IntentScript, Arc<AtomicUsize>) {
@@ -4355,7 +4257,6 @@ async fn approval_a_failed_extraction_leaves_ordinary_policy() {
             denied(&waiting.await.unwrap().unwrap(), reason("declined")),
             "{why}"
         );
-        // Ordinary work is not blocked either.
         assert!(
             proceeds(&gate.prepare("write", call("workspace_write")).await),
             "{why}"
@@ -4399,7 +4300,6 @@ async fn approval_stop_cancels_an_unfinished_extraction() {
     host.shutdown().await;
 }
 
-/// A classifier that answers each operation with the named fixture prediction.
 fn scripted_classifier(answer: &'static str) -> ClassifierScript {
     Arc::new(move |_inputs| {
         let json = FX.approvals.predictions[answer].to_string();
@@ -4473,8 +4373,6 @@ async fn classifier_adds_a_check_the_table_did_not_need() {
     host.shutdown().await;
 }
 
-/// No answer within the classifier's timeout: the step is decided on the table, and an answer
-/// that comes later changes nothing.
 #[tokio::test]
 async fn classifier_timeout_and_late_answers_leave_the_table() {
     let (script, mut calls) = held_classifier();
@@ -4505,7 +4403,6 @@ async fn classifier_timeout_and_late_answers_leave_the_table() {
     host.shutdown().await;
 }
 
-/// Stop while a step waits for the classifier denies it and cancels the scoring.
 #[tokio::test]
 async fn classifier_stop_while_scoring_denies_the_step() {
     let (script, mut calls) = held_classifier();
@@ -4574,8 +4471,6 @@ async fn classifier_answers_are_matched_by_operation() {
     host.shutdown().await;
 }
 
-/// Without a classifier, or when the packaged one cannot load, the snapshot says so and the
-/// table alone decides: ordinary work goes ahead and sensitive steps still ask.
 #[tokio::test]
 async fn classifier_unavailable_leaves_the_table_in_charge() {
     let missing = tempfile::tempdir().unwrap();
@@ -4673,11 +4568,9 @@ async fn approval_calls_from_another_session_or_turn_are_refused() {
 
     let permitted = gate.prepare("write", write).await;
     assert!(proceeds(&permitted));
-    // A retry of the same call is the same operation.
     let retried = gate.prepare("write", write).await;
     assert_eq!(retried["operation"], permitted["operation"]);
     assert!(host.stop(&chat).await.cancelled);
-    // The turn is over: its permits are void.
     assert!(claim_refused(
         &gate.claim(&permitted, write).await,
         reason("no_active_turn")
@@ -4856,8 +4749,6 @@ async fn approval_shutdown_while_a_question_waits_permits_nothing() {
     );
 }
 
-/// A protected page in a scheduled run waits for an answer nobody gives: the run ends and says
-/// what was left undone.
 #[tokio::test]
 async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() {
     let opts = Opts {
@@ -4942,8 +4833,6 @@ struct Provider {
 }
 
 impl Provider {
-    /// Claims `proceed` for `call` at `gate` and acts only when the claim is granted. Returns
-    /// the claim's answer.
     async fn send(&self, gate: &Gate, proceed: &Value, call: &Value) -> Value {
         let reply = gate.claim(proceed, call).await;
         if claimed(&reply) {
@@ -5074,7 +4963,6 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
     let withdrawn_at = revoked_at().expect("the action grant is withdrawn");
     assert_eq!(recovered(), 0);
 
-    // Off, then on again, over the same data folder.
     for groups in [&fx.native_tools_off, &fx.native_tools_on] {
         let mut host = Host::ready(&fixture.dir, &fixture.fakes, opts(groups)).await;
         let snap = host.snap();
@@ -5094,7 +4982,6 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
         assert!(host.call_tool(pi, &FX.tools.time, json!({})).await.is_ok());
         let listed = host.call_tool(pi, &FX.tools.list, json!({})).await;
         assert_eq!(listed.unwrap(), json!([]), "{groups:?}");
-        // The interrupted send and the cancelled permit cannot be claimed again.
         for (proceed, call) in [(&interrupted, sent), (&permit, unclaimed)] {
             let again = provider.send(&gate, proceed, call).await;
             assert!(
@@ -5104,7 +4991,6 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
         }
         if groups == &fx.native_tools_on {
             gate.list_pages().await;
-            // The kept grant still covers its page.
             assert!(proceeds(&gate.prepare("kept-again", kept).await));
             assert!(host.snap().pending_approvals.is_empty());
             // The withdrawn one does not: the same send is a new operation that asks for the
@@ -5199,7 +5085,6 @@ async fn approval_native_overflow_stops_the_turn_and_rejects_new_work() {
     host.shutdown().await;
 }
 
-/// Core accepted Stop before the agent reported a normal end, and nothing was waiting.
 #[tokio::test]
 async fn approval_a_stop_accepted_before_a_late_normal_end_is_not_committed() {
     let fixture = HostFixture::new();
@@ -5234,10 +5119,6 @@ async fn approval_a_native_request_on_its_own_is_the_owners_choice() {
     host.shutdown().await;
     fixture.assert_intact();
 }
-
-// ---------------------------------------------------------------------------------------------
-// Saved history, through the engine's history queries
-// ---------------------------------------------------------------------------------------------
 
 /// The chat list is served from the moment the engine starts: while startup is held inside the
 /// runtime's prepare, the saved chats of an earlier run on the same data dir are listed.
@@ -5309,8 +5190,6 @@ async fn history_opens_an_unsaved_chat_mid_turn_and_an_unknown_one_as_empty() {
     host.shutdown().await;
 }
 
-/// A saved chat opens with its title and its visible turns in canonical order: a scheduled run,
-/// then my reply, then a peer's turn with tool calls. The list counts those turns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() {
     let fixture = HostFixture::new();
@@ -5476,7 +5355,6 @@ async fn history_abort_awaits_a_held_read_and_refuses_the_queue() {
     history_exit_with_a_held_read(false).await;
 }
 
-/// Dropping every history sender ends only the history worker: prompts still run and commit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_senders_dropped_while_running_leave_prompts_working() {
     let fixture = HostFixture::new();

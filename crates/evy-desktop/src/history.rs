@@ -12,7 +12,6 @@ use evy_host::api::{AuditView, ConversationHistory, ConversationSummary, History
 use gpui::{Context, Task};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
-/// What a view shows when the engine is gone and cannot answer.
 pub fn engine_gone() -> String {
     "EVY closed.".to_owned()
 }
@@ -26,7 +25,6 @@ pub fn permissions(
     answer(rx)
 }
 
-/// Ask for the chat list.
 pub fn list(
     history: &UnboundedSender<HistoryRequest>,
 ) -> impl Future<Output = Result<Vec<ConversationSummary>, String>> + use<> {
@@ -35,7 +33,6 @@ pub fn list(
     answer(rx)
 }
 
-/// Ask for one chat's title and saved turns.
 pub fn open(
     history: &UnboundedSender<HistoryRequest>,
     conversation_id: String,
@@ -52,8 +49,6 @@ async fn answer<T>(rx: oneshot::Receiver<Result<T, String>>) -> Result<T, String
     rx.await.unwrap_or_else(|_| Err(engine_gone()))
 }
 
-/// Send the read `first`, apply its reply to the view on the GPUI thread, and send the follow-up
-/// `apply` returns, until none is due.
 pub fn spawn_reads<V, R, T, F>(
     cx: &mut Context<V>,
     first: R,
@@ -78,7 +73,6 @@ where
     })
 }
 
-/// One view's request bookkeeping (see the module docs).
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -95,7 +89,6 @@ pub struct Requests {
     closed: bool,
 }
 
-/// What a finished request means for the view.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Completion {
     /// The reply belongs to the current generation and may be applied.

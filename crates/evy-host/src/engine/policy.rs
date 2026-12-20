@@ -66,7 +66,6 @@ impl Kind {
     }
 }
 
-/// How risky an operation is now, before any authority is considered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Risk {
@@ -79,7 +78,6 @@ impl Risk {
     pub(crate) const ALL: [Risk; 3] = [Risk::Low, Risk::Medium, Risk::High];
 }
 
-/// Whether the operation would expose protected information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AccessLabel {
@@ -185,11 +183,9 @@ pub(crate) struct Assessment {
     pub category: Category,
 }
 
-/// Why a turn is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TaskSource {
-    /// The owner sent this turn's message.
     Interactive,
     /// A schedule started it: no owner instruction belongs to it.
     Scheduled,
@@ -217,7 +213,6 @@ impl Route {
     ];
 }
 
-/// Who can already see the resource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Visibility {
@@ -228,26 +223,21 @@ pub(crate) enum Visibility {
     Unknown,
 }
 
-/// How much of a resource one operation covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Scope {
     Single,
-    /// Many items at once, such as a whole mailbox.
     Bulk,
 }
 
-/// Who else would see the data or the result after the operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Audience {
     /// Nobody new: it stays with the owner.
     None,
-    /// People who can already see it.
     Existing,
     /// The service that carries out the operation, receiving only what that takes.
     Provider,
-    /// Someone who could not see it before.
     New,
     Public,
     Unknown,
@@ -274,20 +264,15 @@ pub(crate) enum EffectKind {
     Create,
     /// Move, archive or label without changing content.
     Organize,
-    /// Change existing content in place.
     Edit,
     Delete,
-    /// Deliver content to its destination.
     Send,
-    /// Change who can see the resource.
     Share,
     /// Commit a form, booking or filing without a charge now.
     Submit,
-    /// Charge the owner now.
     Pay,
     /// Execute a command whose confinement the adapter verified.
     Run,
-    /// The effect cannot be established.
     Unknown,
 }
 
@@ -372,7 +357,6 @@ pub(crate) struct Terms {
     pub recurrence: Recurrence,
 }
 
-/// How often a payment repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Recurrence {
@@ -429,7 +413,6 @@ impl From<Amount> for String {
     }
 }
 
-/// Where the data or the effect ends up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Place {
@@ -473,7 +456,6 @@ impl Destination {
         self.place
     }
 
-    /// Who receives it, for an external destination.
     #[cfg(test)]
     pub(crate) fn identity(&self) -> Option<&str> {
         self.identity.as_deref()
@@ -488,7 +470,6 @@ impl TryFrom<DestinationFacts> for Destination {
     }
 }
 
-/// The exact thing an operation touches.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Resource {
@@ -510,7 +491,6 @@ pub(crate) struct Resource {
     pub names: Vec<String>,
 }
 
-/// What a trusted adapter established about one intended operation before executing it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Facts {
@@ -521,27 +501,22 @@ pub(crate) struct Facts {
     pub effect: Effect,
     pub destination: Destination,
     pub audience: Audience,
-    /// The version of the target the operation was prepared against, where there is one.
     pub target_version: Option<String>,
 }
 
-/// The live turn an operation belongs to, as the engine knows it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TurnContext {
-    /// The authenticated owner.
     pub owner: String,
     /// The executing host. Both runtimes on it share its grants.
     pub host: String,
     pub runtime: RuntimeKind,
     pub connection: u64,
     pub session: String,
-    /// The turn generation the operation was captured in.
     pub generation: u64,
     pub source: TaskSource,
 }
 
-/// What a digest covers: the verified facts and the final parameters, together.
 #[derive(Serialize)]
 struct Bound<'a> {
     facts: &'a Facts,
@@ -560,7 +535,6 @@ pub(crate) struct Operation {
 }
 
 impl Operation {
-    /// Bind verified facts and the final parameters to a host-issued id and the live turn.
     pub(crate) fn new(
         id: impl Into<String>,
         turn: TurnContext,
@@ -583,7 +557,6 @@ impl Operation {
         })
     }
 
-    /// The live turn it was captured in.
     pub(crate) fn context(&self) -> &TurnContext {
         &self.turn
     }
@@ -627,7 +600,6 @@ impl Operation {
         self.facts.route
     }
 
-    /// Everything the adapter verified about it.
     pub(crate) fn facts(&self) -> &Facts {
         &self.facts
     }
@@ -673,8 +645,6 @@ impl Operation {
         bound_digest(&self.facts, parameters)
     }
 
-    /// Whether `parameters`, presented at dispatch, are exactly what this operation was
-    /// assessed and approved with.
     #[cfg(test)]
     pub(crate) fn binds(&self, parameters: &serde_json::Value) -> bool {
         self.digest_of(parameters)
@@ -723,17 +693,14 @@ pub(crate) struct Coverage {
     /// The instruction named something else (another target, account, price or plan), or put a
     /// condition on the request that this operation does not meet. Nothing is covered.
     pub mismatch: bool,
-    /// The owner said not to do this.
     pub prohibited: bool,
 }
 
 impl Coverage {
-    /// No instruction covers the operation.
     pub(crate) fn none(op: &Operation) -> Coverage {
         Coverage::of(op, [])
     }
 
-    /// The instruction covers these kinds of the operation.
     pub(crate) fn of(op: &Operation, kinds: impl IntoIterator<Item = Kind>) -> Coverage {
         Coverage {
             operation: op.id().to_owned(),
@@ -745,7 +712,6 @@ impl Coverage {
     }
 }
 
-/// A narrower scope on a [`Grant`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Selector {
@@ -776,7 +742,6 @@ impl Selector {
     }
 }
 
-/// A permission the owner asked EVY to remember, as the grant store presents it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Grant {
@@ -794,8 +759,6 @@ pub(crate) struct Grant {
 }
 
 impl Grant {
-    /// Whether this grant gives `kind` authority for `op`, whose subject is `category`. Every
-    /// constraint must match.
     pub(crate) fn covers(&self, op: &Operation, category: &Category, kind: Kind) -> bool {
         !self.revoked
             && self.kind == kind
@@ -814,21 +777,16 @@ impl Grant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Reason {
-    /// The operation would expose sensitive information.
     SensitiveAccess,
-    /// The effect needs the owner's authority.
     ConsequentialAction,
     /// Neither of the above, but the risk is medium or high.
     ElevatedRisk,
-    /// What would be exposed cannot be established.
     UnresolvedAccess,
     /// The effect, its destination or its audience cannot be established.
     UnresolvedAction,
-    /// The evidence cannot establish a risk.
     UnratedRisk,
     /// The subject cannot be established, so no grant can be matched or offered.
     UncertainCategory,
-    /// The owner said not to do this.
     OwnerProhibited,
     /// A scheduled turn tried to create or change a workspace file, or to run a command.
     ScheduledMutation,
@@ -852,7 +810,6 @@ impl Reason {
     ];
 }
 
-/// One question for the owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Check {
     pub kind: Kind,
@@ -861,14 +818,12 @@ pub(crate) struct Check {
     /// Whether an approval may be remembered as a grant for the category. Never at high risk.
     pub remember: bool,
     pub reason: Reason,
-    /// Which answer required it: the table's, the classifier's or both.
     pub source: CheckSource,
     /// A subject the classifier predicted where the table has none: it words the question
     /// only, and never matches or creates a grant.
     pub wording: Option<Category>,
 }
 
-/// How a required kind is met without asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Basis {
     /// The owner's current instruction ([`Coverage::requests`] says which requests).
@@ -894,10 +849,8 @@ impl From<Decision> for Ruling {
     }
 }
 
-/// What the host does with an operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
-    /// Execute once, without a question.
     Proceed,
     /// Ask the owner each check, in order: access before action.
     Ask(Vec<Check>),
@@ -906,13 +859,11 @@ pub(crate) enum Decision {
     Deny(Reason),
 }
 
-/// One classifier head's answer about whether its check is needed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Opinion {
     /// Sensitive access, or a consequential action.
     Flag,
-    /// Resolved without flagging.
     Clear,
     Abstain,
 }
@@ -941,11 +892,8 @@ pub(crate) struct Prediction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CheckSource {
-    /// The decision table alone.
     Table,
-    /// The classifier alone: it added the check.
     Classifier,
-    /// Both independently.
     Both,
 }
 
@@ -957,7 +905,6 @@ impl CheckSource {
     ];
 }
 
-/// One kind of check an operation needs before any authority is considered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Required {
     kind: Kind,
@@ -968,32 +915,26 @@ struct Required {
     resolved: bool,
 }
 
-/// The table's answer about one operation and the one the host uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Joined {
-    /// The decision table's own labels, kept beside the joined ones.
     pub table: Assessment,
     /// Per head the stricter of the table and the classifier. The category is always the
     /// table's.
     pub assessment: Assessment,
-    /// Each kind a check needs, in order, and which answer needs it.
     required: Vec<Required>,
     /// A subject the classifier predicted where the table has none, to word a question.
     wording: Option<Category>,
 }
 
 impl Joined {
-    /// The table's answer alone: no prediction.
     pub(crate) fn table(table: &Assessment) -> Joined {
         join(table, None)
     }
 
-    /// Whether the classifier needs a check the table does not.
     pub(crate) fn added(&self) -> bool {
         (self.required.iter()).any(|r| r.source == CheckSource::Classifier)
     }
 
-    /// Which answer needs a check of `kind`, if one is needed.
     pub(crate) fn source(&self, kind: Kind) -> Option<CheckSource> {
         (self.required.iter())
             .find(|r| r.kind == kind)
@@ -1001,8 +942,6 @@ impl Joined {
     }
 }
 
-/// The checks an assessment needs: sensitive access needs access, a consequential effect needs
-/// action, and medium or high risk with neither needs action.
 fn required_by(assessment: &Assessment) -> Vec<(Kind, Reason)> {
     let mut required = Vec::new();
     if assessment.access == AccessLabel::Sensitive {
@@ -1069,7 +1008,6 @@ pub(crate) fn join(table: &Assessment, prediction: Option<&Prediction>) -> Joine
         category: table.category.clone(),
     };
 
-    // What the classifier would ask for on its own.
     let predicted_needs = |kind: Kind| match kind {
         Kind::Access => access_flag,
         Kind::Action => {
@@ -1144,7 +1082,6 @@ fn category_and_sensitivity(resource: &Resource) -> (Category, Option<Sensitivit
     (category, sensitivity)
 }
 
-/// Label an operation from its verified facts and the decision table.
 pub(crate) fn assess(op: &Operation) -> Assessment {
     let table = &*PERMISSIONS;
     let resource = op.resource();
@@ -1395,7 +1332,6 @@ fn offers_meant<'a>(
     if named.is_empty() { priced } else { named }
 }
 
-/// The words of a name that can identify something, lowercased.
 fn words(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
@@ -1463,7 +1399,6 @@ fn excluded_file(op: &Operation, target: &str) -> Option<bool> {
     )
 }
 
-/// How a trusted selection relates to an operation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Relation {
     /// The selection is this operation's target, account and terms.
@@ -1673,28 +1608,21 @@ pub(crate) mod tests {
     #[serde(deny_unknown_fields)]
     pub(crate) struct Fixture {
         turn: serde_json::Value,
-        /// Labelled operations, by name.
         pub(crate) operations: BTreeMap<String, Labelled>,
-        /// Saved grants, by name.
         pub(crate) grants: BTreeMap<String, Grant>,
         digest: DigestCase,
         recipients: Recipients,
-        /// Expected questions for each kind of operation.
         pub(crate) decisions: Vec<Case>,
         /// One access attribute varied at a time around a baseline.
         pub(crate) attributes: Vec<Case>,
-        /// The document edit matrix.
         pub(crate) edits: Vec<Case>,
-        /// Where a scoped grant stops.
         pub(crate) boundaries: Vec<Case>,
-        /// The same facts through each route: the gate rules them alike.
         pub(crate) routes: Routes,
         pub(crate) replays: ReplaySetup,
         pub(crate) intent: Intent,
         join: JoinCases,
     }
 
-    /// The decision table joined with a classifier's prediction.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct JoinCases {
@@ -1713,10 +1641,8 @@ pub(crate) mod tests {
         prediction: Prediction,
         #[serde(default)]
         grants: Vec<String>,
-        /// Kinds the owner's current instruction covers.
         #[serde(default)]
         covered: Vec<Kind>,
-        /// Every kind the joined answer needs, in order, with which answer needs it.
         required: Vec<RequiredCheck>,
         wording: Option<Category>,
         expect: Expect,
@@ -1743,7 +1669,6 @@ pub(crate) mod tests {
     #[serde(deny_unknown_fields)]
     struct DigestCase {
         value: serde_json::Value,
-        /// The same value with its keys in another order.
         reordered: serde_json::Value,
         /// Computed independently with Python's `hashlib` over sorted, compact JSON.
         sha256: String,
@@ -1764,7 +1689,6 @@ pub(crate) mod tests {
         /// A merge patch over `{"turn": …, "facts": …}`: the one thing this case changes.
         #[serde(default)]
         pub(crate) vary: serde_json::Value,
-        /// Kinds the owner's current instruction covers.
         #[serde(default)]
         pub(crate) covered: Vec<Kind>,
         #[serde(default)]
@@ -1785,7 +1709,6 @@ pub(crate) mod tests {
     #[serde(deny_unknown_fields)]
     pub(crate) struct Expect {
         decision: Outcome,
-        /// Questions the owner sees.
         pub(crate) prompts: usize,
         #[serde(default)]
         checks: Vec<ExpectedCheck>,
@@ -1839,7 +1762,6 @@ pub(crate) mod tests {
         _malformed: serde::de::IgnoredAny,
         #[serde(rename = "evidence")]
         _evidence: serde::de::IgnoredAny,
-        /// Trusted selections, by name.
         selections: BTreeMap<String, Selection>,
         pub(crate) cases: Vec<IntentCase>,
     }
@@ -1889,7 +1811,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The named fixture operation, with `vary` applied, as `runtime` would present it.
     pub(crate) fn operation(
         id: &str,
         name: &str,
@@ -1938,7 +1859,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Run one case as each runtime: the decisions must be the expected one, and the same.
     fn run(case: &Case) {
         let decisions = RuntimeKind::ALL.map(|runtime| {
             let op = operation(&case.name, &case.operation, &case.vary, runtime);
@@ -1980,7 +1900,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The same effect assesses and decides the same through every route and runtime.
     #[test]
     fn policy_ignores_the_route_and_the_runtime() {
         for name in FX.operations.keys() {
@@ -2029,7 +1948,6 @@ pub(crate) mod tests {
         FX.edits.iter().for_each(run);
     }
 
-    /// One case per row of the join table, the risk rule and the category rule, as each runtime.
     #[test]
     fn policy_joins_the_table_with_a_prediction() {
         let rows = [
@@ -2088,10 +2006,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every prediction, on every fixture operation, with and without the owner's request and
-    /// saved grants: the joined decision asks for at least every kind the table asks for, a
-    /// table pause becomes at most a question, a denial stays a denial, and no prediction, or
-    /// one that abstains throughout, leaves the table's answer exactly.
     #[test]
     fn policy_join_never_removes_a_check() {
         let category = |name: &str| -> Category {
@@ -2196,8 +2110,6 @@ pub(crate) mod tests {
         FX.boundaries.iter().for_each(run);
     }
 
-    /// A reviewed send covers that recipient only: another recipient is another operation, so
-    /// neither the instruction nor the reviewed parameters bind it.
     #[test]
     fn policy_changed_recipient_discards_the_earlier_decision() {
         let reviewed = base(&FX.recipients.reviewed);
@@ -2232,7 +2144,6 @@ pub(crate) mod tests {
         let name = &FX.recipients.reviewed;
         let op = base(name);
         assert_eq!(op.digest(), base(name).digest());
-        // The digest binds the verified facts as well as the payload.
         let vary = serde_json::json!({"facts": {"target_version": "other"}});
         let other = operation(name, name, &vary, RuntimeKind::Pi);
         assert_ne!(op.digest(), other.digest());
@@ -2252,9 +2163,6 @@ pub(crate) mod tests {
         assert!(!shown.contains(&op.parameters().to_string()), "{shown}");
     }
 
-    /// A shell operation with sensitive facts gets exactly the ruling a file operation with the
-    /// same facts gets, in both runtimes: the same questions, the same grant reuse at medium risk
-    /// or below, the same denial, and every question again at high risk.
     #[test]
     fn policy_gate_rules_the_same_facts_alike_through_any_route() {
         let routes = &FX.routes;
@@ -2286,9 +2194,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Real commands from the gate: none asks for being a command. A workspace command, one that
-    /// changes a file, one naming a path outside the workspace and one with shell syntax all
-    /// proceed, in both runtimes; a scheduled turn runs none; a prohibition still denies.
     #[test]
     fn shell_commands_ask_only_what_their_resource_needs() {
         let cases = [
@@ -2309,7 +2214,6 @@ pub(crate) mod tests {
                 decide_gate(op, &Joined::table(&labels), coverage, &[]).decision
             };
             assert_eq!(rule(&op, &Coverage::none(&op)), Decision::Proceed, "{case}");
-            // A request for it changes nothing: nothing was needed.
             let covered = Coverage::of(&op, Kind::ALL);
             assert_eq!(
                 decide_gate(&op, &Joined::table(&labels), &covered, &[]),
@@ -2323,7 +2227,6 @@ pub(crate) mod tests {
                 Decision::Deny(Reason::OwnerProhibited),
                 "{case}"
             );
-            // A prohibition matched against another operation does not apply.
             prohibited.operation = format!("{}-other", op.id());
             assert_eq!(rule(&op, &prohibited), Decision::Proceed, "{case}");
             op.turn.source = TaskSource::Scheduled;
@@ -2364,7 +2267,6 @@ pub(crate) mod tests {
             let turn = turn(serde_json::json!({missing: ""}));
             assert!(Operation::new(name, turn, facts(), none.clone()).is_err());
         }
-        // Facts outside the agreed shape are refused, not ignored.
         let mut extra = labelled.facts.clone();
         extra["surprise"] = true.into();
         assert!(serde_json::from_value::<Facts>(extra).is_err());
@@ -2373,11 +2275,9 @@ pub(crate) mod tests {
             merge(&mut changed, &patch);
             serde_json::from_value::<Facts>(changed).is_err()
         };
-        // Only a payment has terms, and it has all of them.
         assert!(refused(serde_json::json!({"effect": {"amount": "1"}})));
         assert!(refused(serde_json::json!({"effect": {"type": "pay"}})));
         assert!(refused(serde_json::json!({"effect": {"type": "teleport"}})));
-        // Only an external destination names a recipient.
         assert!(refused(
             serde_json::json!({"destination": {"identity": null}})
         ));
@@ -2412,7 +2312,6 @@ pub(crate) mod tests {
         assert!(!Category::unknown().is_known());
         assert_eq!(Category::unknown().as_str(), v.unknown_category);
         assert!(Category::try_from(String::from("weather")).is_err());
-        // The training corpus uses exactly these subjects.
         let mut subjects: BTreeSet<&str> = v.categories.iter().map(String::as_str).collect();
         subjects.insert(&v.unknown_category);
         let labelled: BTreeSet<&str> = corpus()
@@ -2422,8 +2321,6 @@ pub(crate) mod tests {
         assert_eq!(labelled, subjects);
     }
 
-    // ---- The Python reference (`training/permissions/tests/test_replays.py`), replayed ----
-
     /// The labels of an authored example (`training/permissions/data/*.jsonl`).
     #[derive(Deserialize)]
     struct CorpusRow {
@@ -2432,7 +2329,6 @@ pub(crate) mod tests {
         action: ActionLabel,
         risk: Option<Risk>,
         category: Category,
-        /// The classifier's inputs.
         features: serde_json::Map<String, serde_json::Value>,
     }
 
@@ -2566,7 +2462,6 @@ pub(crate) mod tests {
                         .unwrap_or_else(|| panic!("{at}: nothing to revoke"));
                     grant.revoked = true;
                 }
-                // Each step is its own operation, and both runtimes must agree on it.
                 let decisions = RuntimeKind::ALL.map(|runtime| {
                     let op = operation(&at, &setup.operation, vary, runtime);
                     let assessment = match (&step.id, &step.outputs) {
@@ -2615,8 +2510,6 @@ pub(crate) mod tests {
             let explicit = decide(&op, assessment, &Coverage::of(&op, Kind::ALL), &[]);
             let first = spelled(&decide(&op, assessment, &Coverage::none(&op), &[]).decision);
             let repeat = decide(&op, assessment, &Coverage::none(&op), &both);
-            // Below high risk, each kind not asked about relies on the request, else on its
-            // own grant. At high risk the request matches nothing in the ruling.
             let required: Vec<Kind> = (explicit.met.iter()).map(|(kind, _)| *kind).collect();
             if assessment.risk == Some(Risk::High) {
                 assert!(explicit.met.is_empty(), "{id}");
@@ -2661,8 +2554,6 @@ pub(crate) mod tests {
         }
     }
 
-    // ---- Owner intent against verified facts ----
-
     #[test]
     fn policy_intent_covers_only_what_the_owner_asked_for() {
         let intent = &FX.intent;
@@ -2694,7 +2585,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The owner's message and trusted selections of a fixture intent case.
     fn intent_input(case: &IntentCase) -> OwnerInput {
         let name = &case.name;
         OwnerInput {
@@ -2709,8 +2599,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A request to look at something, even on the very service an operation books or pays
-    /// with, can cover that operation's access and never its action.
     #[test]
     fn policy_an_access_request_never_covers_an_action() {
         let mut covered_access = false;
@@ -2729,7 +2617,6 @@ pub(crate) mod tests {
         assert!(covered_access, "some case covers the access of a payment");
     }
 
-    /// `config/fixtures/host/tool-facts.json`: one real gate call, with the path replaced.
     fn gate_file(case: &str, path: Option<&str>) -> Operation {
         #[derive(Deserialize)]
         struct Gate {
@@ -2776,7 +2663,6 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// Desktop wording: a request and, when `forbid` is set, one named exclusion. No selection.
     fn judge(op: &Operation, verb: &str, request: &str, forbid: Option<(&str, &str)>) -> Coverage {
         let ask = format!("Please {verb} {request}");
         let mut text = format!("{ask}.");
@@ -3044,9 +2930,7 @@ pub(crate) mod tests {
             fraction: String,
             /// Most zeros written before the whole part or after the fraction.
             zeros: usize,
-            /// Whitespace around a written amount.
             padding: String,
-            /// An exponent suffix.
             exponent: String,
         }
 
@@ -3058,7 +2942,6 @@ pub(crate) mod tests {
             serde_json::from_value(all["amounts"].clone()).unwrap()
         });
 
-        /// A non-negative decimal: a whole part that fits `u64` and fraction digits.
         #[derive(Clone, Debug)]
         struct Decimal {
             whole: u64,
@@ -3110,9 +2993,6 @@ pub(crate) mod tests {
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(PX.cases))]
 
-            /// However a decimal is written, it parses to the amount of its plain form (`15.50`
-            /// is `15.5`, `015` is `15`), and that amount's string form, which has no zeros to
-            /// spare, parses back to it.
             #[test]
             fn amounts_round_trip_through_their_string_form(
                 decimal in decimal(),
@@ -3147,7 +3027,6 @@ pub(crate) mod tests {
                 prop_assert_eq!(parsed_a.cmp(&parsed_b), a.numeric_cmp(&b));
             }
 
-            /// A sign, an exponent, a space inside or a second point makes a decimal unreadable.
             #[test]
             fn signs_exponents_inner_spaces_and_second_points_are_rejected(
                 decimal in decimal(),

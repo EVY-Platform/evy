@@ -18,7 +18,6 @@ fn age_secs(ms: i64, now_ms: i64) -> u64 {
     Duration::from_millis(elapsed).as_secs()
 }
 
-/// The largest age unit that fits in `secs` (the smallest unit when none does), and its count.
 fn age_unit(secs: u64) -> (&'static AgeUnit, u64) {
     let units = &formatting().age.units;
     let unit = units
@@ -44,7 +43,6 @@ pub fn relative_time(ms: i64, now_ms: i64) -> String {
     unit.compact.replace("{n}", &n.to_string())
 }
 
-/// Month label and day of the month ("Dec 3", UTC).
 pub fn short_date(ms: i64) -> String {
     let f = formatting();
     let date = TimeZone::UTC.to_datetime(utc(ms));
@@ -74,12 +72,10 @@ pub fn timestamp(ms: i64, now_ms: i64) -> String {
         .replace("{ago}", &ago(ms, now_ms))
 }
 
-/// First characters of a host ID.
 pub fn short_id(id: &str) -> &str {
     evy_host::config::short_id(id)
 }
 
-/// Digits grouped from the right (`1,234`).
 pub fn thousands(n: u64) -> String {
     let grouping = &formatting().thousands;
     let digits = n.to_string();
@@ -155,7 +151,6 @@ mod tests {
 
     use super::*;
 
-    /// Expected values (`config/fixtures/desktop/format.json`).
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {

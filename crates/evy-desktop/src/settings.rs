@@ -20,7 +20,6 @@ use gpui_kit::component::ThemeMode;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-/// `config/desktop.json`.
 pub const DESKTOP_JSON: &str = include_str!("../../../config/desktop.json");
 
 static PACKAGED: LazyLock<DesktopSettings> = LazyLock::new(|| {
@@ -40,12 +39,10 @@ pub fn desktop() -> &'static DesktopSettings {
     &PACKAGED
 }
 
-/// The settings installed in one app by [`crate::init_with`].
 pub(crate) struct Installed(pub(crate) &'static DesktopSettings);
 
 impl Global for Installed {}
 
-/// The settings the views of this app read: the installed snapshot, else the packaged one.
 pub fn current(cx: &App) -> &'static DesktopSettings {
     cx.try_global::<Installed>()
         .map_or_else(desktop, |installed| installed.0)
@@ -73,8 +70,6 @@ pub struct DesktopSettings {
     #[serde(skip)]
     os: Os,
 }
-
-// ---- window ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,7 +104,6 @@ pub struct PointSetting {
 pub struct PlacementSettings {
     pub positions: u32,
     pub step: PointSetting,
-    /// The window's origin is kept at or beyond this on both axes.
     pub origin_floor: f32,
 }
 
@@ -117,16 +111,13 @@ pub struct PlacementSettings {
 #[serde(deny_unknown_fields)]
 pub struct TitlebarSettings {
     pub appears_transparent: bool,
-    /// The app's own header strips move the window.
     pub app_owns_drag: bool,
     pub traffic_light_position: PointSetting,
 }
 
-/// Window chrome gestures on the header strips.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChromeSettings {
-    /// Clicks that fit the window to its display.
     pub fit_click_count: usize,
     /// The press a window drag may start from (not the later clicks of a multi-click).
     pub drag_click_count: usize,
@@ -134,9 +125,6 @@ pub struct ChromeSettings {
     pub drag_threshold: Pixels,
 }
 
-// ---- menus and key bindings -----------------------------------------------------------------------
-
-/// The app actions a key binding or menu item can trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppAction {
@@ -175,9 +163,6 @@ pub struct MenuItemSetting {
     pub action: AppAction,
 }
 
-// ---- theme ----------------------------------------------------------------------------------------
-
-/// Styles shared by every view. Each value has several consumers; a view picks the step it needs.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeSettings {
@@ -187,15 +172,12 @@ pub struct ThemeSettings {
     /// Monospace face for ids, paths and the log. The file names one face per OS.
     pub mono_font: String,
     pub text: TextSizes,
-    /// The spacing scale for paddings, margins and gaps, in rems of the normal text size.
     #[serde(rename = "spacing_rems")]
     pub spacing: Spacing,
     pub radii: Radii,
-    /// Every border, and the visible line of a divider.
     pub border_width: Pixels,
     pub line_heights: LineHeights,
     pub control: ControlSettings,
-    /// Diameter of a status dot (chat header, peers).
     pub status_dot: Pixels,
 }
 
@@ -203,19 +185,14 @@ pub struct ThemeSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Palette {
-    /// Window background (chat).
     #[serde(deserialize_with = "color")]
     pub background: Hsla,
-    /// Sidebar, debug panel, composer.
     #[serde(deserialize_with = "color")]
     pub panel: Hsla,
-    /// Hover, inputs, selected rows.
     #[serde(deserialize_with = "color")]
     pub elevated: Hsla,
-    /// Selected sidebar row, active segment.
     #[serde(deserialize_with = "color")]
     pub selected: Hsla,
-    /// My messages.
     #[serde(deserialize_with = "color")]
     pub bubble: Hsla,
     #[serde(deserialize_with = "color")]
@@ -244,7 +221,6 @@ pub struct Palette {
     pub scrollbar_track: Hsla,
 }
 
-/// Text selection highlight.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SelectionSetting {
@@ -271,36 +247,27 @@ impl SelectionSetting {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextSizes {
-    /// Secondary labels, monospace values, the log and reply tags.
     pub small: Pixels,
     /// The theme's base font size and the window's rem: titles, rows and body text.
     pub normal: Pixels,
-    /// Message text in the chat.
     pub message: Pixels,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Radii {
-    /// Reply tags and switcher segments.
     pub small: Pixels,
-    /// The kit theme's radius, sidebar rows, new chat, header controls, peer cards and notices.
     pub medium: Pixels,
-    /// The composer and my message bubbles.
     pub large: Pixels,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineHeights {
-    /// Debug panel fields and the log.
     pub small: Pixels,
-    /// My messages and EVY's replies.
     pub message: Pixels,
 }
 
-/// Compact controls: sidebar rows, new chat and the debug toggle share the height; the switcher
-/// segments and the debug toggle share the padding.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlSettings {
@@ -329,44 +296,32 @@ pub struct Spacing {
     pub xxxl: Rems,
 }
 
-// ---- layout ---------------------------------------------------------------------------------------
-
 /// Column widths and the header band, in logical pixels (the root view does arithmetic on them).
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutSettings {
-    /// Height of the header row (title bar area); the sidebar top and debug header match it.
     pub header_height: f32,
     pub sidebar: PanelWidth,
     pub debug_panel: PanelWidth,
-    /// Chat column kept between the sidebar and the debug panel.
     pub min_chat_width: f32,
     /// The drag handle beside the sidebar, and the one beside the debug panel. Its visible line
     /// is the theme's border width.
     pub divider_width: f32,
-    /// Readable width of the message column and composer.
     pub content_max_width: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PanelWidth {
-    /// Width until I drag its divider.
     pub width: f32,
-    /// Narrowest it still shows its content usefully.
     pub min_width: f32,
 }
 
-// ---- views ----------------------------------------------------------------------------------------
-
-/// What the theme does not cover in each view: positions, hit targets, behaviour and one-off
-/// sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SidebarSettings {
     /// Room left of the host name for the traffic lights.
     pub titlebar_leading_inset: Pixels,
-    /// The "+" glyph.
     pub new_chat_icon_size: Pixels,
 }
 
@@ -379,12 +334,10 @@ pub struct ChatSettings {
     pub bubble_max_width_fraction: f32,
     /// The message box grows from `min` to `max` lines, then scrolls.
     pub composer_lines: ComposerLines,
-    /// "Ask EVY anything."
     pub empty_title_size: Pixels,
     pub approval: ApprovalSettings,
 }
 
-/// The permission question above the composer and the permissions panel.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalSettings {
@@ -393,13 +346,11 @@ pub struct ApprovalSettings {
     pub max_height_fraction: f32,
     /// Tallest the permissions panel gets, as a fraction of the chat column.
     pub panel_max_height_fraction: f32,
-    /// The label column of the effect (recipient, message, amount).
     pub fact_label_width: Pixels,
     /// A question that just appeared ignores clicks this long, so a click meant for the question
     /// it replaced cannot answer it.
     #[serde(rename = "arm_delay_ms", deserialize_with = "millis")]
     pub arm_delay: Duration,
-    /// How often the remaining time is redrawn while a question waits.
     #[serde(rename = "countdown_tick_ms", deserialize_with = "millis")]
     pub countdown_tick: Duration,
 }
@@ -414,20 +365,14 @@ pub struct ComposerLines {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DebugPanelSettings {
-    /// Log lines kept in memory and shown.
     pub log_cap: usize,
     /// A panel scrolled to within this of its end follows new log lines.
     pub follow_threshold: Pixels,
-    /// How long "Copied" replaces "Copy my host ID".
     #[serde(rename = "copy_feedback_ms", deserialize_with = "millis")]
     pub copy_feedback: Duration,
-    /// The key column of a key and value row.
     pub field_key_width: Pixels,
-    /// The level column of the log.
     pub log_level_width: Pixels,
 }
-
-// ---- formatting -----------------------------------------------------------------------------------
 
 /// Text formats. Templates name their placeholders in braces; times are UTC.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -456,7 +401,6 @@ pub struct FormattingSettings {
 pub struct AgeSettings {
     /// Ascending.
     pub units: Vec<AgeUnit>,
-    /// The sidebar shows the date instead from this age on.
     pub compact_date_after_secs: u64,
 }
 
@@ -473,7 +417,6 @@ pub struct AgeUnit {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThousandsSettings {
-    /// Digits per group.
     pub group: usize,
     pub separator: String,
 }
@@ -481,7 +424,6 @@ pub struct ThousandsSettings {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DurationFormat {
-    /// Durations from this many milliseconds on are shown in seconds.
     pub seconds_from_ms: u64,
     pub seconds_decimals: usize,
     /// `{n}` milliseconds.
@@ -502,17 +444,13 @@ pub struct CountdownFormat {
     pub seconds: String,
 }
 
-// ---- process --------------------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShutdownSettings {
-    /// Longest the app waits for the engine to finish shutting down before it quits anyway.
     #[serde(rename = "cap_ms", deserialize_with = "millis")]
     pub cap: Duration,
 }
 
-/// The tokio runtime the engine runs on, beside GPUI's main thread.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EngineRuntimeSettings {
@@ -522,8 +460,6 @@ pub struct EngineRuntimeSettings {
     #[serde(rename = "shutdown_timeout_ms", deserialize_with = "millis")]
     pub shutdown_timeout: Duration,
 }
-
-// ---- parsing --------------------------------------------------------------------------------------
 
 fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     u64::deserialize(d).map(Duration::from_millis)
@@ -538,7 +474,6 @@ fn color<'de, D: Deserializer<'de>>(d: D) -> Result<Hsla, D::Error> {
     parse_color(&text).map_err(serde::de::Error::custom)
 }
 
-/// `#rrggbb` (opaque) or `#rrggbbaa`.
 fn parse_color(text: &str) -> Result<Hsla> {
     let hex = text
         .strip_prefix('#')
@@ -571,7 +506,6 @@ impl DesktopSettings {
         Ok(settings)
     }
 
-    /// The OS these settings were parsed for.
     fn host_os(&self) -> OperatingSystem {
         // GPUI calls this system `Mac`; the config key is `macos`.
         match self.os {
@@ -580,9 +514,6 @@ impl DesktopSettings {
         }
     }
 
-    /// Positive sizes, durations and counts, minimums within their defaults, well-formed key
-    /// chords with no chord bound twice and a binding for every hinted action, and templates.
-    /// Errors name the setting.
     pub fn validate(&self) -> Result<()> {
         self.window.validate()?;
         self.validate_bindings_and_menus()?;
@@ -920,7 +851,6 @@ fn parse_keys(keys: &str, os: OperatingSystem) -> Result<Vec<Keystroke>> {
     Ok(chords)
 }
 
-/// A binding's chords as GPUI spells them for `os`, separated by a space.
 fn canonical_keys(keys: &str, os: OperatingSystem) -> Result<String> {
     Ok(parse_keys(keys, os)?
         .iter()

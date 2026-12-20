@@ -151,7 +151,6 @@ impl Templates {
     }
 }
 
-/// Fields the shared settings own must not be in a template.
 fn reject_owned(value: &Value, owned: &[&str], what: &str) -> Result<()> {
     for key in owned {
         if value.get(key).is_some() {
@@ -221,7 +220,6 @@ pub fn legacy_identity(kind: RuntimeKind) -> RuntimeIdentity {
     }
 }
 
-/// The local settings key holding a runtime's identity digest.
 pub fn identity_key(kind: RuntimeKind) -> String {
     format!("{}{}", SESSIONS.identity_setting_prefix, kind.as_str())
 }
@@ -398,13 +396,10 @@ mod tests {
         overridden: Case,
         punctuated_models: Vec<String>,
         tool_server: ToolCase,
-        /// A model other than the packaged one.
         other_model: String,
-        /// The effort both profiles request on packaged settings.
         reasoning_effort: String,
         /// Context overrides that change rendered profiles but never a runtime's identity.
         presentation_only: Vec<std::collections::BTreeMap<String, String>>,
-        /// The digest each runtime records for its packaged identity.
         identity_digests: std::collections::BTreeMap<String, String>,
         legacy_identity_digests: std::collections::BTreeMap<String, String>,
     }
@@ -549,8 +544,6 @@ mod tests {
         assert!(!pi.settings_json.contains(&server.name));
     }
 
-    /// With the files group on, Pi loads the gate from its staged path (and still names no
-    /// default tool), and Hermes enables the file toolset before EVY's server.
     #[test]
     fn a_gate_adds_the_extension_and_the_toolsets() {
         let f = fixture().native_tools;
@@ -584,7 +577,6 @@ mod tests {
         assert_eq!(hermes[policy::hermes_allowlist_key()], json!([]));
     }
 
-    /// Hermes' own question must outlast EVY's wait for the owner.
     #[test]
     fn hermes_approvals_outlast_the_approval_deadline() {
         let wait = Settings::defaults().tools().prepare_wait;
@@ -637,8 +629,6 @@ mod tests {
         }
     }
 
-    /// Pi and Hermes request the same reasoning effort, for the packaged and any other model,
-    /// and Pi's own reasoning capability flag stays as its template sets it.
     #[test]
     fn both_profiles_request_the_shared_reasoning_effort() {
         let f = fixture();

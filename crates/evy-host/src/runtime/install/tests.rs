@@ -103,7 +103,6 @@ fn message(name: &str) -> &'static str {
     &F.messages[name]
 }
 
-/// A download server for the fixture's archives, counting what it serves.
 struct Server {
     url: String,
     served: Arc<AtomicUsize>,
@@ -183,8 +182,6 @@ impl Server {
         self.served.load(Ordering::SeqCst)
     }
 
-    /// The fixture's toolchain and recipe pointed at this server, with `adjust` applied to the
-    /// recipe.
     fn plan(&self, adjust: impl FnOnce(&mut Value)) -> Plan {
         let values = [
             ("SERVER", self.url.as_str()),
@@ -211,7 +208,6 @@ fn installer(installs: &Path) -> Installer {
     Installer::new(installs, &Settings::defaults()).with_host(HostEnvironment::from_vars(vars))
 }
 
-/// The recipe's step environment sets `name` to `value`.
 fn set_env(recipe: &mut Value, name: &str, value: &str) {
     recipe["environment"]["set"][name] = Value::String(value.to_owned());
 }
@@ -257,7 +253,6 @@ async fn an_install_is_built_verified_and_reused() {
     assert!(dir.join(&TOOLCHAIN.layout.marker).is_file());
     assert_eq!(server.served(), F.expected.downloads);
 
-    // A finished install is used as is.
     let again = installer
         .ensure(&plan, &ProgressSink::discard())
         .await
@@ -329,7 +324,6 @@ async fn an_interrupted_or_failed_install_is_rebuilt() {
     let installs = tempfile::tempdir().unwrap();
     let installer = installer(installs.path());
 
-    // A step fails: its output is in the error and nothing is left.
     let failing = server.plan(|recipe| {
         set_env(recipe, &F.failing_mode.variable, &F.failing_mode.value);
     });
@@ -402,7 +396,6 @@ async fn a_changed_install_is_refused_before_activation() {
         .unwrap();
     let dir = installed.dir().to_path_buf();
 
-    // Another commit than the pinned one.
     std::fs::write(dir.join("COMMIT"), &F.changed_commit).unwrap();
     let error = installer.locate(&plan).unwrap_err().to_string();
     assert!(error.contains(message("pins")), "{error}");
@@ -411,7 +404,6 @@ async fn a_changed_install_is_refused_before_activation() {
         .await
         .unwrap();
 
-    // Another installed version than the pinned one.
     let stamp = F
         .expected
         .stamp_file
@@ -420,7 +412,6 @@ async fn a_changed_install_is_refused_before_activation() {
     let error = installer.locate(&plan).unwrap_err().to_string();
     assert!(error.contains(message("pins")), "{error}");
 
-    // A marker for other inputs.
     installer
         .ensure(&plan, &ProgressSink::discard())
         .await

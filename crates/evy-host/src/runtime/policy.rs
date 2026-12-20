@@ -64,25 +64,21 @@ const PI_GATE: &str = include_str!("../../../../runtimes/pi/evy-approval.ts");
 const HERMES_GATE: &str = include_str!("../../../../runtimes/hermes/evy_policy.py");
 const NATIVE_TOOLS_JSON: &str = include_str!("../../../../config/runtimes/native_tools.json");
 
-/// A set of native tools switched on together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolGroup {
     /// Read, write, edit and search files in the workspace.
     Files,
-    /// Run commands.
     Shell,
     /// Drive the owner's own browser.
     Browser,
 }
 
-/// `config/runtimes/native_tools.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
     /// Each group's built-in tools, by runtime. The browser group is [`BrowserRules::tools`].
     groups: BTreeMap<ToolGroup, BTreeMap<RuntimeKind, Vec<String>>>,
-    /// How the shell group's commands run.
     commands: CommandRules,
     /// Every built-in tool of each runtime: refused by the gate unless its group is on.
     builtin_tools: BTreeMap<RuntimeKind, Vec<String>>,
@@ -144,7 +140,6 @@ struct MarkRules {
     macos_file_flavor: i32,
 }
 
-/// Where `kind` keeps the mark of what its commands leave running.
 pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
     let rules = &CATALOG.commands.mark;
     process::MarkPlace {
@@ -257,12 +252,10 @@ impl Catalog {
     }
 }
 
-/// Whether `tool` is named like a browser server's tool.
 fn is_browser_tool(tool: &str) -> bool {
     super::browser::tools_prefixes().any(|prefix| tool.starts_with(prefix))
 }
 
-/// Refuses duplicate groups.
 pub(crate) fn check_groups(kind: RuntimeKind, groups: &[ToolGroup]) -> Result<()> {
     let mut seen = BTreeSet::new();
     for group in groups {
@@ -291,7 +284,6 @@ pub fn tools(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
     out
 }
 
-/// The built-in tools of `kind` the gate refuses: every one `groups` do not enable.
 pub fn blocked(kind: RuntimeKind, groups: &[ToolGroup]) -> Vec<String> {
     let enabled = tools(kind, groups);
     CATALOG.builtin_tools[&kind]
@@ -309,17 +301,14 @@ pub(crate) fn hermes_toolsets(groups: &[ToolGroup]) -> Vec<String> {
         .collect()
 }
 
-/// Hermes' `approvals.mode` the profile must keep.
 pub(crate) fn hermes_approvals_mode() -> &'static str {
     &CATALOG.hermes.approvals_mode
 }
 
-/// The Hermes profile key of saved command exceptions.
 pub(crate) fn hermes_allowlist_key() -> &'static str {
     &CATALOG.hermes.allowlist_key
 }
 
-/// `kind`'s packaged gate source.
 fn source(kind: RuntimeKind) -> &'static str {
     match kind {
         RuntimeKind::Pi => PI_GATE,
@@ -327,12 +316,10 @@ fn source(kind: RuntimeKind) -> &'static str {
     }
 }
 
-/// The packaged source's digest (hex SHA-256).
 fn digest(kind: RuntimeKind) -> String {
     install::sha256_hex(source(kind).as_bytes())
 }
 
-/// How a runtime's gate reaches the host's permission route.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GateEndpoint {
     url: String,
@@ -446,7 +433,6 @@ impl StagedPolicy {
         &self.dir
     }
 
-    /// The gate source the runtime loads.
     pub fn source(&self) -> PathBuf {
         self.dir.join(&CATALOG.staging.sources[&self.kind])
     }
@@ -497,7 +483,6 @@ impl StagedPolicy {
         Ok(())
     }
 
-    /// Writes this launch's gate file (owner-only) after checking the gate is intact.
     fn write_credential(&self, launch: &GateConfig) -> Result<()> {
         self.verify()?;
         let bytes = serde_json::to_vec(launch).context("encoding the gate file")?;
@@ -555,9 +540,7 @@ struct GateConfig {
     workspace: String,
     /// The policy directory: the gate refuses to run if it can write it.
     policy_dir: String,
-    /// The enabled native tools.
     tools: Vec<String>,
-    /// How a command runs.
     commands: CommandEnvironment,
     /// The built-in tools refused without asking.
     blocked: Vec<String>,
@@ -583,7 +566,6 @@ struct GateConfig {
     browser: Option<BrowserGate>,
 }
 
-/// What a gate needs for the browser tools.
 #[derive(Debug, Serialize)]
 struct BrowserGate {
     /// The browser's MCP server: Pi's gate starts it (Hermes' profile names it).
@@ -592,7 +574,6 @@ struct BrowserGate {
     tools: Vec<String>,
     /// The tools whose reply lists the open pages: the gate sends that reply with `complete`.
     reply_tools: Vec<String>,
-    /// The most characters of a reply it sends.
     reply_chars: usize,
 }
 
@@ -667,20 +648,17 @@ pub(crate) struct Activation {
 }
 
 impl Activation {
-    /// The variable that tells the runtime where its gate file is.
     pub fn env(&self) -> (String, String) {
         self.policy.env()
     }
 }
 
-/// What a launch tells its gate beyond the endpoint and the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GateLaunch {
     /// The workspace the file tools may reach, and where every command starts.
     pub workspace: PathBuf,
     /// Hermes: the program its launcher runs as.
     pub program: Option<String>,
-    /// How a command runs.
     pub commands: CommandEnvironment,
     /// The browser's MCP server for this launch, when the browser group is on and it resolved
     /// ([`super::browser::launch_groups`]). Without it the browser group stays off.
@@ -704,7 +682,6 @@ pub(crate) struct CommandEnvironment {
 }
 
 impl CommandEnvironment {
-    /// The same environment, with `mark` on every command.
     pub fn marked(mut self, mark: CommandMark) -> CommandEnvironment {
         self.mark = Some(mark);
         self
@@ -830,8 +807,6 @@ mod tests {
         }
     }
 
-    /// The packaged settings enable the file tools, the shell and the browser; validation refuses
-    /// duplicates, an empty list turns native tools off, and a test can leave one group out.
     #[test]
     fn files_the_shell_and_the_browser_are_on_by_default() {
         let settings = Settings::defaults();
@@ -867,8 +842,6 @@ mod tests {
         }
     }
 
-    /// A command takes the owner's own `HOME` and `PATH`, and none of the runtime's launch
-    /// variables or the gate file's.
     #[test]
     fn a_command_runs_with_the_owners_home_and_path() {
         let host = HostEnvironment::from_vars(
@@ -909,9 +882,6 @@ mod tests {
         }
     }
 
-    /// The command mark is the one variable EVY adds: neither an owner's variable nor a runtime's
-    /// own; its file is next to the runtime's process record, its descriptor one every shell
-    /// takes; and the gate file carries it.
     #[test]
     fn every_command_carries_the_launchs_mark() {
         let (_dir, layout) = layout();
@@ -948,7 +918,6 @@ mod tests {
         }
     }
 
-    /// Every built-in tool a group does not enable is refused, and the enabled ones are not.
     #[test]
     fn blocked_tools_are_the_builtins_left_off() {
         for kind in RuntimeKind::ALL {
@@ -1002,7 +971,6 @@ mod tests {
                     .unwrap()
                     .ends_with(&digest(kind)[..CATALOG.staging.digest_chars])
             );
-            // Staging again keeps the same directory.
             assert_eq!(stage(&layout, kind).unwrap(), policy);
         }
         // Each runtime keeps its own gate.
@@ -1013,8 +981,6 @@ mod tests {
         assert_eq!(names.len(), RuntimeKind::ALL.len());
     }
 
-    /// The gate directory is sealed (readable, not writable), its files owner-only, and the
-    /// runtime is told the real path of its gate file.
     #[test]
     fn the_gate_is_sealed_and_its_credential_owner_only() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1035,15 +1001,12 @@ mod tests {
             assert_eq!(variable, CATALOG.staging.config_variable);
             assert_eq!(Path::new(&path), policy.credential());
             assert!(policy.credential().is_file());
-            // Staging again and a new credential keep it sealed.
             stage(&layout, kind).unwrap();
             activate_with(&layout, kind, &[ToolGroup::Files], Some(&endpoint())).unwrap();
             assert_eq!(mode(policy.dir()), files.sealed_dir_mode);
         }
     }
 
-    /// A modified, extended, replaced or missing gate is never activated, and staging again
-    /// restores it.
     #[test]
     fn a_tampered_or_missing_gate_is_not_activated() {
         let (_dir, layout) = layout();
@@ -1081,7 +1044,6 @@ mod tests {
         assert!(!go(), "missing");
     }
 
-    /// No group or no endpoint: nothing is staged, mounted or written.
     #[test]
     fn nothing_is_activated_without_a_group_and_an_endpoint() {
         let (_dir, layout) = layout();
@@ -1091,7 +1053,6 @@ mod tests {
         assert!(!layout.policies_dir().exists());
     }
 
-    /// The gate file holds the route's own protocol names, the endpoint and the rules.
     #[test]
     fn the_gate_file_speaks_the_routes_protocol() {
         for kind in RuntimeKind::ALL {
@@ -1133,8 +1094,6 @@ mod tests {
         }
     }
 
-    /// The browser group enables the browser server's tools: never a built-in tool, and no
-    /// Hermes toolset of its own.
     #[test]
     fn the_browser_group_names_only_the_servers_tools() {
         for kind in RuntimeKind::ALL {
@@ -1146,8 +1105,6 @@ mod tests {
         assert!(hermes_toolsets(&[ToolGroup::Browser]).is_empty());
     }
 
-    /// A catalog whose browser group names a built-in tool, or whose built-in tools take a
-    /// browser server's prefix, is refused.
     #[test]
     fn the_catalog_keeps_browser_and_builtin_tools_apart() {
         let mut catalog: Value = serde_json::from_str(NATIVE_TOOLS_JSON).unwrap();
@@ -1169,8 +1126,6 @@ mod tests {
         assert!(load(&catalog).is_err());
     }
 
-    /// With the browser group and its server, the gate learns the server, its tools and which
-    /// replies it sends back; without the server the group stays off.
     #[test]
     fn the_gate_file_names_the_browser_server_only_with_the_group() {
         for kind in RuntimeKind::ALL {
@@ -1198,7 +1153,6 @@ mod tests {
             );
             assert!(!browser["reply_tools"].as_array().unwrap().is_empty());
             assert_eq!(browser["reply_chars"], CATALOG.browser.reply_chars);
-            // The built-in list stays the built-in tools.
             assert_eq!(
                 config["tools"],
                 serde_json::json!(tools(kind, &[ToolGroup::Files]))
@@ -1228,7 +1182,6 @@ mod tests {
         }
     }
 
-    /// The credential never shows in logs.
     #[test]
     fn the_endpoint_debug_hides_the_credential() {
         let endpoint = endpoint();

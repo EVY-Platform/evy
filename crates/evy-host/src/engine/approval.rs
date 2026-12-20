@@ -65,18 +65,9 @@ use crate::tools::permissions::{
     PrepareReply,
 };
 
-// ---------------------------------------------------------------------------------------------
-// Owner-facing text
-// ---------------------------------------------------------------------------------------------
-
 mod view;
 use view::TEXT;
 
-// ---------------------------------------------------------------------------------------------
-// Turn-local state
-// ---------------------------------------------------------------------------------------------
-
-/// What the owner asked for in this turn, as far as extraction got.
 #[derive(Default)]
 pub(super) enum Intent {
     /// Nothing was extracted: a scheduled turn, an input too large, or extraction failed or ran
@@ -104,7 +95,6 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// The approval state of the active turn.
 #[derive(Default)]
 pub(super) struct Approvals {
     ops: Vec<GateOp>,
@@ -133,12 +123,10 @@ impl std::fmt::Debug for Approvals {
 }
 
 impl Approvals {
-    /// The questions the snapshot shows, oldest first.
     pub(super) fn views(&self) -> Vec<ApprovalView> {
         self.questions.iter().map(|q| q.view.clone()).collect()
     }
 
-    /// The earliest question deadline.
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.questions.iter().map(|q| q.deadline).min()
     }
@@ -153,8 +141,6 @@ impl Approvals {
             .collect()
     }
 
-    /// Whether held operation `id` has all it waits for: the owner's request read, its site's
-    /// subject and the classifier's answer.
     fn ready(&self, id: &str) -> bool {
         !matches!(self.intent, Intent::Pending)
             && (self.op(id))
@@ -170,7 +156,6 @@ impl Approvals {
     }
 }
 
-/// One gate call of this turn. Its facts live in `op`.
 struct GateOp {
     op: Operation,
     /// Set while a browser step waits for its site's subject. The page's address and title stay
@@ -179,7 +164,6 @@ struct GateOp {
     staged: Vec<NewGrant>,
     tool: String,
     tool_call_id: String,
-    /// The decision table's labels.
     assessment: policy::Assessment,
     /// Set while the local classifier scores this operation. Dropped on retirement, which
     /// cancels it.
@@ -194,7 +178,6 @@ struct GateOp {
 }
 
 impl GateOp {
-    /// Still waiting for its site's subject or for the classifier.
     fn waits(&self) -> bool {
         self.naming.is_some() || self.scoring.is_some()
     }
@@ -205,7 +188,6 @@ enum OpState {
     Held {
         reply: oneshot::Sender<PrepareReply>,
     },
-    /// Waiting for the owner.
     Asking {
         reply: oneshot::Sender<PrepareReply>,
         /// Checks still to answer, the one asked first.
@@ -225,10 +207,11 @@ enum OpState {
     },
 }
 
-/// What a question decides.
 enum Asks {
-    /// One check of one gate operation.
-    Check { op: String, check: Check },
+    Check {
+        op: String,
+        check: Check,
+    },
     /// An independent ACP request. Its option IDs never confer gate authority.
     Native {
         key: RequestKey,
@@ -283,18 +266,12 @@ pub(super) fn selection(selected: PromptSelection) -> Option<Selection> {
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// The engine's side
-// ---------------------------------------------------------------------------------------------
-
-/// How a gate operation ends without running.
 enum Refuse {
     Deny(String),
     Pause(String),
 }
 
 impl Audit {
-    /// A decision about the whole operation, from `source` without asking the owner.
     fn decided(category: Category, source: Source, verdict: Verdict, reason: AuditReason) -> Audit {
         Audit {
             kind: None,
@@ -306,7 +283,6 @@ impl Audit {
         }
     }
 
-    /// A question about `check`, or the owner's answer to it.
     fn prompted(check: &Check, verdict: Verdict) -> Audit {
         Audit {
             kind: Some(check.kind),
@@ -421,7 +397,6 @@ impl Core {
         self.permissions.as_ref()
     }
 
-    /// Record an audit event; a failure is logged and changes nothing already decided.
     fn audit(&self, op: &Operation, event: &Audit) {
         if let Some(store) = self.store()
             && let Err(e) = store.record_decision(op, event, now_ms())
@@ -433,7 +408,6 @@ impl Core {
         }
     }
 
-    /// The owner's saved grants in plain words, for the snapshot.
     pub(super) fn refresh_grants(&mut self) -> bool {
         let owner = self.owner();
         let views = self
@@ -449,10 +423,6 @@ impl Core {
         }
         true
     }
-
-    // -----------------------------------------------------------------------------------------
-    // Gate calls
-    // -----------------------------------------------------------------------------------------
 
     pub(super) fn on_permission(&mut self, request: ExecutorRequest) {
         match request {
@@ -491,8 +461,6 @@ impl Core {
         }
     }
 
-    /// The turn context a call from `runtime` in `generation` for `session` belongs to, if
-    /// that is the live turn.
     fn live_context(
         &self,
         runtime: RuntimeKind,
@@ -632,7 +600,6 @@ impl Core {
         self.decide_if_ready(&id);
     }
 
-    /// Decide held operation `id` once it has all it waits for.
     fn decide_if_ready(&mut self, id: &str) {
         if (self.turn.as_ref()).is_some_and(|t| t.approvals.ready(id)) {
             self.decide_operation(id);
@@ -755,7 +722,6 @@ impl Core {
         true
     }
 
-    /// Decide a held operation.
     fn decide_operation(&mut self, id: &str) {
         if !self.gate_waiting(id) {
             return;
@@ -799,8 +765,6 @@ impl Core {
         }
         let ruling = policy::decide_gate(op, &joined, &coverage, &grants);
 
-        // The authority behind every required kind not left to ask, and the owner's requests
-        // it spends.
         let Ruling { decision, met } = ruling;
         let spends: Vec<usize> = (coverage.requests.iter())
             .filter(|(kind, _)| met.contains(&(*kind, Basis::Request)))
@@ -869,7 +833,6 @@ impl Core {
         }
     }
 
-    /// Hold gate operation `id` until the owner answers `checks`; `authority` covers the rest.
     fn ask_operation(&mut self, id: &str, checks: Vec<Check>, authority: Vec<(Kind, Authority)>) {
         let Some(turn) = self.turn.as_mut() else {
             return;
@@ -896,7 +859,6 @@ impl Core {
         self.ask_next(id);
     }
 
-    /// End a gate operation without running it.
     fn close_operation(&mut self, id: &str, refuse: Refuse, audit: Option<Audit>) {
         let answer = refuse.reply();
         let Some(turn) = self.turn.as_mut() else {
@@ -1029,7 +991,6 @@ impl Core {
         }
     }
 
-    /// Ask the owner about the first remaining check of gate operation `id`.
     fn ask_next(&mut self, id: &str) {
         if !self.gate_waiting(id) {
             return;
@@ -1181,7 +1142,6 @@ impl Core {
         }
     }
 
-    /// Record what a gate observed. Returns whether it was recorded.
     fn on_complete(&mut self, request: CompleteRequest) -> bool {
         self.learn_pages(&request);
         if self.memory_only.remove(&request.operation) {
@@ -1214,7 +1174,6 @@ impl Core {
         }
     }
 
-    /// After a browser step of this turn: the addresses its call opened and its reply lists.
     fn learn_pages(&mut self, request: &CompleteRequest) {
         let Some(gate) = (self.turn.as_ref()).and_then(|t| t.approvals.op(&request.operation))
         else {
@@ -1233,10 +1192,6 @@ impl Core {
             request.reply.as_deref(),
         );
     }
-
-    // -----------------------------------------------------------------------------------------
-    // Native challenges
-    // -----------------------------------------------------------------------------------------
 
     pub(super) fn on_native_request(&mut self, request: PermissionRequest) {
         let max = self.config.settings.engine().approvals.limits.max_pending;
@@ -1275,7 +1230,6 @@ impl Core {
         }
     }
 
-    /// The runtime stopped waiting for `key` (it was answered `cancelled`).
     pub(super) fn on_native_withdrawn(&mut self, key: &RequestKey) {
         let Some(turn) = self.turn.as_mut() else {
             return;
@@ -1290,10 +1244,6 @@ impl Core {
             approvals.interrupted = true;
         }
     }
-
-    // -----------------------------------------------------------------------------------------
-    // The owner's answers
-    // -----------------------------------------------------------------------------------------
 
     pub(super) fn resolve_permission(&mut self, key: &ApprovalKey, decision: OwnerDecision) {
         let Some(turn) = self.turn.as_mut() else {
@@ -1313,7 +1263,6 @@ impl Core {
             .iter()
             .any(|c| c.decision == decision)
         {
-            // Not one of the offered choices: the question stays open.
             return;
         }
         let question = approvals.questions.remove(at);
@@ -1436,10 +1385,6 @@ impl Core {
         };
         self.emit(Event::GrantRevoked { grant, outcome });
     }
-
-    // -----------------------------------------------------------------------------------------
-    // The local classifier
-    // -----------------------------------------------------------------------------------------
 
     /// Load the classifier the engine was given, off the loop. Until it is ready, and for good
     /// if it fails, the decision table alone decides.
@@ -1610,10 +1555,6 @@ impl Core {
         self.decide_if_ready(id);
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Intent
-    // -----------------------------------------------------------------------------------------
-
     /// Keep what the owner wrote in the interactive turn, to read when its first native step
     /// arrives ([`begin_intent`](Self::begin_intent)).
     ///
@@ -1732,11 +1673,6 @@ impl Core {
         }
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Deadlines and lifetime
-    // -----------------------------------------------------------------------------------------
-
-    /// Too many questions at once: stop the turn and deny everything still waiting.
     pub(super) fn overflow(&mut self) {
         self.log.warn(
             Component::Engine,
@@ -1749,7 +1685,6 @@ impl Core {
         );
     }
 
-    /// Expire every question whose deadline passed, which stops the turn.
     pub(super) fn expire_approvals(&mut self) {
         let now = Instant::now();
         let expired = self
@@ -1771,8 +1706,6 @@ impl Core {
         );
     }
 
-    /// Stop the turn over its questions: it ends with `error` (unless it already has one),
-    /// everything still waiting is denied with `reason`, and the turn is cancelled.
     fn stop_over_questions(&mut self, error: &str, reason: &str, code: Code) {
         if let Some(turn) = self.turn.as_mut() {
             turn.approvals.interrupted = true;
@@ -1784,7 +1717,6 @@ impl Core {
         self.cancel_turn();
     }
 
-    /// Gates that hung up while waiting: their operations end, and their questions with them.
     pub(super) fn on_gate_left(&mut self) {
         let left: Vec<String> = self.turn.as_ref().map_or_default(|turn| {
             (turn.approvals.ops.iter())

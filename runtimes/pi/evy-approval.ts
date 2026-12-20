@@ -86,7 +86,6 @@ type Config = {
 		mark?: { variable: string; value: string; prefix: string };
 	};
 	blocked: string[];
-	/** The browser tools, when their group is on. */
 	browser?: {
 		server: {
 			name: string;
@@ -140,10 +139,6 @@ function loadConfig(): Config {
 	return config;
 }
 
-// ---------------------------------------------------------------------------------------------
-// The permission route
-// ---------------------------------------------------------------------------------------------
-
 async function ask(
 	config: Config,
 	verb: string,
@@ -165,7 +160,6 @@ async function ask(
 	return answer as Record<string, unknown>;
 }
 
-/** The text for a refusal EVY explained with `reason`. */
 function refusal(config: Config, reason: unknown): string {
 	const m = config.gate.messages;
 	return typeof reason === "string" && config.protocol.unavailable_reasons.includes(reason) ? m.unavailable : m.denied;
@@ -175,10 +169,6 @@ function refusal(config: Config, reason: unknown): string {
 function same(a: unknown, b: unknown): boolean {
 	return JSON.stringify(a) === JSON.stringify(b);
 }
-
-// ---------------------------------------------------------------------------------------------
-// Workspace confinement
-// ---------------------------------------------------------------------------------------------
 
 const C = fs.constants;
 
@@ -444,10 +434,6 @@ export function commandEnvironment(config: Config, base: NodeJS.ProcessEnv): Nod
 function markedCommand(config: Config, command: string): string {
 	return (config.commands.mark?.prefix ?? "") + command;
 }
-
-// ---------------------------------------------------------------------------------------------
-// The gate
-// ---------------------------------------------------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
 	let config: Config;

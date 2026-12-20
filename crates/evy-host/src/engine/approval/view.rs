@@ -44,7 +44,6 @@ pub(super) struct ApprovalText {
 pub(super) struct Questions {
     /// Reading a web page whose subject is protected.
     pub page: QuestionText,
-    /// Acting on one.
     pub page_action: QuestionText,
     pub overwrite: QuestionText,
     pub access: QuestionText,
@@ -111,7 +110,6 @@ pub(super) static TEXT: LazyLock<ApprovalText> = LazyLock::new(|| {
     )
 });
 
-/// The file's own name, as the overwrite question shows it.
 fn file_name(path: &str) -> &str {
     Path::new(path)
         .file_name()
@@ -128,7 +126,6 @@ fn approval_risk(risk: Risk) -> ApprovalRisk {
     }
 }
 
-/// `text` cut to at most `max` bytes on a character boundary.
 #[expect(
     clippy::string_slice,
     reason = "the loop above stops on a char boundary"

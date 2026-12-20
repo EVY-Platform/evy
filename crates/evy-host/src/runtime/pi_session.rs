@@ -238,7 +238,6 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    /// `config/fixtures/host/pi_session.json`.
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -315,12 +314,9 @@ mod tests {
     fn matches_golden() {
         let out = render_golden();
         assert_eq!(out, GOLDEN);
-        // Deterministic.
         assert_eq!(out, render_golden());
     }
 
-    /// A turn that used tools reaches Pi as two text messages: the tool record is in the
-    /// request and the assistant message is the reply alone.
     #[test]
     fn tool_calls_stay_out_of_the_assistant_message() {
         let f = crate::runtime::tests::tool_history();
@@ -366,7 +362,6 @@ mod tests {
         let id = mc["id"].as_str().unwrap();
         assert_eq!(id.len(), syn.entry_id_hex_chars);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
-        // Another session gets other ids.
         let other = render(&syn.other_session_id, &FX.cwd, model(&syn.model), &[], 0);
         let mc2: Value = serde_json::from_str(other.lines().nth(1).unwrap()).unwrap();
         assert_ne!(mc2["id"], mc["id"]);

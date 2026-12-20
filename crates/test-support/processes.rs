@@ -35,7 +35,6 @@ impl RuntimeGuard {
         processes_under(&self.roots)
     }
 
-    /// None of this test's runtime processes is left.
     pub async fn assert_none_left(&self) {
         // A stopped runtime's last children may still be exiting for a moment.
         let deadline = Instant::now() + TIMING.timeout();
@@ -65,7 +64,6 @@ impl Drop for RuntimeGuard {
     }
 }
 
-/// Makes a sealed directory writable again, as the owner could.
 pub fn unseal_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let mode = evy_host::contracts::FILES.private_dir_mode;
@@ -87,8 +85,6 @@ pub fn signal_under(roots: &[PathBuf], signal: i32) {
     }
 }
 
-/// Ends every process working inside `roots`: SIGTERM, up to `grace` for them to exit, then
-/// SIGKILL to whatever is left.
 pub async fn end_processes_under(roots: &[PathBuf], grace: Duration) {
     signal_under(roots, libc::SIGTERM);
     let deadline = Instant::now() + grace;

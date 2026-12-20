@@ -64,7 +64,6 @@ pub use operational::{
 pub use os::{Os, PerOs};
 pub use timing::Timing;
 
-/// Everything a host needs to start. Built by the desktop CLI (or tests).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostConfig {
     /// Display name (`--name`), shown in the window title and sent to peers.
@@ -97,7 +96,6 @@ pub struct HostConfig {
 }
 
 impl HostConfig {
-    /// A host on packaged defaults: no environment overrides.
     pub fn new(name: impl Into<String>, data_dir: impl Into<PathBuf>) -> Self {
         HostConfig {
             name: name.into(),
@@ -114,7 +112,6 @@ impl HostConfig {
         }
     }
 
-    /// Use a resolved snapshot (from [`Settings::resolve`]).
     #[must_use]
     pub fn with_settings(mut self, settings: Settings) -> Self {
         self.settings = Arc::new(settings);
@@ -175,12 +172,10 @@ pub(crate) struct ClassifierSettings {
 }
 
 impl ClassifierSettings {
-    /// The library folder for a host whose data directory is `data_dir`.
     pub(crate) fn library_dir(&self, data_dir: &Path) -> PathBuf {
         data_dir.join(&self.library)
     }
 
-    /// A nonempty library path and a nonzero timeout and queue.
     pub fn validate(&self) -> Result<()> {
         if self.library.as_os_str().is_empty() {
             bail!("the classifier library path must not be empty");
@@ -195,11 +190,9 @@ impl ClassifierSettings {
     }
 }
 
-/// Limits of the MCP tool server and of the private permission route beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToolSettings {
     pub limits: limits::ToolLimits,
-    /// How long a request body may take to arrive.
     pub body_wait: Duration,
     /// How long a call waits for the engine: an MCP tool call, and a gate's `claim` or
     /// `complete`.
@@ -210,7 +203,6 @@ pub(crate) struct ToolSettings {
     pub prepare_wait: Duration,
 }
 
-/// Host defaults that do not depend on the model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostSettings {
     name: String,
@@ -242,7 +234,6 @@ impl HostSettings {
     }
 }
 
-/// Everything about the model and the Ollama service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelSettings {
     id: String,
@@ -261,7 +252,6 @@ pub struct ModelSettings {
     not_installed: String,
 }
 
-/// Timings of the model manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelTiming {
     /// Bound for short calls (`/api/version`, `/api/tags`, `/api/ps`).
@@ -278,7 +268,6 @@ pub struct ModelTiming {
 }
 
 impl ModelSettings {
-    /// The Ollama model both runtimes use.
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -289,12 +278,10 @@ impl ModelSettings {
         &self.id
     }
 
-    /// The reasoning effort both runtime profiles request.
     pub(crate) fn reasoning_effort(&self) -> &str {
         &self.reasoning_effort
     }
 
-    /// The origin EVY's own requests use.
     pub fn ollama(&self) -> &OllamaOrigin {
         &self.ollama
     }
@@ -309,7 +296,6 @@ impl ModelSettings {
         self.ollama_context
     }
 
-    /// Context window Pi plans for.
     pub fn pi_context(&self) -> u64 {
         self.pi_context
     }
@@ -348,7 +334,6 @@ impl ModelSettings {
 }
 
 impl Settings {
-    /// Packaged defaults for this build's OS, with no environment at all.
     pub fn defaults() -> Settings {
         Self::defaults_for(Os::current().expect("this operating system is supported"))
     }
@@ -360,7 +345,6 @@ impl Settings {
         Self::resolve_for(os, &Environment::empty()).expect("packaged defaults are valid")
     }
 
-    /// Packaged defaults for this build's OS, with per-host timings and limits.
     pub fn defaults_with(adjust: impl FnOnce(&mut Operational)) -> Result<Self> {
         Self::resolve_with(Os::current()?, &Environment::empty(), adjust)
     }
@@ -371,12 +355,10 @@ impl Settings {
         Self::resolve_for(Os::current()?, env)
     }
 
-    /// [`Settings::resolve`] for a chosen OS, so a test can assert both platforms here.
     pub fn resolve_for(os: Os, env: &Environment) -> Result<Settings> {
         Self::resolve_with(os, env, |_| {})
     }
 
-    /// Apply per-host adjustments before deriving any of the component settings for `os`.
     pub(crate) fn resolve_with(
         os: Os,
         env: &Environment,
@@ -453,7 +435,6 @@ impl Settings {
             native_tools: HOST.native_tools.clone(),
         };
         settings.validate().map_err(|e| {
-            // Name the variables that feed the failed check.
             anyhow!(
                 "{e:#} (check {} and {})",
                 name(EnvTarget::OllamaContextLength),
@@ -463,8 +444,6 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Check the tool bind address, the native tool groups, the classifier
-    /// and the model context budgets.
     pub fn validate(&self) -> Result<()> {
         let m = &self.model;
         for (kind, groups) in &self.native_tools {
@@ -538,12 +517,10 @@ impl Settings {
         &self.views.hermes
     }
 
-    /// The permission classifier.
     pub(crate) fn classifier(&self) -> &ClassifierSettings {
         &self.classifier
     }
 
-    /// The shared timing every view is derived from.
     pub fn timing(&self) -> &Timing {
         &self.timing
     }
@@ -586,7 +563,6 @@ impl Settings {
         self.tools
     }
 
-    /// The sync socket for a fixed `--sync-port`.
     pub fn fixed_sync_bind(&self, port: u16) -> SocketAddr {
         SocketAddr::new(self.views.sync.fixed_port_bind, port)
     }
@@ -633,7 +609,6 @@ fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<Path
     Ok(base.join(HOST.data_dir.relative_to_home.get(os)))
 }
 
-/// The model manager's timings.
 fn model_timing(t: &Timing) -> ModelTiming {
     ModelTiming {
         request_timeout: t.request_timeout,
@@ -645,7 +620,6 @@ fn model_timing(t: &Timing) -> ModelTiming {
     }
 }
 
-/// The tool server's limits and waits.
 fn tool_settings(o: &Operational) -> ToolSettings {
     ToolSettings {
         limits: o.limits.tools,
@@ -655,7 +629,6 @@ fn tool_settings(o: &Operational) -> ToolSettings {
     }
 }
 
-/// Parse a `--peer-addr` value: `<host id>=<ip:port>`.
 pub fn parse_peer_addr(s: &str) -> Result<(String, SocketAddr)> {
     let (id, addr) = s
         .split_once('=')
@@ -671,7 +644,6 @@ pub fn parse_peer_addr(s: &str) -> Result<(String, SocketAddr)> {
     Ok((id.to_string(), addr))
 }
 
-/// Paths inside a data directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataLayout {
     root: PathBuf,
@@ -686,7 +658,6 @@ impl DataLayout {
         }
     }
 
-    /// `runtimes/installs/`: the pinned runtime installs.
     pub fn installs_dir(&self) -> PathBuf {
         self.installs.clone().unwrap_or_else(|| {
             self.root
@@ -723,7 +694,6 @@ impl DataLayout {
         self.logs_dir().join(&HOST.layout.ollama_log)
     }
 
-    /// `runtimes/<kind>/`.
     pub(crate) fn runtime_dir(&self, kind: RuntimeKind) -> PathBuf {
         self.root.join(&HOST.layout.runtimes).join(kind.as_str())
     }
@@ -766,7 +736,6 @@ impl DataLayout {
         self.root.join(&HOST.layout.permissions)
     }
 
-    /// `permissions/permissions.sqlite3`: grants, operation records and audit history.
     pub fn permissions_db(&self) -> PathBuf {
         self.permissions_dir().join(&HOST.layout.permissions_db)
     }
@@ -777,7 +746,6 @@ impl DataLayout {
         self.root.join(&HOST.layout.policies)
     }
 
-    /// Create the root, `logs/`, every runtime folder and the owner-only permission directory.
     pub(crate) fn create_dirs(&self) -> Result<()> {
         let mounts = self.runtime_folders();
         for dir in [self.root.clone(), self.logs_dir()].iter().chain(&mounts) {
@@ -786,18 +754,15 @@ impl DataLayout {
         create_private_dir(&self.permissions_dir())
     }
 
-    /// Take the single-process lock (`host.lock`). See `HostLock::acquire`.
     pub fn lock(&self) -> Result<HostLock> {
         HostLock::acquire(&self.lock_file())
     }
 
-    /// Load `secret.key`, or create it (mode 0600) if missing.
     pub fn load_or_create_secret_key(&self) -> Result<SecretKey> {
         load_or_create_secret_key(&self.secret_key())
     }
 }
 
-/// Create a directory only the owner may enter, or tighten one that already exists.
 pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -921,7 +886,6 @@ pub fn host_id(key: &SecretKey) -> String {
     key.public().to_string()
 }
 
-/// First 8 chars of a host ID (log prefixes).
 pub fn short_id(host_id: &str) -> &str {
     host_id.get(..8).unwrap_or(host_id)
 }
@@ -934,7 +898,6 @@ mod tests {
 
     use super::*;
 
-    /// `config/fixtures/host/config.json`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -952,7 +915,6 @@ mod tests {
         data_dir: PathBuf,
         host_name: String,
         paths: LayoutPaths,
-        /// Directory under a temporary dir that `create_dirs` builds.
         created_root: String,
         /// Octal permission bits of the permission directory, and of one left too open by an
         /// earlier run.
@@ -960,7 +922,6 @@ mod tests {
         loose_dir_mode: String,
     }
 
-    /// Expected paths for `data_dir`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct LayoutPaths {
@@ -1118,8 +1079,6 @@ mod tests {
         l.create_dirs().unwrap(); // idempotent
     }
 
-    /// The permission store's directory is the owner's alone, stays that way when an earlier
-    /// run left it open, and it is outside every runtime folder.
     #[test]
     fn create_dirs_keeps_the_permission_store_private() {
         let case = &FX.layout;
@@ -1191,7 +1150,6 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode();
-            // Every permission bit (`rwx` for user, group and others).
             assert_eq!(mode & 0o777, u32::from_str_radix(&case.mode, 8).unwrap());
         }
 
@@ -1202,8 +1160,6 @@ mod tests {
         assert_eq!(short_id(&id), &id[..case.short_id_chars]);
     }
 
-    /// Hosts and `--print-id` racing on a first launch all get the same complete key, and no
-    /// temporary file is left behind. A temporary file left by an interrupted launch is ignored.
     #[test]
     fn concurrent_first_launches_share_one_complete_key() {
         let case = &FX.secret_key;
@@ -1237,8 +1193,6 @@ mod tests {
         assert_eq!(names, [case.interrupted.file.clone(), case.file.clone()]);
     }
 
-    /// A leftover `.secret.key.*.tmp` from a crashed launch is not the key, and does not
-    /// stop a new one from being created.
     #[test]
     fn a_stale_secret_key_tmp_is_not_published() {
         let case = &FX.secret_key;

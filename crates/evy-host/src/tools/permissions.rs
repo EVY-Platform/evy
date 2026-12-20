@@ -87,7 +87,6 @@ pub(crate) enum ExecutorRequest {
     },
 }
 
-/// What a gate may ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Verb {
@@ -106,11 +105,8 @@ impl Verb {
 pub(crate) struct PreflightRequest {
     /// The runtime's session the call belongs to, checked against the streaming turn's.
     pub session_id: String,
-    /// The runtime's own id of this tool call.
     pub tool_call_id: String,
-    /// The runtime's native tool name.
     pub tool: String,
-    /// The arguments as the runtime resolved them.
     pub arguments: Value,
     /// The directory relative paths resolve against, as the runtime sees it.
     pub cwd: Option<String>,
@@ -126,7 +122,6 @@ impl fmt::Debug for PreflightRequest {
     }
 }
 
-/// `claim`: the gate is about to act on a permitted operation.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClaimRequest {
@@ -147,7 +142,6 @@ impl fmt::Debug for ClaimRequest {
     }
 }
 
-/// `complete`: what the gate observed after a claimed operation.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompleteRequest {
@@ -175,7 +169,6 @@ impl fmt::Debug for CompleteRequest {
     }
 }
 
-/// What a gate reports about an effect it was allowed to attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Outcome {
@@ -189,7 +182,6 @@ impl Outcome {
     pub(crate) const ALL: [Outcome; 3] = [Outcome::Completed, Outcome::Failed, Outcome::Unknown];
 }
 
-/// The answer to `prepare`.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub(crate) enum PrepareReply {
@@ -200,10 +192,13 @@ pub(crate) enum PrepareReply {
         /// Opaque and usable once, for this operation only.
         permit: String,
     },
-    /// The tool must not run.
-    Deny { reason: String },
+    Deny {
+        reason: String,
+    },
     /// The tool must not run now: a fact is missing. Never a reason to guess.
-    Pause { reason: String },
+    Pause {
+        reason: String,
+    },
 }
 
 impl fmt::Debug for PrepareReply {
@@ -258,7 +253,6 @@ impl Serialize for ClaimReply {
     }
 }
 
-/// How one runtime's gate reaches the permission route and proves which runtime it is.
 #[derive(Clone)]
 pub(crate) struct PermissionEndpoint {
     url: String,
@@ -284,7 +278,6 @@ impl PermissionEndpoint {
         Self::from_fixture("current")
     }
 
-    /// The same endpoint after a restart rotated its credential.
     #[cfg(test)]
     pub(crate) fn rotated_fixture() -> Self {
         Self::from_fixture("rotated")
@@ -315,14 +308,12 @@ pub(super) struct PermissionState {
     pub active_turn: ActiveGeneration,
 }
 
-/// The route, for the listener the MCP server binds.
 pub(super) fn router(state: PermissionState) -> Router {
     Router::new()
         .route(&PREFLIGHT.route, post(preflight))
         .with_state(state)
 }
 
-/// One well-formed request.
 enum Call {
     Prepare(PreflightRequest),
     Claim(ClaimRequest),
@@ -473,19 +464,16 @@ mod tests {
         tokens: FixtureTokens,
         /// The turn the scripted engine is in.
         generation: u64,
-        /// A wait short enough to run out in a test.
         #[serde(rename = "short_wait_ms", deserialize_with = "millis")]
         short_wait: Duration,
         /// A queue that one unanswered call fills.
         small_queue: usize,
         /// A browser step with everything a gate can observe.
         prepare: Value,
-        /// A tool call with the required fields only.
         minimal_prepare: Value,
         claim: Value,
         complete: Value,
         failed_complete: Value,
-        /// The exact body of every answer.
         replies: Replies,
         /// Bodies the route refuses, by what is wrong with them. A string is sent as it is.
         malformed: std::collections::BTreeMap<String, Value>,
@@ -531,7 +519,6 @@ mod tests {
         &TOOLS.permissions
     }
 
-    /// A running server with the engine's two queues, and a gate for Pi.
     struct Harness {
         server: ToolServer,
         tools: mpsc::Receiver<ToolRequest>,
@@ -570,7 +557,6 @@ mod tests {
             self.server.permission_endpoint(runtime).authorization()
         }
 
-        /// A request as `runtime`'s gate sends it.
         fn gate(&self, runtime: RuntimeKind, body: &Value) -> reqwest::RequestBuilder {
             let text = match body {
                 Value::String(raw) => raw.clone(),
@@ -646,7 +632,6 @@ mod tests {
             let mcp = h.server.endpoint(kind);
             assert!(gate.url().ends_with(PREFLIGHT.route.as_str()));
             assert_ne!(gate.url(), mcp.url());
-            // Both routes are the loopback listener itself: nothing reaches it from elsewhere.
             for url in [gate.url(), mcp.url()] {
                 let url = url::Url::parse(url).unwrap();
                 assert_eq!(url.host_str(), Some(loopback.to_string().as_str()));
@@ -667,7 +652,6 @@ mod tests {
         let (status, _) = answer(post()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-        // The credential the model's MCP client holds does not open the private route.
         for kind in RuntimeKind::ALL {
             let mcp = h.server.endpoint(kind).authorization();
             let (status, _) = answer(post().header(header::AUTHORIZATION, mcp)).await;
@@ -713,7 +697,6 @@ mod tests {
                 )
                 .json(body)
         };
-        // The list is the contract's tools and nothing else.
         let (_, listed) = answer(mcp(&list)).await;
         let names: Vec<&str> = listed["result"]["tools"]
             .as_array()
@@ -726,7 +709,6 @@ mod tests {
         assert_eq!(listed["result"]["tools"], json!(crate::tools::tool_list()));
         for verb in &PREFLIGHT.verbs {
             assert!(!names.contains(&verb.as_str()));
-            // Nor can a verb be called as a tool.
             let call = json!({
                 "jsonrpc": RPC.jsonrpc,
                 "method": MCP.methods.tools_call,
@@ -736,7 +718,6 @@ mod tests {
             let (_, called) = answer(mcp(&call)).await;
             assert_eq!(called["error"]["code"], RPC.codes.invalid_params);
         }
-        // A permission request on the MCP route is not a decision.
         let (_, misdirected) = answer(mcp(&fx().minimal_prepare)).await;
         assert_eq!(misdirected["error"]["code"], RPC.codes.invalid_request);
         assert!(misdirected.get("decision").is_none());
@@ -841,7 +822,6 @@ mod tests {
             call.abort();
         }
 
-        // The engine is gone.
         let Harness {
             server,
             engine,
@@ -884,7 +864,6 @@ mod tests {
         tokio::time::timeout(patience, reply.closed())
             .await
             .unwrap();
-        // An answer that comes too late reaches nobody, and the engine can tell.
         assert!(reply.send(parsed_reply_proceed()).is_err());
 
         let call = tokio::spawn(answer(h.gate(RuntimeKind::Pi, &fx().claim)));
@@ -894,7 +873,6 @@ mod tests {
         assert_eq!(call.await.unwrap(), (StatusCode::OK, refused(reason)));
         assert!(reply.is_closed());
 
-        // A reply the engine drops is no answer either.
         let call = tokio::spawn(answer(h.gate(RuntimeKind::Pi, &fx().prepare)));
         drop(h.engine.recv().await);
         assert_eq!(call.await.unwrap(), (StatusCode::OK, denied(reason)));
@@ -1036,7 +1014,6 @@ mod tests {
             fx().complete["provider_ref"].as_str()
         );
 
-        // A call with only the required fields is as well formed.
         let minimal = tokio::spawn(async move {
             let Some(ExecutorRequest::Prepare { request, reply, .. }) = engine.recv().await else {
                 panic!("expected the prepare");

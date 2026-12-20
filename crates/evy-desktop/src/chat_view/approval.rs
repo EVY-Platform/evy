@@ -60,21 +60,17 @@ use super::{ChatView, content_max_width};
 use crate::format::{countdown, escape_controls, relative_time, short_date};
 use crate::settings::ThemeSettings;
 
-/// An answer I gave, and whether it reached EVY.
 #[derive(Debug)]
 struct Answer {
     decision: OwnerDecision,
     delivered: bool,
 }
 
-/// What the chat keeps between snapshots about the questions and the permissions panel.
 #[derive(Debug, Default)]
 pub(super) struct Approvals {
     /// Questions I answered. Their buttons stay disabled until a snapshot no longer lists them.
     answers: HashMap<ApprovalKey, Answer>,
-    /// Questions whose details I opened.
     details_open: HashSet<ApprovalKey>,
-    /// The question on screen, and whether its buttons take clicks yet.
     shown: Option<ApprovalKey>,
     armed: bool,
     arm: Option<Task<()>>,
@@ -146,7 +142,6 @@ pub struct ApprovalPrompt {
     pub expired: bool,
     /// Further questions waiting after this one.
     pub more: usize,
-    /// A schedule started the work that asks.
     pub scheduled: bool,
     /// The buttons, in display order. Decline is always one of them.
     pub choices: Vec<(OwnerDecision, String)>,
@@ -157,7 +152,6 @@ pub struct ApprovalPrompt {
     pub clipped: bool,
     /// What I answered, while EVY has not taken the question away yet.
     pub answered: Option<OwnerDecision>,
-    /// My answer did not reach EVY.
     pub undelivered: bool,
 }
 
@@ -184,7 +178,6 @@ fn offered(view: &ApprovalView) -> Vec<(OwnerDecision, String)> {
     choices
 }
 
-/// What my answer covers, in plain words.
 fn covers(view: &ApprovalView) -> String {
     if view.details_clipped {
         return "EVY can't show this whole action, so I can only decline it.".into();
@@ -201,7 +194,6 @@ fn covers(view: &ApprovalView) -> String {
     }
 }
 
-/// The subject and the kind of question: "email action", "calendar access".
 fn subject(view: &ApprovalView) -> String {
     let kind = match view.kind {
         ApprovalKind::Access => "access",
@@ -218,12 +210,10 @@ fn decision_id(decision: OwnerDecision) -> &'static str {
     }
 }
 
-/// The id of a question's button: `approval-<approve|remember|decline>-<request key>`.
 pub fn choice_id(request: &ApprovalKey, decision: OwnerDecision) -> String {
     format!("approval-{}-{}", decision_id(decision), request.0)
 }
 
-/// How the permissions panel names an outcome.
 fn outcome_label(outcome: AuditOutcome) -> &'static str {
     match outcome {
         AuditOutcome::Requested => "Asked",
@@ -252,7 +242,6 @@ fn outcome_color(t: &ThemeSettings, outcome: AuditOutcome) -> Hsla {
     }
 }
 
-/// A remembered permission in plain words.
 fn grant_text(grant: &GrantView) -> String {
     let category = escape_controls(&grant.category);
     let mut parts = vec![match grant.kind {
@@ -285,8 +274,6 @@ fn prepare(view: &ApprovalView) -> Prepared {
 }
 
 impl ChatView {
-    // ---- read access (tests) --------------------------------------------------------------------
-
     /// The question on screen: the oldest pending one, when its chat is open.
     pub fn approval_prompt(&self) -> Option<ApprovalPrompt> {
         let prepared = self.approvals.prepared.as_ref()?;
@@ -314,7 +301,6 @@ impl ChatView {
         })
     }
 
-    /// The chat of the oldest pending question when that chat is not open.
     pub fn asking_elsewhere(&self) -> Option<&str> {
         self.oldest_question()
             .filter(|q| self.open.as_deref() != Some(q.conversation_id.as_str()))
@@ -330,9 +316,6 @@ impl ChatView {
         self.approvals.history.as_deref()
     }
 
-    // ---- state ----------------------------------------------------------------------------------
-
-    /// The oldest pending question while EVY can still take an answer.
     fn oldest_question(&self) -> Option<&ApprovalView> {
         if self.closing || self.engine_gone {
             return None;
@@ -340,7 +323,6 @@ impl ChatView {
         self.snapshot.pending_approvals.first()
     }
 
-    /// The oldest pending question when its chat is open.
     pub(super) fn shown_question(&self) -> Option<&ApprovalView> {
         self.oldest_question()
             .filter(|q| self.open.as_deref() == Some(q.conversation_id.as_str()))
@@ -409,9 +391,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// My answer to the question drawn for `request`. Sends nothing unless that question is still
-    /// the one on screen, its buttons are armed, I have not answered it yet, it has not expired
-    /// and it offers `decision`.
     fn answer(&mut self, request: &ApprovalKey, decision: OwnerDecision, cx: &mut Context<Self>) {
         let Some(view) = self.shown_question() else {
             return;
@@ -544,9 +523,6 @@ impl ChatView {
         cx.notify();
     }
 
-    // ---- rendering ------------------------------------------------------------------------------
-
-    /// The question above the composer, when its chat is open.
     pub(super) fn render_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prepared = self.approvals.prepared.as_ref()?;
         let settings = self.settings;
@@ -789,7 +765,6 @@ impl ChatView {
         )
     }
 
-    /// The permissions panel over the chat, when open.
     pub(super) fn render_permissions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.approvals.panel_open {
             return None;

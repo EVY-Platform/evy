@@ -12,7 +12,6 @@ use url::{Host, Url};
 use super::defaults::MODEL;
 use crate::contracts::{MCP, PREFLIGHT};
 
-/// How an Ollama origin is treated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OllamaManagement {
     /// Loopback over http: EVY may start `ollama serve` and pull a missing model.
@@ -21,7 +20,6 @@ pub enum OllamaManagement {
     External,
 }
 
-/// The Ollama origin EVY's own requests use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OllamaOrigin {
     url: Url,
@@ -62,7 +60,6 @@ impl OllamaOrigin {
     }
 }
 
-/// Is this host this machine's loopback? `localhost` counts (and is normalised to 127.0.0.1).
 fn is_loopback(host: &Host<&str>) -> bool {
     match host {
         Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
@@ -79,7 +76,6 @@ fn is_unspecified(host: &Host<&str>) -> bool {
     }
 }
 
-/// Shared checks for an http(s) URL from an override.
 fn parse_http(name: &str, value: &str, shape: &str) -> Result<Url> {
     let Ok(url) = Url::parse(value) else {
         bail!("{name} must be {shape}");
@@ -116,7 +112,6 @@ fn normalise_localhost(url: &mut Url) {
     }
 }
 
-/// Parse the host Ollama origin (packaged default or `EVY_OLLAMA_URL`).
 pub fn parse_ollama_origin(name: &str, value: &str) -> Result<OllamaOrigin> {
     let shape = format!("an origin such as {}", MODEL.ollama_url);
     let mut url = parse_http(name, value, &shape)?;
@@ -141,8 +136,6 @@ pub fn runtime_base(origin: &OllamaOrigin, api_path: &str) -> Url {
     url
 }
 
-/// The MCP endpoint at the tool server's bound loopback address, built from the route contract
-/// shared with the router.
 pub fn mcp_url(addr: SocketAddr) -> Url {
     route_url(&MCP.scheme, addr, &MCP.route)
 }

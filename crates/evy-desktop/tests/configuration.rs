@@ -131,8 +131,6 @@ fn an_invalid_override_fails_before_creating_anything() {
     }
 }
 
-// ---- desktop settings (`config/desktop.json`) ------------------------------------------------------
-
 mod desktop_settings {
     use std::time::Duration;
 
@@ -158,7 +156,6 @@ mod desktop_settings {
         serde_json::from_str(DESKTOP_JSON).unwrap()
     }
 
-    /// Parse and validate a document for `os`; the error text if either fails.
     fn load_for(doc: &Value, os: Os) -> Result<DesktopSettings, String> {
         let settings =
             DesktopSettings::parse_for(&doc.to_string(), os).map_err(|e| format!("{e:#}"))?;
@@ -166,7 +163,6 @@ mod desktop_settings {
         Ok(settings)
     }
 
-    /// [`load_for`] the macOS side. Key-binding edits in these tests change that side.
     fn load(doc: &Value) -> Result<DesktopSettings, String> {
         load_for(doc, EDITED)
     }
@@ -232,8 +228,6 @@ mod desktop_settings {
         assert_eq!(&desktop().theme.mono_font, fonts.get(current));
     }
 
-    /// A binding of `action` placed before the packaged ones for `os`, so it is the first in
-    /// declaration order.
     fn with_first_binding(os: Os, keys: &str, action: &Value) -> Value {
         let mut doc = packaged();
         doc["keybindings"][os.as_str()]

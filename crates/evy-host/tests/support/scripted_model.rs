@@ -25,7 +25,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-/// The `model` section of `config/fixtures/host/live_tools.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Server {
@@ -83,7 +82,6 @@ static SERVER: LazyLock<Server> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("fixture live_tools.json model is invalid: {e}"))
 });
 
-/// The variable `config/env.json` maps to `target`.
 fn env_name(target: &str) -> String {
     let env: Value = serde_json::from_str(include_str!("../../../../config/env.json")).unwrap();
     env["variables"]
@@ -98,7 +96,6 @@ fn env_name(target: &str) -> String {
 
 /// One completion request as a script sees it.
 pub struct Turn<'a> {
-    /// The whole request body.
     pub request: &'a Value,
     /// The last user message's content, as JSON text.
     pub prompt: String,
@@ -126,9 +123,7 @@ impl ToolCall {
     }
 }
 
-/// What the scripted model answers.
 pub enum Reply {
-    /// Final assistant text.
     Say(String),
     /// One assistant message with these tool calls (several: simultaneous calls).
     Call(Vec<ToolCall>),
@@ -247,7 +242,6 @@ impl ModelFixture {
         }
     }
 
-    /// How many completions the runtimes asked for.
     pub fn completions(&self) -> usize {
         self.state.completions.load(Ordering::SeqCst)
     }
@@ -259,7 +253,6 @@ impl ModelFixture {
         bodies.iter().filter(|body| body.contains(needle)).count()
     }
 
-    /// The tool names the runtime last advertised to the model, sorted.
     pub fn advertised(&self) -> Vec<String> {
         let mut names = self.state.advertised.lock().unwrap().clone();
         names.sort();

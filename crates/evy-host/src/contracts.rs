@@ -83,7 +83,6 @@ pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock
         PermissionStoreContract::validate,
     )
 });
-/// `config/contracts/permissions.sql`: the permission store's versioned migrations.
 pub(crate) const PERMISSIONS_SQL: &str = resource!("permissions.sql").1;
 
 pub(crate) static PERMISSION_FEATURES: LazyLock<PermissionFeaturesContract> = LazyLock::new(|| {
@@ -103,7 +102,6 @@ pub(crate) static PAGE_SUBJECT: LazyLock<PageSubjectContract> = LazyLock::new(||
 
 /// `config/contracts/store.sql`: the local store schema, applied on every open.
 pub const STORE_SQL: &str = resource!("store.sql").1;
-/// `config/contracts/schedules.sql`: schedule projections and the queued-run partial index.
 pub const SCHEDULES_SQL: &str = resource!("schedules.sql").1;
 pub static SCHEDULE_QUERIES: LazyLock<ScheduleQueries> = LazyLock::new(|| {
     let (name, text) = resource!("schedule-queries.sql");
@@ -131,7 +129,6 @@ pub(crate) fn wire_names<T: Serialize + Copy, const N: usize>(
     all.map(|v| (v, &*Box::leak(wire_name(&v).into_boxed_str())))
 }
 
-/// Replace each `{name}` in `template` with its value, in order.
 pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     values
         .iter()
@@ -163,7 +160,6 @@ pub struct FilesContract {
     /// Mode of a directory the owner may read but not change (a staged runtime gate).
     #[serde(deserialize_with = "octal")]
     pub sealed_dir_mode: u32,
-    /// Any of these bits makes a file executable.
     #[serde(deserialize_with = "octal")]
     pub executable_bits: u32,
 }
@@ -192,7 +188,6 @@ pub(crate) struct PermissionsContract {
     pub intent: IntentRules,
 }
 
-/// The words of a permission decision, in their stable wire spelling.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionVocabulary {
@@ -200,11 +195,8 @@ pub(crate) struct PermissionVocabulary {
     pub access: Vec<AccessLabel>,
     pub action: Vec<ActionLabel>,
     pub risks: Vec<Risk>,
-    /// The subjects an owner grants permission for.
     pub categories: Vec<String>,
-    /// The category of an operation whose subject cannot be established.
     pub unknown_category: String,
-    /// Reason codes, as audit records spell them.
     pub reasons: Vec<Reason>,
 }
 
@@ -245,7 +237,6 @@ pub(crate) struct Outcome {
     pub risk: Risk,
 }
 
-/// How an owner's words are compared with an operation.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct IntentRules {
@@ -353,8 +344,6 @@ impl PermissionsContract {
     }
 }
 
-/// `config/contracts/permission-store.json`: the permission store's stored words, side files and
-/// the owner-facing text of its grant list and history.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PermissionStoreContract {
@@ -376,7 +365,6 @@ pub(crate) struct PermissionStoreContract {
     pub grants: GrantText,
 }
 
-/// How one audit event reads in the owner's history.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HistoryText {
@@ -400,11 +388,9 @@ pub(crate) struct HistorySentence {
     pub text: String,
 }
 
-/// How a saved grant reads in the owner's list.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GrantText {
-    /// An account the integration gave no name for.
     pub unnamed_account: String,
     pub scopes: ScopeText,
     /// Each effect a grant can be limited to, as a gerund.
@@ -506,7 +492,6 @@ const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
     AuditOutcome::Unknown,
 ];
 
-/// `config/contracts/rpc.json`: JSON-RPC 2.0 values shared by ACP, MCP and the fake agent.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RpcContract {
@@ -525,14 +510,12 @@ pub struct RpcCodes {
     pub resource_not_found: i64,
 }
 
-/// `config/contracts/acp.json`: the ACP client identity and the methods EVY speaks.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcpContract {
     pub client_name: String,
     pub protocol_version: u16,
     pub methods: AcpMethods,
-    /// The id of the first connection a process opens (ids appear in logs).
     pub first_connection_id: u64,
 }
 
@@ -550,7 +533,6 @@ pub struct AcpMethods {
     pub session_update: String,
 }
 
-/// `config/contracts/mcp.json`: the tool server's identity, route and tool declarations.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpContract {
@@ -581,7 +563,6 @@ pub struct McpMethods {
 pub struct McpTool {
     pub name: String,
     pub description: String,
-    /// The handler this declaration is bound to.
     pub action: ToolAction,
     pub input_schema: serde_json::Value,
 }
@@ -709,14 +690,12 @@ impl PreflightContract {
     }
 }
 
-/// A contract's list of words is exactly the wire names of `all`, in order.
 fn every_name<T: Serialize>(what: &str, got: &[String], all: &[T]) -> Result<()> {
     let want: Vec<String> = all.iter().map(wire_name).collect();
     ensure!(got == want, "{what} must list every wire name in order");
     Ok(())
 }
 
-/// `config/contracts/ollama.json`: the parts of Ollama's native API EVY uses.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OllamaContract {
@@ -741,8 +720,6 @@ pub struct OllamaPaths {
     pub show: String,
 }
 
-/// `config/contracts/sessions.json`: what every runtime's session cache shares: the transcript
-/// roles and how a cache is tied to a model identity.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionsContract {
@@ -779,7 +756,6 @@ impl SessionsContract {
     }
 }
 
-/// `config/contracts/records.json`: limits and fixed text of canonical records.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordsContract {
@@ -804,7 +780,6 @@ impl RecordsContract {
     }
 }
 
-/// `config/contracts/sync.json`: the peer protocol.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncContract {
@@ -857,7 +832,6 @@ impl SyncContract {
     }
 }
 
-/// `config/contracts/storage.json`: connection pragmas, settings keys and run precedence.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageContract {
@@ -866,7 +840,6 @@ pub struct StorageContract {
     pub run_ranks: RunRanks,
 }
 
-/// Keys of the local `settings` table.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsKeys {
@@ -874,7 +847,6 @@ pub struct SettingsKeys {
     pub selected_runtime: String,
     /// JSON array of allowlisted peer host IDs.
     pub peers: String,
-    /// Host display name.
     pub name: String,
 }
 
@@ -973,7 +945,6 @@ impl ScheduleQueries {
     }
 }
 
-/// `config/contracts/schedules.json`: fixed schedule semantics.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SchedulesContract {
@@ -981,7 +952,6 @@ pub struct SchedulesContract {
     pub prompt_template: String,
     /// Accepted `start_local` formats, tried in order, in jiff's `strptime` syntax.
     pub start_formats: Vec<String>,
-    /// Step of each recurring frequency.
     pub interval_hours: BTreeMap<Frequency, i64>,
     /// Every IANA offset lies strictly inside this bound.
     pub offset_bound_hours: i64,
@@ -992,7 +962,6 @@ impl SchedulesContract {
         placeholders(&self.prompt_template, &["due", "text"])?;
         ensure!(!self.start_formats.is_empty(), "no start formats");
         for format in &self.start_formats {
-            // jiff must read back, as a date and time, what the format writes.
             let written = jiff::civil::DateTime::default()
                 .strftime(format)
                 .to_string();
@@ -1022,13 +991,10 @@ impl SchedulesContract {
     }
 }
 
-/// `config/contracts/runtimes.json`: runtime labels and imported-history text.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimesContract {
-    /// Name shown in the UI.
     pub labels: BTreeMap<RuntimeKind, String>,
-    /// Prefix of a session id EVY chose for an import.
     pub imported_session_prefix: String,
     pub tool_history: ToolHistory,
 }
@@ -1049,9 +1015,7 @@ pub struct ToolHistory {
     pub output: String,
     /// Between two calls.
     pub separator: String,
-    /// Title of a call that recorded none.
     pub untitled: String,
-    /// Status of a call that recorded none.
     pub no_status: String,
 }
 
@@ -1069,7 +1033,6 @@ impl RuntimesContract {
     }
 }
 
-/// Text roles of a transcript.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Roles {
@@ -1077,7 +1040,6 @@ pub struct Roles {
     pub assistant: String,
 }
 
-/// An id derived from a SHA-256 digest of a template.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DigestId {
@@ -1103,7 +1065,6 @@ impl DigestId {
     }
 }
 
-/// `config/contracts/pi-session.json`: the Pi v3 session file EVY writes, and Pi's agent layout.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PiSessionContract {
@@ -1159,7 +1120,6 @@ impl PiSessionContract {
         .validate(&["session_id", "n"])
     }
 
-    /// Entry id number `n` of a session.
     pub fn entry_id(&self, session_id: &str, n: u64) -> String {
         DigestId {
             input: self.entry_id.input.clone(),
@@ -1169,7 +1129,6 @@ impl PiSessionContract {
     }
 }
 
-/// `config/contracts/hermes-session.json`: how EVY drives Hermes and imports history into it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HermesSessionContract {
@@ -1241,7 +1200,6 @@ pub(crate) struct FeatureField {
     /// Only categorical inputs exist today; deserialising rejects any other type.
     #[serde(rename = "type")]
     pub kind: FeatureKind,
-    /// Which trusted component supplies the fact.
     #[allow(dead_code, reason = "provenance, audited by the training pipeline")]
     pub producer: String,
     pub values: Vec<String>,
@@ -1314,7 +1272,6 @@ pub(crate) struct IntentContract {
     pub schema: serde_json::Value,
 }
 
-/// Ollama sampling options for extraction.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct IntentOptions {
@@ -1381,7 +1338,6 @@ impl Chat<'_> {
         Ok(())
     }
 
-    /// The JSON-schema `enum` at `pointer`, as strings.
     fn schema_enum(&self, pointer: &str) -> Result<BTreeSet<String>> {
         let values = self.schema.pointer(pointer).and_then(|v| v.as_array());
         let Some(values) = values else {
@@ -1464,12 +1420,10 @@ pub(crate) struct PageSubjectContract {
 pub(crate) struct PageSubjectUser {
     pub address: String,
     pub title: String,
-    /// The title of a page whose title EVY does not know.
     pub no_title: String,
     pub separator: String,
 }
 
-/// One reply: the subject word.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PageSubjectReply {
@@ -1488,7 +1442,6 @@ impl PageSubjectContract {
         }
     }
 
-    /// Every word a reply may name: the categories, then the unknown word.
     pub(crate) fn subjects(&self) -> BTreeSet<String> {
         let vocabulary = &PERMISSIONS.vocabulary;
         (vocabulary.categories.iter())
@@ -1546,8 +1499,6 @@ mod tests {
         serde_json::from_str(resource!("permissions.json").1).unwrap()
     }
 
-    /// The decision table is complete and strict: a missing effect, a category outside the
-    /// vocabulary, an unknown word and a renamed reason code are all build defects.
     #[test]
     fn contracts_permissions_table_is_complete_and_strict() {
         type Change<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;

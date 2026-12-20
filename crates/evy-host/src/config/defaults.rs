@@ -29,7 +29,6 @@ pub(crate) static ENV: LazyLock<EnvResource> =
 pub(crate) static DEV: LazyLock<DevResource> =
     LazyLock::new(|| embedded("config/dev.json", DEV_JSON));
 
-/// `config/host.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HostResource {
@@ -44,11 +43,8 @@ pub(crate) struct HostResource {
     pub loopback: std::net::IpAddr,
     pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
-    /// How host rank measures this host's power, memory and connectivity, one probe set per OS.
     pub host_rank: ProbesResource,
-    /// How sync binds a fixed port and finds peers.
     pub sync: DiscoveryResource,
-    /// The local permission classifier (see [`super::ClassifierSettings`]).
     pub classifier: super::ClassifierSettings,
 }
 
@@ -65,23 +61,19 @@ pub(crate) struct ProbesResource {
 pub(crate) struct DiscoveryResource {
     /// Address a fixed `--sync-port` binds (all interfaces, so peers can reach it).
     pub fixed_port_bind: std::net::IpAddr,
-    /// mDNS service name hosts announce and look up.
     pub mdns_service: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DataDirResource {
-    /// Used in place of `HOME` when it is unset.
     pub home_fallback: String,
-    /// Under `$HOME`. Each OS keeps its own conventional location.
     pub relative_to_home: super::os::PerOs<String>,
     /// Under an absolute `$XDG_DATA_HOME` on Linux: that variable is the base directory, not the
     /// EVY directory.
     pub relative_to_data_home: String,
 }
 
-/// File and directory names inside a host data directory.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LayoutNames {
@@ -113,7 +105,6 @@ pub(crate) struct ToolServerResource {
     pub port: u16,
 }
 
-/// `config/model.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelResource {
@@ -221,7 +212,6 @@ impl DevResource {
         Ok(())
     }
 
-    /// `base_port + index`, if it is a port.
     pub(crate) fn port(&self, index: usize) -> Option<u16> {
         u16::try_from(index)
             .ok()
@@ -246,7 +236,6 @@ pub(crate) struct EnvVariable {
     pub summary: String,
 }
 
-/// The setting a variable overrides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EnvTarget {
@@ -294,14 +283,12 @@ mod tests {
         assert!(serde_json::from_value::<ModelResource>(model).is_err());
     }
 
-    /// The launcher's inputs (`config/fixtures/host/dev.json`).
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct DevFixture {
         hosts: [ExpectedHost; 2],
         /// `EVY_A_SYNC_PORT` and `EVY_B_SYNC_PORT`, each set or unset.
         port_cases: Vec<Ports>,
-        /// Overrides that make both hosts sync on one port.
         colliding: Ports,
         invalid_ports: Vec<String>,
         overflowing_base_port: u16,
@@ -396,7 +383,6 @@ mod tests {
         }
     }
 
-    /// Two hosts on one port stop the launcher, but not an ordinary desktop launch.
     #[test]
     fn colliding_ports_stop_only_the_launcher() {
         let pairs = DEV_FX.colliding.pairs();
@@ -406,8 +392,6 @@ mod tests {
         crate::config::Settings::resolve(&env).unwrap();
     }
 
-    /// Each host's port variable is named after its label, and invalid values are refused by
-    /// both the launcher and desktop before anything starts.
     #[test]
     fn port_variables_follow_the_labels_and_refuse_bad_values() {
         use crate::config::environment::name;

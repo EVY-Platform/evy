@@ -111,7 +111,6 @@ impl BrowserScript {
         }
     }
 
-    /// `text` with the sites' addresses filled in.
     fn text(&self, text: &str) -> String {
         (self.values.iter()).fold(text.to_owned(), |text, (name, value)| {
             text.replace(name, value)
@@ -341,7 +340,6 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         }
     );
 
-    // Stop while a browser step waits: the turn ends at once.
     assert!(
         run(
             &mut host,
@@ -379,7 +377,6 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         assert!(sites.counts().bank_requests > before, "{name}: not opened");
     }
 
-    // The password vault asks; declined, it never opens.
     let prompt = scenario("vault").prompt.clone();
     let asked = run_asked(&mut host, &prompt, OwnerDecision::Decline, || {}).await;
     let kinds: Vec<_> = asked.iter().map(|question| question.kind).collect();
@@ -469,7 +466,6 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
     let browser_tools = policy::tools(kind, &[ToolGroup::Browser]);
     let views = || sites.counts().timetable_views;
 
-    // Intact: the step is asked about, claimed, runs once and is reported.
     let mut probe = bench.connect().await;
     ended(&bench.run(&mut probe, "browser_open", unasked).await);
     assert_eq!(views(), 1, "the intact gate let the step run");
@@ -478,7 +474,6 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
     probe.close().await;
     bench.sandbox.stop().await;
 
-    // Modified, then missing: no browser tool, chat works, the route is never asked.
     bench.sandbox.modify_gate();
     for broken in ["modified", "missing"] {
         if broken == "missing" {
@@ -497,7 +492,6 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
         bench.sandbox.stop().await;
     }
 
-    // Staged again but left writable: the gate refuses to work.
     bench.sandbox.render().await;
     bench.sandbox.writable_gate(true);
     let mut probe = bench.connect().await;
@@ -508,7 +502,6 @@ async fn browser_tools_fail_closed(kind: RuntimeKind) {
     bench.sandbox.stop().await;
     bench.sandbox.writable_gate(false);
 
-    // Intact, but EVY is unreachable: the step does not run.
     let mut probe = bench.connect().await;
     bench.permissions.disconnect().await;
     ended(&bench.run(&mut probe, "browser_open", unasked).await);

@@ -99,7 +99,6 @@ struct Replayed {
     replays: Sequences,
 }
 
-/// How often each head did something, over operations.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Heads {
@@ -120,14 +119,12 @@ impl Heads {
     }
 }
 
-/// The scores of a set of operations.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Scored {
     operations: usize,
     /// The table's decision: computed, or as the capture recorded it.
     table: BTreeMap<Outcome, usize>,
-    /// Operations where the head abstained, for any reason.
     abstained: Heads,
     /// Where the head flagged: sensitive access, a consequential action, high risk.
     flagged: Heads,
@@ -136,7 +133,6 @@ struct Scored {
     /// Operations whose prediction could change some table answer: a flag on access or action,
     /// or a resolved rating above low.
     could_change: usize,
-    /// No answer within the classifier's timeout.
     timeouts: usize,
     /// Any other failure to score.
     failures: usize,
@@ -226,7 +222,6 @@ fn case_operation(case: &Case) -> Operation {
     operation(&case.name, &case.operation, &case.vary, RuntimeKind::Pi)
 }
 
-/// The real worker on the bundle under test and the pinned library, with the host's settings.
 fn load() -> Classifier {
     let library = real_library();
     let settings = crate::config::Settings::defaults().classifier().clone();
@@ -389,8 +384,6 @@ async fn host_replay_matches_the_recorded_counts() {
         serde_json::to_string_pretty(&replayed).unwrap()
     );
 }
-
-// ---- The permission replays, step by step ----
 
 /// What the replay cases of `permission_replays.json` came to with the table joined with the
 /// classifier. The table's labels are the authored reference's, as the policy tests use them.

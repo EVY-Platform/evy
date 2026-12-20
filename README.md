@@ -268,3 +268,19 @@ cargo test --release --locked -p evy-host --lib classifier::replay::classifier_c
 - [Phase 1 technical design](docs/phase_1_specs.md) describes how devices run tasks and keep conversations in sync.
 - [Desktop architecture](docs/architecture.html) explains how the desktop app works, including the [permission rules](docs/architecture.html#permission-rules), [gate protocol](docs/architecture.html#permission-protocols) and [permission classifier](docs/architecture.html#classifier).
 - [Tools and protocols](docs/tools.md) records the options under consideration and the questions still open.
+
+## Size of the codebase
+
+Lines in the tracked files on 20 December 2026, blank lines included. Lock files and the classifier's model files are left out.
+
+| Part | Lines |
+| --- | ---: |
+| App code, configuration, scripts and CI (the rest) | 47,761 |
+| Tests: `tests/` folders, test modules inside source files, `test-support` and the fake runtime | 37,625 |
+| Fixtures: `config/fixtures/` | 18,481 |
+| Training: `training/`, with its data, reports and tests | 16,536 |
+| Comments in all of the code above | 5,902 |
+| Docs: `docs/` and the Markdown files outside `training/` | 2,997 |
+| Total | 129,302 |
+
+A comment line counts once, as a comment, and not in the part it sits in.

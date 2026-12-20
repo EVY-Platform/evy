@@ -8,11 +8,9 @@ use serde::Deserialize;
 
 const LIMITS_JSON: &str = include_str!("../../../../config/limits.json");
 
-/// The packaged limits.
 pub(crate) static PACKAGED: LazyLock<Limits> =
     LazyLock::new(|| super::defaults::embedded("config/limits.json", LIMITS_JSON));
 
-/// `config/limits.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -36,7 +34,6 @@ pub struct Limits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EngineLimits {
-    /// Tool activities kept on one turn.
     pub max_tool_activities: usize,
     /// Characters of a conversation title derived from its first prompt.
     pub title_chars: usize,
@@ -60,7 +57,6 @@ pub struct HostRankLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcpLimits {
-    /// Most `session/list` pages read.
     pub list_pages: usize,
     /// Larger tool inputs and outputs are replaced by a note in the history.
     pub tool_payload_bytes: usize,
@@ -94,7 +90,6 @@ pub struct SyncLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolLimits {
-    /// Largest MCP request body accepted.
     pub max_request_bytes: usize,
     /// Calls waiting for the engine before new ones are refused.
     pub pending_requests: usize,
@@ -129,11 +124,9 @@ pub struct PermissionLimits {
 pub struct IntentLimits {
     /// Largest request sent to the local model for intent extraction (the owner's text and selections).
     pub max_request_bytes: usize,
-    /// Largest reply accepted from it.
     pub max_response_bytes: usize,
 }
 
-/// What naming a web page's subject sends to the local model and accepts back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PageSubjectLimits {
@@ -141,7 +134,6 @@ pub struct PageSubjectLimits {
     pub max_field_bytes: usize,
     /// Largest request sent (prompt, address and title).
     pub max_request_bytes: usize,
-    /// Largest reply accepted.
     pub max_response_bytes: usize,
 }
 
@@ -159,7 +151,6 @@ impl Limits {
         self.host_rank.enough_memory_bytes / 2
     }
 
-    /// Positive limits and a positive low memory level strictly below the enough level.
     pub(crate) fn validate(&self) -> Result<()> {
         let counts = [
             (

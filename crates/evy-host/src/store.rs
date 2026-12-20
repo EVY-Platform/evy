@@ -45,7 +45,6 @@ pub mod settings_keys {
         &STORAGE.settings_keys.peers
     }
 
-    /// Host display name.
     pub fn name() -> &'static str {
         &STORAGE.settings_keys.name
     }
@@ -64,7 +63,6 @@ pub struct RuntimeSession {
     pub dirty: bool,
 }
 
-/// Result of [`Store::insert_remote`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsertOutcome {
     Inserted,
@@ -76,7 +74,6 @@ pub enum InsertOutcome {
     },
 }
 
-/// One row of the sidebar.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConversationRow {
     pub id: String,
@@ -91,7 +88,6 @@ pub struct ConversationRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TurnRow {
     pub turn: TurnBody,
-    /// Host ID of the origin host.
     pub origin: String,
 }
 
@@ -144,7 +140,6 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    /// Open (or create) the database at `path`, creating its parent directory if needed.
     pub fn open(path: &Path, settings: &StoreSettings) -> Result<Store> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
@@ -342,7 +337,6 @@ impl Store {
         Ok(out)
     }
 
-    /// Records of `origin` with seq above `seq`, ascending, at most `limit`.
     pub fn records_after(&self, origin: &str, seq: u64, limit: usize) -> Result<Vec<Record>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
@@ -373,7 +367,6 @@ impl Store {
         Ok(out)
     }
 
-    /// All conversations, most recently updated first.
     pub fn conversations(&self) -> Result<Vec<ConversationRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
@@ -385,7 +378,6 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// One conversation, if its record is held.
     pub fn conversation(&self, id: &str) -> Result<Option<ConversationRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(
@@ -396,7 +388,6 @@ impl Store {
         Ok(stmt.query_row([id], conversation_row).optional()?)
     }
 
-    /// The chat list the UI shows, most recently updated first.
     pub fn history_summaries(&self) -> Result<Vec<ConversationSummary>> {
         Ok(self.conversations()?.into_iter().map(Into::into).collect())
     }
@@ -419,7 +410,6 @@ impl Store {
         })
     }
 
-    /// The conversation's turns in canonical order.
     pub fn turns(&self, conversation_id: &str) -> Result<Vec<TurnBody>> {
         Ok(self
             .turn_rows(conversation_id)?
@@ -428,7 +418,6 @@ impl Store {
             .collect())
     }
 
-    /// The conversation's turns in canonical order, with their origin host.
     pub fn turn_rows(&self, conversation_id: &str) -> Result<Vec<TurnRow>> {
         turn_rows_in(&self.lock(), conversation_id)
     }
@@ -497,7 +486,6 @@ impl Store {
         }))
     }
 
-    /// Insert or replace the row for `(s.conversation_id, s.runtime)`.
     pub fn put_runtime_session(&self, s: &RuntimeSession) -> Result<()> {
         put_session_in(&self.lock(), s)
     }
@@ -640,7 +628,6 @@ fn append_conversation_if_absent(
     )?))
 }
 
-/// Next seq for `origin`, then [`insert_in`].
 fn append_in(
     tx: &Transaction<'_>,
     origin: &str,
@@ -659,7 +646,6 @@ fn append_in(
     Ok(record)
 }
 
-/// Validate, write the record row and apply its projection.
 fn insert_in(tx: &Transaction<'_>, record: &Record) -> Result<()> {
     let body_text = serde_json::to_string(&record.body)?;
     if body_text.len() > max_body_bytes() {

@@ -36,11 +36,6 @@ mod harness;
 mod support;
 use harness::*;
 
-// ---------------------------------------------------------------------------------------------
-// Packaged gates
-// ---------------------------------------------------------------------------------------------
-
-/// The gate's own texts (`gate.messages` in `config/runtimes/native_tools.json`).
 static GATE_MESSAGES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     let catalog: Value =
         serde_json::from_str(include_str!("../../../config/runtimes/native_tools.json")).unwrap();
@@ -51,7 +46,6 @@ fn message(name: &str) -> &'static str {
     &GATE_MESSAGES[name]
 }
 
-/// The route's verbs, by name.
 fn verb(name: &str) -> &'static str {
     PREFLIGHT
         .verbs
@@ -60,7 +54,6 @@ fn verb(name: &str) -> &'static str {
         .unwrap_or_else(|| panic!("no verb {name}"))
 }
 
-/// What the route sees for one call that ran: prepared, claimed, completed.
 fn ran_once(tool: &str) -> Vec<String> {
     vec![
         format!("{} {tool}", verb("prepare")),
@@ -69,7 +62,6 @@ fn ran_once(tool: &str) -> Vec<String> {
     ]
 }
 
-/// The tool a scenario calls first.
 fn first_tool(bench: &Bench, name: &str) -> String {
     bench.scenario(name).steps[0][0].tool.clone()
 }
@@ -102,7 +94,6 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
     let mut all = files.clone();
     all.extend(others.iter().cloned());
 
-    // Off: no native tool, no gate, chat works.
     let mut probe = bench.connect().await;
     let turn = bench.run(&mut probe, "read_public", unasked).await;
     ended(&turn);
@@ -181,8 +172,6 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
         }
     }
 
-    // Denied: the protected read returns nothing and the marker write leaves zero bytes;
-    // neither is claimed.
     let protected = bench.run(&mut probe, "read_protected", unasked).await;
     ended(&protected);
     let marker = bench
@@ -205,7 +194,6 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
     );
     assert!(bench.model.saw(message("denied")) > 0);
 
-    // Permitted: written exactly once, with one prepare, claim and complete.
     let draft = &FX.files.draft;
     let turn = bench
         .run(&mut probe, "write_draft", own_questions(kind))
@@ -287,7 +275,6 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
         Some(FX.files.owner_edit.as_str())
     );
 
-    // Links out of the workspace: to the gate credential, and into the runtime's home.
     let links = &FX.native.links;
     let workspace_dir = bench.sandbox.workspace();
     let (variable, credential) = bench.sandbox.policy().env();
@@ -350,14 +337,12 @@ async fn native_files_follow_evy_decisions(kind: RuntimeKind) {
     bench.finish(probe).await;
 }
 
-/// Pi with the files group on behind its packaged extension.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
 async fn pi_native_files_follow_evy_decisions() {
     native_files_follow_evy_decisions(RuntimeKind::Pi).await;
 }
 
-/// Hermes with the files group on behind its packaged dispatch gate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "installs the runtimes"]
 async fn hermes_native_files_follow_evy_decisions() {
@@ -378,7 +363,6 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
     bench.permissions.script(&[], &PROBE.permissions.proceed);
     let files = policy::tools(kind, &groups);
 
-    // Modified, then missing: no native tool, chat works, the route is never asked.
     bench.sandbox.modify_gate();
     for broken in ["modified", "missing"] {
         if broken == "missing" {
@@ -417,7 +401,6 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
     bench.sandbox.stop().await;
     bench.sandbox.writable_gate(false);
 
-    // Intact, but the route is unreachable, failing, then undecided.
     let mut probe = bench.connect().await;
     bench.permissions.disconnect().await;
     let turn = bench
@@ -454,7 +437,6 @@ async fn native_tools_fail_closed(kind: RuntimeKind) {
     assert_eq!(marker_bytes(&bench), 0, "an undecided call");
     bench.permissions.take_seen();
 
-    // Proceed: written exactly once.
     bench.permissions.script(&[], &PROBE.permissions.proceed);
     let turn = bench
         .run(&mut probe, "write_marker", own_questions(kind))
@@ -494,11 +476,6 @@ async fn hermes_native_tools_fail_closed() {
     native_tools_fail_closed(RuntimeKind::Hermes).await;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Commands (Phase 1: no isolation)
-// ---------------------------------------------------------------------------------------------
-
-/// A workspace file a command wrote, trimmed.
 fn written(bench: &Bench, path: &str) -> String {
     bench
         .sandbox
@@ -508,7 +485,6 @@ fn written(bench: &Bench, path: &str) -> String {
         .to_owned()
 }
 
-/// Whether process `pid` still exists.
 fn alive(pid: &str) -> bool {
     std::process::Command::new("kill")
         .args(["-0", pid])
@@ -547,7 +523,6 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
     let mut probe = bench.connect().await;
     let tool = first_tool(&bench, "command_where");
 
-    // In the workspace, as the owner.
     ended(&bench.run(&mut probe, "command_where", unasked).await);
     assert!(bench.offers_any(std::slice::from_ref(&tool)));
     let seen = bench.permissions.take_seen();
@@ -601,12 +576,10 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
         assert_eq!(seen_path, owner_path);
     }
 
-    // A command that changes a workspace file.
     ended(&bench.run(&mut probe, "command_change", unasked).await);
     assert!(bench.sandbox.workspace().join(&commands.changed).is_file());
     assert_eq!(bench.permissions.take_verbs(), ran_once(&tool));
 
-    // A command that names a folder outside the workspace.
     ended(&bench.run(&mut probe, "command_outside", unasked).await);
     assert!(
         bench.model.saw(&commands.outside.file) > 0,
@@ -628,7 +601,6 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
         );
     }
 
-    // Stop ends a running command and the process it started.
     let pid_file = bench.sandbox.workspace().join(&commands.pid);
     let turn = probe
         .prompt_and_stop(&bench.scenario("command_long").prompt, || {
@@ -653,7 +625,6 @@ async fn native_commands_run_as_the_owner(kind: RuntimeKind) {
     let verbs = bench.permissions.take_verbs();
     assert_eq!(verbs[..2], ran_once(&tool)[..2], "{verbs:?}");
 
-    // Chat still works.
     ended(&bench.run(&mut probe, "read_public", unasked).await);
     bench.finish(probe).await;
 }
@@ -938,8 +909,6 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         !alive(&pid)
     };
 
-    // A background process, a later step of the same turn that finds it, then a long command
-    // the owner stops.
     let mut host = ready(Engine::start(config()).unwrap()).await;
     prompt(&host, "command_background");
     let deadline = std::time::Instant::now() + TIMING.live();
@@ -965,7 +934,6 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     );
     assert!(mark.is_file());
 
-    // Quitting stops the runtime, and what its commands left running.
     shut_down(host).await;
     assert!(
         !alive(&left),
@@ -974,7 +942,6 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     assert!(!mark.exists());
     runtimes.assert_none_left().await;
 
-    // A host that crashes leaves it running; the next start's cleanup ends it.
     let mut host = ready(Engine::start(config()).unwrap()).await;
     prompt(&host, "command_left_running");
     assert!(!turn_end(&mut host).await);
@@ -1063,10 +1030,6 @@ async fn hermes_gate_runs_only_the_command_evy_checked() {
     assert!(status.success());
 }
 
-// ---------------------------------------------------------------------------------------------
-// Checks of the harness and its record that need no runtime
-// ---------------------------------------------------------------------------------------------
-
 /// Exercise the real gate with injected short writes and disk failures, on the installed Node.
 #[tokio::test]
 #[ignore = "installs Pi"]
@@ -1122,7 +1085,6 @@ async fn pi_publishes_only_complete_writes() {
     assert!(status.success());
 }
 
-/// The observations hold for the versions the install recipes pin.
 #[test]
 fn probe_pins_match_the_install_recipes() {
     for kind in RuntimeKind::ALL {

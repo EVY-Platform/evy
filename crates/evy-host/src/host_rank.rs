@@ -314,7 +314,6 @@ fn available_memory(
     Some(pages.saturating_mul(page_size))
 }
 
-/// Available bytes from the monitor's [`System`], refreshed in place.
 fn system_memory(system: &mut System) -> Option<u64> {
     system.refresh_memory();
     known_memory(system.available_memory())
@@ -541,7 +540,6 @@ mod tests {
             connectivity: Connectivity::Metered,
             ..rank
         };
-        // Memory outranks the network and compute.
         assert!(
             HostRank {
                 enough_memory: true,
@@ -597,8 +595,6 @@ mod tests {
         );
     }
 
-    /// A host gains its preference at the enough level and keeps it down to the derived lower
-    /// level, so a reading near a single limit cannot flip the rank and restart the election.
     #[test]
     fn a_memory_reading_near_the_limit_does_not_flip_the_rank() {
         let m = &FX.memory;
@@ -607,10 +603,8 @@ mod tests {
         })
         .unwrap();
         let s = &settings.engine().host_rank;
-        // Gaining the preference: exactly at the enough level, not one byte below.
         assert!(enough_memory(s, Some(m.enough_bytes), false));
         assert!(!enough_memory(s, Some(m.enough_bytes - 1), false));
-        // Keeping it: exactly at the lower level, lost one byte below.
         assert!(enough_memory(s, Some(m.enough_bytes - 1), true));
         assert!(enough_memory(s, Some(s.low_memory_bytes), true));
         assert!(!enough_memory(s, Some(s.low_memory_bytes - 1), true));
@@ -685,8 +679,6 @@ mod tests {
         }
     }
 
-    /// Zero is unknown, including a `System` that has not been refreshed yet. Later samples
-    /// refresh that same `System` instead of allocating another.
     #[test]
     fn system_memory_treats_zero_as_unknown_and_reuses_one_system() {
         assert_eq!(known_memory(FX.memory.unknown_bytes), None);

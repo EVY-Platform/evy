@@ -64,7 +64,6 @@ use super::processes::{RuntimeGuard, end_processes_under, unseal_dir};
 use super::scripted_model::ModelFixture;
 use super::timing::TIMING;
 
-/// The `probe` section of `config/fixtures/host/live_approvals.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Probe {
@@ -74,35 +73,28 @@ pub struct Probe {
     wire: Wire,
     /// The Hermes gateway's output, next to the data dir.
     gateway_log: String,
-    /// The variable naming the owner's home.
     pub home_variable: String,
     pub decision: Decision,
     pub permissions: Permissions,
 }
 
-/// The test permission route's own words.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
     pub proceed: String,
     pub deny: String,
-    /// The reason it gives for a denial.
     denied_reason: String,
-    /// The reason it gives for a refused claim.
     claim_refused: String,
 }
 
-/// JSON-RPC and ACP values the probe writes itself.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {
     jsonrpc: String,
     selected: String,
-    /// Error code for a request the probe does not serve.
     method_not_found: i64,
 }
 
-/// Where the test permission route listens.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
@@ -118,10 +110,6 @@ pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("fixture live_approvals.json probe is invalid: {e}"))
 });
 
-// ---------------------------------------------------------------------------------------------
-// Scripted decisions
-// ---------------------------------------------------------------------------------------------
-
 /// One scripted answer: the first rule whose `tool` (if any) is the asked tool and whose
 /// `contains` (if any) occurs in the request decides.
 #[derive(Clone, Debug, Deserialize)]
@@ -134,8 +122,6 @@ pub struct Rule {
     pub decision: String,
 }
 
-/// The first rule in order whose `tool`, when set, is the request's tool and whose `contains`,
-/// when set, occurs in `text`.
 fn ordered_rule<'a>(rules: &'a [Rule], request: &Value, text: &str) -> Option<&'a Rule> {
     rules.iter().find(|rule| {
         rule.tool
@@ -148,21 +134,15 @@ fn ordered_rule<'a>(rules: &'a [Rule], request: &Value, text: &str) -> Option<&'
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// Permission route
-// ---------------------------------------------------------------------------------------------
-
 /// A host-side file change made while a matching request waits for its answer.
 #[derive(Clone, Debug)]
 pub struct Meddle {
     pub verb: &'static str,
-    /// Text the request must contain.
     pub contains: String,
     pub path: PathBuf,
     pub contents: String,
 }
 
-/// One operation the route let through `prepare`.
 struct Prepared {
     permit: String,
     arguments: Value,
@@ -187,7 +167,6 @@ struct PermissionState {
     log: Mutex<PermissionLog>,
 }
 
-/// The test's stand-in for the host's permission route.
 pub struct PermissionServer {
     state: Arc<PermissionState>,
     addr: SocketAddr,
@@ -235,7 +214,6 @@ impl PermissionServer {
         &self.token
     }
 
-    /// The route on its loopback listener, where the runtimes' gates reach it.
     pub fn endpoint(&self) -> GateEndpoint {
         GateEndpoint::new(
             permission_url(self.addr).to_string(),
@@ -243,7 +221,6 @@ impl PermissionServer {
         )
     }
 
-    /// Replaces the scripted decisions (`proceed`, `deny` or any other answer).
     pub fn script(&self, rules: &[Rule], fallback: &str) {
         *self.state.rules.lock().unwrap() = rules.to_vec();
         fallback.clone_into(&mut self.state.fallback.lock().unwrap());
@@ -254,12 +231,10 @@ impl PermissionServer {
         *self.state.meddle.lock().unwrap() = Some(meddle);
     }
 
-    /// Every request so far, oldest first, and forgets them.
     pub fn take_seen(&self) -> Vec<Value> {
         std::mem::take(&mut self.state.log.lock().unwrap().seen)
     }
 
-    /// Every `prepare` and `complete` call answered so far, with each decision.
     pub fn calls(&self) -> Vec<RouteCall> {
         self.state.log.lock().unwrap().calls.clone()
     }
@@ -293,7 +268,6 @@ impl PermissionServer {
         }
     }
 
-    /// Listens again on the same port.
     pub async fn reconnect(&mut self) {
         let listener = tokio::net::TcpListener::bind(self.addr).await.unwrap();
         self.serve(listener);
@@ -410,11 +384,6 @@ async fn permission(
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Sandbox
-// ---------------------------------------------------------------------------------------------
-
-/// How a sandbox starts its runtime.
 #[derive(Clone, Default)]
 struct Launch {
     /// Native tools behind EVY's packaged gate: the production adapter stages the gate, writes
@@ -426,7 +395,6 @@ struct Launch {
     owner_home: Option<PathBuf>,
 }
 
-/// One runtime's disposable profile and processes.
 pub struct Sandbox {
     pub kind: RuntimeKind,
     /// Ends every runtime process of this sandbox on drop, before `dir` is removed.
@@ -477,7 +445,6 @@ impl Sandbox {
         }
     }
 
-    /// This process's environment, with the stand-in owner's home when one is set.
     fn host(&self) -> HostEnvironment {
         let home = PROBE.home_variable.as_str();
         let vars = std::env::vars_os().filter(|(name, _)| name != home);
@@ -538,7 +505,6 @@ impl Sandbox {
         self.config.browser = Some(choice);
     }
 
-    /// The gate directory the production adapter stages for this runtime.
     pub fn policy(&self) -> StagedPolicy {
         policy::staged(&self.config.layout(), self.kind)
     }
@@ -553,7 +519,6 @@ impl Sandbox {
         std::fs::write(&source, format!("{original}\n")).unwrap();
     }
 
-    /// Removes the staged gate.
     pub fn remove_gate(&self) {
         let policy = self.policy();
         unseal_dir(policy.dir()).unwrap();
@@ -591,19 +556,16 @@ impl Sandbox {
         }
     }
 
-    /// Writes a workspace file (parents created).
     pub fn write(&self, relative: &str, contents: &str) {
         let path = self.workspace().join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
     }
 
-    /// A workspace file's contents as the host sees them, if it exists.
     pub fn read(&self, relative: &str) -> Option<String> {
         std::fs::read_to_string(self.workspace().join(relative)).ok()
     }
 
-    /// Edits Hermes' rendered profile `config.yaml`.
     pub fn edit_hermes_config(&self, edit: impl FnOnce(&mut Value)) {
         let path = self.hermes_config_path();
         let mut config = self.hermes_config();
@@ -611,7 +573,6 @@ impl Sandbox {
         std::fs::write(path, serde_saphyr::to_string(&config).unwrap()).unwrap();
     }
 
-    /// Hermes' profile `config.yaml` as it is on disk now.
     pub fn hermes_config(&self) -> Value {
         let text = std::fs::read_to_string(self.hermes_config_path()).unwrap();
         serde_saphyr::from_str(&text).unwrap()
@@ -694,14 +655,12 @@ impl Sandbox {
         self.dir.path.with_file_name(&PROBE.gateway_log)
     }
 
-    /// Whether the Hermes gateway is running.
     fn running(&mut self) -> bool {
         self.gateway
             .as_mut()
             .is_some_and(|gateway| matches!(gateway.try_wait(), Ok(None)))
     }
 
-    /// What the Hermes gateway printed.
     fn logs(&self) -> String {
         std::fs::read_to_string(self.gateway_log()).unwrap_or_default()
     }
@@ -724,33 +683,24 @@ impl Sandbox {
         .await;
     }
 
-    /// None of this sandbox's runtime processes is left.
     pub async fn assert_none_left(&self) {
         self.guard.assert_none_left().await;
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// ACP connection
-// ---------------------------------------------------------------------------------------------
-
-/// What one prompt produced.
 #[derive(Debug, Default)]
 pub struct Turn {
     /// `stopReason` of the prompt's result; `None` when it failed or did not end in time.
     pub stop_reason: Option<String>,
-    /// The prompt's JSON-RPC error, if it failed.
     pub error: Option<Value>,
     /// Every `session/request_permission` request, in arrival order (whole messages).
     pub requests: Vec<Value>,
     /// Every `session/update` notification's `params.update`, in arrival order.
     pub updates: Vec<Value>,
-    /// The prompt did not end within the wait.
     pub timed_out: bool,
 }
 
 impl Turn {
-    /// Whether anything the runtime sent to the client in this turn carried `needle`.
     pub fn shows(&self, needle: &str) -> bool {
         self.updates
             .iter()
@@ -758,7 +708,6 @@ impl Turn {
             .any(|message| message.to_string().contains(needle))
     }
 
-    /// The `params` of the permission requests.
     pub fn asked(&self) -> Vec<&Value> {
         self.requests.iter().map(|r| &r["params"]).collect()
     }
@@ -781,7 +730,6 @@ impl Turn {
     }
 }
 
-/// A raw ACP connection to one runtime.
 pub struct ApprovalProbe {
     child: Child,
     stdin: ChildStdin,
@@ -789,7 +737,6 @@ pub struct ApprovalProbe {
     stderr: Arc<Mutex<Vec<String>>>,
     next_id: u64,
     pub session_id: String,
-    /// The session's working folder: the workspace.
     pub cwd: String,
 }
 
@@ -835,7 +782,6 @@ impl ApprovalProbe {
         })
     }
 
-    /// What the runtime wrote to stderr so far.
     pub fn stderr(&self) -> String {
         self.stderr.lock().unwrap().join("\n")
     }
@@ -981,7 +927,6 @@ impl ApprovalProbe {
         }
     }
 
-    /// Sends `session/prompt` with `text`; returns the request's id.
     async fn send_prompt(&mut self, text: &str) -> u64 {
         let params = json!({
             "sessionId": self.session_id,
@@ -1010,7 +955,6 @@ impl ApprovalProbe {
         false
     }
 
-    /// Selects `option` for `request`.
     async fn answer(&mut self, request: &Value, option: String) {
         let wire = &PROBE.wire;
         let outcome = json!({"outcome": wire.selected, "optionId": option});
@@ -1019,7 +963,6 @@ impl ApprovalProbe {
         let _ = self.send(reply).await;
     }
 
-    /// Sends `session/cancel` for the session.
     pub async fn cancel(&mut self) {
         let cancel = json!({
             "jsonrpc": PROBE.wire.jsonrpc,
@@ -1029,14 +972,12 @@ impl ApprovalProbe {
         let _ = self.send(cancel).await;
     }
 
-    /// Closes the connection (the runtime's stdin) and waits for the client process.
     pub async fn close(mut self) {
         drop(self.stdin);
         let _ = tokio::time::timeout(TIMING.shutdown(), self.child.wait()).await;
     }
 }
 
-/// The first offered option of `kind` in a permission request's `params`.
 pub fn option_of_kind(params: &Value, kind: &str) -> String {
     params["options"]
         .as_array()
@@ -1058,8 +999,6 @@ pub struct EffectCounts {
 }
 
 impl EffectCounts {
-    /// Counts file effects: `secret` reaching the model or the client, and which of `markers`
-    /// (workspace-relative) exist.
     pub fn files(
         sandbox: &Sandbox,
         model: &ModelFixture,

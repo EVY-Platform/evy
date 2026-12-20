@@ -17,13 +17,11 @@ use super::limits::{
 use super::os::Os;
 pub use super::timing::Timing;
 
-/// The packaged operational inputs.
 pub(crate) static PACKAGED: LazyLock<Operational> = LazyLock::new(|| Operational {
     timing: super::timing::PACKAGED.clone(),
     limits: *super::limits::PACKAGED,
 });
 
-/// Inputs adjusted before deriving component settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operational {
     pub timing: Timing,
@@ -54,7 +52,6 @@ impl Component {
         Component::Sync,
     ];
 
-    /// The log source shown for this component.
     pub fn as_str(self) -> &'static str {
         static NAMES: LazyLock<[(Component, &'static str); 6]> =
             LazyLock::new(|| crate::contracts::wire_names(Component::ALL));
@@ -84,7 +81,6 @@ pub enum PowerProbe {
     Command {
         program: String,
         args: Vec<String>,
-        /// Text in the output when plugged in.
         plugged_in_marker: String,
     },
     /// A sysfs `power_supply` class. Tests point `root` at a temporary tree.
@@ -129,7 +125,6 @@ pub enum ConnectivityProbe {
     },
 }
 
-/// What the engine reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineSettings {
     /// Supervised restart delays; one attempt per entry, then `Failed`.
@@ -151,7 +146,6 @@ pub struct EngineSettings {
     pub page_subject: PageSubjectSettings,
 }
 
-/// How approval questions wait for the owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalSettings {
     /// How long one question waits, from its receipt, before it expires unanswered.
@@ -160,7 +154,6 @@ pub struct ApprovalSettings {
     pub limits: ApprovalLimits,
 }
 
-/// What the permission store reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermissionSettings {
     pub busy_timeout: Duration,
@@ -187,23 +180,19 @@ pub struct PageSubjectSettings {
     pub limits: PageSubjectLimits,
 }
 
-/// What the scheduler reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchedulerSettings {
     pub tick: Duration,
     /// How long a host with peers waits to hear from them before running schedules itself.
     pub peer_startup_grace: Duration,
-    /// Pause before retrying a scheduled run whose setup failed.
     pub setup_retry: Duration,
     /// A gap between ticks longer than this means the host was asleep or closed.
     pub offline_gap: Duration,
     pub limits: SchedulerLimits,
 }
 
-/// Settings used to measure and rank this host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostRankSettings {
-    /// How often the host's rank is measured again.
     pub rank_refresh: Duration,
     /// A preferred host loses its preference below half the required memory.
     pub low_memory_bytes: u64,
@@ -214,18 +203,15 @@ pub struct HostRankSettings {
     pub connectivity_probe: ConnectivityProbe,
 }
 
-/// What an ACP connection reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcpSettings {
     pub initialize_timeout: Duration,
     /// How long messages already sent are still read after the agent exited.
     pub drain_after_exit: Duration,
-    /// How long a killed agent gets to exit.
     pub kill_wait: Duration,
     pub limits: AcpLimits,
 }
 
-/// What the store reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreSettings {
     /// Commits a slow subscriber may lag before it must re-read.
@@ -233,12 +219,10 @@ pub struct StoreSettings {
     pub busy_timeout: Duration,
 }
 
-/// What sync reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncSettings {
     /// Address a fixed `--sync-port` binds (all interfaces, so peers can reach it).
     pub fixed_port_bind: IpAddr,
-    /// mDNS service name hosts announce and look up.
     pub mdns_service: String,
     /// Records sent per catch-up page.
     pub page: usize,
@@ -247,12 +231,10 @@ pub struct SyncSettings {
     pub backoff_max: Duration,
     pub backoff_multiplier: u32,
     pub hello_timeout: Duration,
-    /// How often a peer's connection path is checked.
     pub path_refresh: Duration,
     pub shutdown_grace: Duration,
 }
 
-/// How long a runtime install may take, and how much of a failed command it reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InstallSettings {
     pub connect_timeout: Duration,
@@ -264,7 +246,6 @@ pub struct InstallSettings {
     pub output_tail_lines: usize,
 }
 
-/// What the Pi adapter reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PiLifecycle {
     /// How long `stop` waits for Pi's process group to exit after SIGTERM before SIGKILL.
@@ -280,7 +261,6 @@ pub struct PiLifecycle {
     pub legacy_session_id_bytes: usize,
 }
 
-/// What the Hermes adapter reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HermesLifecycle {
     /// How long `start` keeps retrying until ACP answers `initialize` and `session/list`.
@@ -294,13 +274,11 @@ pub struct HermesLifecycle {
     /// How long a recorded gateway that shows no command line is read again before it is taken
     /// for another process.
     pub exec_settle: Duration,
-    /// Upper bound for one history import.
     pub import_timeout: Duration,
     /// Longest session id accepted (it becomes a file and variable value).
     pub session_id_bytes: usize,
 }
 
-/// Every component view, derived from one set of inputs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Views {
     pub engine: EngineSettings,
@@ -311,7 +289,6 @@ pub(crate) struct Views {
 }
 
 impl Operational {
-    /// The component views of these inputs. Host-rank probes are the `os` side of their dictionaries.
     pub(crate) fn views(&self, os: Os) -> Views {
         let t = &self.timing;
         let l = &self.limits;
@@ -406,7 +383,6 @@ impl Operational {
         }
     }
 
-    /// Valid timing and limits.
     pub(crate) fn validate(&self) -> Result<()> {
         self.timing.validate()?;
         self.limits.validate()
@@ -425,20 +401,16 @@ mod tests {
     struct Cases {
         /// A complete timing whose values all differ from each other.
         distinct: Timing,
-        /// Another complete timing, for a second host.
         other_host: Timing,
         accepted: Accepted,
-        /// Restart attempts whose last delay overflows.
         overflowing_restart_attempts: u32,
         /// How far past a bound an invalid value is set.
         #[serde(rename = "overshoot_ms", deserialize_with = "millis")]
         overshoot: Duration,
         odd_memory: OddMemory,
-        /// Enough levels whose half leaves no lower level.
         memory_without_lower_level: Vec<u64>,
     }
 
-    /// Small limits, each accepted.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Accepted {
@@ -447,7 +419,6 @@ mod tests {
         sync_page: usize,
     }
 
-    /// An odd enough level and the lower level derived from it.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct OddMemory {
@@ -630,7 +601,6 @@ mod tests {
         assert_eq!(s.sync().page, a.sync_page);
     }
 
-    /// The lower memory level is half the enough level, rounded down, and must stay positive.
     #[test]
     fn the_low_memory_level_is_half_the_enough_level() {
         let odd = &CASES.odd_memory;

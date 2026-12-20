@@ -188,8 +188,6 @@ impl AppView {
         })
     }
 
-    // ---- read access ----------------------------------------------------------------------------
-
     pub fn chat(&self) -> &Entity<ChatView> {
         &self.chat
     }
@@ -209,8 +207,6 @@ impl AppView {
     pub fn shutdown_state(&self) -> ShutdownState {
         self.shutdown
     }
-
-    // ---- inputs ---------------------------------------------------------------------------------
 
     pub fn apply_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         match event {
@@ -373,8 +369,6 @@ impl AppView {
     }
 }
 
-/// A side panel's width: at least `min`, and no wider than leaves the chat the layout's minimum
-/// chat width of the `room` the two share.
 fn clamp_panel(l: &LayoutSettings, width: f32, min: f32, room: f32) -> f32 {
     width.clamp(min, (room - l.min_chat_width).max(min))
 }

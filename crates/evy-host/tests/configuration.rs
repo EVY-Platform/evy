@@ -30,9 +30,7 @@ struct Fixture {
     accepted: Vec<Accepted>,
     rejected: Vec<Rejected>,
     non_unicode: NonUnicode,
-    /// Two independent hosts.
     hosts: [Host; 2],
-    /// A host name that is refused.
     invalid_name: String,
 }
 
@@ -280,7 +278,6 @@ fn write_env_example() {
     std::fs::write(path, evy_host::config::environment::env_example()).unwrap();
 }
 
-/// An invalid host config fails before the data directory is created.
 #[tokio::test]
 async fn invalid_config_creates_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -307,7 +304,6 @@ async fn invalid_config_creates_nothing() {
     assert!(!dir.exists());
 }
 
-/// Files under `dir`, recursively, skipping Finder metadata.
 fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {

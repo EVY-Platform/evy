@@ -83,7 +83,6 @@ resolve_hosts() {
     done
 }
 
-# Fills `names`, `dirs`, `runtimes` and `ports` from `resolve_hosts`, one entry per host.
 load_hosts() {
     local hosts label dir runtime sync_port
     hosts=$(resolve_hosts) || return 1

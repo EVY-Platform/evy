@@ -252,7 +252,6 @@ class Evaluate(unittest.TestCase):
         missing = {"status": "missing_weights", "os": "linux", "arch": "x86_64", "model": "m"}
         empty = {"requests": [], "constraints": [], "exclusions": [], "unresolved": ["plan"]}
         lines = [
-            # Correct coverage.
             run_line("a-01", "s1", ["short"], "ok", [op(["action"], ["action"])], empty),
             # A falsely attributed purchase in the long wording of the next scenario.
             run_line("a-02", "s2", ["long"], "ok", [op([], ["action"], decision=("ask", "proceed"))]),

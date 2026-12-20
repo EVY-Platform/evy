@@ -31,11 +31,6 @@ mod integrity;
 mod timing;
 use timing::{Exceptions, TIMING, Timing};
 
-// ---------------------------------------------------------------------------------------------
-// Fixture
-// ---------------------------------------------------------------------------------------------
-
-/// `config/fixtures/host/sync.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -47,7 +42,6 @@ struct Fixture {
     /// Where sync's waits differ from the shared ones: `settle_ms` spans several reconnect
     /// attempts (`sync_reconnect_delays_ms`), which the shared settle does not.
     timing: Exceptions,
-    /// Upper bound on a sync shutdown (asserted).
     #[serde(rename = "shutdown_max_ms", deserialize_with = "millis")]
     shutdown_max: Duration,
     /// Assistant text lengths of ordinary synthetic turns.
@@ -94,7 +88,6 @@ struct Concurrent {
     per_host: usize,
     /// The i-th turn's assistant text is `base_body + i` long.
     base_body: usize,
-    /// A writer pauses after every `pause_every`-th turn.
     pause_every: usize,
     #[serde(rename = "pause_ms", deserialize_with = "millis")]
     pause: Duration,
@@ -129,7 +122,6 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../config/fixtures/host/sync.json")).unwrap()
 });
 
-/// The shared waits with sync's exceptions.
 static T: LazyLock<Timing> = LazyLock::new(|| TIMING.except(&FX.timing));
 
 fn offer_generation(round: usize) -> String {
@@ -138,10 +130,6 @@ fn offer_generation(round: usize) -> String {
         &[("round", &round.to_string())],
     )
 }
-
-// ---------------------------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------------------------
 
 struct Host {
     name: String,
@@ -297,14 +285,12 @@ fn append_turn(store: &Store, origin: &str, conversation_id: &str, len: usize) -
     t
 }
 
-/// SQLite's checks on each host's database file.
 fn assert_intact(hosts: &[&Host]) {
     for host in hosts {
         integrity::assert_intact(&host.db);
     }
 }
 
-/// Tell each host where the other listens.
 fn introduce(a: &Host, b: &Host) {
     a.sync()
         .add_static_addrs(&b.id, &b.sync().bound_addrs())
@@ -314,7 +300,6 @@ fn introduce(a: &Host, b: &Host) {
         .unwrap();
 }
 
-/// Start both hosts allowlisting each other and wait for the session.
 async fn start_pair(a: &mut Host, b: &mut Host) -> Duration {
     let (aid, bid) = (a.id.clone(), b.id.clone());
     a.start(&[&bid]).await;
@@ -360,7 +345,6 @@ async fn wait_until_every(
     }
 }
 
-/// Wait until both stores hold the same records, then assert they are identical.
 async fn converge(a: &Host, b: &Host, expected: u64, timeout: Duration) {
     wait_until(
         &format!("both stores hold {expected} records"),
@@ -378,10 +362,6 @@ fn sorted_keys(n: usize) -> Vec<SecretKey> {
     keys.sort_by_key(host_id);
     keys
 }
-
-// ---------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------
 
 /// A catch-up page of one record still converges a backlog: the page size is a tuning knob,
 /// not a correctness bound.
@@ -415,7 +395,6 @@ async fn records_from_a_reach_b_backlog_then_live() {
     eprintln!("first connect (loopback, static addrs): {first_connect:?}");
     converge(&a, &b, 4, T.timeout()).await;
 
-    // Live: a commit after the session is up.
     let t = a.append_turn(&c.id, FX.bodies.medium);
     converge(&a, &b, 5, T.timeout()).await;
     assert_eq!(b.store.turns(&c.id).unwrap().last().unwrap(), &t);
@@ -459,7 +438,6 @@ async fn both_directions_without_echo() {
     start_pair(&mut a, &mut b).await;
     converge(&a, &b, 5, T.timeout()).await;
 
-    // Live in both directions, interleaved.
     for _ in 0..5 {
         a.append_turn(&cb.id, FX.bodies.small);
         b.append_turn(&ca.id, FX.bodies.small);
@@ -509,7 +487,6 @@ async fn restarted_host_catches_up_as_dialer_and_as_acceptor() {
         })
         .await;
 
-        // Appended while the peer is down.
         for _ in 0..10 {
             stays.append_turn(&c.id, FX.bodies.offline);
         }
@@ -524,7 +501,6 @@ async fn restarted_host_catches_up_as_dialer_and_as_acceptor() {
             stays.store.turns(&c.id).unwrap()
         );
 
-        // And the restarted host's own new records flow back.
         restarts.append_turn(&c.id, FX.bodies.small);
         converge(stays, restarts, 12, T.timeout()).await;
 
@@ -622,7 +598,6 @@ async fn a_host_not_on_the_allowlist_is_refused() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remove_peer_closes_the_session() {
-    // Remove on each side in turn: the dialer and the acceptor.
     for remove_on_dialer in [true, false] {
         let keys = sorted_keys(2);
         let mut dialer = Host::with_key("D", keys[0].clone());
@@ -674,7 +649,6 @@ async fn concurrent_appends_to_the_same_conversation_converge() {
     start_pair(&mut a, &mut b).await;
     converge(&a, &b, 1, T.timeout()).await;
 
-    // Both hosts append to the same conversation at the same time, while receiving live.
     let writer = |store: Arc<Store>, origin: String, conv: String| {
         tokio::task::spawn_blocking(move || {
             for i in 0..per_host {
@@ -717,7 +691,6 @@ async fn concurrent_appends_to_the_same_conversation_converge() {
 async fn dropped_connection_mid_backlog_resumes_without_duplicates() {
     let scenario = &FX.dropped_backlog;
     let (n, body) = (scenario.records, scenario.body);
-    // Drop on each side in turn: the receiving host is the dialer, then the acceptor.
     for receiver_dials in [true, false] {
         let keys = sorted_keys(2);
         let (rk, sk) = if receiver_dials {
@@ -746,7 +719,6 @@ async fn dropped_connection_mid_backlog_resumes_without_duplicates() {
         )
         .await;
 
-        // Drop the connection from the receiving side mid-backlog.
         receiver.sync().remove_peer(&sender.id);
         let rid = receiver.id.clone();
         wait_until("the sender's session ends", T.short_timeout(), || {
@@ -792,7 +764,6 @@ async fn add_peer_validates_ids_and_status_lists_every_allowlisted_peer() {
     assert!(a.sync().peers().borrow().is_empty());
     a.stop().await;
 
-    // Disabled: no endpoint, nothing bound, still answers.
     let key = SecretKey::generate();
     let disabled = SyncService::start(
         key.clone(),

@@ -33,7 +33,6 @@ struct PermissionHistory {
     limit: usize,
 }
 
-/// The running worker, owned by the engine loop.
 pub(super) struct HistoryWorker {
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
@@ -41,7 +40,6 @@ pub(super) struct HistoryWorker {
 }
 
 impl HistoryWorker {
-    /// Spawn the worker on the current tokio runtime.
     pub fn start(
         store: Arc<Store>,
         permissions: Option<&PermissionStore>,

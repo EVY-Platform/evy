@@ -95,7 +95,6 @@ pub struct TurnBody {
     pub completed_at_ms: i64,
 }
 
-/// A decoded record body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordBody {
     Conversation(ConversationBody),
@@ -174,7 +173,6 @@ pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
-/// Wall-clock milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -476,8 +474,6 @@ mod tests {
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(PX.cases))]
 
-            /// Within four-digit years the output is jiff's ISO 8601 UTC clock reading with
-            /// milliseconds and `Z` (RFC 3339), before 1970 too.
             #[test]
             fn format_utc_ms_is_rfc3339_within_four_digit_years(
                 ms in year_start_ms(PX.years[0])..=year_end_ms(PX.years[1]),

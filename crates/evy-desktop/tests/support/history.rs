@@ -19,7 +19,6 @@ use evy_host::store::Store;
 use gpui::{ForegroundExecutor, Task};
 use tokio::sync::mpsc;
 
-/// What a request asked for, in arrival order (for assertions on traffic).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
     Permissions,
@@ -42,7 +41,6 @@ pub struct FakeHistory {
 }
 
 impl FakeHistory {
-    /// A history channel for an `EngineHandle` and the responder serving it from `store`.
     pub fn start(
         store: Arc<Store>,
         executor: &ForegroundExecutor,
@@ -70,17 +68,14 @@ impl FakeHistory {
         (tx, FakeHistory { state, _task: task })
     }
 
-    /// What [`HistoryRequest::Permissions`] answers with until the next call. Empty by default.
     pub fn set_permissions(&self, rows: Vec<AuditView>) {
         self.state.borrow_mut().permissions = rows;
     }
 
-    /// Queue requests from now on instead of answering them.
     pub fn hold(&self) {
         self.state.borrow_mut().holding = true;
     }
 
-    /// Answer what is queued from the store as it is now, and every later request at once.
     pub fn resume(&self) {
         let mut state = self.state.borrow_mut();
         state.holding = false;
@@ -89,7 +84,6 @@ impl FakeHistory {
         }
     }
 
-    /// Requests waiting for an answer.
     pub fn held(&self) -> Vec<Asked> {
         self.state.borrow().held.iter().map(asked).collect()
     }
@@ -122,13 +116,11 @@ impl FakeHistory {
         reject(pop(&mut self.state.borrow_mut().held, Some(what)), message);
     }
 
-    /// Every request received so far, in order. Clears the record.
     pub fn take_asked(&self) -> Vec<Asked> {
         std::mem::take(&mut self.state.borrow_mut().asked)
     }
 }
 
-/// The oldest queued request (for `what`, if given). Panics if none is queued.
 fn pop(held: &mut VecDeque<HistoryRequest>, what: Option<&Asked>) -> HistoryRequest {
     let at = held
         .iter()

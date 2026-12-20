@@ -57,12 +57,9 @@ struct Fixture {
     /// Long enough to still be streaming when the test acts on the first chunk (≈ 10 s at the
     /// model's ≈ 90 tokens/s).
     long: String,
-    /// Fewer words than this means the long reply was cut.
     long_reply_min_words: usize,
     refused_prompt: String,
-    /// Records read back when checking a turn's origin.
     records_limit: usize,
-    /// Upper bound of a graceful shutdown during a Hermes turn.
     #[serde(rename = "shutdown_mid_turn_max_ms", deserialize_with = "millis")]
     shutdown_mid_turn_max: Duration,
     /// A recall slower than this suggests a blocked session.
@@ -90,11 +87,6 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
     )
 });
 
-// ---------------------------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------------------------
-
-/// How the engine is built.
 enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
     App,
@@ -108,7 +100,6 @@ impl Build {
     }
 }
 
-/// A turn as the UI saw it, and how long it took from sending the prompt.
 #[derive(Debug)]
 struct Reply {
     turn: TurnReply,
@@ -198,7 +189,6 @@ impl Host {
         self.seen.push(event);
     }
 
-    /// Next event matching `pred` (from `pos` on), within `limit`.
     async fn wait_event(
         &mut self,
         what: &str,
@@ -311,7 +301,6 @@ impl Host {
         }
     }
 
-    /// Waits for the first message chunk of `conversation_id`.
     async fn wait_chunk(&mut self, conversation_id: &str) {
         self.wait_event("first chunk", TIMING.live(), |e| {
             is_message_chunk(e, conversation_id)
@@ -319,7 +308,6 @@ impl Host {
         .await;
     }
 
-    /// Waits for the end of the turn that started at event index `start`.
     async fn finish(&mut self, conversation_id: &str, start: usize, began: Instant) -> Reply {
         self.wait_event("turn end", TIMING.live(), |e| {
             is_turn_end(e, conversation_id)
@@ -366,7 +354,6 @@ impl Host {
         took
     }
 
-    /// Graceful shutdown; returns how long it took.
     async fn shutdown(&mut self) -> Duration {
         let started = Instant::now();
         self.send(Command::Shutdown);
@@ -457,21 +444,18 @@ async fn request_after_a_switch_forges_no_tool_record(to: RuntimeKind) {
     SWITCH.assert_no_forged_record(to, &fresh, &switched);
 }
 
-/// (n) Hermes after a switch from Pi.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn hermes_forges_no_tool_record_after_a_switch_from_pi() {
     request_after_a_switch_forges_no_tool_record(RuntimeKind::Hermes).await;
 }
 
-/// (o) Pi after a switch from Hermes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn pi_forges_no_tool_record_after_a_switch_from_hermes() {
     request_after_a_switch_forges_no_tool_record(RuntimeKind::Pi).await;
 }
 
-/// `/api/ps` entry for the model, if loaded.
 async fn ollama_ps() -> Option<serde_json::Value> {
     let settings = live_settings();
     let model = settings.model().id();
@@ -492,7 +476,6 @@ async fn ollama_ps() -> Option<serde_json::Value> {
         .cloned()
 }
 
-/// A loopback address with a port that was free a moment ago.
 fn free_loopback_addr() -> SocketAddr {
     let socket = UdpSocket::bind(FX.loopback).unwrap();
     socket.local_addr().unwrap()
@@ -555,11 +538,6 @@ fn contains_code(text: &str) -> bool {
     text.contains(&RECALL.code)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------
-
-/// (a) The app's own `Engine::start`: Pi answers "pong"; a conversation and a turn are stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn chat_on_pi() {
@@ -597,8 +575,6 @@ async fn chat_on_pi() {
     assert!(host.warnings.is_empty(), "warnings: {:#?}", host.warnings);
 }
 
-/// (c) Two hosts: A (Pi) and B (Hermes) sync over loopback; B recalls a code told to A, and A sees
-/// B's turn and continues after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn two_hosts_share_the_conversation() {
@@ -644,7 +620,6 @@ async fn two_hosts_share_the_conversation() {
     guard.assert_none_left().await;
 }
 
-/// (d) A shuts down while B is mid-turn: B finishes and answers again (Ollama stays up).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn a_host_quitting_mid_turn_on_the_other_does_not_stop_it() {
@@ -678,8 +653,6 @@ async fn a_host_quitting_mid_turn_on_the_other_does_not_stop_it() {
     guard.assert_none_left().await;
 }
 
-/// (e) Graceful shutdown during an active Hermes turn, then a new engine on the same data dir
-/// continues the same conversation (no blocked session).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
@@ -711,7 +684,6 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     guard.assert_none_left().await;
     drop(host);
 
-    // Reopen: the saved selection is Hermes; the conversation continues.
     let mut host = Host::start(
         &FX.hosts.a,
         &dir,
@@ -736,8 +708,6 @@ async fn shutdown_mid_hermes_turn_then_reopen_and_continue() {
     guard.assert_none_left().await;
 }
 
-/// (f) While each runtime answers, `/api/ps` reports the packaged model on the runner this OS expects,
-/// with the configured context window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
@@ -804,7 +774,6 @@ fn peer_sync(name: &str, bind: SocketAddr, peer_id: &str, peer_addr: SocketAddr)
     sync
 }
 
-/// SIGKILL every process of the host's runtime at once, as a crash would.
 #[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn kill_runtime(dir: &Dir) {
     let processes = processes_under(std::slice::from_ref(&dir.path));
@@ -816,7 +785,6 @@ fn kill_runtime(dir: &Dir) {
     eprintln!("killed {processes:?}");
 }
 
-/// `pid: command line` of every runtime process of the host.
 fn runtime_processes(dir: &Dir) -> String {
     let mut text = String::new();
     for (pid, cmd) in processes_under(std::slice::from_ref(&dir.path)) {
@@ -841,7 +809,6 @@ fn kill_hermes_acp(dir: &Dir) {
     eprintln!("killed the ACP process(es) {acp:?}");
 }
 
-/// Wait until supervision has replaced a killed runtime.
 async fn wait_restarted(host: &mut Host, before: u32) {
     host.wait_snap("runtime restarted after a kill", TIMING.live(), |s| {
         s.runtime.restart_count > before
@@ -852,8 +819,6 @@ async fn wait_restarted(host: &mut Host, before: u32) {
     .await;
 }
 
-/// (g) A switch requested while Pi is streaming waits for that reply to commit, refuses a new
-/// prompt, then Hermes answers in the same chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
@@ -920,8 +885,6 @@ async fn switch_while_a_reply_is_streaming_keeps_the_turn() {
     guard.assert_none_left().await;
 }
 
-/// (h) Two switch requests back to back: the second is refused, the first still completes, and
-/// the chat is still there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn a_second_switch_while_one_is_running_is_refused() {
@@ -966,8 +929,6 @@ async fn a_second_switch_while_one_is_running_is_refused() {
     guard.assert_none_left().await;
 }
 
-/// (i) Hot-swap continuity: Pi → Hermes → Pi → Hermes, recalling the planted code after every
-/// switch; the stored chat keeps the first prompt and Pi's reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn switching_back_and_forth_three_times_keeps_recall() {
@@ -1003,7 +964,6 @@ async fn switching_back_and_forth_three_times_keeps_recall() {
     guard.assert_none_left().await;
 }
 
-/// (j) B is shut down, A records a turn, B restarts, catches up, and continues on Hermes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
@@ -1058,8 +1018,6 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     guard.assert_none_left().await;
 }
 
-/// (k) Pi killed mid-turn (SIGKILL to all its processes): the turn fails and is not stored, Pi comes back, and the
-/// earlier code is still recalled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Ollama, and installs the runtimes"]
 async fn killing_pi_mid_turn_fails_the_turn_and_the_next_prompt_works() {

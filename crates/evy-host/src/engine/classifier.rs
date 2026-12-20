@@ -53,7 +53,6 @@ pub(crate) enum Head {
 impl Head {
     const ALL: [Head; 4] = [Head::Access, Head::Action, Head::Risk, Head::Category];
 
-    /// The head's name in the contracts and the bundle.
     fn as_str(self) -> &'static str {
         static NAMES: LazyLock<[(Head, &'static str); 4]> =
             LazyLock::new(|| crate::contracts::wire_names(Head::ALL));
@@ -75,7 +74,6 @@ impl fmt::Display for Head {
     }
 }
 
-/// Which compiled-in contract a bundle disagrees with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Contract {
     Features,
@@ -194,9 +192,7 @@ enum PredictError {
     /// The queue is full.
     Busy,
     Timeout,
-    /// The worker has stopped.
     Stopped,
-    /// The native library failed to score.
     Scoring(String),
 }
 
@@ -214,7 +210,6 @@ impl fmt::Display for PredictError {
 
 impl std::error::Error for PredictError {}
 
-/// Why a head did not resolve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Abstention {
     /// Not finite, or not summing to one.
@@ -230,17 +225,14 @@ enum Abstention {
     ShadowOnly,
 }
 
-/// What one head says about an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Decision {
     /// The head's positive class (sensitive access, consequential action, high risk).
     Flag,
-    /// Resolved without flagging.
     Clear,
     Abstain(Abstention),
 }
 
-/// One head's probabilities and decision.
 #[derive(Clone, Debug, PartialEq)]
 struct HeadPrediction {
     pub probabilities: Vec<f64>,
@@ -251,7 +243,6 @@ struct HeadPrediction {
     pub decision: Decision,
 }
 
-/// The four heads' answers for one operation.
 #[derive(Clone, Debug, PartialEq)]
 struct Predictions {
     pub access: HeadPrediction,
@@ -288,7 +279,6 @@ impl Predictions {
         })
     }
 
-    /// The four answers in the decision table's terms.
     fn prediction(&self) -> policy::Prediction {
         let opinion = |p: &HeadPrediction| match p.decision {
             Decision::Flag => Opinion::Flag,
@@ -556,13 +546,11 @@ impl Classifier {
         })
     }
 
-    /// How closely the native scores matched the exported probabilities on the golden vectors.
     #[cfg(test)]
     fn parity(&self) -> &ParityReport {
         &self.parity
     }
 
-    /// One line for the log: how many golden vectors matched, and the largest drift per head.
     pub(crate) fn describe(&self) -> String {
         let drift: Vec<String> = Head::ALL
             .into_iter()
@@ -625,7 +613,6 @@ pub(crate) fn start(
     })
 }
 
-/// Scores one operation's projected inputs, in the decision table's terms.
 #[async_trait]
 pub(crate) trait Score: Send + Sync {
     /// An error is the reason there is no prediction, for the log only.
@@ -749,7 +736,6 @@ mod tests {
         .unwrap()
     });
 
-    /// The fixture's accepted settings.
     pub(super) fn settings() -> ClassifierSettings {
         serde_json::from_value(FX.settings["valid"].clone()).unwrap()
     }
@@ -791,7 +777,6 @@ mod tests {
         dir
     }
 
-    /// The files of the bundle folder `dir`, by name.
     pub(super) fn read_bundle(dir: &Path) -> Files<Vec<u8>> {
         (std::fs::read_dir(dir).unwrap())
             .map(|entry| entry.unwrap())

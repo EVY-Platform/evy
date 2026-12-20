@@ -30,7 +30,6 @@ pub(super) struct ScheduledTurn {
     pub(super) claimed: bool,
 }
 
-/// What this host and its peers agree on at one tick.
 struct Election {
     /// Every peer acknowledged this host as the one that dispatches.
     elected: bool,
@@ -102,7 +101,6 @@ impl Core {
         }
     }
 
-    /// Record that the scheduled turn `run` ended without a reply.
     pub(super) fn close_scheduled_turn(&self, run: &ScheduledTurn, error: &str, cancelled: bool) {
         let (origin, now) = (&self.host_id, now_ms());
         let (occurrence, version) = (&run.occurrence, run.version.as_str());
@@ -491,7 +489,6 @@ impl Core {
     }
 }
 
-/// Create, edit, queue or re-status a schedule for a turn in `conversation`.
 fn apply_change(
     store: &Store,
     origin: &str,
@@ -734,7 +731,6 @@ mod tests {
         assert_eq!(scan(&mut cursor, first_unrun - 1, usize::MAX), []);
         assert_eq!(cursor, cursor_after);
 
-        // One run stands in for a backlog: claiming the latest settles the older ones.
         let mut backlog = scan(&mut cursor, horizon, usize::MAX);
         let latest = backlog.pop().unwrap();
         let claimed = store.claim_run(&u.host, &latest, &schedule.version, &backlog, horizon);

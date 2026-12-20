@@ -62,17 +62,14 @@ pub struct SyncConfig {
     pub enabled: bool,
     /// This host's display name, sent in `Hello` (shown by the peer as `PeerStatus::name`).
     pub name: String,
-    /// Initial allowlist of peer host IDs.
     pub peers: Vec<String>,
     /// Peer host ID → known socket addresses (`MemoryLookup`), for tests and same-machine runs.
     pub static_addrs: BTreeMap<String, Vec<SocketAddr>>,
     /// `true`: `presets::N0` (relays + n0 DNS). `false`: `presets::Minimal`, relays disabled.
     pub relay: bool,
-    /// Add `MdnsAddressLookup` (service [`SyncSettings::mdns_service`]).
     pub mdns: bool,
     /// Local socket to bind; `None` binds an ephemeral port on all interfaces.
     pub bind_addr: Option<SocketAddr>,
-    /// Timings, paging and the mDNS service name.
     pub settings: SyncSettings,
 }
 
@@ -93,7 +90,6 @@ impl SyncConfig {
         }
     }
 
-    /// Sync off.
     pub fn disabled() -> Self {
         SyncConfig {
             enabled: false,
@@ -253,7 +249,6 @@ impl SyncService {
         Ok(())
     }
 
-    /// Remove `peer_id` from the allowlist, stop its task and close its connection.
     pub fn remove_peer(&self, peer_id: &str) {
         if let Ok(peer) = parse_id(peer_id) {
             self.shared.remove_peer(peer);
@@ -335,10 +330,6 @@ impl Drop for SyncService {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Shared state
-// ---------------------------------------------------------------------------------------------
-
 struct Net {
     endpoint: Endpoint,
     memory: MemoryLookup,
@@ -392,7 +383,6 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    /// The allowlist.
     peers: BTreeMap<EndpointId, Peer>,
     next_epoch: u64,
     next_session: u64,
@@ -408,7 +398,6 @@ struct Peer {
     status: PeerStatus,
     /// The live session (id, token). A newer inbound session replaces (cancels) an older one.
     session: Option<(u64, CancellationToken)>,
-    /// The peer's latest offer in this session.
     scheduler: Option<SchedulerOffer>,
 }
 
@@ -424,7 +413,6 @@ impl Shared {
             .send_replace(state.peers.values().map(|p| p.status.clone()).collect());
     }
 
-    /// Apply `f` to the status of `peer` if it is still the same allowlisting; publish on change.
     fn update(&self, peer: EndpointId, epoch: u64, f: impl FnOnce(&mut PeerStatus)) {
         let mut state = self.lock();
         let changed = match state.peers.get_mut(&peer).filter(|p| p.epoch == epoch) {
@@ -503,7 +491,6 @@ impl Shared {
         }
     }
 
-    /// The allowlisting an inbound connection from `peer` belongs to, if any.
     fn allowlisted(&self, peer: EndpointId) -> Option<(u64, CancellationToken)> {
         self.lock()
             .peers
@@ -521,10 +508,6 @@ impl Shared {
             .await
             .context("store task failed")?
     }
-
-    // -----------------------------------------------------------------------------------------
-    // Dialing
-    // -----------------------------------------------------------------------------------------
 
     /// Runs only on the host with the lower ID.
     async fn dial_loop(self: Arc<Self>, peer: EndpointId, epoch: u64, cancel: CancellationToken) {
@@ -580,10 +563,6 @@ impl Shared {
             }
         }
     }
-
-    // -----------------------------------------------------------------------------------------
-    // Sessions
-    // -----------------------------------------------------------------------------------------
 
     /// Run one session over `conn` until it ends, is replaced, or the peer is removed; then close
     /// the connection and record the outcome. Returns whether the `Hello`s were exchanged.
@@ -804,7 +783,6 @@ impl Shared {
         }
     }
 
-    /// Send every stored record above what the peer holds, per origin, a page at a time.
     async fn send_missing(
         &self,
         send: &mut SendStream,
@@ -904,7 +882,6 @@ impl Shared {
     }
 }
 
-/// Accepts inbound sessions for allowlisted peers and closes everything else.
 #[derive(Clone)]
 struct Acceptor(Arc<Shared>);
 
@@ -956,10 +933,6 @@ impl PeerCursors {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Wire format
-// ---------------------------------------------------------------------------------------------
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerOffer {
     pub open_since_ms: i64,
@@ -988,12 +961,10 @@ enum Frame {
     Scheduler(SchedulerOffer),
 }
 
-/// Close a connection with one of the contract's application codes.
 fn close(conn: &Connection, close: &CloseCode) {
     conn.close(VarInt::from_u32(close.code), close.reason.as_bytes());
 }
 
-/// A frame as sent: its `u32` big-endian length, then its JSON.
 fn encode_frame(frame: &Frame) -> Result<Vec<u8>> {
     let prefix = SYNC.length_prefix_bytes;
     let mut buf = vec![0u8; prefix];
@@ -1036,10 +1007,6 @@ async fn read_frame(recv: &mut RecvStream) -> Result<Option<Frame>> {
     ))
 }
 
-// ---------------------------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------------------------
-
 fn parse_id(id: &str) -> Result<EndpointId> {
     id.trim()
         .parse::<EndpointId>()
@@ -1050,7 +1017,6 @@ fn short(id: &str) -> &str {
     crate::config::short_id(id)
 }
 
-/// Prefer the connection's close reason over the stream error it caused.
 fn closed_error(conn: &Connection, error: anyhow::Error) -> anyhow::Error {
     match conn.close_reason() {
         Some(reason) => anyhow!(describe_close(&reason)),
@@ -1089,8 +1055,6 @@ fn selected_path(conn: &Connection) -> Option<PeerPath> {
     })
 }
 
-/// Reconnect delays: start at the minimum, grow by the multiplier and stay at the maximum,
-/// indefinitely; back to the minimum after a healthy session.
 #[derive(Clone, Debug)]
 struct Backoff {
     next: Duration,
@@ -1109,7 +1073,6 @@ impl Backoff {
         }
     }
 
-    /// The delay before the next attempt.
     fn next(&mut self) -> Duration {
         let delay = self.next;
         self.next = delay
@@ -1125,7 +1088,6 @@ impl Backoff {
 
 #[cfg(test)]
 mod tests {
-    /// Expected reconnect delays (`config/fixtures/host/operational.json`).
     #[derive(serde::Deserialize)]
     struct Reconnect {
         sync_reconnect_delays_ms: Vec<u64>,
@@ -1152,8 +1114,6 @@ mod tests {
         .unwrap()
     }
 
-    /// Delays start at the poll, grow by the multiplier, stay capped at the background refresh
-    /// for as many failures as happen, and start over after a healthy session.
     #[test]
     fn reconnect_delays_grow_stay_capped_and_reset() {
         let settings = Settings::defaults();
@@ -1170,7 +1130,6 @@ mod tests {
         assert_eq!(backoff.next(), settings.timing().poll);
     }
 
-    /// Growth that would overflow stays at the cap instead of panicking.
     #[test]
     fn reconnect_growth_saturates_at_the_cap() {
         let o = reconnect().overflowing_sync_backoff;

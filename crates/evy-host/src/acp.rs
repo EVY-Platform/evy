@@ -84,7 +84,6 @@ pub use permission::{
     ResolveError, ToolKind, WireId,
 };
 
-/// What the agent reported in `initialize`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentInfo {
     /// `agentInfo.name` (empty if the agent sent none).
@@ -126,7 +125,6 @@ pub enum TurnEvent {
 pub enum TurnOutcome {
     /// `stopReason: "end_turn"`. Only these turns become records.
     EndTurn,
-    /// `stopReason: "cancelled"`.
     Cancelled,
     /// JSON-RPC error, unknown/other stop reason, or connection closed.
     Failed(String),
@@ -143,7 +141,6 @@ pub struct AcpConnection {
     closed_rx: watch::Receiver<Option<String>>,
     /// Sending (or dropping) it makes the waiter task kill the child.
     kill: Mutex<Option<oneshot::Sender<()>>>,
-    /// The agent process, as the system numbers it.
     pid: Option<u32>,
     capabilities: Value,
     log: LogSink,
@@ -175,7 +172,6 @@ struct State {
 }
 
 enum Pending {
-    /// Any request whose result goes back to an awaiting caller.
     Call {
         method: &'static str,
         tx: oneshot::Sender<std::result::Result<Value, RpcError>>,
@@ -264,7 +260,6 @@ impl State {
     }
 }
 
-/// The `session/cancel` notification for `session_id`.
 fn cancel_line(session_id: &str) -> Result<String> {
     let params = to_params(&CancelNotification::new(session_id.to_owned()))?;
     Ok(json!({
@@ -396,7 +391,6 @@ impl AcpConnection {
         self.pid
     }
 
-    /// `session/new` with `cwd`; returns the new session id.
     pub async fn new_session(&self, cwd: &str) -> Result<String> {
         let result = self
             .call(
@@ -424,7 +418,6 @@ impl AcpConnection {
         Ok(())
     }
 
-    /// `session/list`; returns the session ids (all pages).
     pub async fn list_sessions(&self) -> Result<Vec<String>> {
         let mut ids = Vec::new();
         let mut cursor: Option<String> = None;
@@ -766,10 +759,6 @@ fn parse_initialize(result: &Value) -> Result<AgentInfo> {
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// I/O tasks
-// ---------------------------------------------------------------------------------------------
-
 async fn write_loop(
     mut stdin: ChildStdin,
     mut rx: mpsc::UnboundedReceiver<Outgoing>,
@@ -794,7 +783,6 @@ async fn write_loop(
     }
 }
 
-/// Forwards stdout line by line (lossy UTF-8). The channel closes at EOF.
 async fn read_lines(
     stdout: tokio::process::ChildStdout,
     tx: mpsc::UnboundedSender<String>,
@@ -861,10 +849,6 @@ fn describe_exit(status: std::process::ExitStatus) -> String {
         None => format!("agent exited ({status})"),
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Dispatcher: the only place that sees wire order
-// ---------------------------------------------------------------------------------------------
 
 struct Dispatcher {
     shared: Arc<Shared>,
@@ -1242,7 +1226,6 @@ impl Dispatcher {
         }
     }
 
-    /// Turns an update into a stream event, or logs it and returns `None`.
     fn classify(
         &self,
         kind: &str,
@@ -1401,7 +1384,6 @@ fn tool_payload(value: Option<&Value>, max_bytes: usize) -> Option<Value> {
     })
 }
 
-/// Shortens long wire text for display or logging.
 #[expect(
     clippy::string_slice,
     reason = "the loop above stops on a char boundary"
@@ -1417,7 +1399,6 @@ fn clip(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
-/// What EVY announces in `initialize` (`config/contracts/acp.json`).
 fn initialize_request() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
         .client_capabilities(ClientCapabilities::default())
@@ -1430,7 +1411,6 @@ mod tests {
 
     use super::*;
 
-    /// `unit` in `config/fixtures/host/acp.json`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -1441,7 +1421,6 @@ mod tests {
         permission: PermissionCases,
     }
 
-    /// Permission requests as an agent sends them, and what the client makes of them.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PermissionCases {
@@ -1460,7 +1439,6 @@ mod tests {
         allow: String,
         option_names: Vec<String>,
         selected: Value,
-        /// The result that ends a prompt.
         prompt_done: Value,
         close_reason: String,
         /// A pending limit that lets two requests wait together.
@@ -1485,7 +1463,6 @@ mod tests {
         params: Value,
         /// `ok`, `invalid` or `clarification`.
         expect: String,
-        /// The whole preview of an `ok` case.
         preview: Option<String>,
     }
 
@@ -1495,7 +1472,6 @@ mod tests {
         response: Value,
         /// `end_turn`, `cancelled` or `failed`.
         outcome: String,
-        /// Text a failure reason must mention.
         mentions: Option<String>,
     }
 
@@ -1617,7 +1593,6 @@ mod tests {
     fn clip_respects_char_boundaries() {
         let case = &FX.clip;
         let s = case.char.repeat(case.repeat);
-        // The limit falls inside a two-byte character: the cut moves back one byte.
         let c = clip(&s, case.limit);
         assert!(c.ends_with('…'));
         assert_eq!(c.chars().count(), case.kept_chars);
@@ -1673,7 +1648,6 @@ mod tests {
     }
 
     impl Wire {
-        /// The agent says `message`.
         fn feed(&self, message: &Value) {
             self.dispatcher.handle_line(&message.to_string());
         }
@@ -1696,14 +1670,12 @@ mod tests {
                 .collect()
         }
 
-        /// Starts a prompt in `session`; returns its stream and the id the client gave it.
         fn prompt(&mut self, session: &str) -> (mpsc::UnboundedReceiver<TurnEvent>, Value) {
             let rx = self.conn.prompt(session, &FX.wire.prompt.text);
             let id = self.written().pop().unwrap()["id"].clone();
             (rx, id)
         }
 
-        /// The agent asks for permission under `id`.
         fn ask(&self, id: &Value, params: &Value) {
             self.feed(&json!({
                 "jsonrpc": RPC.jsonrpc,
@@ -1713,7 +1685,6 @@ mod tests {
             }));
         }
 
-        /// The agent answers the client's request `id`.
         fn respond(&self, id: &Value, result: &Value) {
             self.feed(&json!({"jsonrpc": RPC.jsonrpc, "id": id, "result": result}));
         }
@@ -1728,7 +1699,6 @@ mod tests {
         }
     }
 
-    /// Everything on the stream so far.
     fn seen(rx: &mut mpsc::UnboundedReceiver<TurnEvent>) -> Vec<TurnEvent> {
         let mut events = Vec::new();
         while let Ok(event) = rx.try_recv() {
@@ -1737,7 +1707,6 @@ mod tests {
         events
     }
 
-    /// The only event on the stream so far: a permission request.
     fn asked(rx: &mut mpsc::UnboundedReceiver<TurnEvent>) -> PermissionRequest {
         match seen(rx).as_slice() {
             [TurnEvent::PermissionRequested(request)] => request.clone(),
@@ -1790,13 +1759,11 @@ mod tests {
             let id = WireId::from_value(&p.ids.text, limits.clip_bytes).unwrap();
             permission::Inbound::default().next_key(ACP.first_connection_id, id)
         };
-        // A message over the size limit is refused whatever it holds.
         let over = limits.permission_request_bytes + 1;
         assert!(matches!(
             permission::validate(key(), &p.request, over, &limits),
             Err(permission::Rejection::Invalid(_))
         ));
-        // A long preview is cut and says so.
         let tight = crate::config::limits::AcpLimits {
             permission_preview_bytes: p.tiny_preview_bytes,
             ..limits
@@ -1806,7 +1773,6 @@ mod tests {
         assert!(p.preview.starts_with(request.preview.trim_end_matches('…')));
         assert!(request.preview.len() < p.preview.len() + '…'.len_utf8());
 
-        // What is shown is counted whole; ids that are not numbers or short text are not ids.
         let whole = permission::validate(key(), &p.request, 0, &limits).unwrap();
         let shown = p.title.len()
             + p.preview.len()
@@ -1821,8 +1787,6 @@ mod tests {
         assert!(WireId::from_value(&p.ids.text, 0).is_none());
     }
 
-    /// Debug output and log lines carry the key, the session and the tool kind, never what the
-    /// owner is shown or may choose.
     #[tokio::test]
     async fn permission_text_stays_out_of_debug_and_logs() {
         let p = &FX.permission;
@@ -1853,7 +1817,6 @@ mod tests {
         }
     }
 
-    /// `7` and `"7"` are two requests, and each answer goes back under the id as it was sent.
     #[tokio::test]
     async fn permission_ids_keep_their_type() {
         let p = &FX.permission;
@@ -1935,8 +1898,6 @@ mod tests {
         assert_eq!(w.answers(&p.ids.number), [cancelled()]);
     }
 
-    /// No prompt, another session's prompt, a load in flight, a cancelled prompt: the request is
-    /// answered `cancelled` at once and reaches no stream.
     #[tokio::test]
     async fn permission_outside_a_live_prompt_is_cancelled_at_once() {
         let p = &FX.permission;
@@ -1965,9 +1926,6 @@ mod tests {
         assert!(seen(&mut rx).is_empty());
     }
 
-    /// A second request under the id of one that still waits: the id gets one answer, which
-    /// grants nothing, and the prompt is cancelled. Once answered, an id may be used again and
-    /// names a new request; the old key does not answer it.
     #[tokio::test]
     async fn reused_wire_id_is_answered_once() {
         let p = &FX.permission;
@@ -2030,8 +1988,6 @@ mod tests {
         assert_eq!(written[2]["result"], cancelled());
     }
 
-    /// More to show than the budget allows, or a message over the size limit: refused before
-    /// anything is queued for a decision.
     #[tokio::test]
     async fn permission_over_the_byte_bounds_is_refused() {
         let p = &FX.permission;

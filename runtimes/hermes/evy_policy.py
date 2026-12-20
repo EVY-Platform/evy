@@ -82,11 +82,6 @@ def load_config():
     return config
 
 
-# ---------------------------------------------------------------------------------------------
-# The permission route
-# ---------------------------------------------------------------------------------------------
-
-
 def ask(config, verb, fields, timeout_ms):
     """EVY's answer to one call; raises unless EVY answered."""
     protocol = config["protocol"]
@@ -113,11 +108,6 @@ def refusal(config, reason):
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, default=str)
-
-
-# ---------------------------------------------------------------------------------------------
-# Workspace confinement
-# ---------------------------------------------------------------------------------------------
 
 
 def located(fd):
@@ -252,11 +242,6 @@ def version(config, absolute):
         return {"exists": True, "sha256": digest.hexdigest()}
     finally:
         os.close(fd)
-
-
-# ---------------------------------------------------------------------------------------------
-# The gate
-# ---------------------------------------------------------------------------------------------
 
 
 def decided(config, name, args):

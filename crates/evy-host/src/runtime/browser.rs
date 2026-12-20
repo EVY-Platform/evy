@@ -30,7 +30,6 @@ use crate::runtime::{ProgressSink, RuntimeKind};
 const BROWSER_JSON: &str = include_str!("../../../../config/runtimes/browser.json");
 const INSTALL_JSON: &str = include_str!("../../../../config/runtimes/browser/install.json");
 
-/// A browser whose own MCP server EVY can drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Browser {
@@ -38,12 +37,10 @@ pub enum Browser {
     Edge,
 }
 
-/// `config/runtimes/browser.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
     install: InstallNames,
-    /// The variable holding the owner's home.
     home_variable: String,
     placeholders: Placeholders,
     browsers: BTreeMap<Browser, Entry>,
@@ -58,9 +55,7 @@ struct Catalog {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Placeholders {
-    /// The owner's home.
     home: String,
-    /// The browser profile's user data folder.
     user_data_dir: String,
 }
 
@@ -69,14 +64,12 @@ struct Placeholders {
 struct InstallNames {
     /// The install folder prefix.
     name: String,
-    /// The install's name in messages.
     label: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
-    /// The browser's name in messages.
     label: String,
     /// The MCP server that drives it (a key of `servers`).
     server: String,
@@ -90,7 +83,6 @@ struct Entry {
     first_step: String,
 }
 
-/// A command whose reply names the default browser.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DefaultProbe {
@@ -234,17 +226,14 @@ impl Catalog {
     }
 }
 
-/// Browser support's install: the pinned servers and their Node.
 fn servers_plan() -> Result<&'static Plan> {
     PLAN.as_ref().map_err(|e| anyhow!("{e}"))
 }
 
-/// The prefix of each server's tools, as both runtimes name them.
 pub(crate) fn tools_prefixes() -> impl Iterator<Item = &'static str> {
     CATALOG.servers.values().map(|s| s.tools_prefix.as_str())
 }
 
-/// Which browser and profile the browser tools attach to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserChoice {
     pub browser: Browser,
@@ -296,7 +285,6 @@ pub(crate) fn choose(
     })
 }
 
-/// The default browser's id in the reply of `os`'s probe, if it names one.
 fn default_id(os: Os, reply: &str) -> Option<String> {
     match CATALOG.default_browser[&os].reply {
         ProbeReply::Line => reply
@@ -344,7 +332,6 @@ fn probe_default(os: Os, home: &str, host: &HostEnvironment) -> Option<String> {
     default_id(os, &String::from_utf8_lossy(&output.stdout))
 }
 
-/// The owner's own browser, as `host` (the owner's environment) shows it.
 fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
     let os = Os::current()?;
     let home = host
@@ -354,7 +341,6 @@ fn detect(host: &HostEnvironment) -> Result<BrowserChoice> {
     choose(os, &home, default.as_deref(), Path::exists)
 }
 
-/// The MCP server a runtime starts to reach the chosen browser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct BrowserServer {
     /// The server's name in the runtime's profile.
@@ -370,7 +356,6 @@ pub(crate) struct BrowserServer {
     pub unreachable: Vec<String>,
 }
 
-/// The server for `choice`, run from browser support's verified install.
 pub(crate) fn server(choice: &BrowserChoice, installed: &Installed) -> Result<BrowserServer> {
     let entry = &CATALOG.browsers[&choice.browser];
     let rules = &CATALOG.servers[&entry.server];
@@ -461,7 +446,6 @@ pub(crate) fn launch_groups(
     }
 }
 
-/// A server for the first preferred browser, as an install in `installs` would run it (tests).
 #[cfg(test)]
 pub(crate) fn fixture_server(installs: &Path) -> BrowserServer {
     let plan = servers_plan().unwrap();
@@ -477,14 +461,12 @@ pub(crate) fn fixture_server(installs: &Path) -> BrowserServer {
 mod tests {
     use super::*;
 
-    /// `config/fixtures/host/browser.json`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
         home: String,
         choices: Vec<ChoiceCase>,
         replies: Vec<ReplyCase>,
-        /// Shared server arguments, environment and tool prefix.
         server: ServerTemplate,
         /// One row per browser and OS; the profile path is the only part that varies.
         servers: Vec<ServerCase>,
@@ -547,7 +529,6 @@ mod tests {
         }
     }
 
-    /// The default browser when supported, else the first installed in order, else none.
     #[test]
     fn the_owners_default_browser_wins_and_installed_ones_follow() {
         let f = fixture();
@@ -575,7 +556,6 @@ mod tests {
         }
     }
 
-    /// Launch Services' JSON and `xdg-settings`' line, as the OS prints them.
     #[test]
     fn the_default_browser_is_read_from_each_os_reply() {
         for case in fixture().replies {
@@ -588,7 +568,6 @@ mod tests {
         }
     }
 
-    /// The server attaches to the chosen profile with statistics, `CrUX` and update checks off.
     #[test]
     fn server_flags_render_per_browser_and_os() {
         let f = fixture();
@@ -628,7 +607,6 @@ mod tests {
         }
     }
 
-    /// Without browser support installed, the group is left out and the others stay.
     #[test]
     fn a_missing_install_leaves_the_browser_group_out() {
         let dir = tempfile::tempdir().unwrap();
