@@ -17,7 +17,7 @@ cd "$ROOT"
 cargo build --locked -p evy-host --bin evy-permission-ref
 target_dir=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.target_directory')
 export EVY_PERMISSION_REF="$target_dir/debug/evy-permission-ref"
-"$env_dir/bin/ty" check training/permissions
+"$env_dir/bin/ty" check --python "$env_dir" training/permissions
 "$env_dir/bin/python" - <<'PY'
 import unittest
 
