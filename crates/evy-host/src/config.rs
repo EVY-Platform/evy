@@ -62,7 +62,7 @@ pub use operational::{
     PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use os::{Os, PerOs};
-pub use timing::Timing;
+pub use timing::{ModelTiming, Timing};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostConfig {
@@ -199,8 +199,8 @@ pub(crate) struct ToolSettings {
     /// `complete`.
     pub tool_wait: Duration,
     /// How long a gate's `prepare` may stay open for the decision. The owner may be answering a
-    /// question, so it is the approval timeout plus the grace: the engine's own expiry always
-    /// answers first, and each question is capped at the time left after that grace.
+    /// question, so it is the approval timeout plus its reply margin: the engine's own expiry
+    /// always answers first, and each question is capped at the time left after that margin.
     pub prepare_wait: Duration,
 }
 
@@ -251,21 +251,6 @@ pub struct ModelSettings {
     host_variable: String,
     use_proxy: bool,
     not_installed: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModelTiming {
-    /// Bound for short calls (`/api/version`, `/api/tags`, `/api/ps`).
-    pub request_timeout: Duration,
-    pub connect_timeout: Duration,
-    /// A pull that receives nothing for this long is stalled (the client's read timeout).
-    pub pull_idle_timeout: Duration,
-    /// Gap between version checks while waiting for a spawned `ollama serve`.
-    pub start_poll: Duration,
-    /// `/api/ps` poll and retry interval.
-    pub poll_interval: Duration,
-    /// How long to wait for `/api/version` after spawning `ollama serve`.
-    pub start_timeout: Duration,
 }
 
 impl ModelSettings {
@@ -395,7 +380,7 @@ impl Settings {
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
         // Pi plans for the whole window Ollama serves unless told to use less.
         let pi_context = tokens(env, EnvTarget::PiContextLength)?.unwrap_or(ollama_context);
-        let timing = model_timing(&operational.timing);
+        let timing = operational.timing.model;
         let mut binary_candidates: Vec<PathBuf> =
             env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
         binary_candidates.extend(
@@ -610,23 +595,12 @@ fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<Path
     Ok(base.join(HOST.data_dir.relative_to_home.get(os)))
 }
 
-fn model_timing(t: &Timing) -> ModelTiming {
-    ModelTiming {
-        request_timeout: t.request_timeout,
-        connect_timeout: t.connect_timeout,
-        pull_idle_timeout: t.long_operation_timeout,
-        start_poll: t.poll,
-        poll_interval: t.background_refresh,
-        start_timeout: t.command_timeout,
-    }
-}
-
 fn tool_settings(o: &Operational) -> ToolSettings {
     ToolSettings {
         limits: o.limits.tools,
-        body_wait: o.timing.bounded_wait,
-        tool_wait: o.timing.operation_timeout,
-        prepare_wait: o.timing.approval_timeout.saturating_add(o.timing.grace),
+        body_wait: o.timing.tools.body_wait,
+        tool_wait: o.timing.tools.tool_wait,
+        prepare_wait: (o.timing.approvals.timeout).saturating_add(o.timing.approvals.reply_margin),
     }
 }
 

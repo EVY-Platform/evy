@@ -1,25 +1,81 @@
 {
-  "poll_ms": 250,
-  "exec_settle_ms": 1000,
-  "tick_ms": 1000,
-  "connect_timeout_ms": 2000,
-  "cleanup_retry_ms": 3000,
-  "grace_ms": 5000,
-  "request_timeout_ms": 5000,
-  "bounded_wait_ms": 10000,
-  "command_timeout_ms": 15000,
-  "operation_timeout_ms": 30000,
-  "startup_timeout_ms": 60000,
-  "long_operation_timeout_ms": 120000,
-  "install_timeout_ms": 1800000,
-  "background_refresh_ms": 5000,
-  "refresh_interval_ms": 50,
-  "offline_gap_ms": 60000,
-  "rank_refresh_ms": 30000,
-  "approval_timeout_ms": 120000,
-  "intent_timeout_ms": 30000,
-  "page_subject_timeout_ms": 5000,
-  "grant_lifetime_ms": 2592000000,
-  "backoff_multiplier": 2,
-  "restart_attempts": 5
+  "engine": {
+    "stop_grace_ms": 5000,
+    "shutdown_turn_wait_ms": 5000,
+    "refresh_interval_ms": 50,
+    "restart_delay_ms": 1000,
+    "restart_multiplier": 2,
+    "restart_attempts": 5
+  },
+  "scheduler": {
+    "tick_ms": 1000,
+    "peer_startup_grace_ms": 5000,
+    "setup_retry_ms": 3000,
+    "offline_gap_ms": 60000
+  },
+  "host_rank": {
+    "rank_refresh_ms": 30000,
+    "probe_timeout_ms": 2000
+  },
+  "acp": {
+    "initialize_timeout_ms": 30000,
+    "drain_after_exit_ms": 3000,
+    "kill_wait_ms": 5000
+  },
+  "store": {
+    "busy_timeout_ms": 5000
+  },
+  "approvals": {
+    "timeout_ms": 120000,
+    "reply_margin_ms": 5000
+  },
+  "permissions": {
+    "busy_timeout_ms": 5000,
+    "grant_lifetime_ms": 2592000000
+  },
+  "intent": {
+    "timeout_ms": 30000
+  },
+  "page_subject": {
+    "timeout_ms": 5000
+  },
+  "tools": {
+    "body_wait_ms": 10000,
+    "tool_wait_ms": 30000
+  },
+  "sync": {
+    "dial_timeout_ms": 2000,
+    "backoff_min_ms": 250,
+    "backoff_max_ms": 5000,
+    "backoff_multiplier": 2,
+    "hello_timeout_ms": 10000,
+    "path_refresh_ms": 1000,
+    "shutdown_grace_ms": 3000
+  },
+  "model": {
+    "request_timeout_ms": 5000,
+    "connect_timeout_ms": 2000,
+    "pull_idle_timeout_ms": 120000,
+    "start_poll_ms": 250,
+    "poll_interval_ms": 5000,
+    "start_timeout_ms": 15000
+  },
+  "install": {
+    "connect_timeout_ms": 2000,
+    "read_timeout_ms": 120000,
+    "step_timeout_ms": 1800000
+  },
+  "pi": {
+    "stop_wait_ms": 5000,
+    "stop_poll_ms": 250,
+    "exec_settle_ms": 1000
+  },
+  "hermes": {
+    "ready_timeout_ms": 60000,
+    "ready_retry_ms": 250,
+    "probe_shutdown_grace_ms": 3000,
+    "stop_timeout_ms": 10000,
+    "exec_settle_ms": 1000,
+    "import_timeout_ms": 120000
+  }
 }

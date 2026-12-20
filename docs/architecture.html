@@ -386,7 +386,7 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
       <tbody>
         <tr><td><a href="../config/host.json"><code>config/host.json</code></a></td><td>Data layout, runtime fallback, native tool groups per runtime (<code>native_tools</code>, <code>files</code>, <code>shell</code> and <code>browser</code> for both), local tool port, host rank probes, sync defaults and the permission classifier (<code>classifier</code>: its library folder and limits).</td></tr>
         <tr><td><a href="../config/model.json"><code>config/model.json</code></a></td><td>Ollama origin, model (which intent extraction shares), reasoning effort, context sizes and executable lookup.</td></tr>
-        <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Shared durations and backoff parameters, including how long a permission question waits and how long intent extraction may take. Each host derives its own <a href="#limits">timeouts and retry delays</a>.</td></tr>
+        <tr><td><a href="../config/timing.json"><code>config/timing.json</code></a></td><td>Every duration and backoff parameter, grouped by the component that uses it, including how long a permission question waits and how long intent extraction may take. Each setting controls one <a href="#limits">timeout or retry delay</a>, so changing one never moves another.</td></tr>
         <tr><td><a href="../config/limits.json"><code>config/limits.json</code></a></td><td>Memory thresholds, queue sizes, payload limits, page sizes, session ID lengths, waiting questions, history rows and intent request sizes.</td></tr>
         <tr><td><a href="../config/desktop.json"><code>config/desktop.json</code></a></td><td>Window geometry, theme, layout, menus, key bindings, formatting, worker threads and shutdown limits.</td></tr>
         <tr><td><a href="../config/env.json"><code>config/env.json</code></a></td><td>Allowed environment names, their targets and help text. The resolver selects a parser for each target.</td></tr>
@@ -1138,7 +1138,7 @@ stateDiagram-v2
     </table>
   </div>
   <h3 id="limits">Timeouts and limits</h3>
-  <p>The <a href="#configuration">packaged settings</a> supply the timing and resource limits. Frame and record sizes come from <a href="../config/contracts/sync.json"><code>sync.json</code></a> and <a href="../config/contracts/records.json"><code>records.json</code></a>. The last column links to the code that uses each value.</p>
+  <p>The <a href="#configuration">packaged settings</a> supply the timing and resource limits. Each duration below is its own setting in <a href="../config/timing.json"><code>timing.json</code></a>, under the component named in the last column. Frame and record sizes come from <a href="../config/contracts/sync.json"><code>sync.json</code></a> and <a href="../config/contracts/records.json"><code>records.json</code></a>. The last column links to the code that uses each value.</p>
   <div class="scroll">
     <table>
       <thead><tr><th>Limit</th><th>Value</th><th>Where</th></tr></thead>

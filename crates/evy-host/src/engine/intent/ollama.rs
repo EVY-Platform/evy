@@ -724,8 +724,8 @@ mod tests {
             .with(name(EnvTarget::Model), &FX.fake.agent_model);
         Settings::resolve_with(crate::config::Os::current().unwrap(), &env, |o| {
             if let Some(timeout) = timeout {
-                o.timing.intent_timeout = timeout;
-                o.timing.page_subject_timeout = timeout;
+                o.timing.intent.timeout = timeout;
+                o.timing.page_subject.timeout = timeout;
             }
         })
         .unwrap()

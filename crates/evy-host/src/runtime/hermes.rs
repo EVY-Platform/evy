@@ -1439,9 +1439,9 @@ mod tests {
     async fn readiness_failure_leaves_nothing_running() {
         let r = &FX.readiness;
         let settings = crate::config::Settings::defaults_with(|o| {
-            o.timing.poll = r.poll;
-            o.timing.startup_timeout = r.startup_timeout;
-            o.timing.bounded_wait = r.stop_timeout;
+            o.timing.hermes.ready_retry = r.poll;
+            o.timing.hermes.ready_timeout = r.startup_timeout;
+            o.timing.hermes.stop_timeout = r.stop_timeout;
         })
         .unwrap();
         let tmp = tempfile::tempdir().unwrap();

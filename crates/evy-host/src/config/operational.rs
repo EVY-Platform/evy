@@ -1,6 +1,6 @@
-//! Operational settings: the shared timing (`config/timing.json`) and limits (`config/limits.json`),
+//! Operational settings: the timing (`config/timing.json`) and limits (`config/limits.json`),
 //! with the host's probes and discovery names (`config/host.json`). Each component receives a small
-//! read-only view of its own section, derived from these inputs whenever they change.
+//! read-only view of its own section, filled from these inputs whenever they change.
 
 use std::net::IpAddr;
 use std::sync::LazyLock;
@@ -293,53 +293,53 @@ impl Operational {
         let probes = &host.host_rank;
         Views {
             engine: EngineSettings {
-                restart_backoff: t.restart_delays().unwrap_or_default(),
-                stop_grace: t.grace,
-                shutdown_turn_wait: t.grace,
-                refresh_interval: t.refresh_interval,
+                restart_backoff: t.engine.restart_delays().unwrap_or_default(),
+                stop_grace: t.engine.stop_grace,
+                shutdown_turn_wait: t.engine.shutdown_turn_wait,
+                refresh_interval: t.engine.refresh_interval,
                 limits: l.engine,
                 scheduler: SchedulerSettings {
-                    tick: t.tick,
-                    peer_startup_grace: t.grace,
-                    setup_retry: t.cleanup_retry,
-                    offline_gap: t.offline_gap,
+                    tick: t.scheduler.tick,
+                    peer_startup_grace: t.scheduler.peer_startup_grace,
+                    setup_retry: t.scheduler.setup_retry,
+                    offline_gap: t.scheduler.offline_gap,
                     limits: l.scheduler,
                 },
                 host_rank: HostRankSettings {
-                    rank_refresh: t.rank_refresh,
+                    rank_refresh: t.host_rank.rank_refresh,
                     low_memory_bytes: l.low_memory_bytes(),
                     enough_memory_bytes: l.host_rank.enough_memory_bytes,
-                    probe_timeout: t.connect_timeout,
+                    probe_timeout: t.host_rank.probe_timeout,
                     power_probe: probes.power_probe.get(os).clone(),
                     memory_probe: probes.memory_probe.get(os).clone(),
                     connectivity_probe: probes.connectivity_probe.get(os).clone(),
                 },
                 acp: AcpSettings {
-                    initialize_timeout: t.operation_timeout,
-                    drain_after_exit: t.cleanup_retry,
-                    kill_wait: t.grace,
+                    initialize_timeout: t.acp.initialize_timeout,
+                    drain_after_exit: t.acp.drain_after_exit,
+                    kill_wait: t.acp.kill_wait,
                     limits: l.acp,
                 },
                 store: StoreSettings {
                     subscribe_capacity: l.store.subscribe_capacity,
-                    busy_timeout: t.request_timeout,
+                    busy_timeout: t.store.busy_timeout,
                 },
                 approvals: ApprovalSettings {
-                    timeout: t.approval_timeout,
-                    reply_margin: t.grace,
+                    timeout: t.approvals.timeout,
+                    reply_margin: t.approvals.reply_margin,
                     limits: l.approvals,
                 },
                 permissions: PermissionSettings {
-                    busy_timeout: t.request_timeout,
-                    grant_lifetime: t.grant_lifetime,
+                    busy_timeout: t.permissions.busy_timeout,
+                    grant_lifetime: t.permissions.grant_lifetime,
                     limits: l.permissions,
                 },
                 intent: IntentSettings {
-                    timeout: t.intent_timeout,
+                    timeout: t.intent.timeout,
                     limits: l.intent,
                 },
                 page_subject: PageSubjectSettings {
-                    timeout: t.page_subject_timeout,
+                    timeout: t.page_subject.timeout,
                     limits: l.page_subject,
                 },
             },
@@ -347,33 +347,33 @@ impl Operational {
                 fixed_port_bind: host.sync.fixed_port_bind,
                 mdns_service: host.sync.mdns_service.clone(),
                 page: l.sync.page,
-                dial_timeout: t.connect_timeout,
-                backoff_min: t.poll,
-                backoff_max: t.background_refresh,
-                backoff_multiplier: t.backoff_multiplier,
-                hello_timeout: t.bounded_wait,
-                path_refresh: t.tick,
-                shutdown_grace: t.cleanup_retry,
+                dial_timeout: t.sync.dial_timeout,
+                backoff_min: t.sync.backoff_min,
+                backoff_max: t.sync.backoff_max,
+                backoff_multiplier: t.sync.backoff_multiplier,
+                hello_timeout: t.sync.hello_timeout,
+                path_refresh: t.sync.path_refresh,
+                shutdown_grace: t.sync.shutdown_grace,
             },
             pi: PiLifecycle {
-                stop_wait: t.grace,
-                stop_poll: t.poll,
-                exec_settle: t.exec_settle,
+                stop_wait: t.pi.stop_wait,
+                stop_poll: t.pi.stop_poll,
+                exec_settle: t.pi.exec_settle,
                 session_id_bytes: l.session_id_bytes,
             },
             hermes: HermesLifecycle {
-                ready_timeout: t.startup_timeout,
-                ready_retry: t.poll,
-                probe_shutdown_grace: t.cleanup_retry,
-                stop_timeout: t.bounded_wait,
-                exec_settle: t.exec_settle,
-                import_timeout: t.long_operation_timeout,
+                ready_timeout: t.hermes.ready_timeout,
+                ready_retry: t.hermes.ready_retry,
+                probe_shutdown_grace: t.hermes.probe_shutdown_grace,
+                stop_timeout: t.hermes.stop_timeout,
+                exec_settle: t.hermes.exec_settle,
+                import_timeout: t.hermes.import_timeout,
                 session_id_bytes: l.session_id_bytes,
             },
             install: InstallSettings {
-                connect_timeout: t.connect_timeout,
-                read_timeout: t.long_operation_timeout,
-                step_timeout: t.install_timeout,
+                connect_timeout: t.install.connect_timeout,
+                read_timeout: t.install.read_timeout,
+                step_timeout: t.install.step_timeout,
                 output_tail_lines: l.install.output_tail_lines,
             },
         }
@@ -395,9 +395,6 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Cases {
-        /// A complete timing whose values all differ from each other.
-        distinct: Timing,
-        other_host: Timing,
         accepted: Accepted,
         overflowing_restart_attempts: u32,
         /// How far past a bound an invalid value is set.
@@ -429,77 +426,6 @@ mod tests {
         serde_json::from_value(fixture["operational"].clone()).unwrap()
     });
 
-    fn with_timing(timing: &Timing) -> Settings {
-        Settings::defaults_with(|o| o.timing = timing.clone()).unwrap()
-    }
-
-    fn check_timing(settings: &Settings, timing: &Timing) {
-        assert_eq!(settings.timing(), timing);
-
-        let engine = settings.engine();
-        assert_eq!(engine.stop_grace, timing.grace);
-        assert_eq!(engine.shutdown_turn_wait, timing.grace);
-        assert_eq!(engine.refresh_interval, timing.refresh_interval);
-        assert_eq!(engine.scheduler.tick, timing.tick);
-        assert_eq!(engine.scheduler.peer_startup_grace, timing.grace);
-        assert_eq!(engine.scheduler.setup_retry, timing.cleanup_retry);
-        assert_eq!(engine.scheduler.offline_gap, timing.offline_gap);
-        assert_eq!(engine.host_rank.rank_refresh, timing.rank_refresh);
-        assert_eq!(engine.host_rank.probe_timeout, timing.connect_timeout);
-        assert_eq!(engine.acp.initialize_timeout, timing.operation_timeout);
-        assert_eq!(engine.acp.drain_after_exit, timing.cleanup_retry);
-        assert_eq!(engine.acp.kill_wait, timing.grace);
-        assert_eq!(engine.store.busy_timeout, timing.request_timeout);
-        assert_eq!(engine.approvals.timeout, timing.approval_timeout);
-        assert_eq!(engine.permissions.busy_timeout, timing.request_timeout);
-        assert_eq!(engine.permissions.grant_lifetime, timing.grant_lifetime);
-        assert_eq!(engine.intent.timeout, timing.intent_timeout);
-        assert_eq!(engine.page_subject.timeout, timing.page_subject_timeout);
-        assert_eq!(
-            Some(engine.restart_backoff.clone()),
-            timing.restart_delays()
-        );
-
-        let sync = settings.sync();
-        assert_eq!(sync.dial_timeout, timing.connect_timeout);
-        assert_eq!(sync.backoff_min, timing.poll);
-        assert_eq!(sync.backoff_max, timing.background_refresh);
-        assert_eq!(sync.backoff_multiplier, timing.backoff_multiplier);
-        assert_eq!(sync.hello_timeout, timing.bounded_wait);
-        assert_eq!(sync.path_refresh, timing.tick);
-        assert_eq!(sync.shutdown_grace, timing.cleanup_retry);
-        assert_eq!(settings.tools().body_wait, timing.bounded_wait);
-        assert_eq!(settings.tools().tool_wait, timing.operation_timeout);
-        assert_eq!(
-            settings.tools().prepare_wait,
-            timing.approval_timeout + timing.grace
-        );
-
-        let model = settings.model().timing();
-        assert_eq!(model.request_timeout, timing.request_timeout);
-        assert_eq!(model.connect_timeout, timing.connect_timeout);
-        assert_eq!(model.pull_idle_timeout, timing.long_operation_timeout);
-        assert_eq!(model.start_poll, timing.poll);
-        assert_eq!(model.poll_interval, timing.background_refresh);
-        assert_eq!(model.start_timeout, timing.command_timeout);
-
-        let install = settings.install();
-        assert_eq!(install.connect_timeout, timing.connect_timeout);
-        assert_eq!(install.read_timeout, timing.long_operation_timeout);
-        assert_eq!(install.step_timeout, timing.install_timeout);
-        assert_eq!(settings.pi().stop_wait, timing.grace);
-        assert_eq!(settings.pi().stop_poll, timing.poll);
-        assert_eq!(settings.pi().exec_settle, timing.exec_settle);
-
-        let hermes = settings.hermes();
-        assert_eq!(hermes.ready_timeout, timing.startup_timeout);
-        assert_eq!(hermes.ready_retry, timing.poll);
-        assert_eq!(hermes.probe_shutdown_grace, timing.cleanup_retry);
-        assert_eq!(hermes.import_timeout, timing.long_operation_timeout);
-        assert_eq!(hermes.stop_timeout, timing.bounded_wait);
-        assert_eq!(hermes.exec_settle, timing.exec_settle);
-    }
-
     #[test]
     fn packaged_settings_match_the_fixture() {
         let want: serde_json::Value = serde_json::from_str(include_str!(
@@ -508,7 +434,7 @@ mod tests {
         .unwrap();
         let timing: Timing = serde_json::from_value(want["timing"].clone()).unwrap();
         let s = Settings::defaults();
-        check_timing(&s, &timing);
+        assert_eq!(s.timing(), &timing);
 
         let sources = &want["log_sources"];
         for (component, key) in [
@@ -570,14 +496,33 @@ mod tests {
         );
     }
 
-    /// Distinct values expose miswired consumers. Check both snapshots after creating both hosts.
+    /// Changing one setting moves the one behaviour it names and nothing else.
     #[test]
-    fn hosts_keep_their_own_timing() {
-        let a = with_timing(&CASES.distinct);
-        let b = with_timing(&CASES.other_host);
-        check_timing(&a, &CASES.distinct);
-        check_timing(&b, &CASES.other_host);
-        assert_ne!(Settings::defaults().timing(), a.timing());
+    fn a_timing_setting_moves_only_its_own_behaviour() {
+        let packaged = Settings::defaults();
+        let longer = packaged.pi().stop_wait + CASES.overshoot;
+        let changed = Settings::defaults_with(|o| o.timing.pi.stop_wait = longer).unwrap();
+        assert_eq!(changed.pi().stop_wait, longer);
+        let mut expected = packaged.pi().clone();
+        expected.stop_wait = longer;
+        assert_eq!(changed.pi(), &expected);
+        assert_eq!(changed.engine(), packaged.engine());
+        assert_eq!(changed.sync(), packaged.sync());
+        assert_eq!(changed.hermes(), packaged.hermes());
+        assert_eq!(changed.install(), packaged.install());
+        assert_eq!(changed.model().timing(), packaged.model().timing());
+        assert_eq!(changed.tools(), packaged.tools());
+    }
+
+    /// A gate's `prepare` outlasts the approval it waits for by the reply margin.
+    #[test]
+    fn the_prepare_wait_is_the_approval_timeout_plus_its_margin() {
+        let s = Settings::defaults();
+        let approvals = &s.engine().approvals;
+        assert_eq!(
+            s.tools().prepare_wait,
+            approvals.timeout + approvals.reply_margin
+        );
     }
 
     #[test]
@@ -615,18 +560,77 @@ mod tests {
     fn invalid_values_are_refused_with_the_setting_named() {
         let overshoot = CASES.overshoot;
         let cases: Vec<(&str, Adjust)> = vec![
-            ("tick", Box::new(|o| o.timing.tick = Duration::ZERO)),
             (
-                "exec settle",
-                Box::new(|o| o.timing.exec_settle = Duration::ZERO),
+                "scheduler.tick_ms must be positive",
+                Box::new(|o| o.timing.scheduler.tick = Duration::ZERO),
             ),
             (
-                "connect timeout",
-                Box::new(|o| o.timing.connect_timeout = Duration::ZERO),
+                "pi.exec_settle_ms must be positive",
+                Box::new(|o| o.timing.pi.exec_settle = Duration::ZERO),
             ),
             (
-                "startup timeout",
-                Box::new(|o| o.timing.startup_timeout = Duration::ZERO),
+                "model.connect_timeout_ms must be positive",
+                Box::new(|o| o.timing.model.connect_timeout = Duration::ZERO),
+            ),
+            (
+                "hermes.ready_timeout_ms must be positive",
+                Box::new(|o| o.timing.hermes.ready_timeout = Duration::ZERO),
+            ),
+            (
+                "approvals.timeout_ms must be positive",
+                Box::new(|o| o.timing.approvals.timeout = Duration::ZERO),
+            ),
+            (
+                "engine.restart_attempts must be positive",
+                Box::new(|o| o.timing.engine.restart_attempts = 0),
+            ),
+            (
+                "engine.restart_multiplier must be positive",
+                Box::new(|o| o.timing.engine.restart_multiplier = 0),
+            ),
+            (
+                "sync.backoff_multiplier must be positive",
+                Box::new(|o| o.timing.sync.backoff_multiplier = 0),
+            ),
+            (
+                "restart delays overflow",
+                Box::new(|o| o.timing.engine.restart_attempts = CASES.overflowing_restart_attempts),
+            ),
+            (
+                "scheduler.tick_ms must not exceed scheduler.offline_gap_ms",
+                Box::new(move |o| {
+                    o.timing.scheduler.tick = o.timing.scheduler.offline_gap + overshoot;
+                }),
+            ),
+            (
+                "sync.backoff_min_ms must not exceed sync.backoff_max_ms",
+                Box::new(move |o| {
+                    o.timing.sync.backoff_min = o.timing.sync.backoff_max + overshoot;
+                }),
+            ),
+            (
+                "pi.stop_poll_ms must not exceed pi.stop_wait_ms",
+                Box::new(move |o| o.timing.pi.stop_poll = o.timing.pi.stop_wait + overshoot),
+            ),
+            (
+                "model.start_poll_ms must not exceed model.start_timeout_ms",
+                Box::new(move |o| {
+                    o.timing.model.start_poll = o.timing.model.start_timeout + overshoot;
+                }),
+            ),
+            (
+                "hermes.ready_retry_ms must not exceed hermes.ready_timeout_ms",
+                Box::new(move |o| {
+                    o.timing.hermes.ready_retry = o.timing.hermes.ready_timeout + overshoot;
+                }),
+            ),
+            (
+                "intent.timeout_ms must be shorter than approvals.timeout_ms",
+                Box::new(|o| o.timing.intent.timeout = o.timing.approvals.timeout),
+            ),
+            (
+                "page_subject.timeout_ms must be shorter than approvals.timeout_ms",
+                Box::new(|o| o.timing.page_subject.timeout = o.timing.approvals.timeout),
             ),
             (
                 "store subscriber capacity",
@@ -636,52 +640,6 @@ mod tests {
             (
                 "session id length",
                 Box::new(|o| o.limits.session_id_bytes = 0),
-            ),
-            (
-                "restart attempts",
-                Box::new(|o| o.timing.restart_attempts = 0),
-            ),
-            (
-                "backoff multiplier",
-                Box::new(|o| o.timing.backoff_multiplier = 0),
-            ),
-            (
-                "restart delays overflow",
-                Box::new(|o| o.timing.restart_attempts = CASES.overflowing_restart_attempts),
-            ),
-            (
-                "offline gap",
-                Box::new(move |o| o.timing.tick = o.timing.offline_gap + overshoot),
-            ),
-            (
-                "poll must not exceed the background refresh",
-                Box::new(move |o| {
-                    o.timing.background_refresh = o.timing.poll;
-                    o.timing.poll += overshoot;
-                    o.timing.grace = o.timing.poll;
-                }),
-            ),
-            (
-                "poll must not exceed the grace",
-                Box::new(move |o| o.timing.grace = o.timing.poll.checked_sub(overshoot).unwrap()),
-            ),
-            (
-                "poll must not exceed the command timeout",
-                Box::new(move |o| {
-                    o.timing.command_timeout = o.timing.poll.checked_sub(overshoot).unwrap();
-                }),
-            ),
-            (
-                "approval timeout",
-                Box::new(|o| o.timing.approval_timeout = Duration::ZERO),
-            ),
-            (
-                "intent timeout must be shorter than the approval timeout",
-                Box::new(|o| o.timing.intent_timeout = o.timing.approval_timeout),
-            ),
-            (
-                "page subject timeout must be shorter than the approval timeout",
-                Box::new(|o| o.timing.page_subject_timeout = o.timing.approval_timeout),
             ),
             (
                 "page subject request limit",
@@ -732,7 +690,7 @@ mod tests {
         assert!(serde_json::from_value::<Limits>(limits).is_err());
         let mut timing: serde_json::Value =
             serde_json::from_str(include_str!("../../../../config/timing.json")).unwrap();
-        timing["surprise_ms"] = serde_json::json!(1);
+        timing["sync"]["surprise_ms"] = serde_json::json!(1);
         assert!(serde_json::from_value::<Timing>(timing).is_err());
     }
 }

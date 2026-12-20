@@ -1530,7 +1530,7 @@ mod tests {
         let endpoint = serve(fake.clone()).await;
         let tmp = tempfile::tempdir().unwrap();
         let config = scaled_config(&endpoint, tmp.path(), |o| {
-            o.timing.long_operation_timeout = scenario.idle_timeout;
+            o.timing.model.pull_idle_timeout = scenario.idle_timeout;
         });
         assert_eq!(config.timing.pull_idle_timeout, scenario.idle_timeout);
         let m = OllamaManager::new(config);
@@ -1830,8 +1830,8 @@ mod tests {
         fake.up.store(false, Ordering::SeqCst);
         let endpoint = serve(fake.clone()).await;
         let mut config = scaled_config(&endpoint, tmp.path(), |o| {
-            o.timing.poll = slow.start_poll;
-            o.timing.command_timeout = slow.start_timeout;
+            o.timing.model.start_poll = slow.start_poll;
+            o.timing.model.start_timeout = slow.start_timeout;
         });
         assert_eq!(config.timing.start_poll, slow.start_poll);
         assert_eq!(config.timing.start_timeout, slow.start_timeout);

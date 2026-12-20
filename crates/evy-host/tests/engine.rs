@@ -818,27 +818,18 @@ struct PerHostSettings {
 struct HostTuning {
     title_chars: usize,
     restart_attempts: u32,
-    /// The shared tick: the first restart delay, among others.
-    #[serde(rename = "tick_ms", deserialize_with = "millis")]
-    tick: Duration,
-    backoff_multiplier: u32,
-    /// The shared grace: shutdown's wait for a cancelled turn, among others.
-    #[serde(rename = "grace_ms", deserialize_with = "millis")]
-    grace: Duration,
-    /// The shared polling cadence, scaled with the grace it must not exceed.
-    #[serde(rename = "poll_ms", deserialize_with = "millis")]
-    poll: Duration,
+    #[serde(rename = "restart_delay_ms", deserialize_with = "millis")]
+    restart_delay: Duration,
+    restart_multiplier: u32,
 }
 
 impl HostTuning {
     fn settings(&self) -> evy_host::config::Settings {
         evy_host::config::Settings::defaults_with(|o| {
             o.limits.engine.title_chars = self.title_chars;
-            o.timing.tick = self.tick;
-            o.timing.backoff_multiplier = self.backoff_multiplier;
-            o.timing.restart_attempts = self.restart_attempts;
-            o.timing.grace = self.grace;
-            o.timing.poll = self.poll;
+            o.timing.engine.restart_delay = self.restart_delay;
+            o.timing.engine.restart_multiplier = self.restart_multiplier;
+            o.timing.engine.restart_attempts = self.restart_attempts;
         })
         .unwrap()
     }
@@ -3308,7 +3299,10 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
     let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
-    let settings = evy_host::config::Settings::defaults_with(|o| o.timing.grace = g.grace).unwrap();
+    let settings = evy_host::config::Settings::defaults_with(|o| {
+        o.timing.scheduler.peer_startup_grace = g.grace;
+    })
+    .unwrap();
     assert_eq!(settings.engine().scheduler.peer_startup_grace, g.grace);
     // Taken before the engine (and its scheduler) starts.
     let opened = now_ms();
@@ -3708,8 +3702,8 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     fixture.assert_intact();
 }
 
-/// Two engines in one process, each on its own deliberately small settings: titles, retries and
-/// shutdown follow each host's snapshot and never the other's.
+/// Two engines in one process, each on its own deliberately small settings: titles and retries
+/// follow each host's snapshot and never the other's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_engines_keep_their_own_operational_settings() {
     let tmp = tempfile::tempdir().unwrap();
@@ -4031,9 +4025,9 @@ async fn approval_host(opts: Opts) -> (HostFixture, Host) {
 fn short_approvals() -> evy_host::config::Settings {
     let short = &FX.approvals.short;
     evy_host::config::Settings::defaults_with(|o| {
-        o.timing.approval_timeout = short.approval_timeout_ms;
-        o.timing.intent_timeout = short.intent_timeout_ms;
-        o.timing.page_subject_timeout = short.page_subject_timeout_ms;
+        o.timing.approvals.timeout = short.approval_timeout_ms;
+        o.timing.intent.timeout = short.intent_timeout_ms;
+        o.timing.page_subject.timeout = short.page_subject_timeout_ms;
     })
     .unwrap()
 }

@@ -1059,13 +1059,11 @@ mod tests {
     struct Overflowing {
         backoff_multiplier: u32,
         #[serde(
-            rename = "background_refresh_ms",
+            rename = "backoff_max_ms",
             deserialize_with = "crate::config::operational::millis"
         )]
-        background_refresh: Duration,
+        backoff_max: Duration,
         attempts: usize,
-        /// One restart, so the engine's own delays stay within range.
-        restart_attempts: u32,
     }
 
     fn reconnect() -> Reconnect {
@@ -1086,24 +1084,23 @@ mod tests {
         let mut backoff = Backoff::new(settings.sync());
         let got: Vec<_> = want.iter().map(|_| backoff.next()).collect();
         assert_eq!(got, want);
-        assert_eq!(backoff.next(), settings.timing().background_refresh);
+        assert_eq!(backoff.next(), settings.sync().backoff_max);
         backoff.reset();
-        assert_eq!(backoff.next(), settings.timing().poll);
+        assert_eq!(backoff.next(), settings.sync().backoff_min);
     }
 
     #[test]
     fn reconnect_growth_saturates_at_the_cap() {
         let o = reconnect().overflowing_sync_backoff;
         let settings = Settings::defaults_with(|op| {
-            op.timing.backoff_multiplier = o.backoff_multiplier;
-            op.timing.background_refresh = o.background_refresh;
-            op.timing.restart_attempts = o.restart_attempts;
+            op.timing.sync.backoff_multiplier = o.backoff_multiplier;
+            op.timing.sync.backoff_max = o.backoff_max;
         })
         .unwrap();
         let mut backoff = Backoff::new(settings.sync());
         let last = (0..o.attempts).map(|_| backoff.next()).last();
-        assert_eq!(last, Some(o.background_refresh));
-        assert_eq!(backoff.next(), o.background_refresh);
+        assert_eq!(last, Some(o.backoff_max));
+        assert_eq!(backoff.next(), o.backoff_max);
     }
 
     use super::*;
