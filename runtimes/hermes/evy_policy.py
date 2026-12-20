@@ -476,7 +476,7 @@ class Gate:
                     and type(response.get("bytes_written")) is int
                     and response["bytes_written"] == len(content)
                     and isinstance(response.get("dirs_created"), bool)
-                    and response.get("verified", True) is True
+                    and ("verified" not in response or response["verified"] is True)
                     and version(self.config, path)["sha256"] == hashlib.sha256(content).hexdigest()
                 ):
                     return True, result
