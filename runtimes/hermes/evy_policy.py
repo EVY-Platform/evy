@@ -589,6 +589,27 @@ class Gate:
             return self.tool_error(self.messages["unavailable"])
 
 
+def install_preview_reads(config, display, edit_approval):
+    """Confine the reads Hermes' progress callback makes before the edit review."""
+
+    def read_preview(path, errors="strict"):
+        fd = open_file(config, resolve(config, os.fspath(path)))
+        if fd is None:
+            return None
+        with os.fdopen(fd, encoding="utf-8-sig", errors=errors) as source:
+            return source.read()
+
+    def snapshot_text(path):
+        with contextlib.suppress(Refused, OSError, UnicodeError, ValueError):
+            return read_preview(path)
+        return None
+
+    # Both pinned previews read before ACP checks whether it should show a diff.
+    # The proposal builder also uses this reader for the owner's actual review.
+    display._snapshot_text = snapshot_text
+    edit_approval._read_text_if_exists = lambda path: read_preview(path, errors="replace")
+
+
 def install(config):
     """Put EVY's check in front of every registry handler."""
     from tools.mcp.schema import mcp_prefixed_tool_name
@@ -603,8 +624,10 @@ def install(config):
     # The pinned tools.calls imports this guard inside each call. Keep the native
     # approval local to that call, separate from EVY's prepare and claim.
     from acp_adapter import edit_approval
+    from agent import display
     from gateway.session_local_editor import request_editor_edit
 
+    install_preview_reads(config, display, edit_approval)
     edit_approval.maybe_require_edit_approval = gate.guard_edits(edit_approval, request_editor_edit)
     # A plain function, so the registry passes itself.
     ToolRegistry.dispatch = lambda registry, name, args, **kwargs: gate.dispatch(registry, name, args, **kwargs)

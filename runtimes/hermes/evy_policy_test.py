@@ -14,6 +14,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import evy_policy
 
@@ -156,8 +157,13 @@ class CommandGate(unittest.TestCase):
         cls.config = evy_policy.load_config()
 
         import hermes_bootstrap  # noqa: F401  (as the launcher does)
+        from acp_adapter import edit_approval
+        from agent import display
         from approval import gate as approvals
         from tools.registry import ToolRegistry
+
+        cls.addClassCleanup(setattr, display, "_snapshot_text", display._snapshot_text)
+        cls.addClassCleanup(setattr, edit_approval, "_read_text_if_exists", edit_approval._read_text_if_exists)
 
         cls.approvals = approvals
         cls.ran = []
@@ -202,6 +208,59 @@ class CommandGate(unittest.TestCase):
         self.route.during_prepare = None
         self.ran.clear()
         self.answers.clear()
+
+    def test_acp_progress_does_not_read_an_outside_edit_preview(self):
+        from acp_adapter import edit_approval, events
+
+        outside = Path(self.home) / "preview-sentinel.txt"
+        outside.write_text("outside preview sentinel")
+        inside = Path(self.workspace) / outside.name
+        inside.write_text("workspace preview sentinel")
+        link = inside.with_name("escape-preview.txt")
+        link.symlink_to(outside)
+        traversal = inside.parent / ".." / Path(self.home).name / outside.name
+        reads = []
+        proposals = []
+        original_open = Path.open
+        original_proposal = edit_approval.build_edit_proposal
+
+        def observe_open(path, *args, **kwargs):
+            if path.resolve() == outside.resolve():
+                reads.append(path)
+            return original_open(path, *args, **kwargs)
+
+        def observe_proposal(*args):
+            try:
+                proposal = original_proposal(*args)
+            except evy_policy.Refused:
+                proposals.append(None)
+                raise
+            proposals.append(proposal.old_text)
+            return proposal
+
+        updates = []
+        metadata = {}
+        progress = events.make_tool_progress_cb(
+            None,
+            "test-session",
+            None,
+            {},
+            metadata,
+            lambda: (edit_approval.AUTO_APPROVE_ASK, self.workspace),
+        )
+        with (
+            patch.object(Path, "open", observe_open),
+            patch.object(edit_approval, "build_edit_proposal", observe_proposal),
+            patch.object(events, "_send_update", side_effect=lambda *args: updates.append(args[-1])),
+        ):
+            for path in (outside, traversal, link, inside):
+                progress("tool.started", "write_file", args={"path": str(path), "content": "draft"})
+        self.assertEqual(len(updates), 4)
+        self.assertEqual(len(reads), 0, "Hermes tried to read the outside preview")
+        snapshots = [list(call["snapshot"].before.values()) for call in metadata.values()]
+        self.assertEqual(snapshots, [[None], [None], [None], ["workspace preview sentinel"]])
+        self.assertEqual(proposals, [None, None, None, "workspace preview sentinel"])
+        self.assertEqual(self.route.seen, [])
 
     def test_a_checked_command_is_claimed_then_runs_and_hermes_own_question_is_answered_once(self):
         result = self.dispatch(None, "terminal", {"command": "rm -r notes/old"})
