@@ -14,6 +14,7 @@ use evy_host::runtime::RuntimeKind;
 use evy_host::store::{
     ConversationRow, InsertOutcome, RuntimeSession, Store, StoreCounts, settings_keys,
 };
+use evy_test_support::faults::{self, Write, WriteFault};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::FileFailurePersistence;
@@ -33,7 +34,6 @@ struct Fixture {
     history_hash_hex_len: usize,
     subscribe_capacity: usize,
     merge: Merge,
-    faults: Faults,
 }
 
 #[derive(Deserialize)]
@@ -76,16 +76,6 @@ struct TurnFixture {
     title: String,
     user_text: String,
     assistant_text: String,
-}
-
-/// SQL run through a second connection to inject write failures.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Faults {
-    fail_turns: String,
-    clear_fail_turns: String,
-    /// `{key}` is the settings key whose writes fail.
-    fail_setting: String,
 }
 
 static FX: LazyLock<Fixture> = LazyLock::new(|| {
@@ -823,8 +813,7 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     let s = open(tmp.path());
     let mut rx = s.subscribe();
     // Inject a failure after the conversation record is written: the turn insert aborts.
-    let db = rusqlite_conn(tmp.path());
-    db.execute_batch(&FX.faults.fail_turns).unwrap();
+    let fault = WriteFault::on(&db_path(tmp.path()), "turns", &[Write::Insert]);
 
     let err = s
         .commit_turn(
@@ -836,7 +825,7 @@ fn commit_turn_failure_leaves_no_partial_rows() {
             None,
         )
         .unwrap_err();
-    assert!(format!("{err:#}").contains("injected failure"), "{err:#}");
+    assert!(format!("{err:#}").contains(faults::MESSAGE), "{err:#}");
 
     assert_eq!(s.counts().unwrap(), StoreCounts::default());
     assert!(s.cursors().unwrap().is_empty());
@@ -844,7 +833,7 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     assert_eq!(s.runtime_session("c1", RuntimeKind::Pi).unwrap(), None);
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 
-    db.execute_batch(&FX.faults.clear_fail_turns).unwrap();
+    drop(fault);
     let records = s
         .commit_turn(
             a(),
@@ -859,20 +848,15 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     integrity::assert_intact(&db_path(tmp.path()));
 }
 
-/// The engine tests inject a failing `selected_runtime` write the same way: a trigger installed
-/// through a second connection to the same database file.
+/// The engine tests inject a failing `selected_runtime` write the same way.
 #[test]
 fn a_failing_setting_write_is_reported() {
     let tmp = tempfile::tempdir().unwrap();
     let s = open(tmp.path());
     s.set_setting(settings_keys::selected_runtime(), RuntimeKind::Pi.as_str())
         .unwrap();
-    let db = rusqlite_conn(tmp.path());
-    db.execute_batch(&fill(
-        &FX.faults.fail_setting,
-        &[("key", settings_keys::selected_runtime())],
-    ))
-    .unwrap();
+    let _fault =
+        WriteFault::on_selected_runtime(&db_path(tmp.path()), &[Write::Insert, Write::Update]);
     assert!(
         s.set_setting(
             settings_keys::selected_runtime(),
@@ -887,12 +871,6 @@ fn a_failing_setting_write_is_reported() {
         Some(RuntimeKind::Pi.as_str())
     );
     s.set_setting(settings_keys::name(), "still fine").unwrap();
-}
-
-/// A second raw connection to the store's file, for fault injection (integration tests can use
-/// the package's normal dependencies, so `rusqlite` is available here and in `tests/engine.rs`).
-fn rusqlite_conn(dir: &Path) -> rusqlite::Connection {
-    rusqlite::Connection::open(db_path(dir)).unwrap()
 }
 
 #[test]

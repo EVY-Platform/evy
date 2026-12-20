@@ -5,6 +5,7 @@
 //! to create, load or import native sessions (see the plan, section 3).
 
 pub mod browser;
+#[cfg(feature = "test-support")]
 pub mod fake;
 pub mod hermes;
 pub mod install;
@@ -29,6 +30,7 @@ use crate::api::{LogSink, ToolActivity};
 use crate::contracts::{RUNTIMES, fill};
 use crate::record::TurnBody;
 
+#[cfg(feature = "test-support")]
 pub use fake::FakeAdapter;
 pub use hermes::HermesAdapter;
 pub use pi::PiAdapter;

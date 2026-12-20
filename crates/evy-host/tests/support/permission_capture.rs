@@ -3,8 +3,8 @@
 //!
 //! Two sources, one projection (`engine::classifier::projection`):
 //!
-//! - **The real engine.** It logs each operation's inputs when the gate asks about it
-//!   (`logs/host.log`); [`Capture::engine`] reads them back with the outcomes the audit recorded.
+//! - **The real engine.** It reports each operation's inputs when the gate asks about it
+//!   (`Observed::projected`); [`Capture::engine`] pairs them with the outcomes the audit recorded.
 //! - **The stand-in route** ([`super::approval_probe::PermissionServer`]). It keeps the calls the
 //!   packaged gates made; [`Capture::route`] replays them through the host's own derivation and
 //!   projection ([`evy_host::engine::permission_capture`]), with the decision the test scripted.
@@ -22,6 +22,7 @@ use std::sync::{LazyLock, Mutex};
 
 use evy_host::config::HostConfig;
 use evy_host::engine::permission_capture::{self, Replay};
+use evy_host::engine::{PermissionRecords, Projected};
 use evy_host::runtime::RuntimeKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -56,16 +57,6 @@ pub struct Captured {
     pub features: Vec<String>,
 }
 
-/// The inputs the engine logs for one operation.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Logged {
-    operation: String,
-    runtime: RuntimeKind,
-    tool: String,
-    features: Vec<String>,
-}
-
 /// The files this process has written: a test that captures twice adds to its file.
 static WRITTEN: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(Default::default);
 
@@ -85,46 +76,37 @@ fn here() -> (String, String) {
 }
 
 impl Capture {
-    /// Every operation the engine of `config`'s data dir logged, with what its audit recorded.
-    /// `sentinels` are the test's private values; the data dir is always one.
-    #[expect(
-        clippy::string_slice,
-        reason = "the index is a find result for an ASCII brace"
-    )]
-    pub fn engine(config: &HostConfig, sentinels: &[&str]) -> Capture {
+    /// The operations whose classifier inputs an engine of `config`'s data dir projected
+    /// (`Observed::projected`), with what its audit recorded. `sentinels` are the test's
+    /// private values; the data dir is always one.
+    pub fn engine(
+        projected: impl IntoIterator<Item = Projected>,
+        config: &HostConfig,
+        sentinels: &[&str],
+    ) -> Capture {
         let (suite, test) = here();
-        let layout = config.layout();
-        let log = std::fs::read_to_string(layout.host_log()).unwrap_or_default();
-        let db = rusqlite::Connection::open(layout.permissions_db()).ok();
+        let audit = PermissionRecords::open(&config.layout().permissions_db())
+            .and_then(|records| records.audit())
+            .unwrap_or_default();
         let decided = |operation: &str| -> Vec<String> {
-            let Some(db) = &db else {
-                return Vec::new();
-            };
-            let mut query = db
-                .prepare("SELECT outcome, reason FROM audit WHERE operation = ?1 ORDER BY id")
-                .unwrap();
-            query
-                .query_map([operation], |row| {
-                    let outcome: String = row.get(0)?;
-                    let reason: Option<String> = row.get(1)?;
-                    Ok(match reason {
-                        Some(reason) => format!("{outcome}:{reason}"),
-                        None => outcome,
-                    })
+            audit
+                .iter()
+                .filter(|line| line.operation.as_deref() == Some(operation))
+                .map(|line| match &line.reason {
+                    Some(reason) => format!("{}:{reason}", line.outcome),
+                    None => line.outcome.clone(),
                 })
-                .unwrap()
-                .map(Result::unwrap)
                 .collect()
         };
-        let records = (log.lines())
-            .filter_map(|line| serde_json::from_str::<Logged>(&line[line.find('{')?..]).ok())
-            .map(|logged| Captured {
+        let records = projected
+            .into_iter()
+            .map(|seen| Captured {
                 suite: suite.clone(),
                 test: test.clone(),
-                runtime: logged.runtime,
-                tool: logged.tool,
-                decided: decided(&logged.operation),
-                features: logged.features,
+                runtime: seen.runtime,
+                decided: decided(&seen.operation),
+                tool: seen.tool,
+                features: seen.features,
             })
             .collect();
         Capture::with(records, sentinels, &config.data_dir)

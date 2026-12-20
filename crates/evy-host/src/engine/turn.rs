@@ -39,7 +39,7 @@ use crate::acp::{AcpConnection, TurnEvent, TurnOutcome};
 use crate::api::{ChunkKind, Event, LogSink, ToolActivity};
 use crate::config::Component;
 use crate::contracts::RUNTIMES;
-use crate::record::{ConversationBody, TurnBody, new_id, now_ms, title_from_prompt};
+use crate::record::{ConversationBody, TurnBody, new_id, title_from_prompt};
 use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
@@ -197,7 +197,7 @@ impl SessionJob {
             }),
             SessionPlan::Load(session_id) => {
                 match self.conn.load_session(&session_id, &self.cwd).await {
-                    Ok(()) => Ok(SessionReady {
+                    Ok(_) => Ok(SessionReady {
                         session_id,
                         discarded: None,
                     }),
@@ -391,7 +391,7 @@ impl Core {
             title,
             user_text: text.clone(),
             runtime: kind,
-            started_at_ms: now_ms(),
+            started_at_ms: self.clock.now_ms(),
             base,
             cancelling: false,
             reply: String::new(),
@@ -635,7 +635,7 @@ impl Core {
         let TurnPhase::Streaming { session_id, .. } = &turn.phase else {
             return;
         };
-        let completed_at_ms = now_ms().max(turn.started_at_ms);
+        let completed_at_ms = self.clock.now_ms().max(turn.started_at_ms);
         let body = TurnBody {
             id: turn.turn_id.clone(),
             conversation_id: turn.conversation_id.clone(),

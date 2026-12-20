@@ -1,0 +1,25 @@
+[package]
+name = "evy-test-support"
+description = "Shared test support for EVY's crates: waits, runtime process cleanup, and the host's test-only API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# A dev-dependency of both crates. Depending on it is what turns on the host's `test-support`
+# feature (the fake runtime, the engine hooks), so no production build has them.
+[dependencies]
+evy-host = { workspace = true, features = ["test-support"] }
+libc.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+tokio.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true

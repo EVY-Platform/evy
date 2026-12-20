@@ -1,5 +1,4 @@
-//! Shared test waits (`config/fixtures/defaults.json`), included by both crates' test trees with
-//! `#[path = "…/test-support/timing.rs"] mod timing;`.
+//! Shared test waits (`config/fixtures/defaults.json`).
 //!
 //! Only generic deadlines ("wait up to N for X") and the interval of polling helpers live here.
 //! A scenario input, a race window, a timestamp, a deadline under test or an elapsed-time
@@ -7,14 +6,12 @@
 //! defaults and expected values. A scenario that needs a different value on purpose says so with
 //! [`Exceptions`] in its own fixture.
 
-#![allow(dead_code, reason = "each including test tree uses a different part")]
-
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-const DEFAULTS: &str = include_str!("../../config/fixtures/defaults.json");
+const DEFAULTS: &str = include_str!("../../../config/fixtures/defaults.json");
 
 /// The shared waits; every field is required.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -50,10 +47,11 @@ pub struct Exceptions {
 }
 
 impl Timing {
-    pub fn parse(text: &str) -> serde_json::Result<Timing> {
+    fn parse(text: &str) -> serde_json::Result<Timing> {
         serde_json::from_str(text)
     }
 
+    #[must_use]
     pub fn except(&self, own: &Exceptions) -> Timing {
         Timing {
             poll_ms: own.poll_ms.unwrap_or(self.poll_ms),

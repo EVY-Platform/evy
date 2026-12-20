@@ -6,11 +6,8 @@
   "diagnostic_events": 30,
   "chunk_delays": {
     "streaming_ms": 20,
-    "drain_ms": 40,
     "drain_race_ms": 5,
-    "sync_race_ms": 30,
-    "tool_turn_ms": 500,
-    "scheduled_tool_turn_ms": 400
+    "tool_turn_ms": 500
   },
   "restart_backoff": {
     "attempts": 5,
@@ -116,14 +113,6 @@
     }
   },
   "short_context_tokens": 32768,
-  "faults": {
-    "fail_insert": "CREATE TRIGGER fail_{name}_ins BEFORE INSERT ON settings WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    "fail_update": "CREATE TRIGGER fail_{name}_upd BEFORE UPDATE ON settings WHEN NEW.key = '{key}' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    "drop_insert": "DROP TRIGGER fail_{name}_ins;",
-    "drop_update": "DROP TRIGGER fail_{name}_upd;",
-    "fail_peers": "CREATE TRIGGER fail_peer_add BEFORE INSERT ON peers BEGIN SELECT RAISE(ABORT, 'injected failure'); END; CREATE TRIGGER fail_peer_remove BEFORE DELETE ON peers BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    "mend_peers": "DROP TRIGGER fail_peer_add; DROP TRIGGER fail_peer_remove;"
-  },
   "invalid_peer_ids": {
     "garbage": "not-a-host-id",
     "blank": "   ",
@@ -297,7 +286,6 @@
     ]
   },
   "approvals": {
-    "chunk_delay_ms": 1500,
     "prompt": "look into the ferry timetable for me please",
     "short": {
       "approval_timeout_ms": 2000,

@@ -23,10 +23,5 @@
     "duplicates": 10,
     "times": 4,
     "record_id": "{origin}-{seq}"
-  },
-  "faults": {
-    "fail_turns": "CREATE TRIGGER fail_turns BEFORE INSERT ON turns\n BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
-    "clear_fail_turns": "DROP TRIGGER fail_turns;",
-    "fail_setting": "CREATE TRIGGER fail_sel_ins BEFORE INSERT ON settings WHEN NEW.key = '{key}'\n BEGIN SELECT RAISE(ABORT, 'injected failure'); END;\n CREATE TRIGGER fail_sel_upd BEFORE UPDATE ON settings WHEN NEW.key = '{key}'\n BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
   }
 }

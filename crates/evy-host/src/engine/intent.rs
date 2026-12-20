@@ -231,6 +231,7 @@ impl PageNamer for Unavailable {
 /// `evy_host::intent_benchmark`): the real extractor and the host matcher over JSON, so the
 /// benchmark measures exactly what the host runs without making the engine's types public. Not
 /// for anything else.
+#[cfg(feature = "test-support")]
 pub mod benchmark {
     use std::collections::BTreeSet;
     use std::fmt;

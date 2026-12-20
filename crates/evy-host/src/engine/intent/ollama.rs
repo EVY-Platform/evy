@@ -54,6 +54,7 @@ use crate::config::{IntentSettings, ModelTiming, PageSubjectSettings, Settings};
 use crate::contracts::{
     Chat, INTENT, IntentOptions, OLLAMA, PAGE_SUBJECT, PageSubjectReply, fill, wire_name,
 };
+#[cfg(feature = "test-support")]
 use crate::model::TagsResponse;
 
 /// Why an extraction or a probe gave nothing. These codes are all that is ever logged or
@@ -86,6 +87,7 @@ impl std::fmt::Display for Failure {
 }
 
 /// Whether the model can run here, without loading or pulling it.
+#[cfg(feature = "test-support")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probe {
     /// `None` when the model is installed on a build that can run it.
@@ -100,6 +102,7 @@ pub(crate) struct OllamaExtractor {
     origin: OllamaOrigin,
     model: String,
     timeout: Duration,
+    #[cfg(feature = "test-support")]
     probe_timeout: Duration,
     limits: IntentLimits,
     page: PageSubjectSettings,
@@ -144,16 +147,19 @@ struct ReplyMessage {
     content: String,
 }
 
+#[cfg(feature = "test-support")]
 #[derive(Deserialize)]
 struct VersionReply {
     version: String,
 }
 
+#[cfg(feature = "test-support")]
 #[derive(Serialize)]
 struct ShowRequest<'a> {
     model: &'a str,
 }
 
+#[cfg(feature = "test-support")]
 #[derive(Deserialize)]
 struct ShowReply {
     /// The least Ollama version the model runs on.
@@ -190,6 +196,7 @@ impl OllamaExtractor {
             origin,
             model: model.to_owned(),
             timeout: intent.timeout,
+            #[cfg(feature = "test-support")]
             probe_timeout: timing.request_timeout,
             limits: intent.limits,
             page: page.clone(),
@@ -213,6 +220,7 @@ impl OllamaExtractor {
 
     /// Whether the model is installed and runnable, from `/api/version`, `/api/tags` and
     /// `/api/show`. Never loads or pulls anything.
+    #[cfg(feature = "test-support")]
     pub(crate) async fn probe(&self) -> Probe {
         let mut probe = Probe {
             failure: None,
@@ -259,6 +267,7 @@ impl OllamaExtractor {
         probe
     }
 
+    #[cfg(feature = "test-support")]
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         Ok(self
             .http
@@ -511,6 +520,7 @@ fn selection_line(selection: &Selection) -> String {
 
 /// Whether dotted version `running` is older than `required`. Unparseable versions are not
 /// compared.
+#[cfg(feature = "test-support")]
 fn older(running: &str, required: &str) -> bool {
     let parts = |v: &str| {
         let core = v.split(['-', '+']).next().unwrap_or_default();

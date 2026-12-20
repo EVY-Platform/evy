@@ -1,21 +1,19 @@
-//! The runtime processes of a test's data folders, shared by both crates' test trees with
-//! `#[path = "…/test-support/processes.rs"] mod processes;` beside their `timing` module.
+//! The runtime processes of a test's data folders.
 //!
 //! Every process EVY starts for a runtime works in that runtime's workspace, inside the host's
 //! data folder, so a process whose working folder is inside a test's data folder belongs to the
 //! test.
-
-#![allow(dead_code, reason = "each including test tree uses a different part")]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use evy_host::config::DataLayout;
 
-use super::timing::TIMING;
+use crate::timing::TIMING;
 
 /// Ends every runtime process working inside its data folders on drop (also on panic), then
 /// opens the gates staged there, which are sealed read-only, so the folders can be removed.
+#[derive(Debug)]
 pub struct RuntimeGuard {
     roots: Vec<PathBuf>,
 }
@@ -73,7 +71,7 @@ pub fn unseal_dir(dir: &Path) -> std::io::Result<()> {
 /// Sends `signal` to every process working inside `roots` and to its process group (the
 /// runtimes lead their own groups).
 #[expect(unsafe_code, reason = "libc::getpgid and libc::kill FFI calls")]
-pub fn signal_under(roots: &[PathBuf], signal: i32) {
+fn signal_under(roots: &[PathBuf], signal: i32) {
     for (pid, _) in processes_under(roots) {
         // SAFETY: `getpgid` reads a process attribute; no memory is involved.
         let group = unsafe { libc::getpgid(pid as libc::pid_t) };

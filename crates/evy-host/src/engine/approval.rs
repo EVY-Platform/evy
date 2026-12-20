@@ -58,7 +58,7 @@ use crate::acp::{PermissionOptionKind, PermissionReply, PermissionRequest, Reque
 use crate::api::{ApprovalKey, ApprovalView, Event, OwnerDecision, PromptSelection};
 use crate::config::Component;
 use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
-use crate::record::{new_id, now_ms};
+use crate::record::new_id;
 use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{
     ClaimReply, ClaimRequest, CompleteRequest, ExecutorRequest, Outcome, PreflightRequest,
@@ -372,6 +372,7 @@ impl super::classifier::Score for ScriptedClassifier {
 pub(super) fn open_permissions(
     config: &crate::config::HostConfig,
     log: &crate::api::LogSink,
+    now_ms: i64,
 ) -> Option<PermissionStore> {
     let settings = &config.settings.engine().permissions;
     let store = PermissionStore::open(&config.layout(), settings)
@@ -383,7 +384,7 @@ pub(super) fn open_permissions(
         })
         .ok()?;
     let recovered = store
-        .recover(now_ms())
+        .recover(now_ms)
         .inspect_err(|e| {
             log.error(
                 Component::Engine,
@@ -418,7 +419,7 @@ impl Core {
 
     fn audit(&self, op: &Operation, event: &Audit) {
         if let Some(store) = self.store()
-            && let Err(e) = store.record_decision(op, event, now_ms())
+            && let Err(e) = store.record_decision(op, event, self.clock.now_ms())
         {
             self.log.warn(
                 Component::Engine,
@@ -431,7 +432,7 @@ impl Core {
         let owner = self.owner();
         let views = self
             .store()
-            .map(|store| store.views(&owner, &self.host_id, now_ms()));
+            .map(|store| store.views(&owner, &self.host_id, self.clock.now_ms()));
         match views {
             Some(Ok(views)) => self.snap.grants = views,
             Some(Err(e)) => {
@@ -527,12 +528,15 @@ impl Core {
         reply: oneshot::Sender<PrepareReply>,
         deadline: Instant,
     ) {
-        let deadline = deadline - self.config.settings.engine().approvals.reply_margin;
+        // The route set its deadline on the system's clock. The engine keeps it on its own,
+        // with the time the request spent queued already counted.
+        let deadline =
+            self.clock.of_system(deadline) - self.config.settings.engine().approvals.reply_margin;
         let reasons = &TOOL_FACTS.reasons;
         if reply.is_closed() {
             return;
         }
-        if deadline <= Instant::now() {
+        if deadline <= self.clock.now() {
             let _ = reply.send(PrepareReply::Deny {
                 reason: reasons.expired.clone(),
             });
@@ -614,9 +618,9 @@ impl Core {
             tool_call_id: request.tool_call_id,
             shown,
             deadline,
-            expires_at_ms: now_ms()
+            expires_at_ms: self.clock.now_ms()
                 + deadline
-                    .saturating_duration_since(Instant::now())
+                    .saturating_duration_since(self.clock.now())
                     .as_millis() as i64,
             state: OpState::Held { reply },
         });
@@ -742,7 +746,7 @@ impl Core {
             self.on_gate_left();
             return false;
         }
-        if gate.deadline <= Instant::now() {
+        if gate.deadline <= self.clock.now() {
             self.close_operation(id, Refuse::Deny(TOOL_FACTS.reasons.expired.clone()), None);
             return false;
         }
@@ -770,7 +774,7 @@ impl Core {
         };
         let saved = self
             .store()
-            .map(|s| s.list(&owner, &self.host_id, now_ms()));
+            .map(|s| s.list(&owner, &self.host_id, self.clock.now_ms()));
         let (saved, store_ok) = match saved {
             Some(Ok(saved)) => (saved, true),
             Some(Err(e)) => {
@@ -915,7 +919,7 @@ impl Core {
                 memory_only: false, ..
             } => {
                 if let Some(store) = self.store()
-                    && let Err(e) = store.cancel(id, now_ms())
+                    && let Err(e) = store.cancel(id, self.clock.now_ms())
                 {
                     self.log.warn(Component::Engine, format!("{e}"));
                 }
@@ -953,7 +957,7 @@ impl Core {
                 authority,
                 &checks,
                 store.policy_version(),
-                now_ms(),
+                self.clock.now_ms(),
             )),
             _ => None,
         };
@@ -975,7 +979,7 @@ impl Core {
             return;
         }
         let permit = new_id();
-        let expires = Instant::now() + self.approval_timeout();
+        let expires = self.clock.now() + self.approval_timeout();
         let Some(gate) = self.turn.as_mut().and_then(|t| t.approvals.op_mut(id)) else {
             return;
         };
@@ -1008,7 +1012,7 @@ impl Core {
         let Some(store) = self.store() else {
             return;
         };
-        if let Err(e) = store.remember(staged, now_ms()) {
+        if let Err(e) = store.remember(staged, self.clock.now_ms()) {
             self.log
                 .warn(Component::Engine, format!("permission not saved: {e}"));
             return;
@@ -1112,8 +1116,8 @@ impl Core {
                 return refused(&reasons.store_unavailable);
             }
         };
-        if expires <= Instant::now() {
-            let _ = self.store().map(|s| s.expire(&id, now_ms()));
+        if expires <= self.clock.now() {
+            let _ = self.store().map(|s| s.expire(&id, self.clock.now_ms()));
             self.set_state(
                 &id,
                 OpState::Closed {
@@ -1137,7 +1141,7 @@ impl Core {
         let Some(store) = self.store() else {
             return refused(&reasons.store_unavailable);
         };
-        match store.claim_dispatch(&id, &digest, now_ms()) {
+        match store.claim_dispatch(&id, &digest, self.clock.now_ms()) {
             Ok(permit) => {
                 let key = permit.idempotency_key().to_owned();
                 self.set_state(&id, OpState::Claimed { reported: false });
@@ -1192,7 +1196,7 @@ impl Core {
         let Some(store) = self.store() else {
             return false;
         };
-        match store.record_outcome(&request.operation, &outcome, now_ms()) {
+        match store.record_outcome(&request.operation, &outcome, self.clock.now_ms()) {
             Ok(()) => true,
             Err(e) => {
                 self.log.warn(
@@ -1284,7 +1288,7 @@ impl Core {
             self.overflow();
             return;
         }
-        let deadline = Instant::now() + self.approval_timeout();
+        let deadline = self.clock.now() + self.approval_timeout();
         let view = self.native_view(turn, &request, ApprovalKey(new_id()), deadline);
         if let Some(turn) = &mut self.turn {
             turn.approvals.questions.push(Question {
@@ -1432,7 +1436,7 @@ impl Core {
         use crate::api::RevokeOutcome;
         let write = self.store().ok_or(()).and_then(|store| {
             store
-                .revoke(&GrantId::from(grant.clone()), now_ms())
+                .revoke(&GrantId::from(grant.clone()), self.clock.now_ms())
                 .map_err(|e| {
                     self.log
                         .warn(Component::Engine, format!("withdrawing permission: {e}"));
@@ -1551,20 +1555,14 @@ impl Core {
                 return None;
             }
         };
-        // The live suites' capture (`tests/support/permission_capture.rs`) reads this line back,
-        // whether or not the classifier is running.
-        self.log.debug(
-            Component::Engine,
-            format!(
-                "classifier inputs {}",
-                serde_json::json!({
-                    "operation": op.id(),
-                    "runtime": runtime,
-                    "tool": tool,
-                    "features": vector,
-                })
-            ),
-        );
+        if let Some(projected) = &self.hooks.projected {
+            let _ = projected.send(super::Projected {
+                operation: op.id().to_owned(),
+                runtime,
+                tool: tool.to_owned(),
+                features: vector.clone(),
+            });
+        }
         let scorer = self.classifier.clone()?;
         let timeout = self.config.settings.classifier().timeout;
         let operation = op.id().to_owned();
@@ -1755,7 +1753,7 @@ impl Core {
     }
 
     pub(super) fn expire_approvals(&mut self) {
-        let now = Instant::now();
+        let now = self.clock.now();
         let expired = self
             .turn
             .as_ref()

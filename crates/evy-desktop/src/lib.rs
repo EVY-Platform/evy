@@ -22,11 +22,6 @@ pub mod settings;
 pub mod sidebar;
 pub mod theme;
 
-/// The shared test waits (`config/fixtures/defaults.json`).
-#[cfg(test)]
-#[path = "../../test-support/timing.rs"]
-mod timing;
-
 use anyhow::Result;
 use evy_host::engine::EngineHandle;
 use gpui::{

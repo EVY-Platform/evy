@@ -21,6 +21,9 @@
 //!   `session/close` with "method not found").
 //! - `--ignore-eof` (`EVY_FAKE_IGNORE_EOF`): keep running after stdin closes (to test kill paths).
 //!
+//! While `<state-dir>/turns.hold` exists, every prompt streams its reply and then stays open
+//! until the file is removed or the prompt is cancelled (`FakeAdapter::hold_turns`).
+//!
 //! Capabilities: `loadSession: true`, `sessionCapabilities: {list, close}`.
 //!
 //! # Behaviour
@@ -85,7 +88,7 @@ use agent_client_protocol_schema::v1::{
 };
 use clap::Parser;
 use evy_host::contracts::{ACP, RPC, fill};
-use evy_host::runtime::fake::{FAKE, reply_release_path};
+use evy_host::runtime::fake::{FAKE, reply_release_path, turn_hold_path};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -532,6 +535,11 @@ impl Agent {
                 SessionUpdate::AgentMessageChunk(text_chunk(chunk)),
             );
             tokio::time::sleep(self.delay()).await;
+        }
+        // Held by the test (`FakeAdapter::hold_turns`): the reply has streamed, its end waits.
+        let hold = turn_hold_path(&self.args.state_dir);
+        while !cancel.load(Ordering::SeqCst) && hold.exists() {
+            tokio::time::sleep(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms)).await;
         }
         if cancel.load(Ordering::SeqCst) {
             return respond(

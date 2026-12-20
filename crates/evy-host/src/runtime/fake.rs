@@ -72,6 +72,7 @@ pub struct FakeSessionFiles {
     pub temp_extension: String,
     pub pid_file: String,
     pub reply_release_extension: String,
+    pub turn_hold_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -296,6 +297,12 @@ pub fn reply_release_path(state_dir: &std::path::Path, session_id: &str) -> Path
     ))
 }
 
+/// While this file exists, the fake process streams each reply and then waits before ending
+/// the prompt.
+pub fn turn_hold_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.turn_hold_file)
+}
+
 type StopHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
@@ -407,6 +414,22 @@ impl FakeAdapter {
     /// Agents started from now on answer `session/cancel` with a normal `end_turn`.
     pub fn end_turn_after_cancel(&self) {
         self.knobs().end_turn_after_cancel = true;
+    }
+
+    /// From now on every prompt streams its reply, then stays open until
+    /// [`Self::release_turns`] or a cancel. Takes effect at once, also in a running agent.
+    pub fn hold_turns(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(turn_hold_path(&self.state_dir), [])?;
+        Ok(())
+    }
+
+    /// Lets every held prompt end normally, and later prompts run to their end.
+    pub fn release_turns(&self) -> Result<()> {
+        match std::fs::remove_file(turn_hold_path(&self.state_dir)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     /// Script each prompt's reply and hold the normal end until the test releases it.

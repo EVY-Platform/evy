@@ -642,6 +642,7 @@ pub(crate) struct TagModel {
     name: String,
     #[serde(default)]
     model: String,
+    #[cfg(feature = "test-support")]
     #[serde(default)]
     pub(crate) digest: Option<String>,
     #[serde(default)]
@@ -775,7 +776,7 @@ mod tests {
     use crate::config::endpoints::parse_ollama_origin;
     use crate::config::operational::millis;
     use crate::contracts::fill;
-    use crate::timing::TIMING;
+    use evy_test_support::timing::TIMING;
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

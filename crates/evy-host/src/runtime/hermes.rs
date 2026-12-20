@@ -868,7 +868,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use super::*;
-    use crate::timing::TIMING;
+    use evy_test_support::timing::TIMING;
 
     /// `config/fixtures/host/hermes.json`. `{install}` and `{seen}` are filled in by the tests.
     #[derive(Deserialize)]

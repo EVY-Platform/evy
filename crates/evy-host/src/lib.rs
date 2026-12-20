@@ -20,13 +20,8 @@ mod tools;
 
 /// The intent benchmark's narrow entry point (`tests/live_intent.rs`): the host's local intent
 /// extractor and matcher over JSON. See `engine::intent::benchmark`.
-#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub use engine::intent::benchmark as intent_benchmark;
-
-/// The shared test waits (`config/fixtures/defaults.json`).
-#[cfg(test)]
-#[path = "../../test-support/timing.rs"]
-mod timing;
 
 /// Version shown in the debug panel (`HostSnapshot::app_version`).
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

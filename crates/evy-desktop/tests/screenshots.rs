@@ -45,12 +45,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 mod history_support;
 use history_support::FakeHistory;
 
-#[path = "../../test-support/timing.rs"]
-mod timing;
-
-#[path = "../../test-support/processes.rs"]
-mod processes;
-use timing::{Exceptions, TIMING, Timing};
+use evy_test_support::processes;
+use evy_test_support::timing::{Exceptions, TIMING, Timing};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]

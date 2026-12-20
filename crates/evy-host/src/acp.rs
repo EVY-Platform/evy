@@ -171,6 +171,15 @@ struct State {
     inbound: permission::Inbound,
 }
 
+/// How [`AcpConnection::shutdown`] ended the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// It exited by itself once stdin closed.
+    Exited,
+    /// It outlived the grace and was killed.
+    Killed,
+}
+
 enum Pending {
     Call {
         method: &'static str,
@@ -178,7 +187,8 @@ enum Pending {
     },
     /// `session/load`: while one is pending, every `session/update` is replay.
     Load {
-        tx: oneshot::Sender<std::result::Result<Value, RpcError>>,
+        /// Answered with the number of replayed updates dropped.
+        tx: oneshot::Sender<std::result::Result<u64, RpcError>>,
     },
     /// `session/prompt`: updates for `session_id` go to `tx`, then `Done`.
     Prompt {
@@ -407,15 +417,14 @@ impl AcpConnection {
 
     /// `session/load`. Every `session/update` received before the response is replay and is
     /// dropped. Permission requests still waiting are answered `cancelled` before the load is
-    /// sent. Returns once the agent answered.
-    pub async fn load_session(&self, session_id: &str, cwd: &str) -> Result<()> {
+    /// sent. Returns once the agent answered, with the number of replayed updates dropped.
+    pub async fn load_session(&self, session_id: &str, cwd: &str) -> Result<u64> {
         let params = to_params(
             &LoadSessionRequest::new(session_id.to_owned(), cwd).mcp_servers(Vec::new()),
         )?;
         let (tx, rx) = oneshot::channel();
         self.send_request(ACP.methods.session_load, params, Pending::Load { tx })?;
-        finish_call(ACP.methods.session_load, rx.await, &self.shared)?;
-        Ok(())
+        finish_call(ACP.methods.session_load, rx.await, &self.shared)
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<String>> {
@@ -606,7 +615,7 @@ impl AcpConnection {
     /// Close stdin, wait up to `grace` for the child to exit, then kill it. Any in-flight prompt
     /// stream ends with `Done(Failed(..))`; permission requests still waiting are answered
     /// `cancelled` first.
-    pub async fn shutdown(self, grace: Duration) {
+    pub async fn shutdown(self, grace: Duration) -> Stopped {
         {
             // Answer what still waits while the agent can read it.
             let mut state = self.shared.lock();
@@ -633,7 +642,9 @@ impl AcpConnection {
                     format!("connection {}: agent did not exit after kill", self.id),
                 );
             }
+            return Stopped::Killed;
         }
+        Stopped::Exited
     }
 
     fn kill_child(&self) {
@@ -716,11 +727,11 @@ impl Shared {
     }
 }
 
-fn finish_call(
+fn finish_call<T>(
     method: &str,
-    received: std::result::Result<std::result::Result<Value, RpcError>, oneshot::error::RecvError>,
+    received: std::result::Result<std::result::Result<T, RpcError>, oneshot::error::RecvError>,
     shared: &Shared,
-) -> Result<Value> {
+) -> Result<T> {
     match received {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(e)) => Err(anyhow!("{method} failed: {e}")),
@@ -905,10 +916,9 @@ impl Dispatcher {
         };
         for (_, p) in pending {
             match p {
-                Pending::Call { tx, .. } | Pending::Load { tx } => {
-                    // The caller reads the reason from `State::closed`.
-                    drop(tx);
-                }
+                // The caller reads the reason from `State::closed`.
+                Pending::Call { tx, .. } => drop(tx),
+                Pending::Load { tx } => drop(tx),
                 Pending::Prompt { tx, .. } => {
                     let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!(
                         "connection closed: {reason}"
@@ -1024,7 +1034,7 @@ impl Dispatcher {
                         format!("dropped {dropped} replayed updates during session/load"),
                     );
                 }
-                let _ = tx.send(result);
+                let _ = tx.send(result.map(|_| dropped));
             }
             Pending::Prompt { session_id, tx, .. } => {
                 let outcome = match result {

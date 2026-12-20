@@ -21,9 +21,15 @@ use crate::api::{HistoryRequest, LogSink, Reply};
 use crate::config::Component;
 use crate::store::Store;
 
-/// [`super::EngineHooks::history_gate`]: each read first waits for one message on the gate (or
-/// for its sender to be dropped).
-pub type HistoryGate = Arc<Mutex<std::sync::mpsc::Receiver<()>>>;
+/// [`super::EngineHooks::history_gate`]: each read says it arrived, then waits to be let
+/// through.
+#[derive(Clone, Debug)]
+pub struct HistoryGate {
+    /// Told once per read, when it reaches the gate.
+    pub arrived: mpsc::UnboundedSender<()>,
+    /// One message lets one read through; a dropped sender lets every read through.
+    pub release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
 
 /// Published only after recovery succeeds. A read never takes the writer's mutex.
 #[derive(Clone)]
@@ -171,7 +177,9 @@ async fn answer<T: Send + 'static>(
     }
     let gated = move || {
         if let Some(gate) = gate {
+            let _ = gate.arrived.send(());
             let _ = gate
+                .release
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .recv();

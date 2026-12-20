@@ -32,7 +32,9 @@ pub(super) fn force_contracts() {
 }
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(test, feature = "test-support"))]
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -647,6 +649,7 @@ pub(crate) fn verified(vector: &[String]) -> bool {
 
 /// Where `scripts/fetch-classifier.sh` puts the library by default for the repository at
 /// `root`: in Cargo's target directory, as the script finds it.
+#[cfg(feature = "test-support")]
 pub fn fetched_library_dir(root: &Path) -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| root.join(&CONTRACT.fetch.target), PathBuf::from);

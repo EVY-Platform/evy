@@ -26,9 +26,7 @@ use serde::Deserialize;
 
 #[path = "support/integrity.rs"]
 mod integrity;
-#[path = "../../test-support/timing.rs"]
-mod timing;
-use timing::{Exceptions, TIMING, Timing};
+use evy_test_support::timing::{Exceptions, TIMING, Timing};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

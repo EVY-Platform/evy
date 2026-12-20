@@ -5,7 +5,7 @@
 //! the few that give an unwanted action time to happen before asserting it did not.
 //!
 //! Fault injection into the store (a failing `selected_runtime` write) uses a trigger installed
-//! through a second `rusqlite::Connection` on `<data-dir>/evy.db` (see `tests/store.rs`).
+//! through `evy_test_support::faults`.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError, Weak};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,8 +27,8 @@ use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, HostConfig, host_id};
 use evy_host::contracts::{MCP, PREFLIGHT, RPC, fill};
 use evy_host::engine::{
-    ClassifierScript, Engine, EngineHooks, EngineParts, IntentScript, PageScript,
-    fetched_library_dir,
+    ClassifierScript, Clock, ClockHand, Engine, EngineHooks, EngineParts, IntentScript, Observed,
+    PageScript, PermissionRecords, fetched_library_dir,
 };
 use evy_host::host_rank::{Connectivity, HostRank};
 use evy_host::model::{ModelManager, NoopModelManager};
@@ -48,6 +48,7 @@ use tokio::time::timeout;
 
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
+use evy_test_support::faults::{Write, WriteFault};
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::integrity;
 use support::timing::TIMING;
@@ -78,7 +79,6 @@ struct Fixture {
     schedule: ScheduleData,
     scheduling: Scheduling,
     short_context_tokens: u64,
-    faults: Faults,
     invalid_peer_ids: InvalidPeerIds,
     tool_request_id: u64,
     tools: Tools,
@@ -477,6 +477,7 @@ async fn write_verification_leaves_two_queued_schedule_conversations_independent
     pi.release_reply(&gate.session).unwrap();
     let reply = host.finish(&active).await;
     assert_unverified(&host, &reply, &fx.fallback);
+    host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
     for _ in &chats {
         let (chat, _) = host.wait_started().await;
         assert!(chats.contains(&chat));
@@ -497,6 +498,14 @@ async fn write_verification_leaves_two_queued_schedule_conversations_independent
 /// runtimes, the gate calls (names in `approvals.calls`) and what the permission store holds.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct InvalidPeerIds {
+    garbage: String,
+    blank: String,
+    later: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Rollback {
     native_tools_on: Vec<ToolGroup>,
     native_tools_off: Vec<ToolGroup>,
@@ -508,7 +517,7 @@ struct Rollback {
     unclaimed: String,
     states: RollbackStates,
     /// Recovery events in the audit once the interrupted send is marked unknown.
-    recovered_events: i64,
+    recovered_events: usize,
 }
 
 /// `operations.state` in the permission store.
@@ -526,8 +535,6 @@ struct RollbackStates {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalData {
-    /// Slow enough that a turn is still streaming while questions are answered.
-    chunk_delay_ms: u64,
     prompt: String,
     short: ShortApprovals,
     /// Gate calls by name: `tool` and `arguments`.
@@ -577,11 +584,8 @@ struct ModelChange {
 #[serde(deny_unknown_fields)]
 struct ChunkDelays {
     streaming_ms: u64,
-    drain_ms: u64,
     drain_race_ms: u64,
-    sync_race_ms: u64,
     tool_turn_ms: u64,
-    scheduled_tool_turn_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -730,32 +734,6 @@ struct Missed {
     hour_ms: i64,
     hours: i64,
     extra_ms: i64,
-}
-
-/// SQL that makes writes of one setting fail; `{name}` names the trigger, `{key}` is the setting.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Faults {
-    fail_insert: String,
-    fail_update: String,
-    drop_insert: String,
-    drop_update: String,
-    fail_peers: String,
-    mend_peers: String,
-}
-
-impl Faults {
-    fn sql(template: &str, name: &str, key: &str) -> String {
-        fill(template, &[("name", name), ("key", key)])
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InvalidPeerIds {
-    garbage: String,
-    blank: String,
-    later: String,
 }
 
 /// MCP tool names, as the model calls them.
@@ -950,14 +928,12 @@ struct Host {
     snapshot: watch::Receiver<HostSnapshot>,
     /// Saved-chat queries, as the UI sends them. `None` once the test drops it.
     history: Option<mpsc::UnboundedSender<HistoryRequest>>,
-    /// The engine's own store (through [`EngineHooks::store_observer`]): reads see its state and
-    /// writes reach its commit feed.
+    /// The engine's own store: reads see its state and writes reach its commit feed.
     store: Arc<Store>,
     done: Option<oneshot::Receiver<()>>,
-    /// The tool server's URL and each runtime's `Authorization` header.
-    tool_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
-    /// The private permission route's URL and each runtime's gate `Authorization` header.
-    permission_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
+    observed: Observed,
+    /// Moves the engine's clock forward.
+    clock: ClockHand,
 }
 
 impl Host {
@@ -985,19 +961,10 @@ impl Host {
             parts = parts.with_packaged_classifier();
         }
         parts.hooks = opts.hooks;
-        let tool_endpoints = parts.hooks.tool_endpoints.clone();
-        let permission_endpoints = parts.hooks.permission_endpoints.clone();
-        // Fresh for every engine, even when a test reuses its hooks across restarts.
-        let observer = Arc::new(OnceLock::new());
-        parts.hooks.store_observer = observer.clone();
-        let handle = Engine::start_with(config, parts).expect("engine start");
-        let store = observer
-            .get()
-            .and_then(Weak::upgrade)
-            .expect("the engine shares its store");
+        let (clock, hand) = Clock::manual();
+        parts.clock = clock;
+        let (handle, observed) = Engine::start_with_observed(config, parts).expect("engine start");
         Host {
-            tool_endpoints,
-            permission_endpoints,
             commands: Some(handle.commands),
             events: handle.events,
             seen: Vec::new(),
@@ -1005,7 +972,9 @@ impl Host {
             started_at: 0,
             snapshot: handle.snapshot,
             history: Some(handle.history),
-            store,
+            store: observed.store.clone(),
+            observed,
+            clock: hand,
             done: Some(handle.done),
         }
     }
@@ -1019,6 +988,12 @@ impl Host {
         let mut host = Host::start(dir, fakes, opts);
         host.wait_ready(kind).await;
         host
+    }
+
+    /// Moves the engine's clock `ms` forward: what was due within that time is due now.
+    fn pass_ms(&self, ms: i64) {
+        self.clock
+            .advance(Duration::from_millis(u64::try_from(ms).unwrap()));
     }
 
     fn send(&self, cmd: Command) {
@@ -1268,7 +1243,7 @@ impl Host {
         name: &str,
         arguments: Value,
     ) -> Result<Value, String> {
-        let (url, authorization) = &self.tool_endpoints.get().expect("engine started")[&runtime];
+        let (url, authorization) = &self.observed.tool_endpoints[&runtime];
         let call = json!({
             "jsonrpc": RPC.jsonrpc,
             "id": FX.tool_request_id,
@@ -1297,8 +1272,7 @@ impl Host {
     /// Sends `body` on the private permission route with `runtime`'s gate credential, as its
     /// EVY-owned gate does. Returns the status and the JSON answer (`Null` when there is none).
     async fn ask_gate(&self, runtime: RuntimeKind, body: &Value) -> (u16, Value) {
-        let (url, authorization) =
-            &self.permission_endpoints.get().expect("engine started")[&runtime];
+        let (url, authorization) = &self.observed.permission_endpoints[&runtime];
         let response = reqwest::Client::new()
             .post(url)
             .header(reqwest::header::AUTHORIZATION, authorization)
@@ -1339,15 +1313,21 @@ async fn answered<T>(
 /// A gate that holds every history read until the test releases it, one read per message.
 struct HistoryGate {
     release: std::sync::mpsc::Sender<()>,
+    arrived: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
     gate: evy_host::engine::HistoryGate,
 }
 
 impl HistoryGate {
     fn new() -> HistoryGate {
         let (release, held) = std::sync::mpsc::channel();
+        let (arrived, arrivals) = mpsc::unbounded_channel();
         HistoryGate {
             release,
-            gate: Arc::new(Mutex::new(held)),
+            arrived: tokio::sync::Mutex::new(arrivals),
+            gate: evy_host::engine::HistoryGate {
+                arrived,
+                release: Arc::new(Mutex::new(held)),
+            },
         }
     }
 
@@ -1358,12 +1338,12 @@ impl HistoryGate {
         }
     }
 
-    /// Waits until a read is held at the gate: a waiting read keeps the gate locked.
+    /// Waits until the next read is held at the gate.
     async fn wait_held(&self) {
-        wait_until("a history read to reach the gate", || {
-            matches!(self.gate.try_lock(), Err(TryLockError::WouldBlock))
-        })
-        .await;
+        timeout(TIMING.timeout(), self.arrived.lock().await.recv())
+            .await
+            .expect("no history read reached the gate")
+            .expect("the engine dropped the gate");
     }
 
     fn release_one(&self) {
@@ -1428,12 +1408,6 @@ fn remote_turn(
 
 fn ids(turns: &[evy_host::runtime::HistoryTurn]) -> Vec<String> {
     turns.iter().map(|t| t.turn_id.clone()).collect()
-}
-
-fn inject(db: &rusqlite::Connection, templates: &[&str], name: &str, key: &str) {
-    for template in templates {
-        db.execute_batch(&Faults::sql(template, name, key)).unwrap();
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1766,7 +1740,7 @@ async fn hot_swap_keeps_the_conversation_in_both_directions() {
 async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
     let fixture = HostFixture::new();
     let fakes = &fixture.fakes;
-    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.drain_ms);
+    fakes.pi.hold_turns().unwrap();
     let mut host = fixture.ready().await;
     let store = host.store.clone();
     let turns_at_stop = Arc::new(Mutex::new(None));
@@ -1790,6 +1764,7 @@ async fn switch_waits_for_the_active_turn_and_refuses_prompts_while_draining() {
     let error = host.refused(None, &FX.prompts.probe).await;
     assert!(error.contains("switching to Hermes"), "{error}");
 
+    fakes.pi.release_turns().unwrap();
     let reply = host.finish(&conv).await;
     assert_eq!(reply.ok(), FAKE.replies.echo(&FX.prompts.long));
     host.wait_ready(RuntimeKind::Hermes).await;
@@ -2149,14 +2124,9 @@ async fn a_failing_selection_write_rolls_back() {
     let fakes = &fixture.fakes;
     let mut host = fixture.ready().await;
 
-    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).db()).unwrap();
-    let faults = &FX.faults;
-    let selection = settings_keys::selected_runtime();
-    inject(
-        &db,
-        &[&faults.fail_insert, &faults.fail_update],
-        "selection",
-        selection,
+    let fault = WriteFault::on_selected_runtime(
+        &DataLayout::new(&fixture.dir).db(),
+        &[Write::Insert, Write::Update],
     );
 
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
@@ -2173,12 +2143,7 @@ async fn a_failing_selection_write_rolls_back() {
         RuntimeKind::Pi
     );
 
-    inject(
-        &db,
-        &[&faults.drop_insert, &faults.drop_update],
-        "selection",
-        selection,
-    );
+    drop(fault);
     host.switch(RuntimeKind::Hermes).await;
     host.shutdown().await;
     fixture.assert_intact();
@@ -2199,13 +2164,8 @@ async fn quitting_after_a_rollback_whose_stop_failed_stops_both_runtimes() {
         let stops = stops.clone();
         fake.on_stop(move || stops.lock().unwrap().push(kind));
     }
-    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).db()).unwrap();
-    inject(
-        &db,
-        &[&FX.faults.fail_insert],
-        "selection",
-        settings_keys::selected_runtime(),
-    );
+    let _fault =
+        WriteFault::on_selected_runtime(&DataLayout::new(&fixture.dir).db(), &[Write::Insert]);
 
     fakes.hermes.fail_next_stop();
     host.send(Command::SwitchRuntime(RuntimeKind::Hermes));
@@ -2481,16 +2441,17 @@ async fn an_imported_turn_keeps_its_tool_calls_out_of_the_reply() {
 async fn a_turn_synced_mid_turn_leaves_the_row_dirty_and_the_next_prompt_reimports_in_order() {
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    fakes.pi.set_chunk_delay_ms(FX.chunk_delays.sync_race_ms);
     let mut host = Host::ready(&tmp.path().join(&FX.layout.host), &fakes, Opts::default()).await;
     let first = host.prompt(None, &FX.recall.code.plant).await;
     let conv = first.conversation_id.clone();
 
+    fakes.pi.hold_turns().unwrap();
     host.begin(Some(&conv), &FX.prompts.long).await;
     host.wait_chunk(&conv).await;
     let other = key_id(&tmp.path().join(&FX.layout.other_host));
     let remote = remote_turn(&conv, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
     insert_peer_turn(&host, &other, &remote);
+    fakes.pi.release_turns().unwrap();
     let mine = host.finish(&conv).await;
     mine.ok();
 
@@ -2768,9 +2729,11 @@ async fn peers_are_saved_and_applied_live() {
     host.wait_logged("own ID").await;
 
     // A change that cannot be saved is not applied either.
-    let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
-    let faults = &FX.faults;
-    db.execute_batch(&faults.fail_peers).unwrap();
+    let fault = WriteFault::on(
+        &DataLayout::new(&dir).db(),
+        "peers",
+        &[Write::Insert, Write::Delete],
+    );
     host.send(Command::RemovePeer(peer1.clone()));
     host.wait_logged("peer not removed").await;
     let peer3 = key_id(&tmp.path().join(p3));
@@ -2780,7 +2743,7 @@ async fn peers_are_saved_and_applied_live() {
     let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
     assert_eq!(ids.len(), 2, "{ids:?}");
     assert!(ids.contains(&peer1) && !ids.contains(&peer3), "{ids:?}");
-    db.execute_batch(&faults.mend_peers).unwrap();
+    drop(fault);
 
     host.send(Command::RemovePeer(peer1.clone()));
     let snap = host.wait_snap("peer removed", |s| s.peers.len() == 1).await;
@@ -2916,6 +2879,7 @@ async fn a_peer_added_while_sync_is_down_is_saved_for_the_next_start() {
     assert_eq!(host.store.peers().unwrap(), vec![peer.clone()]);
     host.shutdown().await;
     drop((host, taken));
+    lock_released(&dir, "the first run released the lock").await;
 
     let mut host = Host::ready(
         &dir,
@@ -3216,6 +3180,7 @@ async fn scheduled_turn(host: &mut Host) -> Schedule {
     let now = now_ms();
     let due = now + FX.scheduling.scheduled_tool_due_in_ms;
     let schedule = schedule_for(host, Frequency::Once, now, due);
+    host.pass_ms(FX.scheduling.scheduled_tool_due_in_ms);
     host.wait_event(|e| {
         matches!(
             e,
@@ -3453,6 +3418,7 @@ async fn restart_marks_dispatched_occurrence_interrupted_without_replaying_it() 
         now,
         now + FX.scheduling.interrupted_due_in_ms,
     );
+    before.pass_ms(FX.scheduling.interrupted_due_in_ms);
     before.wait_done().await;
     let runs = before.store.runs().unwrap();
     assert_eq!(runs.len(), 1);
@@ -3489,7 +3455,14 @@ async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
         now,
         now + FX.scheduling.retry_due_in_ms,
     );
+    host.pass_ms(FX.scheduling.retry_due_in_ms);
     host.wait_logged("turn not started:").await;
+    host.clock.advance(
+        evy_host::config::Settings::defaults()
+            .engine()
+            .scheduler
+            .setup_retry,
+    );
     wait_until("scheduled turn finished after retry", || {
         host.turn_ids(&conversation).len() == 2
     })
@@ -3504,10 +3477,7 @@ async fn a_failed_scheduled_session_import_can_retry_before_dispatch() {
 #[tokio::test]
 async fn schedule_tools_act_for_the_turn_that_calls_them_and_outlast_it() {
     let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
+    fixture.fakes.pi.hold_turns().unwrap();
     let mut host = fixture.ready().await;
     let (tools, data) = (&FX.tools, &FX.schedule_tools);
     let statuses = &data.statuses;
@@ -3612,10 +3582,7 @@ static GATE: LazyLock<Value> = LazyLock::new(|| {
 #[tokio::test]
 async fn approval_state_refuses_calls_outside_the_live_turn() {
     let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
+    fixture.fakes.pi.hold_turns().unwrap();
     let mut host = fixture.ready().await;
     let pi = RuntimeKind::Pi;
     let deny = |reason: &str| json!({"decision": "deny", "reason": reason});
@@ -3663,10 +3630,7 @@ async fn approval_state_refuses_calls_outside_the_live_turn() {
 #[tokio::test]
 async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
     let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.chunk_delays.scheduled_tool_turn_ms);
+    fixture.fakes.pi.hold_turns().unwrap();
     let mut host = fixture.ready().await;
     let tools = &FX.tools;
     let schedule = scheduled_turn(&mut host).await;
@@ -3692,6 +3656,7 @@ async fn a_scheduled_turn_can_list_schedules_but_not_change_them() {
         );
     }
 
+    fixture.fakes.pi.release_turns().unwrap();
     wait_until("the scheduled reply is saved", || {
         host.turn_ids(&chat).len() == 1
     })
@@ -3926,8 +3891,7 @@ impl Gate {
 
 impl Host {
     fn gate(&self, session: String) -> Gate {
-        let (url, authorization) =
-            &self.permission_endpoints.get().expect("engine started")[&RuntimeKind::Pi];
+        let (url, authorization) = &self.observed.permission_endpoints[&RuntimeKind::Pi];
         Gate {
             url: url.clone(),
             authorization: authorization.clone(),
@@ -4011,13 +3975,11 @@ fn decisions(view: &ApprovalView) -> Vec<OwnerDecision> {
     view.choices.iter().map(|c| c.decision).collect()
 }
 
-/// A host whose fake Pi streams slowly enough to answer questions mid-turn.
+/// A host whose fake Pi keeps each turn open until the test stops or releases it, so questions
+/// are answered mid-turn.
 async fn approval_host(opts: Opts) -> (HostFixture, Host) {
     let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.approvals.chunk_delay_ms);
+    fixture.fakes.pi.hold_turns().unwrap();
     let host = Host::ready(&fixture.dir, &fixture.fakes, opts).await;
     (fixture, host)
 }
@@ -4258,12 +4220,11 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
 
     let grants = host.snap().grants;
     let (first, second) = (&grants[0].id, &grants[1].id);
-    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER block_revoke BEFORE UPDATE OF revoked_at_ms ON grants
-                      BEGIN SELECT RAISE(ABORT, 'write failed'); END;",
-    )
-    .unwrap();
+    let fault = WriteFault::on(
+        &DataLayout::new(&fixture.dir).permissions_db(),
+        "grants",
+        &[Write::UpdateOf("revoked_at_ms")],
+    );
     assert_eq!(
         host.revoke(first).await,
         RevokeOutcome::Failed {
@@ -4271,9 +4232,10 @@ async fn approval_remembered_grants_cover_the_same_step_until_revoked() {
         }
     );
     assert_eq!(host.snap().grants, grants);
-    db.execute_batch("DROP TRIGGER block_revoke").unwrap();
+    drop(fault);
 
     // The write succeeds, but the other row cannot be decoded on refresh.
+    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
     db.execute(
         "UPDATE grants SET account_label=CAST(x'80' AS TEXT) WHERE id=?1",
         [second],
@@ -4436,14 +4398,23 @@ async fn approval_page_subjects_decide_browser_steps() {
     host.shutdown().await;
 }
 
-fn unestablished_rows(dir: &Path) -> i64 {
-    let db = rusqlite::Connection::open(DataLayout::new(dir).permissions_db()).unwrap();
-    db.query_row(
-        "SELECT count(*) FROM audit WHERE reason = ?1",
-        [policy_reason("unestablished_resource")],
-        |r| r.get(0),
-    )
-    .unwrap()
+/// What the permission database of the host in `dir` recorded.
+fn permission_records(dir: &Path) -> PermissionRecords {
+    PermissionRecords::open(&DataLayout::new(dir).permissions_db()).unwrap()
+}
+
+fn unestablished_rows(dir: &Path) -> usize {
+    let reason = policy_reason("unestablished_resource");
+    (permission_records(dir).audit().unwrap().iter())
+        .filter(|line| line.reason.as_deref() == Some(reason))
+        .count()
+}
+
+/// How many audit lines the startup recovery of the host in `dir` wrote.
+fn recovered_rows(records: &PermissionRecords) -> usize {
+    (records.audit().unwrap().iter())
+        .filter(|line| line.source == "recovery")
+        .count()
 }
 
 /// A page whose subject the local model does not give (it says it cannot tell, it fails, it
@@ -4469,13 +4440,10 @@ async fn approval_a_page_the_model_cannot_name_goes_ahead() {
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
-    assert_eq!(unestablished_rows(&fixture.dir), pages.len() as i64);
+    assert_eq!(unestablished_rows(&fixture.dir), pages.len());
 
     let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.approvals.chunk_delay_ms);
+    fixture.fakes.pi.hold_turns().unwrap();
     let opts = Opts {
         pages: None,
         ..Opts::default()
@@ -4669,6 +4637,7 @@ async fn approval_intent_never_runs_on_a_scheduled_turn() {
     let waiting = gate.ask("page", call("mail_page"));
     let question = host.questions(1).await;
     assert!(question.scheduled);
+    host.clock.advance(FX.approvals.short.approval_timeout_ms);
     host.wait_event(|e| is_turn_end(e, &chat)).await;
     assert!(denied(&waiting.await.unwrap().unwrap(), reason("expired")));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -4747,7 +4716,10 @@ async fn approval_stop_cancels_an_unfinished_extraction() {
         .await
         .unwrap()
         .unwrap();
-    host.wait_logged("classifier inputs").await;
+    timeout(TIMING.timeout(), host.observed.next_projected())
+        .await
+        .expect("the operation was projected in time")
+        .expect("the engine is running");
     // The turn's first step waits for the extraction.
     assert!(host.snap().pending_approvals.is_empty());
     host.send(Command::CancelTurn);
@@ -4880,7 +4852,6 @@ async fn classifier_stop_while_scoring_denies_the_step() {
         .await
         .unwrap()
         .unwrap();
-    host.wait_logged("classifier inputs").await;
     assert!(host.snap().pending_approvals.is_empty());
     host.send(Command::CancelTurn);
     timeout(TIMING.timeout(), scoring.closed())
@@ -5053,7 +5024,7 @@ async fn approval_two_questions_share_the_original_prepare_deadline() {
     let waiting = gate.ask("form", call("mail_send"));
     let access = host.questions(1).await;
     let budget = FX.approvals.short.approval_timeout_ms;
-    tokio::time::sleep(budget / 2).await;
+    host.clock.advance(budget / 2);
     host.answer(&access, OwnerDecision::Approve);
     let action = host.next_question(&access).await;
     assert_eq!(action.kind, ApprovalKind::Action);
@@ -5096,12 +5067,11 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     drop(host);
 
     // Opening succeeds. Only the recovery transaction fails.
-    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER block_recovery BEFORE UPDATE OF state ON operations
-                      BEGIN SELECT RAISE(ABORT, 'recovery failed'); END;",
-    )
-    .unwrap();
+    let fault = WriteFault::on(
+        &DataLayout::new(&fixture.dir).permissions_db(),
+        "operations",
+        &[Write::UpdateOf("state")],
+    );
     let mut host = fixture.ready().await;
     let (chat, gate) = host.streaming(&FX.approvals.prompt).await;
     assert!(pauses(&gate.prepare("page", call("mail_page")).await));
@@ -5111,14 +5081,13 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 
-    db.execute_batch("DROP TRIGGER block_recovery").unwrap();
+    drop(fault);
+    let records = permission_records(&fixture.dir);
     let state = |op: &Value| {
-        db.query_row(
-            "SELECT state FROM operations WHERE id = ?1",
-            [op["operation"].as_str().unwrap()],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap()
+        records
+            .operation_state(op["operation"].as_str().unwrap())
+            .unwrap()
+            .expect("the operation was recorded")
     };
     assert_eq!(state(&pending), "pending");
     assert_eq!(state(&in_flight), "dispatching");
@@ -5126,14 +5095,7 @@ async fn approval_failed_recovery_pauses_protected_work_until_restart() {
         let mut host = fixture.ready().await;
         assert_eq!(state(&pending), "expired");
         assert_eq!(state(&in_flight), "unknown");
-        let recovered: i64 = db
-            .query_row(
-                "SELECT count(*) FROM audit WHERE source = 'recovery'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(recovered, 2);
+        assert_eq!(recovered_rows(&records), 2);
         host.shutdown().await;
     }
 }
@@ -5149,11 +5111,16 @@ async fn approval_an_unclaimed_permit_expires() {
     let write = call("workspace_write");
     let permitted = gate.prepare("write", write).await;
     assert!(proceeds(&permitted));
-    tokio::time::sleep(FX.approvals.short.approval_timeout_ms).await;
+    host.clock.advance(FX.approvals.short.approval_timeout_ms);
     assert!(claim_refused(
         &gate.claim(&permitted, write).await,
         reason("expired")
     ));
+    // A request made after the clock moved still gets its full time.
+    let waiting = gate.ask("page", call("mail_page"));
+    let question = host.questions(1).await;
+    host.answer(&question, OwnerDecision::Approve);
+    assert!(proceeds(&waiting.await.unwrap().unwrap()));
     assert!(host.stop(&chat).await.cancelled);
     host.shutdown().await;
 }
@@ -5224,6 +5191,7 @@ async fn approval_an_unanswered_question_ends_a_background_run_with_a_message() 
     let waiting = gate.ask("page", call("bank_page"));
     let question = host.questions(1).await;
     assert!(question.scheduled);
+    host.clock.advance(FX.approvals.short.approval_timeout_ms);
     let failed = host.wait_event(|e| is_turn_end(e, &chat)).await;
     let expired = TEXT["turn_errors"]["expired"].as_str().unwrap();
     assert!(
@@ -5263,10 +5231,7 @@ async fn approval_too_many_questions_stop_the_turn_and_grant_nothing() {
 #[tokio::test]
 async fn approval_a_restart_forgets_the_pending_question() {
     let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.approvals.chunk_delay_ms);
+    fixture.fakes.pi.hold_turns().unwrap();
     let mut host = Host::ready(&fixture.dir, &fixture.fakes, Opts::default()).await;
     let (_chat, gate) = host.streaming(&FX.approvals.prompt).await;
     let waiting = gate.ask("page", call("mail_page"));
@@ -5276,10 +5241,7 @@ async fn approval_a_restart_forgets_the_pending_question() {
     let reply = waiting.await.unwrap();
     assert!(reply.as_ref().is_none_or(|r| !proceeds(r)), "{reply:?}");
 
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.chunk_delays.streaming_ms);
+    fixture.fakes.pi.release_turns().unwrap();
     let mut host = fixture.ready().await;
     assert!(host.snap().pending_approvals.is_empty());
     assert!(host.snap().grants.is_empty());
@@ -5331,10 +5293,7 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
     };
     let provider = Provider::default();
     let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.approvals.chunk_delay_ms);
+    fixture.fakes.pi.hold_turns().unwrap();
 
     // Native tools on. One turn saves a page grant that stays in force. The next sends a form
     // whose reply is lost, after which the owner withdraws the send's action grant; it leaves a
@@ -5395,31 +5354,15 @@ async fn approval_turning_native_tools_off_and_on_keeps_grants_revocations_and_d
     );
     assert_eq!(provider.count(), 2);
 
-    let db = rusqlite::Connection::open(DataLayout::new(&fixture.dir).permissions_db()).unwrap();
+    let records = permission_records(&fixture.dir);
     let state = |op: &Value| {
-        db.query_row(
-            "SELECT state FROM operations WHERE id = ?1",
-            [op["operation"].as_str().unwrap()],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap()
+        records
+            .operation_state(op["operation"].as_str().unwrap())
+            .unwrap()
+            .expect("the operation was recorded")
     };
-    let revoked_at = || {
-        db.query_row(
-            "SELECT revoked_at_ms FROM grants WHERE id = ?1",
-            [&withdrawn],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .unwrap()
-    };
-    let recovered = || {
-        db.query_row(
-            "SELECT count(*) FROM audit WHERE source = 'recovery'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap()
-    };
+    let revoked_at = || records.grant_revoked_at(&withdrawn).unwrap();
+    let recovered = || recovered_rows(&records);
     // Normal shutdown cancelled the unclaimed permit and left the claimed send as it was.
     assert_eq!(state(&interrupted), fx.states.interrupted);
     assert_eq!(state(&permit), fx.states.unclaimed);
@@ -5630,10 +5573,7 @@ async fn history_lists_saved_chats_before_the_runtime_is_ready() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_opens_an_unsaved_chat_mid_turn_and_an_unknown_one_as_empty() {
     let fixture = HostFixture::new();
-    fixture
-        .fakes
-        .pi
-        .set_chunk_delay_ms(FX.chunk_delays.tool_turn_ms);
+    fixture.fakes.pi.hold_turns().unwrap();
     let mut host = fixture.ready().await;
     let chat = host.begin(None, &FX.prompts.long).await;
     host.wait_chunk(&chat).await;
@@ -5665,6 +5605,7 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
         now,
         now + FX.history.scheduled_due_in_ms,
     );
+    host.pass_ms(FX.history.scheduled_due_in_ms);
     let chat = schedule.conversation_id.clone();
     let ran = host.wait_event(|e| is_turn_end(e, &chat)).await;
     let Event::TurnFinished {
@@ -5677,7 +5618,9 @@ async fn history_opens_a_saved_chat_with_its_title_schedule_and_tool_activity() 
     let mine = host.prompt(Some(&chat), &FX.prompts.greeting).await;
     mine.ok();
     let other = key_id(&fixture.dir.with_file_name(&FX.layout.other_host));
-    let mut peer = remote_turn(&chat, &FX.recall.pet.plant, &FX.remote_turn.reply, now_ms());
+    // The engine's clock was moved ahead, so the peer's turn is stamped on that clock too.
+    let peer_at = now_ms() + FX.history.scheduled_due_in_ms;
+    let mut peer = remote_turn(&chat, &FX.recall.pet.plant, &FX.remote_turn.reply, peer_at);
     peer.tool_activity = FX.history.tool_activity.clone();
     insert_peer_turn(&host, &other, &peer);
 
