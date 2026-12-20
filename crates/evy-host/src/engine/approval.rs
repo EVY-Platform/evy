@@ -61,8 +61,8 @@ use crate::contracts::{PAGE_SUBJECT, PERMISSIONS, wire_name};
 use crate::record::new_id;
 use crate::runtime::RuntimeKind;
 use crate::tools::permissions::{
-    ClaimReply, ClaimRequest, CompleteRequest, ExecutorRequest, Outcome, PreflightRequest,
-    PrepareReply,
+    ClaimReply, ClaimRequest, CompleteReply, CompleteRequest, ExecutorRequest, Outcome,
+    PreflightRequest, PrepareReply,
 };
 
 mod view;
@@ -481,10 +481,13 @@ impl Core {
             } => {
                 let operation = request.operation.clone();
                 let outcome = request.outcome;
-                if self.on_complete(request) {
+                let answer = if self.on_complete(request) {
                     self.on_write_completion(runtime, generation, &operation, outcome);
-                    let _ = reply.send(());
-                }
+                    CompleteReply::Recorded
+                } else {
+                    CompleteReply::NotRecorded
+                };
+                let _ = reply.send(answer);
             }
         }
     }
