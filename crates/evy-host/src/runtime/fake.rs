@@ -73,6 +73,7 @@ pub struct FakeSessionFiles {
     pub pid_file: String,
     pub reply_release_extension: String,
     pub turn_hold_file: String,
+    pub session_hold_file: String,
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -303,6 +304,11 @@ pub fn turn_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.turn_hold_file)
 }
 
+/// While this file exists, the fake process leaves `session/new` unanswered.
+pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.session_hold_file)
+}
+
 type StopHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
@@ -427,6 +433,20 @@ impl FakeAdapter {
     /// Lets every held prompt end normally, and later prompts run to their end.
     pub fn release_turns(&self) -> Result<()> {
         match std::fs::remove_file(turn_hold_path(&self.state_dir)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Keep every new session waiting for its id until [`FakeAdapter::release_sessions`].
+    pub fn hold_sessions(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(session_hold_path(&self.state_dir), [])?;
+        Ok(())
+    }
+
+    pub fn release_sessions(&self) -> Result<()> {
+        match std::fs::remove_file(session_hold_path(&self.state_dir)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }

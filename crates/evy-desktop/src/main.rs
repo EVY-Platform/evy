@@ -4,8 +4,7 @@
 //!   thread. The window talks to the engine only through the `EngineHandle`.
 //! - Quitting: the quit shortcut, closing the last window, SIGINT and SIGTERM all go through
 //!   `AppView::begin_shutdown`: `Command::Shutdown`, "Closing…", wait for the engine's `done`
-//!   (capped), then quit. The `commands` sender stays alive until then (dropping every sender
-//!   counts as host death).
+//!   (capped), then quit.
 //! - Configuration: CLI flags win over the allowlisted environment (`config/env.json`), which
 //!   wins over the packaged defaults. The environment is read once, here. Desktop settings
 //!   (`config/desktop.json`: window, theme, formats, this runtime's threads) come from
@@ -145,10 +144,6 @@ fn main() -> ExitCode {
         handle.snapshot.borrow().host_id,
         config.layout().host_log().display()
     );
-    // Held until the process ends, so the engine never sees "every sender dropped" (host death)
-    // before it has finished a graceful shutdown.
-    let keep_alive = handle.commands.clone();
-
     let (signal_tx, mut signal_rx) = mpsc::unbounded_channel::<&'static str>();
     runtime.spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};
@@ -198,7 +193,6 @@ fn main() -> ExitCode {
         });
 
     // Only reached if GPUI returns from its loop instead of exiting the process.
-    drop(keep_alive);
     runtime.shutdown_timeout(desktop.engine_runtime.shutdown_timeout);
     ExitCode::SUCCESS
 }

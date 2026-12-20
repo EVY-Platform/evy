@@ -73,14 +73,14 @@ pub(crate) enum ExecutorRequest {
         request: ClaimRequest,
         reply: oneshot::Sender<ClaimReply>,
     },
-    /// After the attempt. Answer once the outcome is recorded; dropping the reply tells the gate
-    /// it was not.
+    /// After the attempt. The answer is whether the outcome was recorded; a dropped reply means
+    /// only that the engine stopped.
     Complete {
         runtime: RuntimeKind,
         /// `None` when no turn was active any more: the outcome is recorded all the same.
         generation: Option<u64>,
         request: CompleteRequest,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<bool>,
     },
 }
 
@@ -448,8 +448,8 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
                 })
                 .await;
             match recorded {
-                Ok(()) => Json(json!({})).into_response(),
-                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                Ok(true) => Json(json!({})).into_response(),
+                Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             }
         }
     }
@@ -818,7 +818,7 @@ mod tests {
             else {
                 panic!("expected the outcome");
             };
-            reply.send(()).unwrap();
+            reply.send(true).unwrap();
             (generation, request)
         });
         let complete = answer(
@@ -923,6 +923,14 @@ mod tests {
         drop(h.engine.recv().await);
         let (status, _) = call.await.unwrap();
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let call = tokio::spawn(answer(h.gate(RuntimeKind::Pi, &fx().complete)));
+        let Some(ExecutorRequest::Complete { reply, .. }) = h.engine.recv().await else {
+            panic!("expected the outcome");
+        };
+        reply.send(false).unwrap();
+        let (status, _) = call.await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     fn parsed_reply_proceed() -> PrepareReply {
@@ -1015,7 +1023,7 @@ mod tests {
                 (runtime, generation),
                 (RuntimeKind::Hermes, Some(fx().generation))
             );
-            reply.send(()).unwrap();
+            reply.send(true).unwrap();
             (prepared, claim, request, h.engine)
         });
 

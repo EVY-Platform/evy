@@ -481,10 +481,11 @@ impl Core {
             } => {
                 let operation = request.operation.clone();
                 let outcome = request.outcome;
-                if self.on_complete(request) {
+                let recorded = self.on_complete(request);
+                if recorded {
                     self.on_write_completion(runtime, generation, &operation, outcome);
-                    let _ = reply.send(());
                 }
+                let _ = reply.send(recorded);
             }
         }
     }

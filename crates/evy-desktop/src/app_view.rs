@@ -9,7 +9,7 @@
 //! Quitting (Cmd-Q, Cmd-W, closing the window; the binary maps SIGINT/SIGTERM to
 //! [`AppView::begin_shutdown`]) sends `Command::Shutdown`, shows "Closing…", awaits `done` (hard
 //! cap: the settings' shutdown cap), then calls `cx.quit()`. The window refuses to close until then. GPUI's
-//! `on_app_quit` only allows 200 ms, so it is not used.
+//! `on_app_quit` only allows 200 ms, so it only sends `Shutdown` for a quit that bypasses the window.
 
 use evy_host::api::{Command, Event, HostSnapshot};
 use evy_host::engine::EngineHandle;

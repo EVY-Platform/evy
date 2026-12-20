@@ -615,7 +615,10 @@ impl AcpConnection {
     /// Close stdin, wait up to `grace` for the child to exit, then kill it. Any in-flight prompt
     /// stream ends with `Done(Failed(..))`; permission requests still waiting are answered
     /// `cancelled` first.
-    pub async fn shutdown(self, grace: Duration) -> Stopped {
+    ///
+    /// This stops the agent whoever else still holds the connection, and every later request is
+    /// refused.
+    pub async fn shutdown(&self, grace: Duration) -> Stopped {
         {
             // Answer what still waits while the agent can read it.
             let mut state = self.shared.lock();
@@ -623,7 +626,7 @@ impl AcpConnection {
             state.retire_all(&self.out);
         }
         let _ = self.out.send(Outgoing::CloseStdin);
-        if tokio::time::timeout(grace, self.closed()).await.is_err() {
+        let stopped = if tokio::time::timeout(grace, self.closed()).await.is_err() {
             self.log.warn(
                 Component::Acp,
                 format!(
@@ -642,9 +645,13 @@ impl AcpConnection {
                     format!("connection {}: agent did not exit after kill", self.id),
                 );
             }
-            return Stopped::Killed;
-        }
-        Stopped::Exited
+            Stopped::Killed
+        } else {
+            Stopped::Exited
+        };
+        // An agent can close its output and keep running: it does not outlive the stop.
+        self.kill_child();
+        stopped
     }
 
     fn kill_child(&self) {
@@ -665,6 +672,9 @@ impl AcpConnection {
             let mut state = self.shared.lock();
             if let Some(reason) = &state.closed {
                 bail!("{method}: connection closed: {reason}");
+            }
+            if state.closing {
+                bail!("{method}: connection closing");
             }
             if matches!(pending, Pending::Load { .. }) {
                 // Whatever asked before the load belongs to a session state that is being

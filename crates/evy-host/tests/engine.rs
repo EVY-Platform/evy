@@ -2619,7 +2619,11 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
 
     let conv = host.begin(None, &FAKE.keywords.slow).await;
     host.wait_chunk(&conv).await;
-    host.shutdown().await;
+    // Losing every sender once `Shutdown` is in is not host death: the stop stays graceful
+    // (the adapter is stopped, which an abrupt stop never does).
+    host.send(Command::Shutdown);
+    host.commands = None;
+    host.wait_done().await;
     assert!(host.seen.iter().any(|e| matches!(
         e,
         Event::TurnFailed { conversation_id, cancelled: true, .. } if *conversation_id == conv
@@ -2635,6 +2639,33 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     host.prompt(None, &FX.prompts.greeting).await.ok();
     host.shutdown().await;
     fixture.assert_intact();
+}
+
+/// A restart while a session is still being set up stops the old agent at once: the stop does
+/// not wait for the session task that still holds the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_during_session_setup_stops_the_old_agent() {
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    // The held agent does not read its closed input, so the stop ends with the grace.
+    let settings = evy_host::config::Settings::defaults_with(|o| {
+        o.timing.engine.stop_grace = TIMING.settle();
+    })
+    .unwrap();
+    let opts = Opts {
+        settings: Some(settings),
+        ..Opts::default()
+    };
+    let mut host = Host::ready(&fixture.dir, fakes, opts).await;
+    let old_pid = fakes.pi.agent_pid().unwrap();
+    fakes.pi.hold_sessions().unwrap();
+    host.begin(None, &FX.prompts.greeting).await;
+
+    host.send(Command::RestartRuntime);
+    wait_until("the old agent stopped", || !alive(old_pid)).await;
+    fakes.pi.release_sessions().unwrap();
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
 }
 
 /// `evy --data-dir target/dev-hosts/a` passes a relative path; runtime launches and gate configs
