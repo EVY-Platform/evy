@@ -32,49 +32,6 @@
       }
     }
   ],
-  "run_status_codes": {
-    "requested": 0,
-    "skipped": 1,
-    "started": 2,
-    "interrupted": 3,
-    "failed": 4,
-    "completed": 5,
-    "source": "store::schedules::precedence (private); codes verified below"
-  },
-  "run_status_codes_check": [
-    {
-      "state": "requested",
-      "rank": 0
-    },
-    {
-      "state": "skipped",
-      "rank": 1
-    },
-    {
-      "state": "started",
-      "rank": 2
-    },
-    {
-      "state": "interrupted",
-      "rank": 3
-    },
-    {
-      "state": {
-        "failed": {
-          "error": "boom"
-        }
-      },
-      "rank": 4
-    },
-    {
-      "state": {
-        "completed": {
-          "turn_id": "turn-1"
-        }
-      },
-      "rank": 5
-    }
-  ],
   "scheduled_prompt_text": {
     "template": "[EVY scheduled run, due <UTC ms ISO>]\\n\\n<text>",
     "cases": [

@@ -533,11 +533,7 @@ impl fmt::Debug for LogSink {
 pub enum ScheduleRank {
     WaitingForPeers,
     NotEligible,
-    Ranked {
-        position: usize,
-        eligible: usize,
-        legacy: bool,
-    },
+    Ranked { position: usize, eligible: usize },
 }
 
 /// Everything the header, status line and debug panel show. Published through

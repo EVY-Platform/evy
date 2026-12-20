@@ -153,14 +153,6 @@ impl PermissionStore {
             conn.pragma_update(None, pragma, value)?;
         }
         migrate(&mut conn, migrations)?;
-        // Freeze each legacy grant's expiry on upgrade. Future changes to the default
-        // only affect new grants, even if a previously expired permission was reissued.
-        let lifetime = i64::try_from(settings.grant_lifetime.as_millis()).unwrap_or(i64::MAX);
-        conn.execute(
-            "UPDATE grants SET expires_at_ms = CAST(issued_at_ms + ?1 AS INTEGER)
-                     WHERE expires_at_ms IS NULL",
-            [lifetime],
-        )?;
         tighten(path)?;
         Ok(PermissionStore {
             conn: Mutex::new(conn),
@@ -905,32 +897,6 @@ pub(super) mod tests {
             assert_eq!(mode(file), FILES.private_mode, "{}", file.display());
         }
         assert_eq!(mode(&layout.permissions_dir()), FILES.private_dir_mode);
-    }
-
-    #[test]
-    fn grants_upgrade_freezes_expiry_from_the_original_issue_time() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("legacy.db");
-        let mut db = Connection::open(&path).unwrap();
-        let (old, _) = PERMISSIONS_SQL.split_once("-- version: 2").unwrap();
-        migrate(&mut db, old).unwrap();
-        db.execute(
-            "INSERT INTO grants(id, owner, host, category, kind, policy_version, issued_at_ms)
-             VALUES ('legacy', ?1, ?2, 'email', 'access', 1, ?3)",
-            params![FX.turn.owner, FX.turn.host, FX.now_ms],
-        )
-        .unwrap();
-        drop(db);
-        let store = PermissionStore::open_at(&path, &settings()).unwrap();
-        let expiry: i64 = store
-            .lock()
-            .query_row(
-                "SELECT expires_at_ms FROM grants WHERE id = 'legacy'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(expiry, FX.now_ms + store.grant_lifetime_ms());
     }
 
     #[test]

@@ -2065,8 +2065,7 @@ mod tests {
         assert!(w.written().is_empty());
     }
 
-    /// The ACP and JSON-RPC values the host used at the starting revision
-    /// (`config/fixtures/host/compat/rpc.json`).
+    /// The ACP and JSON-RPC values the host uses (`config/fixtures/host/compat/rpc.json`).
     #[test]
     fn protocol_values_match_the_recorded_ones() {
         let golden: Value = serde_json::from_str(include_str!(

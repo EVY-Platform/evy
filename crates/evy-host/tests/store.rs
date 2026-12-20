@@ -54,7 +54,7 @@ struct Merge {
 #[serde(deny_unknown_fields)]
 struct Identity {
     key: String,
-    legacy: String,
+    previous: String,
     current: String,
 }
 
@@ -894,76 +894,48 @@ fn records_round_trip_json() {
     );
 }
 
-/// A missing identity is the legacy one: recording it keeps cached sessions; any other identity
-/// marks only that runtime's sessions dirty, once, in the same write that records it.
+/// The first identity recorded, and any later change, marks only that runtime's sessions dirty,
+/// once, in the same write that records it. The same identity again changes nothing.
 #[test]
 fn a_new_runtime_identity_invalidates_only_that_runtimes_sessions() {
     let f = &FX.identity;
-    let (key, legacy, current) = (f.key.as_str(), f.legacy.as_str(), f.current.as_str());
+    let (key, previous, current) = (f.key.as_str(), f.previous.as_str(), f.current.as_str());
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
-    store
-        .put_runtime_session(&RuntimeSession {
-            dirty: false,
-            ..session("c1", RuntimeKind::Pi, "s1")
-        })
-        .unwrap();
-    store
-        .put_runtime_session(&RuntimeSession {
-            dirty: false,
-            ..session("c1", RuntimeKind::Hermes, "h1")
-        })
-        .unwrap();
+    let cache = |kind, session_id| {
+        store
+            .put_runtime_session(&RuntimeSession {
+                dirty: false,
+                ..session("c1", kind, session_id)
+            })
+            .unwrap();
+    };
+    cache(RuntimeKind::Pi, "s1");
+    cache(RuntimeKind::Hermes, "h1");
     let dirty = |kind| store.runtime_session("c1", kind).unwrap().unwrap().dirty;
-
-    // First launch on the historical identity: nothing to invalidate.
-    assert!(
-        !store
-            .reconcile_runtime_identity(RuntimeKind::Pi, key, legacy, legacy)
+    let reconcile = |digest| {
+        store
+            .reconcile_runtime_identity(RuntimeKind::Pi, key, digest)
             .unwrap()
-    );
+    };
+
+    // Nothing recorded yet: the cached session is for an unknown model.
+    assert!(reconcile(previous));
+    assert!(dirty(RuntimeKind::Pi));
+    assert!(!dirty(RuntimeKind::Hermes));
+    assert_eq!(store.get_setting(key).unwrap().as_deref(), Some(previous));
+
+    // The same identity again: a session cached since then stays clean.
+    cache(RuntimeKind::Pi, "s1");
+    assert!(!reconcile(previous));
     assert!(!dirty(RuntimeKind::Pi));
-    assert_eq!(store.get_setting(key).unwrap().as_deref(), Some(legacy));
 
     // A different model: Pi's sessions are stale, Hermes' untouched.
-    assert!(
-        store
-            .reconcile_runtime_identity(RuntimeKind::Pi, key, current, legacy)
-            .unwrap()
-    );
+    assert!(reconcile(current));
     assert!(dirty(RuntimeKind::Pi));
     assert!(!dirty(RuntimeKind::Hermes));
     assert_eq!(store.get_setting(key).unwrap().as_deref(), Some(current));
-    assert!(
-        !store
-            .reconcile_runtime_identity(RuntimeKind::Pi, key, current, legacy)
-            .unwrap()
-    );
-}
-
-#[test]
-fn a_first_launch_with_an_override_invalidates_legacy_sessions() {
-    let f = &FX.identity;
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    store
-        .put_runtime_session(&RuntimeSession {
-            dirty: false,
-            ..session("c1", RuntimeKind::Pi, "s1")
-        })
-        .unwrap();
-    assert!(
-        store
-            .reconcile_runtime_identity(RuntimeKind::Pi, &f.key, &f.current, &f.legacy,)
-            .unwrap()
-    );
-    assert!(
-        store
-            .runtime_session("c1", RuntimeKind::Pi)
-            .unwrap()
-            .unwrap()
-            .dirty
-    );
+    assert!(!reconcile(current));
 }
 
 /// A configured feed capacity of one makes a slow subscriber lag instead of buffering.

@@ -196,13 +196,8 @@ impl DebugPanel {
         let standing = match self.snapshot.schedule_rank {
             ScheduleRank::WaitingForPeers => "Waiting for peers".to_string(),
             ScheduleRank::NotEligible => "Not eligible".to_string(),
-            ScheduleRank::Ranked {
-                position,
-                eligible,
-                legacy,
-            } => {
-                let mode = if legacy { " · legacy" } else { "" };
-                format!("#{position} of {eligible} eligible hosts{mode}")
+            ScheduleRank::Ranked { position, eligible } => {
+                format!("#{position} of {eligible} eligible hosts")
             }
         };
         let power = if !sample.power_known {

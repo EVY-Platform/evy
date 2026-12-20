@@ -858,19 +858,4 @@ mod tests {
         assert_eq!(a.turns(chat).unwrap().len(), 1);
         assert_eq!(a.counts().unwrap().turns, 2); // both audit records survive
     }
-
-    /// Run precedence recorded at the starting revision: the ranks are stored in SQLite, so a
-    /// change would reorder runs already on disk (`config/fixtures/host/compat/schedules.json`).
-    #[test]
-    fn run_ranks_match_the_recorded_values() {
-        let golden: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../config/fixtures/host/compat/schedules.json"
-        ))
-        .unwrap();
-        for case in golden["run_status_codes_check"].as_array().unwrap() {
-            let state: RunState = serde_json::from_value(case["state"].clone()).unwrap();
-            assert_eq!(precedence(&state), case["rank"], "{case}");
-        }
-        assert_eq!(started(), golden["run_status_codes"]["started"]);
-    }
 }

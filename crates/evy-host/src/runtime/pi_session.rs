@@ -425,7 +425,7 @@ mod tests {
         assert!(out.ends_with('\n'));
     }
 
-    /// The session file EVY wrote at the starting revision, byte for byte, so imports stay
+    /// The session file EVY writes, byte for byte, so imports stay
     /// loadable by the pinned Pi (`config/fixtures/host/compat/pi_session.json`).
     #[test]
     fn session_file_matches_the_recorded_bytes() {

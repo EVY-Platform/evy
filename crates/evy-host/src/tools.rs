@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(update["required"], want.update.required);
     }
 
-    /// Every response the tool server gave at the starting revision, byte for byte as JSON
+    /// Every response the tool server gives, byte for byte as JSON
     /// (`config/fixtures/host/compat/mcp.json`).
     #[tokio::test]
     async fn responses_match_the_recorded_protocol() {

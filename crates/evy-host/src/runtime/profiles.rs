@@ -211,15 +211,6 @@ impl RuntimeIdentity {
     }
 }
 
-/// The identity a runtime had before identities were recorded (`config/contracts/sessions.json`).
-pub fn legacy_identity(kind: RuntimeKind) -> RuntimeIdentity {
-    let legacy = &SESSIONS.legacy_identity[&kind];
-    RuntimeIdentity {
-        model: legacy.model.clone(),
-        provider: legacy.provider.clone(),
-    }
-}
-
 pub fn identity_key(kind: RuntimeKind) -> String {
     format!("{}{}", SESSIONS.identity_setting_prefix, kind.as_str())
 }
@@ -401,7 +392,6 @@ mod tests {
         /// Context overrides that change rendered profiles but never a runtime's identity.
         presentation_only: Vec<std::collections::BTreeMap<String, String>>,
         identity_digests: std::collections::BTreeMap<String, String>,
-        legacy_identity_digests: std::collections::BTreeMap<String, String>,
     }
 
     fn fixture() -> Fixture {
@@ -584,18 +574,6 @@ mod tests {
         let seconds = TEMPLATES.hermes["approvals"]["timeout"].as_u64().unwrap();
         let longer = std::time::Duration::from_secs(seconds);
         assert!(check_hermes_approvals(longer).is_err());
-    }
-
-    /// Sessions created before identity tracking belong to the original model.
-    #[test]
-    fn legacy_sessions_are_distinct_from_the_packaged_model() {
-        let legacy = fixture().legacy_identity_digests;
-        let defaults = Settings::defaults();
-        for kind in RuntimeKind::ALL {
-            let digest = legacy_identity(kind).digest(kind);
-            assert_eq!(digest, legacy[kind.as_str()], "{kind}");
-            assert_ne!(identity(kind, defaults.model()).digest(kind), digest);
-        }
     }
 
     /// Stored identity digests never drift, or every cached session would be discarded.

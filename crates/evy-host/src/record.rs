@@ -396,8 +396,7 @@ mod tests {
         }
     }
 
-    /// Record kinds, titles and timestamps recorded at the starting revision
-    /// (`config/fixtures/host/compat/records.json`).
+    /// Record kinds, titles and timestamps (`config/fixtures/host/compat/records.json`).
     #[test]
     fn records_match_the_recorded_values() {
         let golden: serde_json::Value = serde_json::from_str(include_str!(

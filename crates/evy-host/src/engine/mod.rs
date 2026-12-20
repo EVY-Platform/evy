@@ -344,12 +344,7 @@ fn start_inner(
     for kind in RuntimeKind::ALL {
         let current = profiles::identity(kind, config.settings.model());
         let invalidated = store
-            .reconcile_runtime_identity(
-                kind,
-                &profiles::identity_key(kind),
-                &current.digest(kind),
-                &profiles::legacy_identity(kind).digest(kind),
-            )
+            .reconcile_runtime_identity(kind, &profiles::identity_key(kind), &current.digest(kind))
             .with_context(|| format!("recording the {kind} model identity"))?;
         if invalidated {
             log.info(

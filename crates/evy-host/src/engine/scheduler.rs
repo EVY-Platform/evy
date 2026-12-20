@@ -71,10 +71,7 @@ impl Scheduler {
             live_from: HashMap::new(),
             live_since: wall_time,
             setup_retries: HashMap::new(),
-            offer: SchedulerOffer {
-                extended_rank: true,
-                ..Default::default()
-            },
+            offer: SchedulerOffer::default(),
         }
     }
 }
@@ -552,21 +549,16 @@ fn apply_change(
     })
 }
 
-/// The winner among eligible hosts, and where this host stands among them. Old peers ignore the
-/// new rank fields, so match their comparison until all peers understand them.
+/// The winner among eligible hosts, and where this host stands among them.
 fn scheduler_host<'a>(
     peers: &'a [(String, Option<SchedulerOffer>)],
     local: Option<HostRank>,
     id: &'a str,
 ) -> (Option<&'a str>, ScheduleRank) {
-    let extended = peers
-        .iter()
-        .all(|(_, offer)| offer.as_ref().is_some_and(|o| o.extended_rank));
-    let comparable = |rank: HostRank| if extended { rank } else { rank.legacy() };
-    let local = local.map(|rank| (comparable(rank), id));
+    let local = local.map(|rank| (rank, id));
     let candidates: Vec<_> = peers
         .iter()
-        .filter_map(|(peer, offer)| Some((comparable(offer.as_ref()?.rank?), peer.as_str())))
+        .filter_map(|(peer, offer)| Some((offer.as_ref()?.rank?, peer.as_str())))
         .chain(local)
         .collect();
     let winner = select_host(candidates.iter().copied());
@@ -575,7 +567,6 @@ fn scheduler_host<'a>(
         ScheduleRank::Ranked {
             position: 1 + candidates.iter().filter(ahead).count(),
             eligible: candidates.len(),
-            legacy: !extended,
         }
     });
     (winner, standing)
@@ -660,7 +651,7 @@ mod tests {
     });
 
     #[test]
-    fn even_a_busy_legacy_peer_must_agree_on_the_winner() {
+    fn the_better_ranked_host_wins_and_a_busy_peer_is_not_a_candidate() {
         use crate::host_rank::Connectivity;
         let local = HostRank {
             connectivity: Connectivity::Wifi,
@@ -668,7 +659,6 @@ mod tests {
         };
         let peer = SchedulerOffer {
             rank: Some(HostRank::default()),
-            extended_rank: true,
             ..Default::default()
         };
         let mut peers = vec![("a".into(), Some(peer))];
@@ -678,8 +668,7 @@ mod tests {
                 Some("b"),
                 ScheduleRank::Ranked {
                     position: 1,
-                    eligible: 2,
-                    legacy: false
+                    eligible: 2
                 }
             )
         );
@@ -691,11 +680,10 @@ mod tests {
         assert_eq!(
             scheduler_host(&peers, Some(local), "b"),
             (
-                Some("a"),
+                Some("b"),
                 ScheduleRank::Ranked {
-                    position: 2,
-                    eligible: 2,
-                    legacy: true
+                    position: 1,
+                    eligible: 2
                 }
             )
         );

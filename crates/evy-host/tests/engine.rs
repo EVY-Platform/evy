@@ -3228,7 +3228,6 @@ async fn a_schedule_replicates_and_the_elected_peer_runs_it_once() {
                     == ScheduleRank::Ranked {
                         position,
                         eligible: 2,
-                        legacy: false,
                     }
             })
             .await;
