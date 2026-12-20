@@ -334,6 +334,15 @@ fn lead(p: &[f64]) -> (usize, f64) {
 /// Resolve one head: abstain on scores, evidence or a margin that cannot be trusted, else flag
 /// the positive class at its threshold or keep the winner. A shadow-only head then abstains.
 fn decide(policy: &HeadPolicy, probabilities: Vec<f64>, evidence_verified: bool) -> HeadPrediction {
+    resolve_head(policy, probabilities, evidence_verified).0
+}
+
+/// Keep the raw winner and margin separate from the label selected by the threshold.
+fn resolve_head(
+    policy: &HeadPolicy,
+    probabilities: Vec<f64>,
+    evidence_verified: bool,
+) -> (HeadPrediction, usize, f64) {
     let p = &probabilities;
     let (top, margin) = lead(p);
     let finite = !p.is_empty()
@@ -371,11 +380,12 @@ fn decide(policy: &HeadPolicy, probabilities: Vec<f64>, evidence_verified: bool)
         (None, Mode::Threshold) if resolved == policy.positive => Decision::Flag,
         (None, Mode::Threshold) => Decision::Clear,
     };
-    HeadPrediction {
+    let prediction = HeadPrediction {
         label: resolved.map(|i| policy.classes[i].clone()),
         probabilities,
         decision,
-    }
+    };
+    (prediction, top, margin)
 }
 
 /// Raw scores for a batch of checked vectors. Lives on the worker thread only.

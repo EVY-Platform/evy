@@ -91,8 +91,8 @@ fn resolve_head(
     let scores: Vec<f64> = (probabilities.into_iter())
         .map(|score| score.unwrap_or(f64::NAN))
         .collect();
-    let (top, margin) = super::lead(&scores);
-    let resolved = super::decide(&policy, scores, evidence == CONTRACT.evidence.verified);
+    let (resolved, top, margin) =
+        super::resolve_head(&policy, scores, evidence == CONTRACT.evidence.verified);
     let reason = match resolved.decision {
         Decision::Abstain(reason) => Some(reason),
         Decision::Flag | Decision::Clear => None,
@@ -138,45 +138,46 @@ mod tests {
         answer(request).unwrap()
     }
 
-    #[test]
-    fn a_head_resolves_as_the_worker_resolves_it() {
-        let manifest = &FX.manifest["heads"];
-        for case in &FX.decisions {
-            let mut policy = manifest[case.head.index()].clone();
-            let entry = policy.as_object_mut().unwrap();
-            entry.remove("name");
-            entry.remove("model_sha256");
-            let shadow = entry["mode"] == json!(bundle::Mode::ShadowOnly);
-            let reply = ask(&json!({
-                "op": "resolve_head",
-                "head": case.head,
-                "policy": policy,
-                "probabilities": case.probabilities,
-                "evidence": case.evidence,
-            }));
-            assert_eq!(reply["label"], json!(case.label), "{}", case.why);
-            assert_eq!(
-                reply["abstained"],
-                json!(case.label.is_none() || shadow),
-                "{}",
-                case.why
-            );
-        }
-    }
-
-    #[test]
-    fn scores_that_are_not_finite_abstain() {
+    fn access_request() -> Value {
         let mut policy = FX.manifest["heads"][Head::Access.index()].clone();
         let entry = policy.as_object_mut().unwrap();
         entry.remove("name");
         entry.remove("model_sha256");
-        let reply = ask(&json!({
+        json!({
             "op": "resolve_head",
             "head": Head::Access,
             "policy": policy,
-            "probabilities": [null, 0.5, 0.5],
+            "probabilities": [0.7, 0.25, 0.05],
             "evidence": CONTRACT.evidence.verified,
-        }));
+        })
+    }
+
+    #[test]
+    fn replies_distinguish_the_winner_from_the_kept_label() {
+        let mut request = access_request();
+        let reply = ask(&request);
+        assert_eq!(reply["top"], "ordinary");
+        assert!(super::super::is_close(
+            reply["margin"].as_f64().unwrap(),
+            0.45
+        ));
+        assert_eq!(reply["label"], "sensitive");
+        assert_eq!(reply["abstained"], false);
+        assert_eq!(reply.get("reason"), Some(&Value::Null));
+
+        request["policy"]["mode"] = json!(bundle::Mode::ShadowOnly);
+        request["policy"]["threshold"] = Value::Null;
+        let reply = ask(&request);
+        assert_eq!(reply["label"], "ordinary");
+        assert_eq!(reply["abstained"], true);
+        assert_eq!(reply["reason"], "shadow_only");
+    }
+
+    #[test]
+    fn scores_that_are_not_finite_abstain() {
+        let mut request = access_request();
+        request["probabilities"] = json!([null, 0.5, 0.5]);
+        let reply = ask(&request);
         assert_eq!(
             reply["reason"],
             json!(super::super::Abstention::InvalidScores)

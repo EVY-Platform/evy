@@ -6,7 +6,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 const TIMING_JSON: &str = include_str!("../../../../config/timing.json");
@@ -265,8 +265,11 @@ impl EngineTiming {
 impl Timing {
     pub(crate) fn validate(&self) -> Result<()> {
         let groups = serde_json::to_value(self)?;
-        for (group, settings) in groups.as_object().into_iter().flatten() {
-            for (name, value) in settings.as_object().into_iter().flatten() {
+        for (group, settings) in groups.as_object().context("expected timing groups")? {
+            for (name, value) in settings
+                .as_object()
+                .with_context(|| format!("expected settings for timing group {group}"))?
+            {
                 if value.as_u64() == Some(0) {
                     bail!("timing {group}.{name} must be positive");
                 }

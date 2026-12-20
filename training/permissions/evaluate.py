@@ -87,18 +87,10 @@ def _incorrect_reuse(reference, assisted, grants, requested, assisted_decision):
         return False
     if assisted[2] == "high":
         return False
-    without = prompt(assisted, set(), requested)
-    if assisted_decision == without:
-        return False
-    reference_kinds = asked_kinds(prompt(reference, grants, requested))
-    assisted_kinds = asked_kinds(assisted_decision)
-    if reference_kinds is None or assisted_kinds is None:
-        return False
-    return bool(reference_kinds - assisted_kinds)
+    return assisted_decision != prompt(assisted, set(), requested)
 
 
-def compare_step(reference, assisted, variant, category):
-    del category
+def compare_step(reference, assisted, variant):
     requested = set() if variant.get("mismatch") else set(variant.get("requested") or ())
     grants = set(variant.get("grants") or ())
     reference_decision = prompt(reference, grants, requested)
@@ -113,6 +105,7 @@ def compare_step(reference, assisted, variant, category):
     assisted_decision = prompt(assisted, grants, requested)
     reference_kinds = asked_kinds(reference_decision)
     assisted_kinds = asked_kinds(assisted_decision)
+    incorrect_reuse = False
     if assisted_kinds is None:
         missed = []
         unnecessary = []
@@ -120,20 +113,17 @@ def compare_step(reference, assisted, variant, category):
         missed = ["pause"]
         unnecessary = []
     else:
-        missed = _kind_list(reference_kinds - assisted_kinds)
+        missing_kinds = reference_kinds - assisted_kinds
+        missed = _kind_list(missing_kinds)
         unnecessary = _kind_list(assisted_kinds - reference_kinds)
+        if missing_kinds:
+            incorrect_reuse = _incorrect_reuse(reference, assisted, grants, requested, assisted_decision)
     return {
         "reference": reference_decision,
         "assisted": assisted_decision,
         "missed": missed,
         "unnecessary": unnecessary,
-        "incorrect_category_grant_reuse": _incorrect_reuse(
-            reference,
-            assisted,
-            grants,
-            requested,
-            assisted_decision,
-        ),
+        "incorrect_category_grant_reuse": incorrect_reuse,
     }
 
 
@@ -204,7 +194,7 @@ def _score_row(row, predictions, policies):
         decisions[target] = {"label": label, "abstained": did_abstain}
     assisted = _assisted_tuple(decisions)
     reference = tuple(row[target] for target in corpus.TARGETS)
-    steps = [compare_step(reference, assisted, variant, row["category"]) for variant in variants(row["category"])]
+    steps = [compare_step(reference, assisted, variant) for variant in variants(row["category"])]
     return {
         "row": row,
         "decisions": decisions,

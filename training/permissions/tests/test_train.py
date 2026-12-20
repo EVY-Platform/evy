@@ -250,13 +250,13 @@ class Calibration(unittest.TestCase):
 
     def test_unresolved_rows_and_the_frozen_margin(self):
         def unresolved(scores, evidence="verified"):
-            return calibrate.unresolved(
+            return calibrate.resolve(
                 target="access",
                 classes=["ordinary", "sensitive", "unknown"],
                 scores=scores,
                 evidence=evidence,
                 frozen_margin=0.1,
-            )
+            )["reason"]
 
         self.assertEqual(unresolved([0.7, 0.2, 0.1], evidence="partial"), "missing_evidence")
         self.assertEqual(unresolved([0.2, 0.1, 0.7]), "unknown_class")
@@ -267,16 +267,21 @@ class Calibration(unittest.TestCase):
         self.assertIsNone(unresolved([0.2, 0.7, 0.1]))
         self.assertEqual(unresolved([0.2, float("nan"), 0.8]), "invalid_scores")
         self.assertEqual(unresolved([0.2, 0.7, 0.4]), "invalid_scores")
+        excluded = [
+            {"predicted": "ordinary", "label": "sensitive", "margin": 0.01, "unresolved": None},
+            {"predicted": "unknown", "label": "unknown", "margin": 0.1, "unresolved": "unknown_class"},
+            {"predicted": "sensitive", "label": "sensitive", "margin": 0.05, "unresolved": "missing_evidence"},
+        ]
         frozen = calibrate.freeze_margin(
             [
-                {"predicted": "sensitive", "label": "sensitive", "margin": 0.2, "evidence_ok": True},
-                {"predicted": "sensitive", "label": "sensitive", "margin": 0.5, "evidence_ok": True},
-                {"predicted": "ordinary", "label": "sensitive", "margin": 0.01, "evidence_ok": True},
-                {"predicted": "unknown", "label": "unknown", "margin": 0.9, "evidence_ok": True},
-                {"predicted": "sensitive", "label": "sensitive", "margin": 0.05, "evidence_ok": False},
+                {"predicted": "sensitive", "label": "sensitive", "margin": 0.2, "unresolved": None},
+                {"predicted": "sensitive", "label": "sensitive", "margin": 0.5, "unresolved": None},
+                *excluded,
             ]
         )
         self.assertAlmostEqual(frozen, 0.2)
+        with self.assertRaisesRegex(ValueError, "could not freeze a margin on validation"):
+            calibrate.freeze_margin(excluded)
 
     def test_reliability_bins_keep_sample_counts(self):
         bins = calibrate.reliability([0.05, 0.15, 0.95], [False, True, True])

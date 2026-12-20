@@ -13,28 +13,17 @@ import train
 
 _CLASSIFIER = io_util.read_json(features.REPO / "config/contracts/permission-classifier.json")
 POSITIVE = {head["name"]: head["positive"] for head in _CLASSIFIER["heads"] if head["positive"] is not None}
-UNKNOWN = _CLASSIFIER["unknown_class"]
-# The host's reasons for a head whose scores or evidence cannot be used at all.
-UNUSABLE = frozenset({"invalid_scores", "missing_evidence"})
 
 
 def freeze_margin(rows):
-    margins = [
-        row["margin"]
-        for row in rows
-        if row["evidence_ok"] and row["predicted"] == row["label"] and row["predicted"] != UNKNOWN
-    ]
+    margins = [row["margin"] for row in rows if row["unresolved"] is None and row["predicted"] == row["label"]]
     if not margins:
         raise ValueError("could not freeze a margin on validation")
     return min(margins)
 
 
 def resolve(target, classes, scores, evidence, frozen_margin):
-    """How the host resolves these scores before the head has a threshold.
-
-    The head is asked as shadow only, so the answer carries the winning class, its lead and
-    the host's reason for abstaining, with no threshold applied.
-    """
+    """Resolve scores without a threshold and keep reasons that prevent calibration."""
     policy = {
         "classes": list(classes),
         "mode": "shadow_only",
@@ -42,13 +31,10 @@ def resolve(target, classes, scores, evidence, frozen_margin):
         "threshold": None,
         "abstain_classes": [],
     }
-    return host_ref.resolve_head(target, policy, scores, evidence)
-
-
-def unresolved(*, target, classes, scores, evidence, frozen_margin):
-    """The host's reason these scores resolve nothing, or None when only a threshold is missing."""
-    reason = resolve(target, classes, scores, evidence, frozen_margin)["reason"]
-    return None if reason == "shadow_only" else reason
+    resolved = host_ref.resolve_head(target, policy, scores, evidence)
+    if resolved["reason"] == "shadow_only":
+        resolved["reason"] = None
+    return resolved
 
 
 def choose_threshold(resolved, positive):
@@ -110,7 +96,7 @@ def _describe(model, rows, target, classes, frozen_margin):
                 "predicted": resolved["top"],
                 "margin": resolved["margin"],
                 "probabilities": {label: score for label, score in zip(classes, scores)},
-                "unresolved": None if resolved["reason"] == "shadow_only" else resolved["reason"],
+                "unresolved": resolved["reason"],
             }
         )
     return described
@@ -130,17 +116,7 @@ def calibrate_target(model, classes, rows, target, manifest):
     calibration = [row for row in rows if row["split"] == "calibration" and row[target] is not None]
     probed = _describe(model, validation, target, classes, frozen_margin=None)
     try:
-        frozen = freeze_margin(
-            [
-                {
-                    "predicted": item["predicted"],
-                    "label": item["label"],
-                    "margin": item["margin"],
-                    "evidence_ok": item["unresolved"] not in UNUSABLE,
-                }
-                for item in probed
-            ]
-        )
+        frozen = freeze_margin(probed)
         margin_error = None
     except ValueError as error:
         frozen = None
@@ -156,17 +132,7 @@ def calibrate_target(model, classes, rows, target, manifest):
             "resolved": counts.get("resolved", 0),
             "unresolved": {key: value for key, value in sorted(counts.items()) if key != "resolved"},
         },
-        "rows": [
-            {
-                "id": item["id"],
-                "label": item["label"],
-                "predicted": item["predicted"],
-                "margin": item["margin"],
-                "probabilities": item["probabilities"],
-                "unresolved": item["unresolved"],
-            }
-            for item in described
-        ],
+        "rows": described,
     }
     if margin_error:
         document.update(mode="shadow_only", reason=margin_error)
