@@ -2262,10 +2262,8 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "jiff 1.1.1",
- "libc",
  "serde",
  "serde_json",
- "sysinfo 0.40.5",
  "tempfile",
  "tokio",
 ]

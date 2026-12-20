@@ -22,8 +22,6 @@ tokio.workspace = true
 evy-test-support.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
-libc.workspace = true
-sysinfo.workspace = true
 tempfile.workspace = true
 
 [lib]
