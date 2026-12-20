@@ -740,6 +740,8 @@ struct Faults {
     fail_update: String,
     drop_insert: String,
     drop_update: String,
+    fail_peers: String,
+    mend_peers: String,
 }
 
 impl Faults {
@@ -911,7 +913,7 @@ struct Opts {
     sync: SyncConfig,
     hooks: EngineHooks,
     model: Arc<dyn ModelManager>,
-    /// `--peer` (also what `--peer-addr` allowlists). Merged with saved peers at startup.
+    /// `--peer` (also what `--peer-addr` allowlists): pinned peers, allowed beside the saved ones.
     peers: Vec<String>,
     peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
     /// Resolved configuration (packaged defaults when `None`).
@@ -2777,30 +2779,22 @@ async fn peers_are_saved_and_applied_live() {
     // A change that cannot be saved is not applied either.
     let db = rusqlite::Connection::open(DataLayout::new(&dir).db()).unwrap();
     let faults = &FX.faults;
-    inject(&db, &[&faults.fail_update], "peers", settings_keys::peers());
+    db.execute_batch(&faults.fail_peers).unwrap();
     host.send(Command::RemovePeer(peer1.clone()));
     host.wait_logged("peer not removed").await;
     let peer3 = key_id(&tmp.path().join(p3));
     host.send(Command::AddPeer(peer3.clone()));
-    host.wait_logged("peer not added: saving peers").await;
+    host.wait_logged("peer not added: saving the peer").await;
     tokio::time::sleep(TIMING.settle()).await;
     let ids: Vec<_> = host.snap().peers.into_iter().map(|p| p.id).collect();
     assert_eq!(ids.len(), 2, "{ids:?}");
     assert!(ids.contains(&peer1) && !ids.contains(&peer3), "{ids:?}");
-    inject(&db, &[&faults.drop_update], "peers", settings_keys::peers());
+    db.execute_batch(&faults.mend_peers).unwrap();
 
     host.send(Command::RemovePeer(peer1.clone()));
     let snap = host.wait_snap("peer removed", |s| s.peers.len() == 1).await;
     assert_eq!(snap.peers[0].id, peer2);
-    let saved: Vec<String> = serde_json::from_str(
-        &host
-            .store
-            .get_setting(settings_keys::peers())
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved, vec![peer2.clone()]);
+    assert_eq!(host.store.peers().unwrap(), vec![peer2.clone()]);
     host.shutdown().await;
     drop(host);
 
@@ -2827,22 +2821,20 @@ async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
     )
     .await;
 
-    let peers_setting = |host: &Host| host.store.get_setting(settings_keys::peers()).unwrap();
-    assert_eq!(peers_setting(&host), None);
+    let saved = |host: &Host| host.store.peers().unwrap();
+    assert!(saved(&host).is_empty());
     host.send(Command::AddPeer(FX.invalid_peer_ids.garbage.clone()));
     host.send(Command::AddPeer(FX.invalid_peer_ids.blank.clone()));
     host.send(Command::AddPeer(me));
     host.wait_logged("own ID").await;
-    assert_eq!(
-        peers_setting(&host),
-        None,
+    assert!(
+        saved(&host).is_empty(),
         "nothing was written for the refused ids"
     );
 
     host.send(Command::AddPeer(peer.clone()));
     host.wait_snap("peer listed", |s| s.peers.len() == 1).await;
-    let before = peers_setting(&host).unwrap();
-    assert!(before.contains(&peer), "{before}");
+    assert_eq!(saved(&host), vec![peer.clone()]);
     host.send(Command::AddPeer(FX.invalid_peer_ids.later.clone()));
     host.send(Command::AddPeer(String::new()));
     loop {
@@ -2863,8 +2855,88 @@ async fn an_invalid_peer_id_leaves_the_saved_list_untouched() {
         }
         host.pull().await;
     }
-    assert_eq!(peers_setting(&host).as_deref(), Some(before.as_str()));
+    assert_eq!(saved(&host), vec![peer]);
     assert_eq!(host.snap().peers.len(), 1);
+    host.shutdown().await;
+}
+
+/// A peer named at launch stays: removing it is refused, because it would be back on the next
+/// start. A peer the owner added beside it is removed as usual.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_set_at_launch_cannot_be_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let [p1, p2, _] = &FX.layout.peers;
+    let pinned = key_id(&tmp.path().join(p1));
+    let added = key_id(&tmp.path().join(p2));
+    let mut host = Host::ready(
+        &tmp.path().join(&FX.layout.host),
+        &fakes,
+        Opts {
+            sync: SyncConfig::local_test(&FX.hosts.a),
+            peers: vec![pinned.clone()],
+            ..Opts::default()
+        },
+    )
+    .await;
+    host.send(Command::AddPeer(added.clone()));
+    host.wait_snap("both peers listed", |s| s.peers.len() == 2)
+        .await;
+
+    host.send(Command::RemovePeer(pinned.clone()));
+    host.wait_logged("was set when EVY started").await;
+    host.send(Command::RemovePeer(added));
+    let snap = host
+        .wait_snap("the added peer is gone", |s| s.peers.len() == 1)
+        .await;
+    assert_eq!(snap.peers[0].id, pinned);
+    assert!(host.store.peers().unwrap().is_empty());
+    host.shutdown().await;
+}
+
+/// With sync down (its port was taken), a peer the owner adds is still saved, and connects on
+/// the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_added_while_sync_is_down_is_saved_for_the_next_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fakes = Fakes::new(tmp.path());
+    let dir = tmp.path().join(&FX.layout.host);
+    let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
+    let mut sync = SyncConfig::local_test(&FX.hosts.a);
+    let taken = std::net::UdpSocket::bind(sync.bind_addr.unwrap()).unwrap();
+    sync.bind_addr = Some(taken.local_addr().unwrap());
+    let mut host = Host::ready(
+        &dir,
+        &fakes,
+        Opts {
+            sync,
+            ..Opts::default()
+        },
+    )
+    .await;
+    host.wait_logged("sync could not start").await;
+
+    host.send(Command::AddPeer(peer.clone()));
+    host.wait_logged("added").await;
+    assert!(
+        host.snap().peers.is_empty(),
+        "nothing connects without sync"
+    );
+    assert_eq!(host.store.peers().unwrap(), vec![peer.clone()]);
+    host.shutdown().await;
+    drop((host, taken));
+
+    let mut host = Host::ready(
+        &dir,
+        &fakes,
+        Opts {
+            sync: SyncConfig::local_test(&FX.hosts.a),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let snap = host.wait_snap("saved peer", |s| s.peers.len() == 1).await;
+    assert_eq!(snap.peers[0].id, peer);
     host.shutdown().await;
 }
 
@@ -2908,14 +2980,13 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     first.shutdown().await;
     drop(first);
 
-    let mut sync_c = SyncConfig::local_test(&FX.hosts.c);
-    sync_c.peers = vec![id_a.clone()];
     let mut c = Host::ready(
         dir_c,
         &fakes_c,
         Opts {
             name: &FX.hosts.c,
-            sync: sync_c,
+            sync: SyncConfig::local_test(&FX.hosts.c),
+            peers: vec![id_a.clone()],
             ..Opts::default()
         },
     )
@@ -2937,15 +3008,14 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     .await;
     let a_addrs = read_sync_addrs(dir_a);
 
-    let mut sync_s = SyncConfig::local_test(&FX.hosts.s);
-    sync_s.peers = vec![id_a.clone()];
-    sync_s.static_addrs.insert(id_a.clone(), a_addrs);
     let mut s = Host::ready(
         dir_s,
         &fakes_s,
         Opts {
             name: &FX.hosts.s,
-            sync: sync_s,
+            sync: SyncConfig::local_test(&FX.hosts.s),
+            peers: vec![id_a.clone()],
+            peer_addrs: BTreeMap::from([(id_a.clone(), a_addrs)]),
             ..Opts::default()
         },
     )
@@ -2977,14 +3047,7 @@ async fn cli_peers_merge_with_a_saved_peer_once_and_both_connect() {
     })
     .await;
 
-    let saved: Vec<String> = serde_json::from_str(
-        &a.store
-            .get_setting(settings_keys::peers())
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved, vec![id_s.clone()]);
+    assert_eq!(a.store.peers().unwrap(), vec![id_s.clone()]);
 
     let told = a.prompt(None, &FX.prompts.greeting).await;
     let conv = told.conversation_id.clone();
@@ -3023,14 +3086,13 @@ async fn synced_pair(
     let [fake_a, fake_b] = &FX.layout.pair_fakes;
     let (fakes_a, fakes_b) = (Fakes::new(&tmp.join(fake_a)), Fakes::new(&tmp.join(fake_b)));
 
-    let mut sync_a = SyncConfig::local_test(&FX.hosts.a);
-    sync_a.peers = vec![id_b.clone()];
     let a = Host::ready(
         &dir_a,
         &fakes_a,
         Opts {
             name: &FX.hosts.a,
-            sync: sync_a,
+            sync: SyncConfig::local_test(&FX.hosts.a),
+            peers: vec![id_b.clone()],
             hooks: EngineHooks {
                 host_rank: rank_a,
                 ..EngineHooks::default()
@@ -3046,16 +3108,15 @@ async fn synced_pair(
         .collect();
     assert!(!addrs.is_empty());
 
-    let mut sync_b = SyncConfig::local_test(&FX.hosts.b);
-    sync_b.peers = vec![id_a.clone()];
-    sync_b.static_addrs.insert(id_a.clone(), addrs);
     let mut b = Host::ready(
         &dir_b,
         &fakes_b,
         Opts {
             name: &FX.hosts.b,
             runtime: Some(RuntimeKind::Hermes),
-            sync: sync_b,
+            sync: SyncConfig::local_test(&FX.hosts.b),
+            peers: vec![id_a.clone()],
+            peer_addrs: BTreeMap::from([(id_a.clone(), addrs)]),
             hooks: EngineHooks {
                 host_rank: rank_b,
                 ..EngineHooks::default()
@@ -3246,8 +3307,7 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
     let g = &FX.scheduling.peer_grace;
     let tmp = tempfile::tempdir().unwrap();
     let fakes = Fakes::new(tmp.path());
-    let mut sync = SyncConfig::local_test(&FX.hosts.a);
-    sync.peers = vec![key_id(&tmp.path().join(&FX.layout.peers[0]))];
+    let peer = key_id(&tmp.path().join(&FX.layout.peers[0]));
     let settings = evy_host::config::Settings::defaults_with(|o| o.timing.grace = g.grace).unwrap();
     assert_eq!(settings.engine().scheduler.peer_startup_grace, g.grace);
     // Taken before the engine (and its scheduler) starts.
@@ -3256,7 +3316,8 @@ async fn a_host_with_an_absent_peer_runs_schedules_after_the_peer_grace() {
         &tmp.path().join(&FX.layout.host),
         &fakes,
         Opts {
-            sync,
+            sync: SyncConfig::local_test(&FX.hosts.a),
+            peers: vec![peer],
             settings: Some(settings),
             ..Opts::default()
         },

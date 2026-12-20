@@ -300,7 +300,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><th scope="rowgroup" colspan="3">crates/evy-host/src/ · Host and engine</th></tr>
         <tr><td><a href="../crates/evy-host/src/lib.rs"><code>lib.rs</code></a></td><td>Public host modules and exports.</td><td class="n">32</td></tr>
         <tr><td><a href="../crates/evy-host/src/api.rs"><code>api.rs</code></a></td><td>Commands, events, <code>HostSnapshot</code>, history requests and replies, status types and <code>LogSink</code>.</td><td class="n">979</td></tr>
-        <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup, supervision, peers, snapshots and shutdown.</td><td class="n">1,564</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/mod.rs"><code>engine/mod.rs</code></a></td><td>The <code>Core</code> loop, startup, supervision, snapshots and shutdown.</td><td class="n">1,564</td></tr>
+        <tr><td><a href="../crates/evy-host/src/engine/peers.rs"><code>engine/peers.rs</code></a></td><td>The peer book: the only writer of the saved peer list and of sync's allowlist.</td><td class="n">82</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/history.rs"><code>engine/history.rs</code></a></td><td>Reads saved chats and permission history off the engine loop. Stops and joins with the engine.</td><td class="n">192</td></tr>
         <tr><td><a href="../crates/evy-host/src/engine/turn.rs"><code>engine/turn.rs</code></a></td><td>Prompt admission, turn IDs, session choice, streaming and commit.</td><td class="n">817</td></tr>
         <tr><td><a href="../crates/evy-host/src/host_rank.rs"><code>host_rank.rs</code></a></td><td>Host resource measurements, preference order and tie-breaking.</td><td class="n">409</td></tr>
@@ -409,7 +410,8 @@ for (const block of document.querySelectorAll("pre.mermaid")) {
         <tr><td class="k"><code>schedule_runs</code></td><td>One outcome per occurrence. In descending priority, completion beats failure, interruption, start, skip and request. The greater event ID breaks ties.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_attempts</code></td><td>Tracks each host’s attempt by occurrence and version, so restart can find unfinished local dispatches.</td><td>Derived</td></tr>
         <tr><td class="k"><code>schedule_results</code>, <code>visible_turns</code></td><td>Maps completed turn IDs to occurrences. Chat reads and session history use the view to hide competing replies after sync.</td><td>Derived</td></tr>
-        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code>, <code>peers</code>, <code>name</code> and one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>).</td><td>No</td></tr>
+        <tr><td class="k"><code>settings</code></td><td><code>selected_runtime</code>, <code>name</code> and one model identity digest per runtime (<code>runtime_identity.pi</code> and <code>runtime_identity.hermes</code>).</td><td>No</td></tr>
+        <tr><td class="k"><code>peers</code></td><td>The host IDs the owner added in the debug panel, one row each. Peers named with <code>--peer</code> are not saved.</td><td>No</td></tr>
         <tr><td class="k"><code>runtime_sessions</code></td><td>Each chat and runtime pair stores the native <code>session_id</code>, a <code>seen_hash</code> of the turn IDs that session contains, and a <code>dirty</code> flag.</td><td>No</td></tr>
       </tbody>
     </table>
@@ -934,7 +936,7 @@ stateDiagram-v2
 <section id="sync">
   <h2>Two hosts</h2>
   <p>For local development, <code>scripts/dev-two-hosts.sh</code> reads <code>config/dev.json</code>, obtains both host IDs and starts two hosts with separate data folders and relays disabled. By default, host A keeps its saved selection and host B starts with Hermes. <code>EVY_A_SYNC_PORT</code> and <code>EVY_B_SYNC_PORT</code> override ports 47101 and 47102. Each port is validated individually. The launcher rejects a collision.</p>
-  <p>Hosts trust each other by host ID. Both sides must list the other (<code>--peer</code>, or "Add peer" in the debug panel). For each pair, the host with the lower ID dials and the other only accepts. They find each other through mDNS, a known address (<code>--peer-addr</code>), or Iroh's relays unless <code>--no-relay</code> is set.</p>
+  <p>Hosts trust each other by host ID. Both sides must list the other (<code>--peer</code>, or "Add peer" in the debug panel). A peer added in the panel is saved and can be removed there. A peer named with <code>--peer</code> lasts for that run and cannot be removed in the panel. For each pair, the host with the lower ID dials and the other only accepts. They find each other through mDNS, a known address (<code>--peer-addr</code>), or Iroh's relays unless <code>--no-relay</code> is set.</p>
   <figure>
     <div class="scroll">
 <pre class="mermaid">

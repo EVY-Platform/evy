@@ -24,7 +24,7 @@
 //!   cursors, peers and `Event::StoreChanged` are refreshed at most every [`EngineSettings::refresh_interval`], so a
 //!   sync backlog of thousands of records does not rebuild the snapshot per record.
 //! - **Sync:** writes `SyncService::bound_addrs` to `<data-dir>/sync.addr`; `AddPeer`/`RemovePeer`
-//!   update `settings.peers` and call the service.
+//!   go through the peer book (`peers.rs`), the one owner of the saved list and the allowlist.
 //! - **Model:** mirrors `ModelManager::status` into the snapshot; logs a warning when the served
 //!   context is below the configured context while Hermes is selected.
 //! - **History** (`history.rs`): a separate worker answers the UI's `HistoryRequest`s from the
@@ -46,6 +46,7 @@ pub(crate) mod grants;
 mod history;
 pub(crate) mod intent;
 pub(crate) mod operations;
+mod peers;
 pub(crate) mod policy;
 mod scheduler;
 mod switch;
@@ -99,6 +100,7 @@ use crate::tools::{ToolRequest, ToolServer};
 use grants::PermissionStore;
 use history::HistoryWorker;
 use intent::{IntentExtractor, PageNamer};
+use peers::PeerBook;
 use scheduler::Scheduler;
 use switch::Switch;
 use turn::{SessionReady, Turn};
@@ -405,6 +407,7 @@ fn start_inner(
             rank_tx,
         ));
     }
+    let peers = PeerBook::new(store.clone(), host_id.clone(), &config);
     let core = Core {
         host_rank,
         host_id,
@@ -413,6 +416,7 @@ fn start_inner(
         store: store.clone(),
         adapters: parts.adapters,
         model: parts.model,
+        peers,
         sync_setup: Some((secret_key, parts.sync)),
         hooks: parts.hooks,
         lock: Some(lock),
@@ -599,6 +603,7 @@ pub(crate) struct Core {
     model: Arc<dyn ModelManager>,
     /// Taken by startup.
     sync_setup: Option<(SecretKey, SyncConfig)>,
+    peers: PeerBook,
     hooks: EngineHooks,
     lock: Option<HostLock>,
     log: LogSink,
@@ -698,26 +703,10 @@ impl Core {
             ),
         );
 
-        if let Some((key, mut sync_config)) = self.sync_setup.take() {
-            // The one merge point: injected config ∪ `settings.peers` ∪ `--peer` / `--peer-addr`.
-            let saved = self.saved_peers().unwrap_or_else(|e| {
-                self.log.warn(Component::Engine, format!("{e:#}"));
-                Vec::new()
-            });
-            for peer in saved.into_iter().chain(self.config.peers.clone()) {
-                if !sync_config.peers.contains(&peer) {
-                    sync_config.peers.push(peer);
-                }
-            }
-            for (id, addrs) in &self.config.peer_addrs {
-                sync_config
-                    .static_addrs
-                    .entry(id.clone())
-                    .or_default()
-                    .extend(addrs.iter().copied());
-            }
+        if let Some((key, sync_config)) = self.sync_setup.take() {
             match SyncService::start(key, self.store.clone(), sync_config, self.log.clone()).await {
                 Ok(sync) => {
+                    self.peers.open(&sync, &self.log);
                     let addrs = sync.bound_addrs();
                     if !addrs.is_empty() {
                         let mut text = String::new();
@@ -1380,86 +1369,29 @@ impl Core {
         }
     }
 
-    /// `settings.peers`. Unreadable JSON counts as an empty list (with a warning), so adding a
-    /// peer can replace it; a store error is an error.
-    fn saved_peers(&self) -> Result<Vec<String>> {
-        let text = self
-            .store
-            .get_setting(settings_keys::peers())
-            .context("reading saved peers")?;
-        Ok(match text {
-            Some(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                self.log.warn(
-                    Component::Engine,
-                    format!("ignoring unreadable saved peers: {e}"),
-                );
-                Vec::new()
-            }),
-            None => Vec::new(),
-        })
-    }
-
-    fn save_peers(&self, peers: &[String]) -> Result<()> {
-        let text = serde_json::to_string(peers).expect("strings serialize");
-        self.store
-            .set_setting(settings_keys::peers(), &text)
-            .context("saving peers")
-    }
-
-    /// Validate, save, then allowlist: a peer that could not be saved is not added at all.
     fn add_peer(&mut self, id: &str) {
         let id = id.trim();
-        let saved = match id.parse::<iroh::EndpointId>() {
-            Ok(peer) if peer.to_string() == self.host_id => {
-                Err(anyhow!("{id} is this host's own ID"))
-            }
-            Ok(_) => self.saved_peers().and_then(|mut peers| {
-                if peers.iter().any(|p| p == id) {
-                    return Ok(());
-                }
-                peers.push(id.to_owned());
-                self.save_peers(&peers)
-            }),
-            Err(e) => Err(anyhow!("{id:?} is not a host ID: {e}")),
-        };
-        if let Err(e) = saved {
-            self.log
-                .warn(Component::Engine, format!("peer not added: {e:#}"));
-            return;
+        match self.peers.add(id, self.sync.as_ref()) {
+            Ok(()) => self
+                .log
+                .info(Component::Engine, format!("peer {} added", short_id(id))),
+            Err(e) => self
+                .log
+                .warn(Component::Engine, format!("peer not added: {e:#}")),
         }
-        if let Some(sync) = &self.sync
-            && let Err(e) = sync.add_peer(id)
-        {
-            self.log
-                .warn(Component::Engine, format!("peer not added: {e:#}"));
-            return;
-        }
-        self.log
-            .info(Component::Engine, format!("peer {} added", short_id(id)));
         self.schedule_refresh();
     }
 
-    /// Save the shorter list first, then disconnect: a peer still saved stays connected.
     fn remove_peer(&mut self, id: &str) {
         let id = id.trim();
-        let saved = self.saved_peers().and_then(|mut peers| {
-            let before = peers.len();
-            peers.retain(|p| p != id);
-            if peers.len() == before {
-                return Ok(());
-            }
-            self.save_peers(&peers)
-        });
-        if let Err(e) = saved {
-            self.log
-                .warn(Component::Engine, format!("peer not removed: {e:#}"));
-            return;
+        match self.peers.remove(id, self.sync.as_ref()) {
+            Ok(()) => self
+                .log
+                .info(Component::Engine, format!("peer {} removed", short_id(id))),
+            Err(e) => self
+                .log
+                .warn(Component::Engine, format!("peer not removed: {e:#}")),
         }
-        if let Some(sync) = &self.sync {
-            sync.remove_peer(id);
-        }
-        self.log
-            .info(Component::Engine, format!("peer {} removed", short_id(id)));
         self.schedule_refresh();
     }
 

@@ -6,7 +6,6 @@
   ],
   "settings_keys": {
     "selected_runtime": "selected_runtime",
-    "peers": "peers",
     "name": "name"
   },
   "run_ranks": {

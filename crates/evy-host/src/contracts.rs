@@ -831,7 +831,6 @@ pub struct SettingsKeys {
     /// A runtime id (`RuntimeKind::as_str`).
     pub selected_runtime: String,
     /// JSON array of allowlisted peer host IDs.
-    pub peers: String,
     pub name: String,
 }
 

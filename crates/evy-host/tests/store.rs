@@ -457,8 +457,7 @@ fn settings_round_trip() {
         RuntimeKind::Hermes.as_str(),
     )
     .unwrap();
-    s.set_setting(settings_keys::peers(), r#"["x","y"]"#)
-        .unwrap();
+    s.set_setting(settings_keys::name(), "A").unwrap();
     assert_eq!(
         s.get_setting(settings_keys::selected_runtime())
             .unwrap()
@@ -474,9 +473,24 @@ fn settings_round_trip() {
         Some(RuntimeKind::Pi.as_str())
     );
     assert_eq!(
-        s.get_setting(settings_keys::peers()).unwrap().as_deref(),
-        Some(r#"["x","y"]"#)
+        s.get_setting(settings_keys::name()).unwrap().as_deref(),
+        Some("A")
     );
+}
+
+#[test]
+fn peers_are_saved_once_and_forgotten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = open(tmp.path());
+    assert!(s.peers().unwrap().is_empty());
+    for id in ["y", "x", "y"] {
+        s.add_peer(id).unwrap();
+    }
+    assert_eq!(s.peers().unwrap(), ["x", "y"]);
+    s.remove_peer("x").unwrap();
+    s.remove_peer("never saved").unwrap();
+    drop(s);
+    assert_eq!(open(tmp.path()).peers().unwrap(), ["y"]);
 }
 
 #[test]

@@ -70,7 +70,8 @@ pub struct HostConfig {
     pub name: String,
     /// `--data-dir`, else `EVY_DATA_DIR`, else [`HostSettings::data_dir`].
     pub data_dir: PathBuf,
-    /// Peer host IDs from `--peer` (merged with `settings.peers` by the engine).
+    /// Peer host IDs from `--peer` and `--peer-addr`. They are pinned: sync always allows them and
+    /// the owner cannot remove them while this host runs.
     pub peers: Vec<String>,
     /// Static peer addresses from `--peer-addr <id>=<ip:port>` (tests, same-machine runs).
     pub peer_addrs: BTreeMap<String, Vec<SocketAddr>>,

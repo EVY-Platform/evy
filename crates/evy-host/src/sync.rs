@@ -2,10 +2,10 @@
 //!
 //! - ALPN `alpn` in `config/contracts/sync.json`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
 //!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
-//!   [`SyncConfig::static_addrs`] go into a `MemoryLookup`. Never await `endpoint.online()`
+//!   [`SyncService::add_static_addrs`] go into a `MemoryLookup`. Never await `endpoint.online()`
 //!   (it never returns with relays disabled).
-//! - Allowlist = [`SyncConfig::peers`] (the engine passes `settings.peers` ∪ `--peer`), changed at
-//!   runtime by [`SyncService::add_peer`] / [`SyncService::remove_peer`]. Inbound connections from
+//! - The allowlist starts empty and is changed only by [`SyncService::add_peer`] /
+//!   [`SyncService::remove_peer`] (the engine's peer book calls them). Inbound connections from
 //!   other IDs are closed. For each allowlisted peer the host with the **lower ID dials** (one dial
 //!   task per peer); each attempt bounded by the connect timeout; reconnect delays grow from the
 //!   poll to the background refresh, reset once a session was established.
@@ -62,9 +62,6 @@ pub struct SyncConfig {
     pub enabled: bool,
     /// This host's display name, sent in `Hello` (shown by the peer as `PeerStatus::name`).
     pub name: String,
-    pub peers: Vec<String>,
-    /// Peer host ID → known socket addresses (`MemoryLookup`), for tests and same-machine runs.
-    pub static_addrs: BTreeMap<String, Vec<SocketAddr>>,
     /// `true`: `presets::N0` (relays + n0 DNS). `false`: `presets::Minimal`, relays disabled.
     pub relay: bool,
     pub mdns: bool,
@@ -74,15 +71,11 @@ pub struct SyncConfig {
 }
 
 impl SyncConfig {
-    /// Production settings from the CLI config: relays unless `--no-relay`, mDNS on. Peers and
-    /// static addresses start empty: engine startup merges `--peer`, `--peer-addr` and
-    /// `settings.peers` into them (once).
+    /// Production settings from the CLI config: relays unless `--no-relay`, mDNS on.
     pub fn from_host_config(config: &HostConfig) -> Self {
         SyncConfig {
             enabled: true,
             name: config.name.clone(),
-            peers: Vec::new(),
-            static_addrs: BTreeMap::new(),
             relay: !config.no_relay,
             mdns: true,
             bind_addr: config.sync_bind,
@@ -94,8 +87,6 @@ impl SyncConfig {
         SyncConfig {
             enabled: false,
             name: String::new(),
-            peers: Vec::new(),
-            static_addrs: BTreeMap::new(),
             relay: false,
             mdns: false,
             bind_addr: None,
@@ -103,14 +94,12 @@ impl SyncConfig {
         }
     }
 
-    /// In-process tests: no relays, no mDNS, loopback with an ephemeral port. Fill in `peers`,
-    /// `static_addrs` (and a fixed `bind_addr` when the peer must know the port in advance).
+    /// In-process tests: no relays, no mDNS, loopback with an ephemeral port (set a fixed
+    /// `bind_addr` when the peer must know the port in advance).
     pub fn local_test(name: impl Into<String>) -> Self {
         SyncConfig {
             enabled: true,
             name: name.into(),
-            peers: Vec::new(),
-            static_addrs: BTreeMap::new(),
             relay: false,
             mdns: false,
             bind_addr: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
@@ -138,11 +127,8 @@ impl fmt::Debug for SyncService {
 }
 
 impl SyncService {
-    /// Bind the endpoint (identity = `secret_key`), start accepting, and start a peer task for
-    /// every ID in `config.peers`. With `config.enabled == false`, bind nothing.
-    ///
-    /// Invalid IDs in `config.peers` / `config.static_addrs` (and this host's own ID) are logged
-    /// and skipped, so a bad saved setting never stops the host from starting.
+    /// Bind the endpoint (identity = `secret_key`) and start accepting. No peer is allowed yet:
+    /// see [`SyncService::add_peer`]. With `config.enabled == false`, bind nothing.
     pub async fn start(
         secret_key: SecretKey,
         store: Arc<Store>,
@@ -171,33 +157,11 @@ impl SyncService {
             settings: config.settings.clone(),
         });
 
-        for (id, addrs) in &config.static_addrs {
-            match parse_id(id) {
-                Ok(peer) => shared.add_addrs(peer, addrs),
-                Err(e) => shared
-                    .log
-                    .warn(Component::Sync, format!("ignoring static address: {e:#}")),
-            }
-        }
-
         let router = shared.net.as_ref().map(|net| {
             Router::builder(net.endpoint.clone())
                 .accept(SYNC.alpn(), Acceptor(shared.clone()))
                 .spawn()
         });
-
-        for id in &config.peers {
-            match parse_id(id) {
-                Ok(peer) if peer == me => shared.log.warn(
-                    Component::Sync,
-                    "ignoring this host's own ID in the peer list",
-                ),
-                Ok(peer) => shared.add_peer(peer),
-                Err(e) => shared
-                    .log
-                    .warn(Component::Sync, format!("ignoring peer: {e:#}")),
-            }
-        }
 
         let service = SyncService { shared, router };
         match &service.shared.net {
@@ -230,8 +194,8 @@ impl SyncService {
     }
 
     /// Allowlist `peer_id` and start its peer task immediately (no-op if already allowlisted).
-    /// Errors if the id is not a valid host ID or is this host's own ID. Does not touch settings
-    /// (the engine persists `settings.peers`).
+    /// Errors if the id is not a valid host ID or is this host's own ID. Saves nothing: the
+    /// engine's peer book owns the saved list.
     pub fn add_peer(&self, peer_id: &str) -> Result<()> {
         let peer = parse_id(peer_id)?;
         if peer == self.shared.me {
@@ -241,8 +205,8 @@ impl SyncService {
         Ok(())
     }
 
-    /// Add known socket addresses for a peer (`MemoryLookup`), e.g. after the peer restarted on a
-    /// new port in a test, or from a `sync.addr` file. Does not allowlist it.
+    /// Add known socket addresses for a peer (`MemoryLookup`): `--peer-addr`, or a peer that
+    /// restarted on a new port in a test. Does not allowlist it.
     pub fn add_static_addrs(&self, peer_id: &str, addrs: &[SocketAddr]) -> Result<()> {
         let peer = parse_id(peer_id)?;
         self.shared.add_addrs(peer, addrs);

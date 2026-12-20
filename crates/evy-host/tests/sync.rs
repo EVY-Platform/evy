@@ -1,4 +1,4 @@
-//! Two `SyncService`s in one process, no relays, `static_addrs` on loopback (owner: Task 4).
+//! Two `SyncService`s in one process, no relays, static addresses on loopback (owner: Task 4).
 //!
 //! Every host has its own temp `Store` and secret key; addresses come from `bound_addrs()` and
 //! are handed to the other side with `add_static_addrs`. Waits poll with the shared test defaults
@@ -7,7 +7,6 @@
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -174,7 +173,6 @@ impl Host {
     async fn start(&mut self, peers: &[&str]) {
         assert!(self.sync.is_none(), "{} already started", self.name);
         let mut config = SyncConfig::local_test(self.name.clone());
-        config.peers = peers.iter().map(ToString::to_string).collect();
         config.bind_addr = Some(FX.bind);
         config.settings = self.settings.clone();
         let log = if std::env::var_os(&FX.log_env).is_some() {
@@ -189,6 +187,9 @@ impl Host {
         let addrs = svc.bound_addrs();
         assert!(!addrs.is_empty(), "{} bound nothing", self.name);
         assert!(addrs.iter().all(|a| a.ip() == FX.bind.ip()), "{addrs:?}");
+        for peer in peers {
+            svc.add_peer(peer).unwrap();
+        }
         self.sync = Some(svc);
     }
 
@@ -776,30 +777,6 @@ async fn add_peer_validates_ids_and_status_lists_every_allowlisted_peer() {
     assert_eq!(disabled.host_id(), host_id(&key));
     assert!(disabled.bound_addrs().is_empty());
     disabled.shutdown().await;
-}
-
-/// `start` with initial `static_addrs` (the `--peer-addr` path) needs no `add_static_addrs`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn static_addrs_from_config_are_used() {
-    let mut a = Host::new("A");
-    let b = Host::new("B");
-    a.new_conversation("hi");
-    a.start(&[&b.id]).await;
-
-    let mut config = SyncConfig::local_test("B");
-    config.bind_addr = Some(FX.bind);
-    config.peers = vec![a.id.clone()];
-    config.static_addrs = BTreeMap::from([(a.id.clone(), a.sync().bound_addrs())]);
-    let svc_b = SyncService::start(b.key.clone(), b.store.clone(), config, LogSink::discard())
-        .await
-        .unwrap();
-    a.sync()
-        .add_static_addrs(&b.id, &svc_b.bound_addrs())
-        .unwrap();
-    wait_until("B receives A's record", T.timeout(), || b.count() == 1).await;
-    svc_b.shutdown().await;
-    a.stop().await;
-    assert_intact(&[&a, &b]);
 }
 
 /// The engine elects a scheduler only after each peer echoes its offer, and trusts that echo to
