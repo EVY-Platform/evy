@@ -2637,6 +2637,29 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     fixture.assert_intact();
 }
 
+/// Once `Shutdown` is in, losing every command sender is not host death: the graceful stop
+/// finishes (the adapter is stopped, which an abrupt stop never does).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_finishes_gracefully_after_every_sender_is_dropped() {
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
+    let pid = fakes.pi.agent_pid().unwrap();
+
+    let conv = host.begin(None, &FAKE.keywords.slow).await;
+    host.wait_chunk(&conv).await;
+    host.send(Command::Shutdown);
+    host.commands = None;
+    host.wait_done().await;
+    assert!(host.seen.iter().any(|e| matches!(
+        e,
+        Event::TurnFailed { conversation_id, cancelled: true, .. } if *conversation_id == conv
+    )));
+    assert_eq!(fakes.pi.stops(), 1);
+    assert!(!alive(pid), "the agent was stopped");
+    lock_released(&fixture.dir, "lock released").await;
+}
+
 /// `evy --data-dir target/dev-hosts/a` passes a relative path; runtime launches and gate configs
 /// need absolute ones, so the engine resolves it before the adapters (and the snapshot) see it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

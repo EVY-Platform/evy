@@ -34,8 +34,8 @@
 //!   `stop()` both adapters, the current one first (a rollback whose stop failed can leave the
 //!   other running) → close sync → stop the history worker (a read in progress finishes; queued
 //!   requests are refused) → release the lock → resolve `done`. Ollama keeps running.
-//! - **Host death:** dropping every `commands` sender without `Shutdown` stops the engine
-//!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
+//! - **Host death:** dropping every `commands` sender before `Shutdown` stops the engine
+//!   abruptly, as if the process died (after `Shutdown` the graceful stop carries on): in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
 //!   resolves.
 
@@ -123,7 +123,8 @@ use turn::{SessionReady, Turn};
 
 #[derive(Debug)]
 pub struct EngineHandle {
-    /// Dropping every sender without `Command::Shutdown` stops the engine abruptly (host death).
+    /// Dropping every sender before `Command::Shutdown` stops the engine abruptly (host death).
+    /// After `Shutdown` the engine finishes the graceful stop with no sender left.
     pub commands: mpsc::UnboundedSender<Command>,
     pub events: mpsc::UnboundedReceiver<Event>,
     pub snapshot: watch::Receiver<HostSnapshot>,
@@ -537,6 +538,7 @@ fn start_inner<T>(
         switch: None,
         restart_failures: 0,
         closing: None,
+        commands_closed: false,
         refresh_at: None,
         store_changed: false,
         context_warned: None,
@@ -735,6 +737,8 @@ pub(crate) struct Core {
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
     closing: Option<Instant>,
+    /// Every sender was dropped after `Shutdown`: nothing more can arrive.
+    commands_closed: bool,
     refresh_at: Option<Instant>,
     store_changed: bool,
     /// Context length the Hermes warning was last logged for.
@@ -880,7 +884,7 @@ impl Core {
         };
         tokio::select! {
             biased;
-            cmd = self.commands.recv() => Input::Command(cmd),
+            cmd = self.commands.recv(), if !self.commands_closed => Input::Command(cmd),
             Some(msg) = self.tasks_rx.recv() => Input::Task(msg),
             event = recv_turn(stream) => Input::Turn(event),
             () = gate_left(waiting) => Input::GateLeft,
@@ -897,6 +901,7 @@ impl Core {
 
     fn handle(&mut self, input: Input) -> Option<Exit> {
         match input {
+            Input::Command(None) if self.closing.is_some() => self.commands_closed = true,
             Input::Command(None) => return Some(Exit::Abort("every command sender was dropped")),
             Input::Command(Some(cmd)) => self.on_command(cmd),
             Input::Task(msg) => self.on_task(msg),
