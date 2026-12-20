@@ -68,6 +68,10 @@ use crate::tools::permissions::{
 mod view;
 use view::TEXT;
 
+pub(super) fn turn_errors() -> &'static view::TurnErrors {
+    &TEXT.turn_errors
+}
+
 #[derive(Default)]
 pub(super) enum Intent {
     /// Nothing was extracted: a scheduled turn, an input too large, or extraction failed or ran
@@ -125,6 +129,15 @@ impl std::fmt::Debug for Approvals {
 impl Approvals {
     pub(super) fn views(&self) -> Vec<ApprovalView> {
         self.questions.iter().map(|q| q.view.clone()).collect()
+    }
+
+    pub(super) fn claimed_write(
+        &self,
+        write: &super::write_verification::WriteVerification,
+    ) -> bool {
+        self.ops.iter().any(|gate| {
+            matches!(gate.state, OpState::Claimed { .. }) && write.matches(&gate.op, &gate.tool)
+        })
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -200,11 +213,12 @@ enum OpState {
         /// Not recorded in the store (it was unavailable and nothing protected was involved).
         memory_only: bool,
     },
-    Claimed,
-    /// Denied, paused or cancelled: the answer a retry of the same call gets.
-    Closed {
-        reply: PrepareReply,
+    Claimed {
+        /// Whether the turn already observed a recorded result for this operation.
+        reported: bool,
     },
+    /// Denied, paused or cancelled: the answer a retry of the same call gets.
+    Closed { reply: PrepareReply },
 }
 
 enum Asks {
@@ -453,8 +467,16 @@ impl Core {
                     self.save_staged(&staged);
                 }
             }
-            ExecutorRequest::Complete { request, reply, .. } => {
+            ExecutorRequest::Complete {
+                runtime,
+                generation,
+                request,
+                reply,
+            } => {
+                let operation = request.operation.clone();
+                let outcome = request.outcome;
                 if self.on_complete(request) {
+                    self.on_write_completion(runtime, generation, &operation, outcome);
                     let _ = reply.send(());
                 }
             }
@@ -558,7 +580,7 @@ impl Core {
                         permit: permit.clone(),
                     });
                 }
-                OpState::Claimed => {
+                OpState::Claimed { .. } => {
                     let _ = reply.send(PrepareReply::Deny {
                         reason: wire_name(&Code::AlreadyDispatched),
                     });
@@ -867,6 +889,12 @@ impl Core {
         let Some(gate) = turn.approvals.op_mut(id) else {
             return;
         };
+        if let Some(write) = &mut turn.write_verification
+            && matches!(&answer, PrepareReply::Deny { reason } if *reason == TOOL_FACTS.reasons.declined)
+            && write.matches(&gate.op, &gate.tool)
+        {
+            write.declined = true;
+        }
         gate.scoring = None;
         let previous = std::mem::replace(
             &mut gate.state,
@@ -1066,7 +1094,7 @@ impl Core {
                 }
                 (*memory_only, *expires)
             }
-            OpState::Claimed => return refused(&wire_name(&Code::AlreadyDispatched)),
+            OpState::Claimed { .. } => return refused(&wire_name(&Code::AlreadyDispatched)),
             _ => return refused(&reasons.wrong_permit),
         };
         let digest = match gate.op.digest_of(&request.arguments) {
@@ -1096,7 +1124,7 @@ impl Core {
                 return refused(&wire_name(&Code::DigestChanged));
             }
             self.memory_only.insert(id.clone());
-            self.set_state(&id, OpState::Claimed);
+            self.set_state(&id, OpState::Claimed { reported: false });
             return ClaimReply::Claimed {
                 idempotency_key: id,
             };
@@ -1107,7 +1135,7 @@ impl Core {
         match store.claim_dispatch(&id, &digest, now_ms()) {
             Ok(permit) => {
                 let key = permit.idempotency_key().to_owned();
-                self.set_state(&id, OpState::Claimed);
+                self.set_state(&id, OpState::Claimed { reported: false });
                 ClaimReply::Claimed {
                     idempotency_key: key,
                 }
@@ -1171,6 +1199,42 @@ impl Core {
                 );
                 false
             }
+        }
+    }
+
+    /// Only a live turn can use the first recorded outcome of one of its claimed writes.
+    /// Late outcomes are still recorded for reconciliation by `on_complete`.
+    fn on_write_completion(
+        &mut self,
+        runtime: RuntimeKind,
+        generation: Option<u64>,
+        operation: &str,
+        outcome: Outcome,
+    ) {
+        let connection = self.running().map(|running| running.conn.id());
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        let TurnPhase::Streaming { session_id, .. } = &turn.phase else {
+            return;
+        };
+        if turn.cancelling || turn.runtime != runtime || Some(turn.generation) != generation {
+            return;
+        }
+        let Some(write) = &mut turn.write_verification else {
+            return;
+        };
+        let Some(gate) = turn.approvals.op_mut(operation) else {
+            return;
+        };
+        if gate.op.context().session == *session_id
+            && Some(gate.op.context().connection) == connection
+            && write.matches(&gate.op, &gate.tool)
+            && let OpState::Claimed { reported } = &mut gate.state
+            && !*reported
+        {
+            *reported = true;
+            write.completed |= outcome == Outcome::Completed;
         }
     }
 

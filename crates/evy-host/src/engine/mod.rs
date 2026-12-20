@@ -50,6 +50,7 @@ pub(crate) mod policy;
 mod scheduler;
 mod switch;
 mod turn;
+mod write_verification;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
 #[doc(hidden)]

@@ -76,11 +76,8 @@ pub(crate) enum ExecutorRequest {
     /// After the attempt. Answer once the outcome is recorded; dropping the reply tells the gate
     /// it was not.
     Complete {
-        // The route tests assert these. Production records the request and answers the reply.
-        #[cfg_attr(not(test), allow(dead_code, reason = "the route tests assert these"))]
         runtime: RuntimeKind,
         /// `None` when no turn was active any more: the outcome is recorded all the same.
-        #[cfg_attr(not(test), allow(dead_code, reason = "the route tests assert these"))]
         generation: Option<u64>,
         request: CompleteRequest,
         reply: oneshot::Sender<()>,

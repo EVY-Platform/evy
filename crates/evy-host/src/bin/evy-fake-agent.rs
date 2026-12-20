@@ -85,7 +85,7 @@ use agent_client_protocol_schema::v1::{
 };
 use clap::Parser;
 use evy_host::contracts::{ACP, RPC, fill};
-use evy_host::runtime::fake::FAKE;
+use evy_host::runtime::fake::{FAKE, reply_release_path};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -116,6 +116,9 @@ struct Args {
     /// After `session/cancel`, finish the prompt with `end_turn`. Tests only.
     #[arg(long)]
     end_turn_after_cancel: bool,
+    /// A fixed reply whose normal end waits for the test.
+    #[arg(long)]
+    held_reply: Option<String>,
 }
 
 /// The session file format shared with `evy_host::runtime::fake`.
@@ -457,7 +460,9 @@ impl Agent {
         }
 
         let (keywords, replies) = (&FAKE.keywords, &FAKE.replies);
-        let reply = if keyword == keywords.slow {
+        let reply = if let Some(reply) = &self.args.held_reply {
+            reply.clone()
+        } else if keyword == keywords.slow {
             let mut i = 1u64;
             let pause = self
                 .delay()
@@ -572,6 +577,23 @@ impl Agent {
             &session_id,
             SessionUpdate::UsageUpdate(UsageUpdate::new(used, FAKE.agent.context_tokens)),
         );
+
+        if self.args.held_reply.is_some() {
+            let release = reply_release_path(&self.args.state_dir, &session_id);
+            let delay = Duration::from_millis(FAKE.agent.minimum_slow_delay_ms);
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    return respond(
+                        &id,
+                        Ok(to_value(&PromptResponse::new(StopReason::Cancelled))),
+                    );
+                }
+                if std::fs::remove_file(&release).is_ok() {
+                    break;
+                }
+                tokio::time::sleep(delay).await;
+            }
+        }
 
         let mut result = if keyword == keywords.unknown_stop {
             json!({"stopReason": FAKE.unknown.stop})
