@@ -149,7 +149,6 @@ fn main() -> ExitCode {
     // before it has finished a graceful shutdown.
     let keep_alive = handle.commands.clone();
 
-    // SIGINT / SIGTERM → the window's graceful shutdown path.
     let (signal_tx, mut signal_rx) = mpsc::unbounded_channel::<&'static str>();
     runtime.spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};
@@ -210,7 +209,6 @@ mod tests {
 
     use super::*;
 
-    /// Test data (`config/fixtures/desktop/main.json`).
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -280,7 +278,6 @@ mod tests {
         assert_eq!(plain.name, Settings::defaults().host().name());
     }
 
-    /// `--data-dir` wins over `EVY_DATA_DIR`, which wins over the packaged default.
     #[test]
     fn data_dir_precedence() {
         let case = &FX.data_dir;

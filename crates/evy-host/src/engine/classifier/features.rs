@@ -25,7 +25,6 @@ pub(super) fn classes(target: &str) -> Option<&'static [String]> {
         .map(|t| t.classes.as_slice())
 }
 
-/// Project verified facts onto the ordered categorical vector.
 pub(super) fn encode(facts: &Map<String, Value>) -> Result<Vec<String>> {
     let fields = &PERMISSION_FEATURES.fields;
     if let Some(extra) = facts

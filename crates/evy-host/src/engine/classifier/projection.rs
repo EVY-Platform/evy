@@ -522,7 +522,6 @@ pub mod capture {
         }
     }
 
-    /// Whether `vector` is one whole classifier input, each value one of its field's.
     pub fn check(vector: &[String]) -> Result<()> {
         Ok(super::super::bundle::check_vector(vector)?)
     }
@@ -558,7 +557,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Case {
         name: String,
-        /// The gate call the facts come from, when they come from one.
         gate: Option<Gate>,
         facts: Value,
         features: Map<String, Value>,
@@ -616,7 +614,6 @@ mod tests {
         pages
     }
 
-    /// The facts the gate call of `case` derives, with the sites' subjects in `subjects`.
     fn derived(case: &Case, subjects: &Subjects) -> Option<Facts> {
         let gate = case.gate.as_ref()?;
         let request: PreflightRequest = serde_json::from_value(gate.request.clone()).unwrap();
@@ -706,8 +703,6 @@ mod tests {
         assert_ne!(field(command, "evidence"), "verified");
     }
 
-    /// Paths, addresses, accounts, names, recipients, amounts and versions never change the
-    /// inputs.
     #[test]
     fn projection_ignores_identities_and_amounts() {
         for case in &FX.projections {
@@ -801,7 +796,6 @@ mod tests {
         assert!(validated(|v| v["surprise"] = true.into()).is_err());
     }
 
-    /// Every word a fact can hold has its inputs, so no operation goes unprojected.
     #[test]
     fn projection_describes_every_fact_word() {
         use crate::engine::policy::{Audience, EffectKind, Place, Recurrence, Route, Scope};

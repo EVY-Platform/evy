@@ -102,13 +102,11 @@ use scheduler::Scheduler;
 use switch::Switch;
 use turn::{SessionReady, Turn};
 
-/// What the app holds while the engine runs.
 #[derive(Debug)]
 pub struct EngineHandle {
     /// Dropping every sender without `Command::Shutdown` stops the engine abruptly (host death).
     pub commands: mpsc::UnboundedSender<Command>,
     pub events: mpsc::UnboundedReceiver<Event>,
-    /// Published on every change.
     pub snapshot: watch::Receiver<HostSnapshot>,
     /// Saved chats and local permission history, read by the engine's history worker off the UI thread. Dropping every sender
     /// ends only that worker.
@@ -117,7 +115,6 @@ pub struct EngineHandle {
     pub done: oneshot::Receiver<()>,
 }
 
-/// Injectable parts, for tests.
 #[expect(
     missing_debug_implementations,
     reason = "a bag of injected trait objects"
@@ -128,23 +125,18 @@ pub struct EngineParts {
     /// Real Ollama (`OllamaManager`) or `NoopModelManager`.
     pub model: Arc<dyn ModelManager>,
     pub sync: SyncConfig,
-    /// Test-only knobs; production leaves them at their defaults.
     pub hooks: EngineHooks,
-    /// Proposes what the owner asked for in each interactive turn.
     intent: Arc<dyn IntentExtractor>,
     /// Names what a web page is about, once per site.
     pages: Arc<dyn PageNamer>,
-    /// Adds the checks the local classifier finds to the decision table's.
     classifier: ClassifierSource,
 }
 
-/// Where the local classifier comes from.
 enum ClassifierSource {
     /// None: the decision table alone decides.
     Absent,
     /// The packaged bundle and the pinned native library, loaded off the loop at startup.
     Packaged,
-    /// Ready now.
     Ready(Arc<dyn classifier::Score>),
 }
 
@@ -292,7 +284,6 @@ impl Engine {
         })
     }
 
-    /// Like [`Engine::start`] with injected parts.
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
         start_inner(config, |_, _| parts)
     }
@@ -478,11 +469,6 @@ fn start_inner(
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------------------------------
-
-/// The connection the engine serves from, and the native sessions loaded in it.
 struct Running {
     conn: Arc<AcpConnection>,
     /// Native sessions created or loaded in this connection (a fresh connection has none).
@@ -492,7 +478,6 @@ struct Running {
     pages: facts::Pages,
 }
 
-/// The current runtime ([`Core::kind`]). Exactly one of these at a time.
 enum Runtime {
     Stopped,
     /// A launch task is running (optionally stopping a previous connection, then preparing
@@ -503,7 +488,6 @@ enum Runtime {
         step: Option<String>,
     },
     Running(Running),
-    /// Waiting to restart after an unplanned exit.
     Backoff {
         until: Instant,
     },
@@ -514,27 +498,22 @@ enum Runtime {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StartReason {
-    /// Engine startup.
     Initial,
     /// `RestartRuntime`.
     Manual,
     /// After an unplanned exit.
     Supervised,
-    /// The Start step of a switch.
     Switch,
     /// Restarting the previous runtime after a failed switch.
     RollBack,
 }
 
-/// What a launch task does, in order.
 struct Launch {
     /// Shut this connection down gracefully (if any), then `stop()` that runtime's adapter.
     stop: Option<(Option<Arc<AcpConnection>>, RuntimeKind)>,
-    /// Call `prepare()` before `start()`.
     prepare: bool,
 }
 
-/// Results of spawned work, tagged with the operation id the loop expects.
 #[allow(
     clippy::large_enum_variant,
     reason = "a handful per turn or switch; boxing buys nothing"
@@ -594,9 +573,7 @@ enum Input {
     Command(Option<Command>),
     Task(TaskMsg),
     Tool(ToolRequest),
-    /// From a runtime's gate, before a native tool runs.
     Permission(ExecutorRequest),
-    /// A gate stopped waiting for its answer.
     GateLeft,
     /// From the active turn's stream (`None` if it closed without `Done`).
     Turn(Option<TurnEvent>),
@@ -630,7 +607,6 @@ pub(crate) struct Core {
     lock: Option<HostLock>,
     log: LogSink,
 
-    // Inputs.
     commands: mpsc::UnboundedReceiver<Command>,
     tasks_tx: mpsc::UnboundedSender<TaskMsg>,
     tasks_rx: mpsc::UnboundedReceiver<TaskMsg>,
@@ -639,14 +615,12 @@ pub(crate) struct Core {
     peers_rx: Option<watch::Receiver<Vec<crate::api::PeerStatus>>>,
     model_rx: Option<watch::Receiver<crate::api::ModelStatus>>,
 
-    // Outputs.
     events: mpsc::UnboundedSender<Event>,
     snapshot_tx: watch::Sender<HostSnapshot>,
     /// Working copy; derived fields are recomputed by [`Core::publish`].
     snap: HostSnapshot,
     host_log: Option<File>,
 
-    // State.
     sync: Option<SyncService>,
     /// Spawned work; dropping the set aborts it.
     tasks: JoinSet<()>,
@@ -659,7 +633,6 @@ pub(crate) struct Core {
     runtime: Runtime,
     turn: Option<Turn>,
     switch: Option<Switch>,
-    /// Consecutive failed supervised restarts.
     restart_failures: usize,
     /// `Shutdown` received; deadline for the active turn to finish.
     closing: Option<Instant>,
@@ -687,15 +660,10 @@ pub(crate) struct Core {
     /// Each site's subject, as the local model named it, for the life of the host process.
     /// Memory only, never logged.
     page_subjects: facts::Subjects,
-    /// Sites being named now.
     naming: HashSet<String>,
     /// Answers `HistoryRequest`s; stopped and joined before the lock is released.
     history: HistoryWorker,
 }
-
-// ---------------------------------------------------------------------------------------------
-// Loop
-// ---------------------------------------------------------------------------------------------
 
 impl Core {
     async fn run(mut self, done: oneshot::Sender<()>) {
@@ -1038,10 +1006,6 @@ impl Core {
         }
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Runtime lifecycle
-    // -----------------------------------------------------------------------------------------
-
     fn adapter(&self, kind: RuntimeKind) -> Arc<dyn RuntimeAdapter> {
         self.adapters[&kind].clone()
     }
@@ -1067,7 +1031,6 @@ impl Core {
         }
     }
 
-    /// Spawn a launch task for `kind` and make it the current runtime (`Starting`).
     fn launch(&mut self, kind: RuntimeKind, why: StartReason, launch: Launch) {
         let op = self.next_op();
         if kind != self.kind {
@@ -1242,7 +1205,6 @@ impl Core {
         )
     }
 
-    /// Next supervised restart after `restart_failures` consecutive failures, or `Failed`.
     fn schedule_restart(&mut self, error: &str) {
         let delays = self.backoff();
         let kind = self.kind;
@@ -1314,10 +1276,6 @@ impl Core {
         );
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Snapshot, store feed, logs, model, peers
-    // -----------------------------------------------------------------------------------------
-
     fn runtime_state(&self) -> RuntimeState {
         match &self.runtime {
             Runtime::Stopped => RuntimeState::Stopped,
@@ -1340,7 +1298,6 @@ impl Core {
         }
     }
 
-    /// Recompute the derived fields and publish if anything changed.
     fn publish(&mut self) {
         self.snap.host_rank = *self.host_rank.borrow();
         self.snap.selected_runtime = self.selected;
@@ -1375,7 +1332,6 @@ impl Core {
         }
     }
 
-    /// Coalesced: store counts, cursors, peers, and one `StoreChanged` for any number of records.
     fn refresh(&mut self) {
         if std::mem::take(&mut self.store_changed) {
             self.emit(Event::StoreChanged);
@@ -1511,10 +1467,6 @@ impl Core {
         self.schedule_refresh();
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Shutdown
-    // -----------------------------------------------------------------------------------------
-
     /// Graceful: the active turn has finished or was given up on.
     async fn shutdown(&mut self) {
         if let Some(turn) = &self.turn {
@@ -1569,11 +1521,6 @@ impl Core {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------------------------
-
-/// Graceful stop of a connection the engine no longer serves from.
 async fn shutdown_conn(conn: Arc<AcpConnection>, log: &LogSink, settings: &EngineSettings) {
     match Arc::try_unwrap(conn) {
         Ok(conn) => conn.shutdown(settings.stop_grace).await,
@@ -1597,7 +1544,6 @@ async fn recv_turn(stream: Option<&mut mpsc::UnboundedReceiver<TurnEvent>>) -> O
     }
 }
 
-/// Resolves when any of the gates still waiting for an answer has hung up.
 async fn gate_left(waiting: Vec<&mut oneshot::Sender<tools_permissions::PrepareReply>>) {
     if waiting.is_empty() {
         return std::future::pending().await;
@@ -1634,7 +1580,6 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "unknown panic".to_owned())
 }
 
-/// Returns whether `flag` is set (helper for [`EngineHooks::die_before_commit`]).
 fn hook_set(flag: &AtomicBool) -> bool {
     flag.load(Ordering::SeqCst)
 }
@@ -1654,7 +1599,6 @@ fn data_folder(config: &mut HostConfig) -> Result<crate::config::DataLayout> {
     Ok(config.layout())
 }
 
-/// Restart delays: a hook's own list wins over the delays derived from the settings.
 fn restart_delays(hook: Option<&[Duration]>, settings: &EngineSettings) -> Vec<Duration> {
     hook.map_or_else(|| settings.restart_backoff.clone(), <[Duration]>::to_vec)
 }
@@ -1678,8 +1622,6 @@ mod tests {
             .collect()
     }
 
-    /// Without a hook the engine restarts on the derived delays, one per attempt; a hook's list
-    /// takes precedence, including its length.
     #[test]
     fn hook_delays_take_precedence_over_derived_ones() {
         let settings = crate::config::Settings::defaults();
@@ -1689,9 +1631,6 @@ mod tests {
         assert_eq!(restart_delays(Some(&hook), engine), hook);
     }
 
-    /// A data folder named through a link above it, not created yet: the engine creates it and
-    /// from then on names it, and so each workspace the runtimes, their gates and the engine's own
-    /// path facts use, by its real path.
     #[test]
     fn a_data_folder_under_a_link_is_named_by_its_real_path() {
         let names = &fixture()["linked_data_dir"];

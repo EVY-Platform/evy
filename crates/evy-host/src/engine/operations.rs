@@ -68,19 +68,14 @@ impl State {
     ];
 }
 
-/// Where a decision came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Source {
-    /// The owner's own instruction or command.
     OwnerRequest,
     /// The owner's answer to a question.
     Prompt,
-    /// A saved grant.
     Grant,
-    /// The decision table, with no owner input.
     Policy,
-    /// Start-up recovery after an interruption.
     Recovery,
 }
 
@@ -94,7 +89,6 @@ impl Source {
     ];
 }
 
-/// The store's reason codes, as audit events and refusals spell them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Code {
@@ -103,7 +97,6 @@ pub(crate) enum Code {
     /// A high-risk approval is never remembered.
     HighRisk,
     InvalidGrant,
-    /// The grant does not cover this operation.
     GrantMismatch,
     /// The authority cannot apply: a repeated kind, or an owner request on a scheduled run.
     InvalidAuthority,
@@ -143,7 +136,6 @@ impl Code {
     ];
 }
 
-/// The reason code on an audit event: the decision table's or the store's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuditReason {
     Policy(Reason),
@@ -159,7 +151,6 @@ impl AuditReason {
     }
 }
 
-/// What lets one kind of check on an operation pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Authority {
     /// The owner's current instruction covers it. Spent at dispatch.
@@ -180,7 +171,6 @@ impl Authority {
     }
 }
 
-/// Why the store said no, or that it could not answer.
 #[derive(Debug)]
 pub(crate) enum Refusal {
     Refused(Code),
@@ -215,7 +205,6 @@ impl From<StoreUnavailable> for Refusal {
     }
 }
 
-/// A recorded pending operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Begun {
     pub id: String,
@@ -236,25 +225,25 @@ impl DispatchPermit {
         &self.operation
     }
 
-    /// The key to pass to a provider that deduplicates requests: the operation id.
     pub(crate) fn idempotency_key(&self) -> &str {
         &self.operation
     }
 }
 
-/// What the executor observed after dispatch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// The effect happened. The provider's own opaque reference, where it gives one.
-    Completed { provider_ref: Option<String> },
+    Completed {
+        provider_ref: Option<String>,
+    },
     /// The provider confirmed a failure. `no_effect`: it confirmed nothing happened, so a fresh
     /// begin with fresh authority may try again.
-    Failed { no_effect: bool },
+    Failed {
+        no_effect: bool,
+    },
     /// It may or may not have happened, including a timeout.
     Unknown,
 }
 
-/// What [`PermissionStore::recover`] changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Recovered {
     pub expired: usize,
@@ -269,7 +258,6 @@ pub(crate) enum Verdict {
     Requested,
     /// Allowed without a dispatch record, such as a routine operation.
     Allowed,
-    /// Declined by the owner or denied by the policy.
     Denied,
 }
 
@@ -283,20 +271,16 @@ impl Verdict {
     }
 }
 
-/// One decision about an operation, for [`PermissionStore::record_decision`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Event {
-    /// The kind of check, when the decision concerns one.
     pub kind: Option<Kind>,
     pub category: Category,
     pub source: Source,
     pub verdict: Verdict,
     pub reason: Option<AuditReason>,
-    /// Which answer required the check, when the decision concerns one.
     pub check: Option<CheckSource>,
 }
 
-/// One audit event as written.
 pub(super) struct Row<'a> {
     pub ts_ms: i64,
     pub operation: Option<&'a str>,
@@ -308,7 +292,6 @@ pub(super) struct Row<'a> {
     pub source: Source,
     pub reason: Option<AuditReason>,
     pub outcome: AuditOutcome,
-    /// Which answer required the check this event concerns.
     pub check: Option<CheckSource>,
 }
 
@@ -336,7 +319,6 @@ pub(super) fn append(conn: &Connection, row: &Row<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An `operations` row as stored.
 struct Record {
     id: String,
     generation: i64,
@@ -402,14 +384,12 @@ fn record_in(conn: &Connection, id: &str) -> anyhow::Result<Option<Record>> {
     }))
 }
 
-/// One authority an operation relies on, as stored.
 struct Held {
     kind: Kind,
     source: Source,
     grant: Option<String>,
     expires_at_ms: Option<i64>,
     spent: bool,
-    /// Which answer required the check it meets.
     check: Option<CheckSource>,
 }
 
@@ -443,8 +423,6 @@ fn authorities_in(conn: &Connection, id: &str) -> anyhow::Result<Vec<Held>> {
     Ok(out)
 }
 
-/// The source that speaks for the operation as a whole: the authority for its own kind, else
-/// the first, else the policy.
 fn primary(held: &[Held], kind: Kind) -> Source {
     (held.iter().find(|h| h.kind == kind))
         .or(held.first())
@@ -459,7 +437,6 @@ fn set_state(conn: &Connection, id: &str, state: State, now_ms: i64) -> anyhow::
     Ok(())
 }
 
-/// The ids of operations in `state`, oldest first.
 fn ids_in(conn: &Connection, state: State) -> anyhow::Result<Vec<String>> {
     let mut stmt = conn
         .prepare_cached("SELECT id FROM operations WHERE state = ?1 ORDER BY created_at_ms, id")?;
@@ -467,7 +444,6 @@ fn ids_in(conn: &Connection, state: State) -> anyhow::Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Invalidate every pending operation relying on grant `grant`, in the caller's transaction.
 pub(super) fn invalidate_by_grant(
     tx: &Transaction<'_>,
     grant: &str,
@@ -711,7 +687,6 @@ impl PermissionStore {
                     return Ok(Err(Code::AlreadyDispatched));
                 }
             }
-            // Ends the claim: optionally retire the operation, and record why.
             let stop = |state: Option<State>,
                         source: Source,
                         outcome: AuditOutcome,
@@ -931,7 +906,6 @@ impl PermissionStore {
         })
     }
 
-    /// Where `id` is in its life, if it was ever begun.
     #[cfg(test)]
     pub(crate) fn state(&self, id: &str) -> Result<Option<State>, StoreUnavailable> {
         Ok(record_in(&self.lock(), id)?.map(|record| record.state))
@@ -997,7 +971,6 @@ impl PermissionStore {
     }
 }
 
-/// The owner's sentence for one audit event.
 fn sentence(
     outcome: AuditOutcome,
     source: Source,
@@ -1091,7 +1064,6 @@ mod tests {
         views.into_iter().map(|v| v.outcome).collect()
     }
 
-    /// Every column of every audit row, as text.
     fn audit_dump(store: &PermissionStore) -> String {
         let conn = store.lock();
         let mut stmt = conn
@@ -1115,7 +1087,6 @@ mod tests {
         let send = op("send-1", "send");
         let begun = begin(&store, &send, &[(Kind::Action, prompt())]);
         assert!(begun.fresh);
-        // A duplicate request for the same effect keeps the same record.
         assert!(!begin(&store, &send, &[(Kind::Action, prompt())]).fresh);
         assert_eq!(store.state(send.id()).unwrap(), Some(State::Pending));
 
@@ -1150,7 +1121,6 @@ mod tests {
     fn operations_double_claim_gives_one_permit() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(open(tmp.path()));
-        // A second connection to the same file, as another executor would hold.
         let other = Arc::new(open(tmp.path()));
         let send = Arc::new(op("send-1", "send"));
         begin(&store, &send, &[(Kind::Action, prompt())]);
@@ -1172,8 +1142,6 @@ mod tests {
         }
     }
 
-    /// Revocation racing a claim: either the claim committed first and dispatches, or the
-    /// revocation did and the claim is refused. Never both, never a permit after revocation.
     #[test]
     fn operations_concurrent_revoke_and_claim() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1217,7 +1185,6 @@ mod tests {
                     assert_eq!(store.state(send.id()).unwrap(), Some(State::Revoked));
                 }
             }
-            // Revoked before or after, the operation can never be claimed again.
             assert!(claim(&store, &send).is_err());
         }
         assert_eq!(dispatched + refused, FX.race_rounds);
@@ -1237,7 +1204,6 @@ mod tests {
         assert!(store.revoke(&grant, FX.now_ms).unwrap());
         assert_eq!(store.state(send.id()).unwrap(), Some(State::Revoked));
         assert_eq!(code(claim(&store, &send)), Code::GrantRevoked);
-        // A revoked grant cannot be relied on again.
         let again = store.begin(
             &op("send-2", "send"),
             &category(&send),
@@ -1268,7 +1234,6 @@ mod tests {
         begin(&store, &send, &[(Kind::Action, prompt())]);
         let claimed = store.claim_dispatch(send.id(), changed.digest(), FX.now_ms);
         assert_eq!(code(claimed), Code::DigestChanged);
-        // The same id cannot be re-begun with other parameters either.
         let rebegun = store.begin(
             &changed,
             &category(&changed),
@@ -1277,7 +1242,6 @@ mod tests {
             FX.now_ms,
         );
         assert_eq!(code(rebegun), Code::DigestChanged);
-        // What was approved can still go.
         assert!(claim(&store, &send).is_ok());
     }
 
@@ -1353,8 +1317,6 @@ mod tests {
         assert_eq!(code(stale), Code::AuthorityExpired);
     }
 
-    /// Saving the same grant after it expires records a new id. An operation prepared on the
-    /// old id stays expired, and that id never authorizes anything again.
     #[test]
     fn operations_reissue_does_not_resurrect_expired_authority() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1462,8 +1424,6 @@ mod tests {
         assert_eq!(code(twice), Code::InvalidAuthority);
     }
 
-    /// A confirmed failure with no effect needs a fresh begin; nothing retries by itself, and a
-    /// failure that may have had an effect is never begun again.
     #[test]
     fn operations_no_automatic_retry() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1495,7 +1455,6 @@ mod tests {
         assert_eq!(provider.count(), 2);
     }
 
-    /// Cancel and expire retire only a pending operation.
     #[test]
     fn operations_cancel_and_expire() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1516,8 +1475,6 @@ mod tests {
         );
     }
 
-    /// Restart: pending operations expire, one-time authority is dropped, an interrupted
-    /// dispatch becomes unknown and stays visible, and nothing can be claimed again.
     #[test]
     fn operations_restart_recovers_without_guessing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1571,14 +1528,9 @@ mod tests {
                 AuditOutcome::Expired
             ]
         );
-        // Recovery twice changes nothing more.
         assert_eq!(store.recover(FX.now_ms).unwrap(), Recovered::default());
     }
 
-    /// Crash at each boundary: before the claim, after its commit but before the provider, and
-    /// after the provider but before the outcome is recorded. After reopening and recovering,
-    /// the provider has seen at most one effect, no stale approval can run and any unresolved
-    /// result is visible.
     #[test]
     fn operations_crash_at_each_boundary() {
         #[derive(Clone, Copy, Debug)]
@@ -1606,7 +1558,6 @@ mod tests {
             let store = open(tmp.path());
             store.recover(FX.now_ms).unwrap();
             let recovered = store.state(send.id()).unwrap();
-            // The executor retries what it was doing with the same id: nothing goes out.
             if let Ok(permit) = claim(&store, &send) {
                 provider.send(&permit);
             }
@@ -1622,7 +1573,6 @@ mod tests {
                 Crash::Claim => {
                     assert_eq!(recovered, Some(State::Expired));
                     assert!(store.unresolved().unwrap().is_empty());
-                    // Only a fresh approval could send it now.
                     assert!(rebegun.is_ok(), "{crash:?}");
                     assert_eq!(provider.count(), 0);
                 }
@@ -1637,7 +1587,6 @@ mod tests {
         }
     }
 
-    /// An unknown result is settled once the provider's status is known, and then stays.
     #[test]
     fn operations_unknown_result_can_be_reconciled() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1645,7 +1594,6 @@ mod tests {
         let send = op("send-1", "send");
         begin(&store, &send, &[(Kind::Action, prompt())]);
         claim(&store, &send).unwrap();
-        // A timeout alone is not a failure.
         store
             .record_outcome(send.id(), &Outcome::Unknown, FX.now_ms)
             .unwrap();
@@ -1670,8 +1618,6 @@ mod tests {
         );
     }
 
-    /// Unique fake secrets in the facts and parameters never reach the audit table or the
-    /// history, and neither does the parameter digest.
     #[test]
     fn operations_audit_keeps_no_content() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1758,7 +1704,6 @@ mod tests {
             assert_eq!(latest.kind, said.kind.map(approval_kind));
             assert_eq!(latest.outcome, said.verdict.outcome());
         }
-        // Every outcome and source reads as a sentence about the subject.
         let subject = &PERMISSION_STORE.history.subjects[category(&op("x", "send")).as_str()];
         for outcome in &PERMISSION_STORE.outcomes {
             for source in Source::ALL {
@@ -1778,7 +1723,6 @@ mod tests {
         );
     }
 
-    /// Pruning the history, or its row limit, never lets a dispatched operation run again.
     #[test]
     fn operations_pruning_keeps_duplicate_prevention() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1811,8 +1755,6 @@ mod tests {
         assert_eq!(code(again), Code::AlreadyDispatched);
     }
 
-    /// When the store cannot commit, the caller gets an explicit unavailable error, nothing is
-    /// consumed, and the claim succeeds once the store is back.
     #[test]
     fn operations_unavailable_storage_pauses_protected_work() {
         let tmp = tempfile::tempdir().unwrap();

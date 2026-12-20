@@ -20,7 +20,6 @@ const DEFAULTS: &str = include_str!("../../config/fixtures/defaults.json");
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Timing {
-    /// Interval of a polling wait.
     poll_ms: u64,
     /// Time given to an unwanted action to happen before asserting it did not.
     settle_ms: u64,
@@ -55,7 +54,6 @@ impl Timing {
         serde_json::from_str(text)
     }
 
-    /// These waits with a scenario's exceptions applied.
     pub fn except(&self, own: &Exceptions) -> Timing {
         Timing {
             poll_ms: own.poll_ms.unwrap_or(self.poll_ms),

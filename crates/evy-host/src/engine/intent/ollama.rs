@@ -65,15 +65,11 @@ pub enum Failure {
     NotLoopback,
     /// Ollama did not answer, or answered with a redirect (never followed).
     Unreachable,
-    /// The model's weights are not installed.
     MissingWeights,
     /// Ollama answers but this build cannot run the model or the request.
     Unsupported,
-    /// No complete reply within the intent timeout.
     Timeout,
-    /// The reply exceeded the response budget.
     OversizedReply,
-    /// The reply is not in the agreed shape.
     InvalidReply,
     /// A piece of evidence is not the owner's own words.
     InvalidEvidence,
@@ -100,12 +96,10 @@ pub struct Probe {
     pub digest: Option<String>,
 }
 
-/// The local Ollama intent extractor.
 pub(crate) struct OllamaExtractor {
     origin: OllamaOrigin,
     model: String,
     timeout: Duration,
-    /// Bound on each availability call.
     probe_timeout: Duration,
     limits: IntentLimits,
     page: PageSubjectSettings,
@@ -168,7 +162,6 @@ struct ShowReply {
 }
 
 impl OllamaExtractor {
-    /// The extractor the host's settings describe.
     pub(crate) fn new(settings: &Settings) -> OllamaExtractor {
         let model = settings.model();
         OllamaExtractor::with(
@@ -381,8 +374,6 @@ impl OllamaExtractor {
         Ok(fits.then_some(request))
     }
 
-    /// POST the chat request and decode its reply, waiting at most `timeout` and reading at most
-    /// `limit` bytes.
     async fn chat(
         &self,
         request: &ChatRequest<'_>,
@@ -395,7 +386,6 @@ impl OllamaExtractor {
         serde_json::from_slice(&reply).map_err(|_invalid| Failure::InvalidReply)
     }
 
-    /// POST the chat request and read at most `limit` bytes of the reply.
     async fn send(&self, request: &ChatRequest<'_>, limit: usize) -> Result<Vec<u8>, Failure> {
         let unreachable = |e: reqwest::Error| {
             if e.is_timeout() {
@@ -560,7 +550,6 @@ mod tests {
         page: PageFixture,
     }
 
-    /// A page to name, and replies to a naming.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PageFixture {
@@ -592,7 +581,6 @@ mod tests {
         /// A least version no Ollama has yet.
         newer_requires: String,
         digest: String,
-        /// The agent's model in these tests, which extraction shares.
         agent_model: String,
         /// A `/api/chat` reply whose `message.content` each test fills.
         envelope: Value,
@@ -635,7 +623,6 @@ mod tests {
     enum Reply {
         /// The envelope with this `message.content`.
         Content(String),
-        /// A whole reply body.
         Body(Value),
         Status(StatusCode),
         /// `Content` after a delay.
@@ -646,7 +633,6 @@ mod tests {
         reply: Mutex<Reply>,
         installed: bool,
         requires: String,
-        /// Every `/api/chat` body received.
         chats: Mutex<Vec<Value>>,
         /// Every request on any path.
         hits: AtomicUsize,
@@ -732,7 +718,6 @@ mod tests {
         fill(&FX.fake.endpoint, &[("addr", &addr.to_string())])
     }
 
-    /// Settings pointing at `endpoint`, with the agent on the fixture's model.
     fn settings(endpoint: &str, timeout: Option<Duration>) -> Settings {
         let env = Environment::empty()
             .with(name(EnvTarget::OllamaUrl), endpoint)
@@ -753,7 +738,6 @@ mod tests {
         }
     }
 
-    /// Run one extraction against a fixture Ollama answering `reply`.
     async fn extract_with(reply: Reply) -> (Result<Candidates, Failure>, Arc<Fake>) {
         let fake = Fake::new(reply);
         let endpoint = serve(fake.clone()).await;
@@ -770,7 +754,6 @@ mod tests {
         }
     }
 
-    /// Name the fixture page against a fixture Ollama answering `reply`.
     async fn name_with(
         reply: Reply,
         page: &PageQuestion,
@@ -784,8 +767,6 @@ mod tests {
         (result, fake)
     }
 
-    /// One fresh, tool-free, deterministic call with the page-subject prompt and schema, the
-    /// address and the title: the answer is the subject word.
     #[tokio::test]
     async fn page_subject_is_one_tool_free_call_answered_by_one_word() {
         let reply = Reply::Content(FX.page.replies.valid.clone());
@@ -818,8 +799,6 @@ mod tests {
         assert_eq!(result, Err(Failure::MissingWeights));
     }
 
-    /// The address and the title are each cut to the field budget; a reply over its budget or
-    /// past the timeout gives nothing.
     #[tokio::test]
     async fn page_subject_is_bounded_in_size_and_time() {
         let limits = Settings::defaults().engine().page_subject.limits;
@@ -882,7 +861,6 @@ mod tests {
         let settings = settings(&serve(fake.clone()).await, None);
         OllamaExtractor::new(&settings).run(&input()).await.unwrap();
         let body = fake.chats.lock().unwrap()[0].clone();
-        // Extraction shares the agent's model, whatever it is.
         assert_eq!(settings.model().id(), FX.fake.agent_model);
         assert_eq!(body["model"], json!(settings.model().id()));
         assert_eq!(body["stream"], json!(false));
@@ -944,7 +922,6 @@ mod tests {
             let (result, _) = extract_with(Reply::Content(reply.to_string())).await;
             let failure = result.unwrap_err();
             assert_eq!(failure, Failure::InvalidEvidence);
-            // The reason code is all a failure says.
             assert_eq!(failure.to_string(), wire_name(&failure));
         }
     }
@@ -1012,8 +989,6 @@ mod tests {
         assert_eq!(fake.hits(), 0);
     }
 
-    /// With the agent pointed at an origin EVY does not manage, extraction sends nothing to it:
-    /// not a request, not even a connection.
     #[tokio::test]
     async fn intent_a_remote_agent_url_receives_no_intent_traffic() {
         let listener = tokio::net::TcpListener::bind(&FX.fake.bind).await.unwrap();

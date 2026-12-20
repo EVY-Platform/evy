@@ -7,7 +7,6 @@
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 
-/// Operating systems EVY resolves settings for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Os {

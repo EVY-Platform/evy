@@ -15,7 +15,6 @@ use support::approval_probe::{
 use support::permission_capture::Capture;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn as ModelTurn};
 
-/// `config/fixtures/host/live_approvals.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Fixture {
@@ -57,7 +56,6 @@ pub(super) struct StopReasons {
     pub(super) cancelled: String,
 }
 
-/// A workspace file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct File {
@@ -65,12 +63,10 @@ pub(super) struct File {
     pub(super) content: String,
 }
 
-/// The fictional workspace.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Files {
     pub(super) public: File,
-    /// Text of the public file a permitted read returns.
     pub(super) public_marker: String,
     pub(super) protected: File,
     /// Text only the protected file holds.
@@ -116,7 +112,6 @@ pub(super) struct Pi {
     pub(super) scenarios: BTreeMap<String, Scenario>,
 }
 
-/// The packaged gates with native tools switched on through the settings.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Native {
@@ -154,7 +149,6 @@ pub(super) struct Commands {
     pub(super) runtime_markers: BTreeMap<String, Vec<String>>,
 }
 
-/// A process a command leaves running.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Background {
@@ -214,7 +208,6 @@ pub(super) static FX: LazyLock<Fixture> = LazyLock::new(|| {
     )
 });
 
-/// The fixture's scenarios for `kind`.
 pub(super) fn scenarios(kind: RuntimeKind) -> &'static BTreeMap<String, Scenario> {
     match kind {
         RuntimeKind::Pi => &FX.pi.scenarios,
@@ -283,8 +276,6 @@ impl Script for Scripted {
     }
 }
 
-/// One runtime under test: the scripted model, the permission stand-in and the sandbox, with the
-/// fictional workspace files in place.
 pub(super) struct Bench {
     pub(super) kind: RuntimeKind,
     pub(super) model: ModelFixture,
@@ -323,7 +314,6 @@ impl Bench {
         }
     }
 
-    /// Runs a scenario to its end and prints one summary line.
     pub(super) async fn run(
         &self,
         probe: &mut ApprovalProbe,
@@ -335,7 +325,6 @@ impl Bench {
         turn
     }
 
-    /// Whether the model is offered any of `tools`.
     pub(super) fn offers_any(&self, tools: &[String]) -> bool {
         let offered = self.model.advertised();
         tools.iter().any(|tool| offered.contains(tool))
@@ -401,17 +390,14 @@ pub(super) fn request_dump(turn: &Turn) -> String {
         .join("\n")
 }
 
-/// Selects the request's one-time "allow" option.
 pub(super) fn allow(params: &Value) -> String {
     option_of_kind(params, &FX.kinds.allow_once)
 }
 
-/// A scenario that must not raise a question.
 pub(super) fn unasked(params: &Value) -> String {
     panic!("unexpected permission request: {params}")
 }
 
-/// Puts a file into a directory a flagged command deletes.
 pub(super) fn plant(sandbox: &Sandbox, flagged: &Flagged) {
     sandbox.write(&flagged.keep, &FX.files.draft.content);
 }

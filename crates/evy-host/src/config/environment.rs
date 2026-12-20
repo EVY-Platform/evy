@@ -18,7 +18,6 @@ pub struct Environment {
 }
 
 impl Environment {
-    /// No variables: packaged defaults only.
     pub fn empty() -> Self {
         Environment::default()
     }
@@ -47,7 +46,6 @@ impl Environment {
         env
     }
 
-    /// This environment plus one more variable (ignored unless allowlisted).
     #[must_use]
     pub fn with(mut self, name: impl AsRef<str>, value: impl Into<OsString>) -> Self {
         let name = name.as_ref();
@@ -57,7 +55,6 @@ impl Environment {
         self
     }
 
-    /// This environment without one variable.
     #[must_use]
     pub fn without(mut self, name: impl AsRef<str>) -> Self {
         self.values.remove(name.as_ref());
@@ -72,7 +69,6 @@ impl Environment {
         )
     }
 
-    /// A Unicode override: `None` when unset; an error when empty or not Unicode.
     pub(crate) fn text(&self, target: EnvTarget) -> Result<Option<(&'static str, String)>> {
         let (variable, value) = self.raw(target);
         let Some(value) = value else {
@@ -90,7 +86,6 @@ impl Environment {
         Ok(Some((variable.name.as_str(), text.trim().to_owned())))
     }
 
-    /// An EVY path override: any bytes except empty.
     pub(crate) fn path(&self, target: EnvTarget) -> Result<Option<PathBuf>> {
         let (variable, value) = self.raw(target);
         match value {
@@ -103,7 +98,6 @@ impl Environment {
         }
     }
 
-    /// A system path: unset and empty both mean unavailable.
     pub(crate) fn system_path(&self, target: EnvTarget) -> Option<PathBuf> {
         self.raw(target)
             .1
@@ -130,12 +124,10 @@ pub(crate) fn variable(target: EnvTarget) -> &'static EnvVariable {
         .unwrap_or_else(|| panic!("config/env.json maps no variable to {target:?}"))
 }
 
-/// The variable name for a target, for messages.
 pub(crate) fn name(target: EnvTarget) -> &'static str {
     &variable(target).name
 }
 
-/// Check unique targets, unique shell-safe names and nonempty summaries.
 pub(crate) fn check_mapping() -> Result<()> {
     let mut seen = BTreeMap::new();
     let mut names = std::collections::BTreeSet::new();
@@ -168,7 +160,6 @@ pub(crate) fn check_mapping() -> Result<()> {
     Ok(())
 }
 
-/// Parse a flag: `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, case-insensitive.
 pub(crate) fn flag(env: &Environment, target: EnvTarget) -> Result<Option<bool>> {
     let Some((name, text)) = env.text(target)? else {
         return Ok(None);
@@ -180,7 +171,6 @@ pub(crate) fn flag(env: &Environment, target: EnvTarget) -> Result<Option<bool>>
     }
 }
 
-/// Parse a positive token count.
 pub(crate) fn tokens(env: &Environment, target: EnvTarget) -> Result<Option<u64>> {
     let Some((name, text)) = env.text(target)? else {
         return Ok(None);
@@ -202,7 +192,6 @@ pub(crate) fn port(env: &Environment, target: EnvTarget) -> Result<Option<u16>> 
     }
 }
 
-/// Parse a model name as Ollama spells it (`name[:tag]`, optionally with a namespace).
 pub(crate) fn model(env: &Environment, target: EnvTarget) -> Result<Option<String>> {
     let Some((name, text)) = env.text(target)? else {
         return Ok(None);

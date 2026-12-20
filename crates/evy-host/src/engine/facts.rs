@@ -75,17 +75,12 @@ pub(crate) enum ToolRule {
     },
 }
 
-/// What a browser tool does with pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BrowserStep {
-    /// Opens an address, in a page or a new one.
     Navigate,
-    /// Reads or acts on one page.
     Page,
-    /// Lists the pages.
     List,
-    /// Closes a page.
     Close,
 }
 
@@ -96,7 +91,6 @@ pub(crate) struct FileRules {
     pub nature: String,
     /// The argument the gate sets to the target file's version.
     pub target: String,
-    /// Whether that file exists.
     pub exists: String,
     /// The existing file's digest, or null when it does not exist.
     pub version: String,
@@ -166,7 +160,6 @@ pub(crate) struct Reasons {
 }
 
 impl ToolFacts {
-    /// `runtime`'s rule for `tool`: its own built-in tool, else a browser server's tool.
     fn rule(&self, runtime: RuntimeKind, tool: &str) -> Option<&ToolRule> {
         (self.tools.get(&runtime).and_then(|tools| tools.get(tool)))
             .or_else(|| self.browser.tools.get(tool))
@@ -180,10 +173,8 @@ pub(crate) static TOOL_FACTS: LazyLock<ToolFacts> = LazyLock::new(|| {
     )
 });
 
-/// What the owner is shown about an operation, besides its details.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Shown {
-    /// A file in the workspace, or a path outside it.
     File {
         path: String,
     },
@@ -196,11 +187,9 @@ pub(crate) enum Shown {
         site: String,
         url: String,
     },
-    /// Nothing could be established.
     Unknown,
 }
 
-/// One native tool call, as facts and as what the owner would be shown.
 #[derive(Clone)]
 pub(crate) struct Derived {
     pub facts: Facts,
@@ -209,7 +198,6 @@ pub(crate) struct Derived {
     pub query: Option<PageQuery>,
 }
 
-/// What the local model is asked about one page, and the site its answer is kept for.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PageQuery {
     pub site: String,
@@ -228,8 +216,6 @@ impl fmt::Debug for Derived {
     }
 }
 
-/// Facts for `request` from `runtime`, whose workspace is `workspace` as the runtime sees it,
-/// whose browser's pages are last known as `pages`, and whose sites' subjects are `subjects`.
 pub(crate) fn derive(
     runtime: RuntimeKind,
     request: &PreflightRequest,
@@ -286,7 +272,6 @@ pub(crate) fn derive(
     }
 }
 
-/// The browser tools whose reply lists the open pages.
 pub(crate) fn reply_tools() -> Vec<String> {
     (TOOL_FACTS.browser.tools.iter())
         .filter(|(_, rule)| {
@@ -302,7 +287,6 @@ pub(crate) fn reply_tools() -> Vec<String> {
         .collect()
 }
 
-/// A command whose text, or a browser step whose page, established nothing about what it touches.
 pub(crate) fn unestablished(op: &super::policy::Operation) -> bool {
     let nature = op.resource().nature.as_deref();
     nature == Some(TOOL_FACTS.shell.unestablished.as_str())
@@ -358,9 +342,7 @@ fn local(nature: &str, route: Route, document: Option<String>, effect: EffectKin
     }
 }
 
-/// What the gate reported about the file a change would write.
 enum TargetReport {
-    /// The gate reported that the file does not exist.
     New,
     /// The digest of the existing file.
     Existing(String),
@@ -405,7 +387,6 @@ fn file(
         path: resolved.clone().unwrap_or_else(|| path.to_owned()),
     };
     let Some(resolved) = resolved.filter(|p| inside(p, workspace)) else {
-        // Outside the workspace nothing is known about it.
         return unresolved(Route::File, shown);
     };
     let mut facts = local(
@@ -475,7 +456,6 @@ fn shell(command: &str, folder: Option<&str>, workspace: &str) -> Derived {
     }
 }
 
-/// A step that only lists or closes the owner's pages: nothing of a page is read or changed.
 fn listed(effect: EffectKind) -> Derived {
     Derived {
         facts: local(&TOOL_FACTS.browser.nature, Route::Browser, None, effect),
@@ -538,8 +518,6 @@ fn page_facts(
     }
 }
 
-/// The decision table resource a page whose site is about `subject` is; not established when
-/// the subject is not known.
 fn page_nature<'a>(rules: &'a BrowserRules, subject: Option<&str>) -> &'a str {
     (subject.and_then(|subject| rules.subjects.get(subject))).unwrap_or(&rules.unestablished)
 }
@@ -552,7 +530,6 @@ pub(crate) fn named(facts: &Facts, subject: &str) -> Facts {
     facts
 }
 
-/// `address` as a web page (an `http`/`https` address) and its site. `None` for any other address.
 fn web_page(address: &str) -> Option<(url::Url, String)> {
     let url = url::Url::parse(address.trim()).ok()?;
     (TOOL_FACTS.browser.schemes.iter())
@@ -562,7 +539,6 @@ fn web_page(address: &str) -> Option<(url::Url, String)> {
     Some((url, site))
 }
 
-/// A page's site: its host, lowercased, with the port when the address names one.
 fn site(url: &url::Url) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
     Some(match url.port() {
@@ -577,14 +553,11 @@ fn asked_address(url: &url::Url) -> String {
     format!("{}{}", url.origin().ascii_serialization(), url.path())
 }
 
-/// The site and the address the local model would be shown for `address`, as the engine asks.
-/// `None` for an address that is not a web page.
 pub(crate) fn page_question(address: &str) -> Option<(String, String)> {
     let (url, site) = web_page(address)?;
     Some((site, asked_address(&url)))
 }
 
-/// A page id argument: a whole number, as the server takes it.
 fn page_id(arguments: &Value, name: &str) -> Option<u64> {
     arguments.get(name).and_then(Value::as_u64)
 }
@@ -608,13 +581,11 @@ impl fmt::Debug for Pages {
 }
 
 impl Pages {
-    /// The address of `page`, else of the selected page.
     #[cfg(test)]
     pub(crate) fn address(&self, page: Option<u64>) -> Option<&str> {
         self.page(page).map(|(address, _)| address)
     }
 
-    /// The address and, when listed, the title of `page`, else of the selected page.
     pub(crate) fn page(&self, page: Option<u64>) -> Option<(&str, Option<&str>)> {
         let page = page.or(self.selected)?;
         let address = self.addresses.get(&page)?;
@@ -728,7 +699,6 @@ fn resolve(path: &str, cwd: Option<&str>, workspace: &str) -> Option<String> {
     normalize(&format!("{base}/{path}"))
 }
 
-/// An absolute path without `.`, `..` or repeated separators.
 fn normalize(path: &str) -> Option<String> {
     if !path.starts_with('/') {
         return None;
@@ -764,7 +734,6 @@ mod tests {
     #[serde(deny_unknown_fields)]
     struct Fixture {
         workspace: String,
-        /// The subjects the local model named for some sites.
         subjects: Subjects,
         /// The tab list the browser server last printed, for steps on open pages.
         open_pages: String,
@@ -773,9 +742,7 @@ mod tests {
         /// Calls through different routes and runtimes with one effect: assessed the same.
         equivalent: Vec<Vec<String>>,
         pages: PagesFixture,
-        /// Browser steps by subject, and what the owner is asked, on either runtime.
         page_rulings: Vec<PageRuling>,
-        /// A site no grant was given on.
         other_site: String,
     }
 
@@ -786,11 +753,9 @@ mod tests {
         tool: String,
         arguments: Value,
         asks: Vec<crate::engine::policy::Kind>,
-        /// Whether the owner may remember the answer for the site.
         remember: bool,
     }
 
-    /// Real Chrome server replies, and the addresses EVY knows after each.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PagesFixture {
@@ -801,10 +766,8 @@ mod tests {
         /// A list with every label the server adds, and a title holding parentheses.
         labelled: String,
         labelled_expect: BTreeMap<String, String>,
-        /// The selected labelled page's title, and a subject for its site.
         labelled_title: String,
         labelled_subject: String,
-        /// A navigation whose reply lists no pages.
         navigation: Navigated,
     }
 
@@ -841,10 +804,8 @@ mod tests {
         action: ActionLabel,
         risk: Option<Risk>,
         category: String,
-        /// A command or page whose resource is not established.
         #[serde(default)]
         unestablished: bool,
-        /// A page on a site whose subject the local model is to be asked for.
         #[serde(default)]
         asks_subject: bool,
     }
@@ -883,8 +844,6 @@ mod tests {
         assert!(known(&table.browser.nature));
         assert!(known(&table.browser.unestablished));
         assert!(!reply_tools().is_empty());
-        // Every word the local model may answer stands for a resource of its own category; the
-        // unknown word stands for nothing established.
         let subjects = &table.browser.subjects;
         assert_eq!(
             subjects
@@ -939,11 +898,9 @@ mod tests {
             );
             if derived.facts.route == Route::Browser && matches!(derived.shown, Shown::Page { .. })
             {
-                // A page's grants and names are its site's.
                 let site = op.account().expect("a page's site is its account");
                 assert_eq!(op.resource().names.first().map(String::as_str), Some(site));
             } else if expect.unestablished {
-                // Nothing about an outside path is claimed: not even where it is.
                 assert_eq!(op.resource().document, None, "{}", case.name);
                 let shown = match derived.facts.route {
                     Route::Browser => matches!(derived.shown, Shown::Unknown),
@@ -960,8 +917,6 @@ mod tests {
             .collect()
     }
 
-    /// Each page's address follows the navigation that opened it and the tab list in the
-    /// server's replies; a step on a page then has that page's facts.
     #[test]
     fn tool_facts_page_addresses_follow_real_chrome_replies() {
         let table = &*TOOL_FACTS;
@@ -993,8 +948,6 @@ mod tests {
                 pages.selected.map(|id| id.to_string()),
                 Some(fx.selected.clone())
             );
-            // An open page is the page at its address, on a site whose subject the local model
-            // is asked for; a closed one is not known.
             let open = step_on(&pages, 3);
             assert_eq!(
                 open.facts.resource.nature.as_deref(),
@@ -1010,13 +963,10 @@ mod tests {
                 closed.facts.resource.nature.as_deref(),
                 Some(table.browser.unestablished.as_str())
             );
-            // No page named: the selected one.
             assert_eq!(pages.address(None), pages.address(Some(3)));
         }
     }
 
-    /// A navigation that has not completed teaches nothing; one without a list still names its
-    /// page's new address.
     #[test]
     fn tool_facts_a_navigation_learns_its_address_once_completed() {
         let tool = "mcp__chrome_devtools__navigate_page";
@@ -1028,7 +978,6 @@ mod tests {
         assert_eq!(pages.address(page), None);
         pages.learn(RuntimeKind::Pi, tool, arguments, true, None);
         assert_eq!(pages.address(page), Some(address));
-        // A tool that is not the browser's teaches nothing.
         let other = navigation.page + 1;
         pages.learn(
             RuntimeKind::Pi,
@@ -1052,7 +1001,6 @@ mod tests {
         let (address, title) = listed.page(None).unwrap();
         assert_eq!(title, Some(fx.labelled_title.as_str()));
 
-        // The selected page's site is named from its address, without the query, and its title.
         let call = serde_json::json!({
             "session_id": "session-1",
             "tool_call_id": "call-1",
@@ -1080,7 +1028,6 @@ mod tests {
         );
         assert!(!asked.question.address.contains(url.query().unwrap()));
 
-        // Once named, the step is a page of that subject on that site, named by site and title.
         let subjects = Subjects::from([(asked.site.clone(), fx.labelled_subject.clone())]);
         let named = step(&subjects);
         assert!(named.query.is_none());
@@ -1094,7 +1041,6 @@ mod tests {
             vec![asked.site, fx.labelled_title.clone()]
         );
 
-        // A navigation gives a page a new address: its old title is not kept.
         let mut moved = listed.clone();
         moved.learn(
             RuntimeKind::Pi,
@@ -1126,9 +1072,6 @@ mod tests {
         }
     }
 
-    /// Replayed for both runtimes: an ordinary page asks nothing; reading a protected page asks
-    /// for access and acting on it for the action, by the decision table; high risk is asked
-    /// each time and a lower one may be remembered for its site, and only there.
     #[test]
     fn tool_facts_page_subjects_rule_as_the_decision_table_says() {
         use crate::engine::policy::{Coverage, Decision, Grant, Joined, Selector, decide_gate};
@@ -1177,7 +1120,6 @@ mod tests {
                 if !ruling.remember {
                     continue;
                 }
-                // Remembered on this site: the same step goes ahead; on another site it asks.
                 let grants: Vec<Grant> = (checks.iter())
                     .map(|check| Grant {
                         owner: op.owner().to_owned(),
@@ -1244,7 +1186,6 @@ mod tests {
         );
         let escape = resolve("../etc/passwd", None, ws).unwrap();
         assert!(!inside(&escape, ws));
-        // Above the root nothing is established.
         assert_eq!(resolve("../../etc/passwd", None, ws), None);
         // A sibling whose name starts with the workspace's is outside it.
         assert!(!inside(&format!("{ws}-other/a"), ws));
@@ -1316,8 +1257,6 @@ mod tests {
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(PX.cases))]
 
-            /// A normalised path is `/` and its names, nothing else, and normalising it again
-            /// changes nothing.
             #[test]
             fn normalize_is_idempotent_and_clean(path in path()) {
                 if let Some(once) = normalize(&path) {
@@ -1328,8 +1267,6 @@ mod tests {
                 }
             }
 
-            /// Without `..`, normalising an absolute path only drops empty and `.` segments;
-            /// a name followed by `..` cancels out.
             #[test]
             fn normalize_drops_steps_and_cancels_a_name_and_its_parent(
                 path in absolute(),
@@ -1343,8 +1280,6 @@ mod tests {
                 prop_assert_eq!(normalize(&format!("{path}/{name}/..")), normalize(&path));
             }
 
-            /// A path resolves to a normalised one, and it is inside the workspace exactly when
-            /// the normalised workspace's components are a prefix of its own (under `/`, always).
             #[test]
             fn inside_means_under_the_normalised_workspace(
                 path in path(),
@@ -1360,7 +1295,6 @@ mod tests {
                 prop_assert_eq!(inside(&resolved, &workspace), under);
             }
 
-            /// `k` names followed by more than `k` `..` climb out of any workspace but `/`.
             #[test]
             fn climbing_past_the_names_leaves_the_workspace(
                 names in prop::collection::vec(name(), 0..=PX.plain),

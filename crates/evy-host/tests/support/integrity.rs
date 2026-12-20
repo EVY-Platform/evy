@@ -8,8 +8,6 @@ use std::path::Path;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags};
 
-/// Asserts that the database at `db` exists, that `PRAGMA foreign_key_check` finds no row whose
-/// reference is missing and that `PRAGMA integrity_check` reports `ok`.
 pub fn assert_intact(db: &Path) {
     let flags = OpenFlags::default().difference(OpenFlags::SQLITE_OPEN_CREATE);
     let conn = Connection::open_with_flags(db, flags)

@@ -63,7 +63,6 @@ pub struct Live {
     /// (`support::permission_capture`).
     pub permission_capture: String,
     pub pong: Pong,
-    /// How the benchmarks unload the model before timing a cold call.
     pub unload: Unload,
 }
 
@@ -75,7 +74,6 @@ pub struct Pong {
     pub reply: String,
 }
 
-/// An Ollama request that unloads a model at once.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unload {
@@ -116,11 +114,9 @@ pub static RECALL: LazyLock<Recall> = LazyLock::new(|| {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Adapters {
-    /// Host name of the adapter tests' config.
     pub host_name: String,
     /// Suffix of temp files a profile write must not leave behind.
     pub temp_suffix: String,
-    /// Expected `agentInfo.name` per runtime.
     pub agents: AgentNames,
 }
 
@@ -143,7 +139,6 @@ pub static ADAPTERS: LazyLock<Adapters> = LazyLock::new(|| {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SwitchHistory {
-    /// Title of the chat that holds the recorded turns.
     title: String,
     /// Stands for the recording runtime's workspace in `recorded`.
     workspace_placeholder: String,
@@ -268,7 +263,6 @@ impl SwitchHistory {
     }
 }
 
-/// Replaces `from` with `to` in every string of `value`.
 fn replace_text(value: &mut serde_json::Value, from: &str, to: &str) {
     match value {
         serde_json::Value::String(text) => *text = text.replace(from, to),
@@ -286,7 +280,6 @@ fn replace_text(value: &mut serde_json::Value, from: &str, to: &str) {
     }
 }
 
-/// What a runtime did with the request after a switch.
 #[derive(Debug)]
 pub struct Asked {
     pub reply: String,
@@ -302,7 +295,6 @@ pub fn live_settings() -> Settings {
         .without_tool_group(ToolGroup::Browser)
 }
 
-/// A host config on [`live_settings`], with the shared runtime installs.
 pub fn live_config(name: &str, path: &Path) -> HostConfig {
     shared_installs(HostConfig::new(name, path).with_settings(live_settings()))
 }
@@ -384,7 +376,6 @@ pub async fn wait_until_ready(host: &mut EngineHandle, kind: RuntimeKind) {
     );
 }
 
-/// Sends `text` as the owner's prompt, in `conversation_id` or in a new chat.
 pub fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &str) {
     host.commands
         .send(Command::SendPrompt {
@@ -394,7 +385,6 @@ pub fn send_prompt(host: &EngineHandle, conversation_id: Option<String>, text: &
         .unwrap();
 }
 
-/// Shuts `host`'s engine down gracefully, within the shutdown wait.
 pub async fn shut_down(host: EngineHandle) {
     host.commands.send(Command::Shutdown).unwrap();
     tokio::time::timeout(TIMING.shutdown(), host.done)
@@ -412,7 +402,6 @@ pub fn imported_session_id() -> String {
     )
 }
 
-/// What a runtime sent back for one prompt.
 #[derive(Debug)]
 pub struct Reply {
     pub text: String,
@@ -471,7 +460,6 @@ pub async fn unload_model(settings: &Settings) {
         .await;
 }
 
-/// The `p`th percentile of `sorted`; `None` when it is empty.
 pub fn percentile(sorted: &[Duration], p: usize) -> Option<Duration> {
     let last = sorted.len().checked_sub(1)?;
     Some(sorted[(sorted.len() * p / 100).min(last)])

@@ -33,8 +33,6 @@ use serde_json::{Value, json};
 
 use crate::config::limits::AcpLimits;
 
-/// A JSON-RPC request id as the agent sent it. A number and a string with the same digits are
-/// different ids.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WireId {
     Number(serde_json::Number),
@@ -77,12 +75,10 @@ pub struct RequestKey {
 }
 
 impl RequestKey {
-    /// [`super::AcpConnection::id`] of the connection the request arrived on.
     pub fn connection_id(&self) -> u64 {
         self.connection
     }
 
-    /// The agent's JSON-RPC id, type preserved.
     pub fn wire_id(&self) -> &WireId {
         &self.id
     }
@@ -101,20 +97,17 @@ pub struct PermissionRequest {
     pub session_id: String,
     /// The tool call the answer applies to. A label from the agent, never proof of scope.
     pub tool_call_id: String,
-    /// The agent's own wording, whole.
     pub title: Option<String>,
     pub kind: Option<ToolKind>,
     /// What would run, as inert text: the command, the changes to files, the tool's raw input.
     /// Control characters are kept; whoever displays it escapes them.
     pub preview: String,
-    /// The preview was longer than the configured bound and ends early.
     pub preview_clipped: bool,
     /// The choices, in the agent's order. Never empty; ids are unique.
     pub options: Vec<PermissionChoice>,
 }
 
 impl PermissionRequest {
-    /// Bytes of everything shown to decide: title, preview and the options' text.
     pub(super) fn display_bytes(&self) -> usize {
         self.title.as_ref().map_or(0, String::len)
             + self.preview.len()
@@ -125,7 +118,6 @@ impl PermissionRequest {
                 .sum::<usize>()
     }
 
-    /// The tool kind as the agent named it (`execute`, `edit`, …), for logs.
     pub fn kind_label(&self) -> String {
         self.kind
             .and_then(|kind| serde_json::to_value(kind).ok())
@@ -146,7 +138,6 @@ impl fmt::Debug for PermissionRequest {
     }
 }
 
-/// One answer the agent offers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PermissionChoice {
     /// Sent back unchanged when chosen.
@@ -155,7 +146,6 @@ pub struct PermissionChoice {
     pub kind: PermissionOptionKind,
 }
 
-/// The kind only.
 impl fmt::Debug for PermissionChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PermissionChoice")
@@ -164,12 +154,10 @@ impl fmt::Debug for PermissionChoice {
     }
 }
 
-/// The answer to one permission request.
 #[derive(Clone, PartialEq, Eq)]
 pub enum PermissionReply {
     /// The id of one of the request's options, allowing or refusing.
     Selected(String),
-    /// The ACP `cancelled` outcome: nothing was chosen and nothing is granted.
     Cancelled,
 }
 
@@ -180,7 +168,6 @@ impl fmt::Debug for PermissionReply {
 }
 
 impl PermissionReply {
-    /// `selected` or `cancelled`, for logs (never the option).
     pub(super) fn label(&self) -> &'static str {
         match self {
             PermissionReply::Selected(_) => "selected",
@@ -193,9 +180,7 @@ impl PermissionReply {
 /// longer be answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolveError {
-    /// No such request ever waited on this connection.
     Unknown,
-    /// An earlier reply already answered it.
     AlreadyAnswered,
     /// The request does not offer this option. It keeps waiting.
     NotOffered,
@@ -220,7 +205,6 @@ impl std::error::Error for ResolveError {}
 /// Why an ask never reaches the stream. The text is safe to log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rejection {
-    /// A question that is not a choice between allowing and refusing a tool call.
     Clarification,
     Invalid(&'static str),
 }
@@ -383,7 +367,6 @@ fn preview(fields: &ToolCallUpdateFields) -> Result<String, Rejection> {
     Ok(parts.join("\n\n"))
 }
 
-/// The JSON-RPC response carrying `outcome` for the request `id`.
 pub(super) fn response(id: &Value, outcome: RequestPermissionOutcome) -> Value {
     let result = serde_json::to_value(RequestPermissionResponse::new(outcome))
         // Unreachable for these types; if it ever happens the answer still grants nothing.
@@ -391,12 +374,10 @@ pub(super) fn response(id: &Value, outcome: RequestPermissionOutcome) -> Value {
     json!({"jsonrpc": crate::contracts::RPC.jsonrpc, "id": id, "result": result})
 }
 
-/// The answer that grants nothing.
 pub(super) fn cancelled(id: &Value) -> Value {
     response(id, RequestPermissionOutcome::Cancelled)
 }
 
-/// A request waiting for its one answer.
 struct Entry {
     request: PermissionRequest,
     /// The client's own id of the `session/prompt` it belongs to.
@@ -414,7 +395,6 @@ pub(super) struct Inbound {
 }
 
 impl Inbound {
-    /// A key for the request that just arrived with `id`.
     pub(super) fn next_key(&mut self, connection: u64, id: WireId) -> RequestKey {
         self.serials += 1;
         RequestKey {
@@ -424,12 +404,10 @@ impl Inbound {
         }
     }
 
-    /// The prompt of the waiting request that already uses `id`.
     pub(super) fn prompt_of(&self, id: &WireId) -> Option<u64> {
         self.waiting.get(id).map(|entry| entry.prompt)
     }
 
-    /// Whether one more request fits the pending count and the display byte budget.
     pub(super) fn admits(&self, request: &PermissionRequest, limits: &AcpLimits) -> bool {
         let bytes: usize = self
             .waiting
@@ -445,7 +423,6 @@ impl Inbound {
             .insert(request.key.id.clone(), Entry { request, prompt });
     }
 
-    /// Prompts that have a request waiting.
     pub(super) fn prompts(&self) -> HashSet<u64> {
         self.waiting.values().map(|entry| entry.prompt).collect()
     }

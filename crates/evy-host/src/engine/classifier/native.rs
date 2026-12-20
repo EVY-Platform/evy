@@ -53,7 +53,6 @@ type InfoSizeFn = unsafe extern "C" fn(Handle, *const c_char, usize) -> usize;
 /// `GetModelInfoValue`: points into the model; not NUL-terminated for certain.
 type InfoFn = unsafe extern "C" fn(Handle, *const c_char, usize) -> *const c_char;
 
-/// The resolved entry points.
 struct Api {
     create: CreateFn,
     delete: DeleteFn,
@@ -68,7 +67,6 @@ struct Api {
     info: InfoFn,
 }
 
-/// SHA-256 of a file, streamed.
 fn file_sha256(path: &Path) -> Result<String, LoadError> {
     let mut file = std::fs::File::open(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
@@ -175,7 +173,6 @@ impl Api {
     }
 }
 
-/// One head's model handle.
 struct Calcer {
     handle: Handle,
     classes: usize,
@@ -198,7 +195,6 @@ impl Drop for Models {
 }
 
 impl Models {
-    /// Open the library and load each head from its checked bytes.
     pub(super) fn load(library: &Path, bundle: &VerifiedBundle) -> Result<Models, LoadError> {
         let api = Api::open(library)?;
         let mut models = Models {

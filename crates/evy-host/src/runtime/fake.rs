@@ -47,7 +47,6 @@ use crate::runtime::{
 
 const FAKE_JSON: &str = include_str!("../../../../config/fixtures/host/fake.json");
 
-/// `config/fixtures/host/fake.json`: the fake adapter's and `evy-fake-agent`'s data.
 pub static FAKE: LazyLock<FakeResource> = LazyLock::new(|| {
     crate::config::defaults::embedded("config/fixtures/host/fake.json", FAKE_JSON)
 });
@@ -65,7 +64,6 @@ pub struct FakeResource {
     pub permission: FakePermission,
 }
 
-/// The session file format shared by the adapter and the agent.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FakeSessionFiles {
@@ -73,7 +71,6 @@ pub struct FakeSessionFiles {
     pub import_extension: String,
     pub temp_extension: String,
     pub pid_file: String,
-    /// An unreadable session file body (`corrupt_next_import`).
     pub corrupt: String,
     pub user_role: String,
     pub assistant_role: String,
@@ -96,13 +93,11 @@ pub struct FakeAgentDefaults {
     pub chunk_delay_ms: u64,
     /// Lower bound of the `slow` tick interval, so a zero chunk delay still yields.
     pub minimum_slow_delay_ms: u64,
-    /// Sleep interval of an agent that keeps running after stdin closes.
     pub idle_after_eof_ms: u64,
     pub env: FakeAgentEnv,
     pub exit_codes: FakeExitCodes,
     /// New session id template; `{uuid}` is a fresh v7 UUID.
     pub session_id: String,
-    /// Id of the agent's first request to the client.
     pub first_request: u64,
     pub context_tokens: u64,
     pub usage: FakeUsage,
@@ -149,15 +144,11 @@ pub struct FakeKeywords {
     pub permission_two: String,
     /// A permission request the agent does not wait for: it finishes the prompt.
     pub permission_withdraw: String,
-    /// A permission request with an option whose id is empty.
     pub permission_empty_option: String,
-    /// A permission request whose two options share an id.
     pub permission_duplicate_option: String,
     /// The same permission request sent twice under one wire id.
     pub permission_replay: String,
-    /// A permission request, then the agent exits.
     pub permission_disconnect: String,
-    /// A question with choices that is not an approval.
     pub permission_clarify: String,
     /// A permission request, a `tool_call` update that only mirrors it, then a real tool call.
     pub permission_card: String,
@@ -193,12 +184,10 @@ pub struct FakeReplies {
     pub recall_empty: String,
     /// What precedes a remembered value in a history message.
     pub recall_needle: String,
-    /// Characters trimmed from the end of a recalled value.
     pub recall_trim: String,
 }
 
 impl FakeReplies {
-    /// The reply to an ordinary prompt.
     pub fn echo(&self, prompt: &str) -> String {
         fill(&self.echo, &[("prompt", prompt)])
     }
@@ -236,7 +225,6 @@ impl FakeReplies {
     }
 }
 
-/// Values the client does not know, to exercise its fallbacks.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FakeUnknown {
@@ -253,7 +241,6 @@ pub struct FakePermission {
     /// Added to the request counter for a numeric request id.
     pub numeric_offset: u64,
     pub tool_call: String,
-    /// The tool call of the second of two simultaneous requests.
     pub second_tool_call: String,
     pub title: String,
     /// The raw input's `command`, which the client shows as the preview.
@@ -293,12 +280,10 @@ pub struct FakePermissionOption {
     pub name: String,
 }
 
-/// One `import_history` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FakeImport {
     pub session_id: String,
     pub turns: Vec<HistoryTurn>,
-    /// False when the call was made to fail.
     pub ok: bool,
 }
 
@@ -366,12 +351,10 @@ impl FakeAdapter {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// `agentInfo.name` of the agents this adapter starts.
     pub fn agent_name(&self) -> String {
         fill(&FAKE.adapter.agent_name, &[("kind", self.kind.as_str())])
     }
 
-    /// `<state-dir>/<session_id>.json`.
     pub fn session_file(&self, session_id: &str) -> PathBuf {
         self.state_dir
             .join(format!("{session_id}.{}", FAKE.session_files.extension))
@@ -386,7 +369,6 @@ impl FakeAdapter {
         self.knobs().fail_prepare += 1;
     }
 
-    /// Make the next `n` calls to `start` fail.
     pub fn fail_next_starts(&self, n: usize) {
         self.knobs().fail_start += n;
     }
@@ -446,12 +428,10 @@ impl FakeAdapter {
         self.cleanups.load(Ordering::SeqCst)
     }
 
-    /// Every `import_history` call so far, in order.
     pub fn imports(&self) -> Vec<FakeImport> {
         self.knobs().imports.clone()
     }
 
-    /// Session ids passed to `discard_session`, in order.
     pub fn discarded(&self) -> Vec<String> {
         self.knobs().discarded.clone()
     }
@@ -466,7 +446,6 @@ impl FakeAdapter {
     }
 }
 
-/// Decrements `n` and returns true if it was positive.
 fn take(n: &mut usize) -> bool {
     if *n > 0 {
         *n -= 1;

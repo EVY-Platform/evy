@@ -35,7 +35,6 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use super::{path_text, write_atomic};
 use crate::api::LogSink;
 
-/// How a runtime child is started: exactly this program, arguments, folder and environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub program: PathBuf,
@@ -46,7 +45,6 @@ pub struct LaunchSpec {
 }
 
 impl LaunchSpec {
-    /// The command, in a process group of its own.
     pub fn command(&self) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(&self.program);
         command
@@ -58,7 +56,6 @@ impl LaunchSpec {
         command
     }
 
-    /// The value the child gets for `name`.
     #[cfg(test)]
     pub(crate) fn env_value(&self, name: &str) -> Option<&OsStr> {
         self.env
@@ -67,7 +64,6 @@ impl LaunchSpec {
             .map(|(_, v)| v.as_os_str())
     }
 
-    /// The command line, for logs and the debug panel.
     pub(crate) fn describe(&self) -> String {
         std::iter::once(self.program.to_string_lossy().into_owned())
             .chain(self.args.iter().cloned())
@@ -89,7 +85,6 @@ pub fn signal_group(group: u32, signal: i32) -> bool {
     unsafe { libc::kill(-group, signal) == 0 }
 }
 
-/// Some process of group `group` still exists.
 #[expect(unsafe_code, reason = "libc::kill FFI call")]
 pub(crate) fn group_alive(group: u32) -> bool {
     let Ok(group) = libc::pid_t::try_from(group) else {
@@ -117,7 +112,6 @@ pub async fn stop_group(group: u32, grace: Duration, poll: Duration) -> bool {
     false
 }
 
-/// Waits up to `limit` for group `group` to be gone.
 async fn wait_gone(group: u32, limit: Duration, poll: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
@@ -146,7 +140,6 @@ pub(crate) struct ProcessRecord {
 /// What one look at a process shows: its start time and command line, if it runs.
 type Inspected = Option<(u64, Vec<String>)>;
 
-/// What one look at a recorded pid says about the recorded process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
     /// Started at the recorded time, and its command line contains the marker.
@@ -159,7 +152,6 @@ enum Look {
     Unreadable,
 }
 
-/// `pid`'s start time and command line, if it runs.
 fn inspect(pid: u32) -> Inspected {
     let mut system = System::new().ok()?;
     let target = Pid::from_u32(pid);
@@ -179,7 +171,6 @@ fn inspect(pid: u32) -> Inspected {
     ))
 }
 
-/// The group leader of `pid`'s group, if `pid` leads one.
 #[expect(unsafe_code, reason = "libc::getpgid FFI call")]
 fn leads_group(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -190,7 +181,6 @@ fn leads_group(pid: u32) -> bool {
 }
 
 impl ProcessRecord {
-    /// The running process `pid`, recognised later by `marker`.
     pub fn new(pid: u32, marker: impl Into<String>) -> Result<ProcessRecord> {
         let (start_time, _) =
             inspect(pid).with_context(|| format!("process {pid} is not running"))?;
@@ -201,19 +191,16 @@ impl ProcessRecord {
         })
     }
 
-    /// Writes the record to `path`.
     pub fn write(&self, path: &Path) -> Result<()> {
         let bytes = serde_json::to_vec(self).context("encoding a process record")?;
         write_atomic(path, &bytes)
     }
 
-    /// The record at `path`, if there is a readable one.
     pub fn read(path: &Path) -> Option<ProcessRecord> {
         let text = std::fs::read_to_string(path).ok()?;
         serde_json::from_str(&text).ok()
     }
 
-    /// What `inspected` (a look at the recorded pid) says about the recorded process.
     fn look(&self, inspected: Inspected) -> Look {
         match inspected {
             Some((start_time, _)) if start_time != self.start_time => Look::Other,
@@ -225,7 +212,6 @@ impl ProcessRecord {
         }
     }
 
-    /// [`ProcessRecord::is_running_by`], looking at the pid the system's way.
     #[cfg(test)]
     async fn is_running(&self, settle: Duration, poll: Duration) -> bool {
         self.is_running_by(settle, poll, inspect).await
@@ -272,7 +258,6 @@ pub(crate) async fn end_recorded(
     end_recorded_by(path, grace, settle, poll, inspect).await
 }
 
-/// [`end_recorded`], looking at the recorded pid with `inspect`.
 async fn end_recorded_by(
     path: &Path,
     grace: Duration,
@@ -301,11 +286,6 @@ fn remove_record(path: &Path) -> Result<()> {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// What commands leave running
-// ---------------------------------------------------------------------------------------------
-
-/// Where a runtime keeps its command mark, and how a command carries it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkPlace {
     /// The mark file, next to the runtime's process record.
@@ -319,7 +299,6 @@ pub struct MarkPlace {
     pub macos_file_flavor: i32,
 }
 
-/// One launch's mark, as the gate applies it to every command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct CommandMark {
     /// Set to `value` in every command's environment.
@@ -330,7 +309,6 @@ pub(crate) struct CommandMark {
     pub prefix: String,
 }
 
-/// What a recorded mark identifies: its value, and the mark file itself.
 #[derive(Debug)]
 struct Mark {
     /// `<variable>=<value>`, as an environment lists it.
@@ -342,7 +320,6 @@ struct Mark {
     flavor: i32,
 }
 
-/// One look at this user's processes.
 #[derive(Debug, Default)]
 struct Scan {
     /// The pid and start time of each marked process.
@@ -351,10 +328,8 @@ struct Scan {
     unmarked_children: BTreeSet<u32>,
 }
 
-/// What [`MarkPlace::end`] did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ending {
-    /// How many marked processes it ended.
     pub ended: usize,
     /// Processes started from a marked one that carry no sign of the mark (or cannot be
     /// inspected): left running.
@@ -384,7 +359,6 @@ impl MarkPlace {
         })
     }
 
-    /// The mark recorded now, if there is a readable one.
     fn recorded(&self) -> Option<Mark> {
         use std::os::unix::fs::MetadataExt as _;
         let file = std::fs::File::open(&self.path).ok()?;
@@ -472,7 +446,6 @@ impl MarkPlace {
     }
 }
 
-/// Sends `signal` to process `pid`.
 #[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn signal_process(pid: u32, signal: i32) {
     if let Ok(pid) = libc::pid_t::try_from(pid)
@@ -483,7 +456,6 @@ fn signal_process(pid: u32, signal: i32) {
     }
 }
 
-/// This user's processes that carry `mark`, and the children of those that carry none.
 #[expect(unsafe_code, reason = "libc::getuid FFI call")]
 fn scan(mark: &Mark) -> Scan {
     let Ok(mut system) = System::new() else {
@@ -681,7 +653,6 @@ mod tests {
         Duration::from_millis(F.settle_ms)
     }
 
-    /// Starts `script` in its own process group; the child is reaped in the background.
     fn start(script: &str) -> u32 {
         let mut child = tokio::process::Command::new(&F.shell)
             .arg("-c")
@@ -741,7 +712,6 @@ mod tests {
         );
         assert!(!group_alive(pid));
         assert!(!path.exists());
-        // Nothing recorded: nothing to do.
         assert!(
             !end_recorded(&path, grace(), settle(), poll())
                 .await
@@ -770,8 +740,6 @@ mod tests {
         assert_eq!(looks, F.unreadable_looks + 1);
     }
 
-    /// A recorded process whose command line stays unreadable for the whole settle wait is not
-    /// taken for the recorded one: it is never signalled, and the record is removed.
     #[tokio::test]
     async fn a_process_that_stays_unreadable_is_never_signalled() {
         let dir = tempfile::tempdir().unwrap();
@@ -797,8 +765,6 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// Only an unreadable command line is read again: a pid that is gone, started at another
-    /// time, or runs something else is decided on the first look.
     #[tokio::test]
     async fn any_other_look_is_final_at_once() {
         let record = ProcessRecord::new(std::process::id(), F.stops_on_term.clone()).unwrap();
@@ -826,8 +792,6 @@ mod tests {
         let path = dir.path().join(&F.record);
         let unrelated = start(&F.unrelated);
         let now = recorded(unrelated, &F.unrelated).await;
-        // The record names this pid, but another process owned it: one started at another time,
-        // or one running something else.
         for record in [
             ProcessRecord {
                 start_time: now.start_time.saturating_sub(1),
@@ -851,10 +815,6 @@ mod tests {
         assert!(stop_group(unrelated, grace(), poll()).await);
     }
 
-    // -----------------------------------------------------------------------------------------
-    // What commands leave running
-    // -----------------------------------------------------------------------------------------
-
     fn place(dir: &Path) -> MarkPlace {
         MarkPlace {
             path: dir.join(&F.mark.file),
@@ -864,7 +824,6 @@ mod tests {
         }
     }
 
-    /// Process `pid` exists.
     #[expect(unsafe_code, reason = "libc::kill FFI call")]
     fn alive(pid: u32) -> bool {
         // SAFETY: signal 0 only checks that the process exists.
@@ -880,7 +839,6 @@ mod tests {
             .map(Pid::as_u32)
     }
 
-    /// Ends what a test left running, whatever happened.
     struct Leftovers(Vec<u32>);
 
     impl Drop for Leftovers {
@@ -923,7 +881,6 @@ mod tests {
         }
     }
 
-    /// Starts `command`; the child is reaped in the background.
     fn start_child(mut command: tokio::process::Command) -> u32 {
         let mut child = command.spawn().unwrap();
         let pid = child.id().unwrap();
@@ -968,11 +925,9 @@ mod tests {
         wait_until(|| !alive(left)).await;
         assert!(alive(alike), "the unmarked look-alike still runs");
         assert!(!place.path.exists());
-        // Nothing recorded: nothing to do.
         assert_eq!(place.end(grace(), poll()).await.unwrap(), Ending::default());
     }
 
-    /// A process marked by an earlier launch is not this launch's.
     #[tokio::test]
     async fn a_mark_of_an_earlier_launch_is_not_this_launchs() {
         let dir = tempfile::tempdir().unwrap();
@@ -986,8 +941,6 @@ mod tests {
         assert!(alive(left));
     }
 
-    /// A process that closed the mark file and dropped the variable carries no mark: it is left
-    /// running, and reported.
     #[tokio::test]
     async fn a_process_that_dropped_the_mark_is_left_running_and_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -1045,7 +998,6 @@ mod tests {
         wait_until(|| !alive(child)).await;
     }
 
-    /// A new mark is a new file with a new value; the prefix holds it open on the descriptor.
     #[test]
     fn a_mark_is_new_for_every_launch() {
         use std::os::unix::fs::MetadataExt as _;

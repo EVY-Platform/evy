@@ -12,7 +12,6 @@ use super::operational::millis;
 
 const TIMING_JSON: &str = include_str!("../../../../config/timing.json");
 
-/// The packaged timing.
 pub(crate) static PACKAGED: LazyLock<Timing> =
     LazyLock::new(|| super::defaults::embedded("config/timing.json", TIMING_JSON));
 
@@ -121,8 +120,6 @@ impl Timing {
             .collect()
     }
 
-    /// Positive durations, ordered polling bounds, restart delays that
-    /// fit and an intent timeout inside the approval timeout.
     pub(crate) fn validate(&self) -> Result<()> {
         let durations = [
             ("poll", self.poll),

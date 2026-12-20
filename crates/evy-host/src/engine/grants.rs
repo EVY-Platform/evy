@@ -57,7 +57,6 @@ impl From<rusqlite::Error> for StoreUnavailable {
     }
 }
 
-/// The host-issued id of a saved grant.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct GrantId(String);
 
@@ -73,14 +72,12 @@ impl From<String> for GrantId {
     }
 }
 
-/// A permission the owner asked EVY to remember after answering a question.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NewGrant {
     pub owner: String,
     pub host: String,
     /// The stable id of the account or connection; `None` for local work.
     pub account: Option<String>,
-    /// How the integration names that account, shown in the owner's list.
     pub account_label: Option<String>,
     pub category: Category,
     pub kind: Kind,
@@ -92,13 +89,11 @@ pub(crate) struct NewGrant {
     pub risk: Risk,
 }
 
-/// A grant in force, as the owner's list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SavedGrant {
     pub id: GrantId,
     pub grant: Grant,
     pub account_label: Option<String>,
-    /// When it was saved. It stops counting once the configured lifetime has passed.
     pub issued_at_ms: i64,
     pub expires_at_ms: i64,
 }
@@ -120,7 +115,6 @@ impl std::fmt::Debug for PermissionStore {
 }
 
 impl PermissionStore {
-    /// Open, or create, the host's permission store.
     pub(crate) fn open(
         layout: &DataLayout,
         settings: &PermissionSettings,
@@ -180,7 +174,6 @@ impl PermissionStore {
         &self.path
     }
 
-    /// The decision table version a dispatch must still be decided under.
     pub(crate) fn policy_version(&self) -> u32 {
         self.policy_version
     }
@@ -253,7 +246,6 @@ impl PermissionStore {
         Ok(ids.into_iter().map(GrantId).collect())
     }
 
-    /// The grants in force for `owner` on `host` at `now_ms`, oldest first.
     pub(crate) fn list(
         &self,
         owner: &str,
@@ -284,8 +276,6 @@ impl PermissionStore {
         Ok(out)
     }
 
-    /// The grants in force for `owner` on `host` at `now_ms`, as [`super::policy::decide`] takes
-    /// them.
     #[cfg(test)]
     pub(crate) fn lookup(
         &self,
@@ -298,7 +288,6 @@ impl PermissionStore {
             .collect())
     }
 
-    /// The owner's list of grants in force at `now_ms`, in plain words.
     pub(crate) fn views(
         &self,
         owner: &str,
@@ -378,8 +367,6 @@ impl PermissionStore {
     }
 }
 
-/// The grant `id` as [`super::policy::decide`] would see it at `now_ms`, or why it no longer
-/// counts.
 pub(super) fn grant_in(
     conn: &Connection,
     id: &str,
@@ -412,7 +399,6 @@ pub(super) fn grant_in(
     })
 }
 
-/// A grant that just stopped counting.
 struct Ended<'a> {
     id: &'a str,
     kind: Kind,
@@ -507,7 +493,6 @@ fn insert_grant(
     Ok(id)
 }
 
-/// Every constraint of a new grant names something real.
 fn valid(new: &NewGrant) -> bool {
     let named = |text: &str| !text.trim().is_empty();
     named(&new.owner)
@@ -523,7 +508,6 @@ fn valid(new: &NewGrant) -> bool {
         })
 }
 
-/// A `grants` row as stored.
 struct StoredGrant {
     id: String,
     owner: String,
@@ -639,7 +623,6 @@ pub(super) fn from_word<T: DeserializeOwned>(word: &str) -> anyhow::Result<T> {
         .with_context(|| format!("{word:?} is not a stored permission word"))
 }
 
-/// The numbered sections of a migration script, in order, starting at 1 with no gaps.
 fn migrations(script: &str) -> anyhow::Result<Vec<(u32, String)>> {
     let marker = &PERMISSION_STORE.migration_marker;
     let mut sections: Vec<(u32, String)> = Vec::new();
@@ -669,8 +652,6 @@ fn schema_version(conn: &Connection) -> rusqlite::Result<u32> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
 }
 
-/// Bring the schema up to the last migration, each in its own transaction. A newer schema is
-/// refused and left alone.
 fn migrate(conn: &mut Connection, script: &str) -> anyhow::Result<()> {
     let sections = migrations(script)?;
     let latest = sections.last().map_or(0, |(version, _)| *version);
@@ -708,7 +689,6 @@ fn create_private_file(path: &Path) -> anyhow::Result<()> {
     tighten(path)
 }
 
-/// The database and SQLite's side files beside it.
 pub(super) fn store_files(path: &Path) -> Vec<PathBuf> {
     let mut files = vec![path.to_path_buf()];
     for suffix in &PERMISSION_STORE.side_files {
@@ -719,7 +699,6 @@ pub(super) fn store_files(path: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Make the database and every side file that exists owner-only.
 fn tighten(path: &Path) -> anyhow::Result<()> {
     #[cfg(unix)]
     for file in store_files(path) {
@@ -756,11 +735,8 @@ pub(super) mod tests {
     #[serde(deny_unknown_fields)]
     pub(crate) struct Fixture {
         pub turn: TurnContext,
-        /// Operations, by name.
         pub operations: BTreeMap<String, Example>,
-        /// Grants, by name, as the owner would save them.
         pub grants: BTreeMap<String, FixtureGrant>,
-        /// The clock every test starts at.
         pub now_ms: i64,
         /// How long an answered question stays usable.
         pub answer_ms: i64,
@@ -771,11 +747,8 @@ pub(super) mod tests {
         /// How often a revocation races a claim.
         pub race_rounds: usize,
         pub migration: Migration,
-        /// Bytes that are not a SQLite database.
         pub corrupt: String,
-        /// Sentences the owner's history must show.
         pub history: Vec<Said>,
-        /// How grants read in the owner's list.
         pub views: Vec<Shown>,
     }
 
@@ -803,7 +776,6 @@ pub(super) mod tests {
     pub(crate) struct Migration {
         /// A later section, appended to the packaged script.
         pub next: String,
-        /// The table the later section adds.
         pub next_table: String,
         /// A later section whose second statement fails.
         pub broken: String,
@@ -819,7 +791,6 @@ pub(super) mod tests {
         pub source: Source,
         pub verdict: operations::Verdict,
         pub text: String,
-        /// Which answer required the check.
         #[serde(default)]
         pub check: Option<crate::engine::policy::CheckSource>,
     }
@@ -971,7 +942,6 @@ pub(super) mod tests {
         let latest = migrations(PERMISSIONS_SQL).unwrap().last().unwrap().0;
         drop(store);
 
-        // A failing migration leaves the schema and the rows as they were.
         let broken = format!("{PERMISSIONS_SQL}\n{}", FX.migration.broken);
         let err = PermissionStore::open_with(&path, &settings(), &broken).unwrap_err();
         assert!(err.to_string().contains("unavailable"), "{err}");
@@ -1169,9 +1139,6 @@ pub(super) mod tests {
         }
     }
 
-    /// A saved grant counts for the configured lifetime from when it was issued. Saving it
-    /// again while it is in force returns the same id. At the end of that lifetime the list
-    /// drops it, and saving it again records a new grant.
     #[test]
     fn grants_expire_after_their_configured_lifetime() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1236,8 +1203,6 @@ pub(super) mod tests {
         );
     }
 
-    /// Only grants still in force survive a restart; a revoked or disconnected one never comes
-    /// back.
     #[test]
     fn grants_restart_keeps_only_ongoing_grants() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1268,8 +1233,6 @@ pub(super) mod tests {
         );
     }
 
-    /// A read grant gives the policy no edit authority, and the store will not dispatch an edit
-    /// on it.
     #[test]
     fn grants_read_grant_never_authorizes_edit() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1299,8 +1262,6 @@ pub(super) mod tests {
         assert_eq!(refused(begun), Code::GrantMismatch);
     }
 
-    /// The chat database is untouched: no permission table is ever created in it, and its
-    /// contents are the same before and after the permission store is used.
     #[test]
     fn grants_leave_the_chat_store_untouched() {
         let tmp = tempfile::tempdir().unwrap();

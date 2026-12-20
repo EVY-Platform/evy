@@ -25,9 +25,7 @@ struct Violation {
 struct Policy {
     /// Macros whose literal arguments name a resource or Cargo metadata rather than a value.
     reference_macros: Vec<String>,
-    /// Constructors whose arguments are a duration.
     duration_calls: Vec<String>,
-    /// Calls whose argument is a queue capacity.
     capacity_calls: Vec<String>,
     /// GPUI length and colour constructors.
     ui_calls: Vec<String>,
@@ -35,7 +33,6 @@ struct Policy {
     ui_layout_steps: Vec<String>,
     /// GPUI scale-step helpers: a prefix, `_`, and a step such as `2`, `0p5` or `1p5`.
     ui_step_prefixes: Vec<String>,
-    /// Workspace directories holding handwritten sources.
     scanned_dirs: Vec<String>,
     skipped_dirs: Vec<String>,
     /// Besides `scheme://host` and IPv4 addresses, text that names a fixed destination.
@@ -378,7 +375,6 @@ fn policy(fixture: &serde_json::Value) -> Policy {
     serde_json::from_value(fixture["policy"].clone()).unwrap()
 }
 
-/// A checker for one language's sources.
 type Check<'a> = &'a dyn Fn(&str) -> Vec<Violation>;
 
 #[test]

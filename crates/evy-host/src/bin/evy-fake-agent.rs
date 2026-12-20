@@ -146,7 +146,6 @@ struct Agent {
     next_request: AtomicU64,
 }
 
-/// A permission request that was sent and may still be answered.
 struct Ask {
     id: Value,
     answer: oneshot::Receiver<Value>,
@@ -239,7 +238,6 @@ fn parse<T: DeserializeOwned>(message: &Value) -> Result<T, (i64, String)> {
         .map_err(|e| (RPC.codes.invalid_params, format!("Invalid params: {e}")))
 }
 
-/// Splits text into word chunks that concatenate back to the text.
 fn word_chunks(text: &str) -> Vec<&str> {
     text.split_inclusive(' ').collect()
 }
@@ -503,7 +501,6 @@ impl Agent {
             replies.echo(trimmed)
         };
 
-        // Stream the reply: a thought, the reply word by word, then usage.
         notify_update(
             &session_id,
             SessionUpdate::AgentThoughtChunk(text_chunk(&replies.thought)),
@@ -695,12 +692,10 @@ impl Agent {
                 serde_json::from_value(json!(name)).expect("fixture names a tool call status")
             };
             let ask = self.ask(self.permission_id(false), &usual(&p.tool_call));
-            // The card: an update for the very tool call the request is about.
             notify_update(
                 session_id,
                 SessionUpdate::ToolCall(ToolCall::new(p.tool_call.as_str(), p.title.as_str())),
             );
-            // A different tool that runs while the request waits.
             notify_update(
                 session_id,
                 SessionUpdate::ToolCall(
@@ -723,7 +718,6 @@ impl Agent {
         Some(reply)
     }
 
-    /// A fresh id for a request to the client: a number, or a string built from one.
     fn permission_id(&self, string_id: bool) -> Value {
         let n = self.next_request.fetch_add(1, Ordering::SeqCst);
         let permission = &FAKE.permission;
@@ -734,7 +728,6 @@ impl Agent {
         }
     }
 
-    /// Sends `request` under `id` and registers for its answer.
     fn ask(&self, id: Value, request: &RequestPermissionRequest) -> Ask {
         let (tx, answer) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id.to_string(), tx);
@@ -805,7 +798,6 @@ impl Agent {
         }
     }
 
-    /// Writes `<id>.json` atomically (temp file + rename).
     fn persist(&self, id: &str, messages: &[Message]) -> Result<(), (i64, String)> {
         let path = self.session_path(id);
         let tmp = path.with_extension(&FAKE.session_files.temp_extension);

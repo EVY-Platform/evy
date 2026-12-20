@@ -52,8 +52,6 @@ mod timing;
 mod processes;
 use timing::{Exceptions, TIMING, Timing};
 
-/// Scenario data and the live run's exceptions to the shared test waits
-/// (`config/fixtures/desktop/screenshots.json`).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -66,7 +64,6 @@ struct Fixture {
     peer_direct_addr: String,
     log_lines: LogLines,
     live: LiveFixture,
-    /// The model tag recorded on seeded turns.
     model: String,
 }
 
@@ -115,7 +112,6 @@ struct LiveFixture {
     timing: Exceptions,
 }
 
-/// `config/fixtures/host/recall.json`: the code planted on Pi and recalled on Hermes.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recall {
@@ -263,7 +259,6 @@ fn screenshots_dir() -> PathBuf {
         .join("screenshots")
 }
 
-/// The approvals directory under the repository root.
 fn approvals_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -272,10 +267,8 @@ fn approvals_dir() -> PathBuf {
         .join(&FX.approvals_dir)
 }
 
-/// Builds a scene's fixture state on top of the open window.
 type SceneFn = fn(&mut Scene) -> Result<()>;
 
-/// Everything a scene can poke: the open window, the root view, and the fabricated engine ends.
 struct Scene {
     cx: HeadlessAppContext,
     window: AnyWindowHandle,
@@ -320,7 +313,6 @@ impl Scene {
         self.cx.run_until_parked();
     }
 
-    /// Click an element of the window, as I would.
     fn click(&mut self, id: &str) -> Result<()> {
         let id = gpui::SharedString::from(id.to_string());
         self.cx.update_window(self.window, |_, window, cx| {
@@ -416,7 +408,6 @@ fn capture(build: SceneFn, w: f32, h: f32, path: &Path) -> Result<(u32, u32)> {
     save_png(&mut scene.cx, scene.window, path)
 }
 
-/// Settle the window, render it offscreen and write the PNG.
 fn save_png(
     cx: &mut HeadlessAppContext,
     window: AnyWindowHandle,
@@ -449,8 +440,6 @@ fn ready<T: 'static>(task: gpui::Task<T>) -> Result<T> {
     }
 }
 
-// ---- fixture data -------------------------------------------------------------------------------
-
 fn base_snapshot(store: &Store) -> HostSnapshot {
     let mut s = HostSnapshot::new(
         me(),
@@ -464,7 +453,6 @@ fn base_snapshot(store: &Store) -> HostSnapshot {
     s
 }
 
-/// A fully populated snapshot, as a host that has been up for a while would publish.
 fn rich_snapshot(store: &Store) -> HostSnapshot {
     let now = now_ms();
     let mut s = base_snapshot(store);
@@ -570,7 +558,6 @@ fn add_turn(
         .expect("append turn");
 }
 
-/// A sidebar's worth of chats, plus the ferry conversation with turns from both hosts.
 fn seed(store: &Store, ferry_turns: usize) {
     let now = now_ms();
     let min = 60_000;
@@ -703,9 +690,6 @@ fn log_lines(scene: &Scene) {
     }
 }
 
-// ---- scenes -------------------------------------------------------------------------------------
-
-/// First launch: no chats, runtime ready, the empty state.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "has the signature every scene function shares"
@@ -787,7 +771,6 @@ fn scene_scheduling(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-/// A reply streaming below stored turns (one of them synced from host B, answered by Hermes).
 fn scene_streaming(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
@@ -851,7 +834,6 @@ fn scene_reply_elsewhere(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-/// Debug panel open next to a finished conversation.
 fn scene_debug_open(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 3);
     let snapshot = rich_snapshot(&scene.store);
@@ -864,7 +846,6 @@ fn scene_debug_open(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-/// Hot-swap in progress: Pi → Hermes, Hermes starting, sending paused with a reason.
 fn scene_switching(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 2);
     let snapshot = rich_snapshot(&scene.store);
@@ -884,7 +865,6 @@ fn scene_switching(scene: &mut Scene) -> Result<()> {
     scene.send(Event::StoreChanged);
     scene.cx.run_until_parked();
     scene.open_conversation(ferry())?;
-    // A draft typed while waiting stays in the composer.
     let app = scene.app.clone();
     scene.cx.update_window(scene.window, |_, window, cx| {
         let composer = app.read(cx).chat().read(cx).composer().clone();
@@ -915,9 +895,6 @@ fn scene_fullscreen_debug(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-// ---- permission scenes --------------------------------------------------------------------------
-
-/// What a scene's question says and offers.
 struct Ask<'a> {
     request: &'a str,
     conversation: &'a str,
@@ -932,7 +909,6 @@ struct Ask<'a> {
     effect: &'a [(&'a str, &'a str)],
     details: String,
     choices: &'a [(OwnerDecision, &'a str)],
-    /// Seconds left to answer.
     secs_left: i64,
 }
 
@@ -972,7 +948,6 @@ impl Ask<'_> {
     }
 }
 
-/// The ferry chat open with EVY replying to `prompt` in it, and `questions` pending.
 fn asking_in_ferry(
     scene: &mut Scene,
     prompt: &str,
@@ -1100,7 +1075,6 @@ fn scene_approval_hermes_diff(scene: &mut Scene) -> Result<()> {
     scene.click("approval-details-toggle")
 }
 
-/// An email send with approve, remember and decline, and two more questions waiting.
 fn scene_approval_options(scene: &mut Scene) -> Result<()> {
     let send = Ask {
         request: "send-email",
@@ -1153,7 +1127,6 @@ fn scene_approval_options(scene: &mut Scene) -> Result<()> {
     )
 }
 
-/// A scheduled run asks in its own chat while I read the ferry chat.
 fn background_schedule(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 3);
     let quiz = "weekly-plan";
@@ -1226,7 +1199,6 @@ fn scene_approval_background_opened(scene: &mut Scene) -> Result<()> {
     scene.click("show-reply")
 }
 
-/// The permissions panel: two remembered permissions and the recent history.
 fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
     seed(&scene.store, 3);
     let snapshot = rich_snapshot(&scene.store);
@@ -1300,8 +1272,6 @@ fn scene_permissions_panel(scene: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-// ---- live scenes (EVY_LIVE=1) -------------------------------------------------------------------
-
 /// Two real engines started exactly as the app starts them (`Engine::start`: real Pi and Hermes
 /// adapters, the shared Ollama, real sync bound to fixed loopback ports and given each
 /// other's address), each rendered in its own offscreen window. Messages are typed into the real
@@ -1325,10 +1295,8 @@ mod live {
 
     use super::*;
 
-    /// The shared waits with the live run's exceptions.
     static T: LazyLock<Timing> = LazyLock::new(|| TIMING.except(&FX.live.timing));
 
-    /// One host: its window and the engine ends the scenes need.
     struct Live {
         name: &'static str,
         window: AnyWindowHandle,
@@ -1337,7 +1305,6 @@ mod live {
         snapshot: watch::Receiver<HostSnapshot>,
     }
 
-    /// A saved reply as the chat view renders it.
     struct Reply {
         text: String,
         runtime: RuntimeKind,
@@ -1360,7 +1327,6 @@ mod live {
             })
         }
 
-        /// Type `text` into the composer and press Enter.
         fn type_and_send(&self, cx: &mut HeadlessAppContext, text: &str) -> Result<()> {
             println!("screenshots: [{}] > {text}", self.name);
             let app = self.app.clone();
@@ -1409,7 +1375,6 @@ mod live {
             cx.run_until_parked();
         }
 
-        /// Idle, ready on `kind`, no switch.
         fn ready_on(&self, kind: RuntimeKind) -> bool {
             let s = self.snap();
             s.runtime.kind == kind
@@ -1452,7 +1417,6 @@ mod live {
             self.replies(cx).map_or(0, |r| r.len())
         }
 
-        /// The sidebar's turn count for `conversation`, once the list shows it.
         fn listed_turns(&self, cx: &mut HeadlessAppContext, conversation: &str) -> u64 {
             let app = self.app.clone();
             cx.update(|cx| {
@@ -1638,7 +1602,6 @@ mod live {
             a.connected() && b.connected()
         })?;
 
-        // 01: a real reply on Pi, in a new chat.
         a.type_and_send(cx, &RECALL.plant)?;
         wait(cx, "A's new chat opened", T.timeout(), |cx| {
             a.open_conversation(cx).is_some()
@@ -1649,7 +1612,6 @@ mod live {
         })?;
         a.capture(cx, &out.join("01-pi-reply.png"))?;
 
-        // 02: switching to Hermes (caught mid-switch when possible).
         a.commands
             .send(Command::SwitchRuntime(RuntimeKind::Hermes))?;
         // Prefer the Start step (Pi stopping, Hermes starting); Prepare is over in ~0.1 s.
@@ -1663,7 +1625,6 @@ mod live {
         println!("screenshots: switch step at capture: {caught:?}");
         a.capture(cx, &out.join("02-switching.png"))?;
 
-        // 03: the same chat continues on Hermes and recalls the code.
         wait(cx, "A ready on Hermes", T.live(), |_| {
             a.ready_on(RuntimeKind::Hermes)
         })?;
@@ -1686,21 +1647,18 @@ mod live {
         }
         a.capture(cx, &out.join("03-hermes-continues.png"))?;
 
-        // 04: the debug panel with real runtime, model, peer, store and log data.
         wait(cx, "store counts and model status", T.timeout(), |_| {
             let s = a.snap();
             s.counts.turns == 2 && s.model.runner.is_some()
         })?;
         a.set_debug_open(cx, true);
         a.capture(cx, &out.join("04-debug-panel.png"))?;
-        // The sections scroll: model and peers, then store, switch and the log, in two more shots.
         a.scroll_debug_sections(cx, 560.)?;
         a.capture(cx, &out.join("04b-debug-panel-scrolled.png"))?;
         a.scroll_debug_sections(cx, 2000.)?;
         a.capture(cx, &out.join("04c-debug-panel-bottom.png"))?;
         a.set_debug_open(cx, false);
 
-        // 05 + 06: B (Hermes) continues the synced chat; A shows B's reply tagged with its origin.
         wait(cx, "B lists the chat", T.sync(), |cx| {
             b.listed_turns(cx, &conv) == 2
         })?;

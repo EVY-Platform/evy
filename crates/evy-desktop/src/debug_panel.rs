@@ -145,8 +145,6 @@ impl DebugPanel {
         cx.notify();
     }
 
-    // ---- sections -------------------------------------------------------------------------------
-
     fn host_section(&self, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let ui = self.settings;
         let t = &ui.theme;
@@ -709,8 +707,6 @@ impl Render for DebugPanel {
             )
     }
 }
-
-// ---- building blocks ------------------------------------------------------------------------------
 
 fn or_dash(s: &str) -> String {
     if s.is_empty() {

@@ -27,7 +27,6 @@ use support::live::{
 use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
 
-/// `config/fixtures/host/live_pi.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -36,13 +35,11 @@ struct Fixture {
     dir_prefix: String,
     /// Imported history; `{code}` is the recall code.
     history: Vec<PastTurn>,
-    /// Replayed history text that must not appear in a reply.
     leak_markers: Vec<String>,
     /// Lines of an imported session file before any new turn.
     imported_lines: usize,
     profile: Profile,
     long_prompt: String,
-    /// Characters streamed before the test cancels.
     cancel_after_chars: usize,
     native: Native,
 }
@@ -53,7 +50,6 @@ struct PastTurn {
     turn_id: String,
     user: String,
     assistant: String,
-    /// How long ago the turn completed.
     age_ms: i64,
 }
 
@@ -134,12 +130,10 @@ impl Harness {
         (started.conn, started.info)
     }
 
-    /// Pi's processes: everything working inside this data folder.
     fn processes(&self) -> Vec<(u32, String)> {
         processes_under(&[self.dir.path().to_path_buf()])
     }
 
-    /// Graceful shutdown as the engine does it, then `stop`; asserts nothing is left.
     async fn finish(&self, conn: AcpConnection) {
         let t = Instant::now();
         conn.shutdown(TIMING.short_timeout()).await;
@@ -152,7 +146,6 @@ impl Harness {
         ferry_history()
     }
 
-    /// The session cwd the engine would use.
     fn cwd(&self) -> String {
         self.adapter.describe().session_cwd
     }
@@ -195,7 +188,6 @@ fn ferry_history() -> Vec<HistoryTurn> {
         .collect()
 }
 
-/// Sends a prompt and collects the reply text and the outcome.
 async fn ask(conn: &AcpConnection, session_id: &str, text: &str) -> (String, TurnOutcome) {
     let reply = collect_reply(conn, session_id, text).await;
     (reply.text, reply.outcome)
@@ -226,7 +218,6 @@ async fn import_and_load(h: &Harness, conn: &AcpConnection, session_id: &str) {
 
 fn assert_recalls_code(reply: &str) {
     assert!(reply.contains(&RECALL.code), "{reply:?}");
-    // Nothing from the replay leaked into the reply stream.
     for replayed in &FX.leak_markers {
         assert!(
             !reply.contains(replayed.as_str()),
@@ -255,7 +246,6 @@ async fn a_start_and_pong() {
     assert!(LIVE.pong.answered(&reply), "{reply:?}");
     assert!(conn.list_sessions().await.unwrap().contains(&sid));
 
-    // Config files are EVY-managed and in place, and they name the served model.
     let profile = &FX.profile;
     let agent = h.dir.path().join(&profile.dir);
     for f in [&profile.models, &profile.settings, &profile.system] {
@@ -315,11 +305,9 @@ async fn c_reimport_while_open_then_discard() {
     assert!(!listed.contains(&first), "{listed:?}");
     assert!(listed.contains(&second), "{listed:?}");
 
-    // The surviving session still answers.
     let (reply, outcome) = ask(&conn, &second, &LIVE.pong.prompt).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert!(LIVE.pong.answered(&reply), "{reply:?}");
-    // The discarded file did not come back.
     assert!(!h.adapter.import_path(&first).exists());
     h.finish(conn).await;
 }
@@ -331,7 +319,6 @@ async fn d_cancel_then_fresh_import() {
     let (conn, _) = h.prepare_and_start().await;
     let sid = conn.new_session(&h.cwd()).await.unwrap();
     let mut rx = conn.prompt(&sid, &FX.long_prompt);
-    // Wait until the answer is streaming, then cancel it.
     let mut partial = String::new();
     tokio::time::timeout(TIMING.live(), async {
         while partial.len() < FX.cancel_after_chars {
@@ -403,7 +390,6 @@ async fn f_stop_and_cleanup_leave_no_process() {
     eprintln!("cleanup: {:.2?}", t.elapsed());
     assert_eq!(h.processes(), vec![]);
 
-    // Start again over a possibly leftover process, then stop gracefully.
     let started = h.adapter.start(test_log().0).await.unwrap();
     let sid = started.conn.new_session(&h.cwd()).await.unwrap();
     assert!(!sid.is_empty());

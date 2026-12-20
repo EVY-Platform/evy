@@ -54,12 +54,10 @@ impl RuntimeKind {
             .expect("every runtime is named")
     }
 
-    /// Name shown in the UI (`labels` in `config/contracts/runtimes.json`).
     pub fn display_name(self) -> &'static str {
         &RUNTIMES.labels[&self]
     }
 
-    /// The other runtime.
     #[must_use]
     pub fn other(self) -> RuntimeKind {
         match self {
@@ -77,7 +75,6 @@ impl fmt::Display for RuntimeKind {
 
 impl std::str::FromStr for RuntimeKind {
     type Err = anyhow::Error;
-    /// Accepts a runtime id ([`RuntimeKind::as_str`]), case-insensitive.
     fn from_str(s: &str) -> Result<Self> {
         let wanted = s.trim().to_ascii_lowercase();
         match RuntimeKind::ALL
@@ -93,7 +90,6 @@ impl std::str::FromStr for RuntimeKind {
     }
 }
 
-/// A path as the UTF-8 text a template takes.
 pub(crate) fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("{} is not valid UTF-8", path.display()))
@@ -109,7 +105,6 @@ fn valid_session_id(session_id: &str, max_bytes: usize) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-/// One canonical turn handed to [`RuntimeAdapter::import_history`], in canonical order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryTurn {
     pub turn_id: String,
@@ -229,7 +224,6 @@ fn write_atomic_with(
     Ok(())
 }
 
-/// Static facts about an adapter, shown in the debug panel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeDescription {
     pub kind: RuntimeKind,
@@ -258,12 +252,10 @@ impl ProgressSink {
         }
     }
 
-    /// A sink that drops every step.
     pub fn discard() -> Self {
         ProgressSink { f: None }
     }
 
-    /// A sink plus the receiving end, for tests and for the engine loop.
     pub fn channel() -> (Self, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         (
@@ -287,7 +279,6 @@ impl fmt::Debug for ProgressSink {
     }
 }
 
-/// What [`RuntimeAdapter::start`] returns: a connected, initialized ACP connection.
 #[derive(Debug)]
 pub struct StartedRuntime {
     pub conn: AcpConnection,
@@ -298,14 +289,12 @@ pub struct StartedRuntime {
 pub trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
 
-    /// Install folder, command, session cwd, pinned versions.
     fn describe(&self) -> RuntimeDescription;
 
     /// Install the runtime if missing and write config files. Safe while another runtime is
     /// serving.
     async fn prepare(&self, progress: &ProgressSink) -> Result<()>;
 
-    /// Start the runtime's processes and return a connected, initialized ACP connection.
     async fn start(&self, log: LogSink) -> Result<StartedRuntime>;
 
     /// Create a brand-new native session holding `turns` under `session_id` (a fresh `evy-<uuid>`
@@ -329,7 +318,6 @@ pub trait RuntimeAdapter: Send + Sync {
 mod tests {
     use super::*;
 
-    /// `config/fixtures/host/runtime.json`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -339,14 +327,12 @@ mod tests {
         tool_history: ToolHistoryFixture,
     }
 
-    /// A turn that used tools, and what the importing runtime is given for it.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(crate) struct ToolHistoryFixture {
         pub turn: TurnBody,
         /// The request followed by the note about the turn's tool calls.
         pub user_text: String,
-        /// Tool activity that records nothing but a permission question.
         only_a_question: Vec<ToolActivity>,
         pub session_id: String,
         pub cwd: String,
@@ -361,7 +347,6 @@ mod tests {
         pub id: String,
     }
 
-    /// `tool_history` of the fixture, for the tests of each runtime's import format.
     pub(crate) fn tool_history() -> &'static ToolHistoryFixture {
         &FX.tool_history
     }
@@ -423,7 +408,6 @@ mod tests {
         assert_eq!(imported.user_text, f.user_text);
         assert!(imported.user_text.starts_with(&f.turn.user_text));
 
-        // Nothing is added for a turn without tool calls, or with only a permission question.
         for tool_activity in [Vec::new(), f.only_a_question.clone()] {
             let turn = TurnBody {
                 tool_activity,

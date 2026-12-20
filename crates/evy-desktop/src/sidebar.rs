@@ -19,7 +19,6 @@ use crate::format::relative_time;
 use crate::history::{self, Requests};
 use crate::settings::{AppAction, current};
 
-/// What the sidebar asks the root view to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
     NewChat,
@@ -74,13 +73,11 @@ impl Sidebar {
         self.selected.as_deref()
     }
 
-    /// Ask the engine for the list again (one read in flight at most; see `Requests`).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let generation = self.requests.request();
         self.dispatch(generation, cx);
     }
 
-    /// Send the read for `generation` (if any); see [`history::spawn_reads`].
     fn dispatch(&mut self, generation: Option<u64>, cx: &mut Context<Self>) {
         let Some(generation) = generation else {
             return;
@@ -116,7 +113,6 @@ impl Sidebar {
         done.follow_up
     }
 
-    /// Quitting: stop waiting for replies and ignore any that still come.
     pub fn set_closing(&mut self, cx: &mut Context<Self>) {
         self.requests.close();
         self.loading = None;
@@ -130,7 +126,6 @@ impl Sidebar {
         }
     }
 
-    /// The host's name and id from the snapshot. Another host id asks for the list again.
     pub fn set_host(&mut self, host_id: &str, name: &str, cx: &mut Context<Self>) {
         if self.host_name.as_ref() != name {
             self.host_name = name.to_string().into();

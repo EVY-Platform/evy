@@ -28,7 +28,6 @@ use serde_json::Value;
 
 use super::live::LIVE;
 
-/// One call the stand-in route received, in order.
 #[derive(Clone, Debug)]
 pub enum RouteCall {
     /// A `prepare` call (its whole body), what the route decided and, when it let the call
@@ -38,8 +37,9 @@ pub enum RouteCall {
         decision: String,
         operation: Option<String>,
     },
-    /// A `complete` call.
-    Complete { body: Value },
+    Complete {
+        body: Value,
+    },
 }
 
 /// One captured operation. Every field is a word: a runtime, its tool's name, decisions and

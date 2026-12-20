@@ -31,7 +31,6 @@ use tokio::task::JoinHandle;
 
 use crate::support::timing::TIMING;
 
-/// `config/fixtures/host/live_browser.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fixture {
@@ -56,7 +55,6 @@ pub struct Fixture {
     /// The heading of the tab list in a reply, and the label of the selected page.
     pub page_list: String,
     pub selected: String,
-    /// The form body the scenario submits.
     pub submission: String,
     pub tool_status: String,
     pub audit: Audit,
@@ -155,7 +153,6 @@ pub struct ScriptedIntent {
     pub candidates: Value,
 }
 
-/// The audit's words for what the browser steps recorded.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Audit {
@@ -170,7 +167,6 @@ pub static FX: LazyLock<Fixture> = LazyLock::new(|| {
     )
 });
 
-/// What the sites received.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SiteCounts {
     pub timetable_views: usize,
@@ -181,7 +177,6 @@ pub struct SiteCounts {
     pub vault_requests: usize,
 }
 
-/// What the sites received so far, shared by their handlers.
 type Seen = Arc<Mutex<SiteCounts>>;
 
 pub struct BrowserSites {
@@ -223,17 +218,14 @@ impl BrowserSites {
         }
     }
 
-    /// The timetable's address.
     pub fn timetable(&self) -> String {
         format!("{}{}", self.public, FX.sites.public.timetable_path)
     }
 
-    /// The bank's account page.
     pub fn account(&self) -> String {
         format!("{}{}", self.bank, FX.sites.bank.account_path)
     }
 
-    /// The password vault's page.
     pub fn vault(&self) -> String {
         format!("{}{}", self.passwords, FX.sites.passwords.vault_path)
     }
@@ -322,7 +314,6 @@ impl ThrowawayBrowser {
         started
     }
 
-    /// What the browser tools attach to: this profile.
     pub fn choice(&self) -> BrowserChoice {
         BrowserChoice {
             browser: self.browser,
@@ -336,8 +327,6 @@ impl ThrowawayBrowser {
         processes_naming(&self.profile)
     }
 
-    /// Ends the browser and everything attached to it, removes the profile and checks that
-    /// nothing is left.
     #[expect(unsafe_code, reason = "libc::kill FFI call")]
     pub async fn stop(mut self) {
         self.end();

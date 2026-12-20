@@ -51,7 +51,6 @@ pub(crate) enum Change {
     Status(ScheduleStatus),
 }
 
-/// How one runtime reaches the tool server and proves which runtime it is.
 #[derive(Clone)]
 pub(crate) struct ToolEndpoint {
     url: String,
@@ -67,7 +66,6 @@ impl ToolEndpoint {
         format!("{} {}", MCP.authorization_scheme, self.token)
     }
 
-    /// The server's name in the runtime profiles.
     pub(crate) fn server_name(&self) -> &str {
         &MCP.server_name
     }
@@ -78,7 +76,6 @@ impl ToolEndpoint {
         Self::from_fixture("current")
     }
 
-    /// The same endpoint after a restart rotated its credential.
     #[cfg(test)]
     pub(crate) fn rotated_fixture() -> Self {
         Self::from_fixture("rotated")
@@ -179,7 +176,6 @@ impl ToolServer {
         ))
     }
 
-    /// The MCP endpoint of `runtime`: the bound loopback listener, with its MCP credential.
     pub(crate) fn endpoint(&self, runtime: RuntimeKind) -> ToolEndpoint {
         ToolEndpoint {
             url: mcp_url(self.local).into(),
@@ -187,8 +183,6 @@ impl ToolServer {
         }
     }
 
-    /// The permission route of `runtime`'s gate: the same listener, with the adapter credential
-    /// of `runtime`.
     pub(crate) fn permission_endpoint(&self, runtime: RuntimeKind) -> PermissionEndpoint {
         PermissionEndpoint::new(
             permission_url(self.local).into(),
@@ -210,7 +204,6 @@ struct Tokens {
 }
 
 impl Tokens {
-    /// New random credentials, one per runtime.
     fn fresh() -> Tokens {
         Tokens {
             pi: Uuid::new_v4().simple().to_string(),

@@ -27,7 +27,6 @@ fail() {
     exit 1
 }
 
-# The value of the first `NAME: value` line in ci.yml, without surrounding quotes.
 pin() {
     local value
     value=$(sed -n "s/^ *$1: *//p" "$CI" | sed -e 's/^"//' -e 's/"$//' -e 1q)
@@ -67,8 +66,6 @@ run() {
 passed() {
     [ "$(cat "$OUT/$1.status" 2>/dev/null)" = pass ]
 }
-
-# ---------------------------------------------------------------- checks
 
 python_env() {
     [ -x "$VENV/bin/python" ] || uv venv --python "$python_version" "$VENV"
@@ -129,8 +126,6 @@ diff_cover() {
         --compare-branch "$base" --fail-under "$changed_floor"
 }
 
-# ---------------------------------------------------------------- groups
-
 # No Cargo build: every check at once.
 group_quick() {
     run prek prek run --all-files --show-diff-on-failure &
@@ -160,8 +155,6 @@ group_coverage() {
     run coverage coverage
     if [ "$changed" = 1 ]; then run diff-cover diff_cover; fi
 }
-
-# ---------------------------------------------------------------- main
 
 changed=0
 while [ $# -gt 0 ]; do

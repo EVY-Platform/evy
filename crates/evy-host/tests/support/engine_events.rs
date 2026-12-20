@@ -4,7 +4,6 @@
 use evy_host::api::{ChunkKind, Event};
 use evy_host::runtime::RuntimeKind;
 
-/// A finished (or failed) turn as the UI saw it.
 #[derive(Debug)]
 pub struct TurnReply {
     pub conversation_id: String,
@@ -12,9 +11,7 @@ pub struct TurnReply {
     pub turn_id: Option<String>,
     pub error: Option<String>,
     pub cancelled: bool,
-    /// Message chunks, concatenated.
     pub text: String,
-    /// Number of thought chunks.
     pub thoughts: usize,
 }
 
@@ -62,7 +59,6 @@ impl TurnReply {
         };
         match events.last() {
             Some(Event::TurnFinished { turn_id, .. }) => {
-                // The id announced at the start is the id the turn was saved under.
                 assert_eq!(
                     *turn_id, started_id,
                     "TurnFinished must carry the id TurnStarted announced"
@@ -86,7 +82,6 @@ pub fn is_admission(e: &Event) -> bool {
     matches!(e, Event::TurnStarted { .. } | Event::TurnFailed { .. })
 }
 
-/// The end (`TurnFinished` or `TurnFailed`) of a turn in `conversation_id`.
 pub fn is_turn_end(e: &Event, conversation_id: &str) -> bool {
     match e {
         Event::TurnFinished {
@@ -99,7 +94,6 @@ pub fn is_turn_end(e: &Event, conversation_id: &str) -> bool {
     }
 }
 
-/// A message chunk of `conversation_id`.
 pub fn is_message_chunk(e: &Event, conversation_id: &str) -> bool {
     matches!(e, Event::Chunk { conversation_id: c, kind: ChunkKind::Message, .. } if c == conversation_id)
 }

@@ -20,11 +20,6 @@ use crate::runtime::{RuntimeDescription, RuntimeKind};
 use crate::schedule::Occurrence;
 use crate::store::StoreCounts;
 
-// ---------------------------------------------------------------------------------------------
-// Commands and events
-// ---------------------------------------------------------------------------------------------
-
-/// UI → engine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// `None` starts a new conversation (its id is announced by `Event::TurnStarted`).
@@ -39,7 +34,6 @@ pub enum Command {
         text: String,
         selections: Vec<PromptSelection>,
     },
-    /// Cancel the active turn, if any.
     CancelTurn,
     /// Hot-swap the runtime. A no-op if it is already selected; refused while another switch runs.
     SwitchRuntime(RuntimeKind),
@@ -50,7 +44,10 @@ pub enum Command {
     /// Remove a peer from the allowlist and close its connection.
     RemovePeer(String),
     /// Answer the missed-run question for one schedule version: one catch-up run, or none.
-    ResolveMissed { version: String, run: bool },
+    ResolveMissed {
+        version: String,
+        run: bool,
+    },
     /// My answer to one pending permission question. Stale or unknown keys are ignored.
     ResolvePermission {
         request: ApprovalKey,
@@ -59,7 +56,9 @@ pub enum Command {
     /// Withdraw a permission I asked EVY to remember. Takes effect before the next access.
     /// Answered with [`Event::GrantRevoked`]: a confirmed withdrawal removes the grant even if
     /// the rest of the list cannot be refreshed.
-    RevokeGrant { grant: String },
+    RevokeGrant {
+        grant: String,
+    },
     /// Graceful shutdown; `EngineHandle::done` resolves when it has fully finished.
     Shutdown,
 }
@@ -71,7 +70,6 @@ pub enum ChunkKind {
     Thought,
 }
 
-/// Engine → UI.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Event {
     /// A prompt I sent was admitted, or a scheduled prompt (`scheduled`) reached the runtime.
@@ -132,10 +130,6 @@ pub struct ToolActivity {
     pub output: Option<serde_json::Value>,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Saved history
-// ---------------------------------------------------------------------------------------------
-
 /// Where the engine answers one [`HistoryRequest`]. `Err` is a message for the view; the details
 /// go to the host log.
 pub type Reply<T> = oneshot::Sender<Result<T, String>>;
@@ -157,7 +151,6 @@ pub enum HistoryRequest {
     },
 }
 
-/// One row of the chat list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConversationSummary {
     pub id: String,
@@ -168,7 +161,6 @@ pub struct ConversationSummary {
     pub turn_count: u64,
 }
 
-/// A saved chat as the chat view shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConversationHistory {
     pub conversation_id: String,
@@ -178,7 +170,6 @@ pub struct ConversationHistory {
     pub turns: Vec<ConversationTurn>,
 }
 
-/// One saved turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConversationTurn {
     pub id: String,
@@ -187,7 +178,6 @@ pub struct ConversationTurn {
     pub user_text: String,
     pub assistant_text: String,
     pub runtime: RuntimeKind,
-    /// A schedule ran it, not a message I sent.
     pub scheduled: bool,
     pub tool_activity: Vec<ToolActivity>,
 }
@@ -205,10 +195,6 @@ pub struct MissedSchedule {
     pub capped: bool,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Permissions
-// ---------------------------------------------------------------------------------------------
-
 /// Names one pending question. Issued by the engine; the UI only echoes it back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ApprovalKey(pub String);
@@ -217,14 +203,12 @@ pub struct ApprovalKey(pub String);
 /// in `Debug` by label only.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptSelection {
-    /// The name shown to me.
     pub label: String,
     /// Verified host of the service.
     pub domain: Option<String>,
     /// Canonical identity of the exact item, when the selection is that specific.
     pub document: Option<String>,
     pub account: Option<String>,
-    /// The exact payment terms of a selected offer.
     pub terms: Option<PromptTerms>,
 }
 
@@ -271,7 +255,6 @@ pub enum ApprovalRisk {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OwnerDecision {
-    /// Allow this one operation.
     Approve,
     /// Allow it and remember the permission for this subject and kind. Never offered at high risk.
     Remember,
@@ -279,7 +262,6 @@ pub enum OwnerDecision {
     Decline,
 }
 
-/// One button of a pending question, in display order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ApprovalChoice {
     pub decision: OwnerDecision,
@@ -303,7 +285,6 @@ pub struct ApprovalView {
     pub request: ApprovalKey,
     pub conversation_id: String,
     pub runtime: RuntimeKind,
-    /// A schedule started the turn that asks.
     pub scheduled: bool,
     pub kind: ApprovalKind,
     pub risk: ApprovalRisk,
@@ -311,13 +292,10 @@ pub struct ApprovalView {
     pub category: String,
     /// What `OwnerDecision::Remember` would keep, in plain words; `None` when nothing may be kept.
     pub remembers: Option<String>,
-    /// The question in everyday language.
     #[serde(skip)]
     pub question: String,
-    /// Why EVY asks and what the answer covers.
     #[serde(skip)]
     pub explanation: String,
-    /// The exact effect: who, what and how much.
     pub effect: Vec<ApprovalFact>,
     /// Runtime name, command or diff. Inert text, shown on demand.
     #[serde(skip)]
@@ -352,7 +330,6 @@ impl fmt::Debug for ApprovalView {
     }
 }
 
-/// A permission I asked EVY to remember on this host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GrantView {
     pub id: String,
@@ -375,15 +352,16 @@ pub enum RevokeOutcome {
     /// It was in force and is withdrawn. Operations still waiting on it were invalidated in that
     /// same commit.
     Revoked,
-    /// It was already gone.
     Absent,
     /// The withdrawal did not commit. The permission may still be in force.
-    Failed { message: String },
-    /// The withdrawal committed, then the list of permissions could not be read.
-    RefreshFailed { message: String },
+    Failed {
+        message: String,
+    },
+    RefreshFailed {
+        message: String,
+    },
 }
 
-/// What became of one protected operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditOutcome {
@@ -412,10 +390,6 @@ pub struct AuditView {
     /// EVY's own classifier added this check; the decision table alone would not have asked.
     pub added_by_evy: bool,
 }
-
-// ---------------------------------------------------------------------------------------------
-// Logging
-// ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -493,20 +467,17 @@ impl LogSink {
         }
     }
 
-    /// A sink plus its receiving end.
     pub fn channel() -> (Self, mpsc::UnboundedReceiver<LogLine>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (LogSink::new(tx), rx)
     }
 
-    /// Drops every line.
     pub fn discard() -> Self {
         LogSink {
             target: LogTarget::Discard,
         }
     }
 
-    /// Prints every line to stderr (handy in tests: `cargo test -- --nocapture`).
     pub fn stderr() -> Self {
         LogSink {
             target: LogTarget::Stderr,
@@ -557,10 +528,6 @@ impl fmt::Debug for LogSink {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Snapshot
-// ---------------------------------------------------------------------------------------------
-
 /// Position in the last scheduling comparison, before peer acknowledgement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ScheduleRank {
@@ -597,9 +564,7 @@ pub struct HostSnapshot {
     /// Every unresolved permission question, oldest first, bounded by the configured limit. A
     /// watch receiver can skip updates, so each snapshot carries the whole list.
     pub pending_approvals: Vec<ApprovalView>,
-    /// The permissions I asked EVY to remember on this host.
     pub grants: Vec<GrantView>,
-    /// Whether EVY's local classifier is scoring each step beside the decision table.
     pub classifier: ClassifierStatus,
 }
 
@@ -608,7 +573,6 @@ pub struct HostSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
 #[serde(tag = "state", content = "detail", rename_all = "snake_case")]
 pub enum ClassifierStatus {
-    /// Loading at host start.
     #[default]
     Starting,
     Ready,
@@ -617,7 +581,6 @@ pub enum ClassifierStatus {
 }
 
 impl HostSnapshot {
-    /// Initial snapshot before anything has started: runtime `Stopped`, model `Checking`, no peers.
     pub fn new(
         host_id: impl Into<String>,
         name: impl Into<String>,
@@ -646,7 +609,6 @@ impl HostSnapshot {
         }
     }
 
-    /// Whether the composer may send: runtime `Ready`, no switch draining, no active turn.
     pub fn can_send(&self) -> bool {
         self.runtime.state == RuntimeState::Ready && self.active_turn.is_none()
     }
@@ -679,7 +641,6 @@ pub struct RuntimeStatus {
     /// Context window use from the last `usage_update`.
     pub context_used: Option<u64>,
     pub context_size: Option<u64>,
-    /// Duration of the last completed turn.
     pub last_turn_ms: Option<u64>,
     /// Supervised restarts since the last successful start or `RestartRuntime`.
     pub restart_count: u32,
@@ -728,7 +689,6 @@ pub enum RuntimeState {
     },
 }
 
-/// The shared local Ollama service.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModelStatus {
     /// e.g. `http://127.0.0.1:11434`.
@@ -752,7 +712,6 @@ pub struct ModelStatus {
 }
 
 impl ModelStatus {
-    /// Checking `model` at `origin`; nothing known yet.
     pub fn new(origin: &OllamaOrigin, model: impl Into<String>) -> Self {
         ModelStatus {
             endpoint: origin.base(),
@@ -767,7 +726,6 @@ impl ModelStatus {
         }
     }
 
-    /// The status a host on `settings` starts with.
     pub fn for_settings(settings: &Settings) -> Self {
         let model = settings.model();
         ModelStatus::new(model.ollama(), model.id())
@@ -781,7 +739,6 @@ impl ModelStatus {
 }
 
 impl Default for ModelStatus {
-    /// Packaged defaults.
     fn default() -> Self {
         ModelStatus::for_settings(&Settings::defaults())
     }
@@ -790,7 +747,6 @@ impl Default for ModelStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize)]
 #[serde(tag = "state", content = "detail", rename_all = "snake_case")]
 pub enum ModelState {
-    /// Looking for a running Ollama.
     #[default]
     Checking,
     /// Spawned `ollama serve`, waiting for `/api/version`.
@@ -806,7 +762,6 @@ pub enum ModelState {
     Failed(String),
 }
 
-/// One allowlisted peer host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PeerStatus {
     /// Peer host ID (Iroh public key, hex).
@@ -892,7 +847,6 @@ pub struct ActiveTurn {
     pub started_at_ms: i64,
     /// `CancelTurn` was received and the engine is waiting for the runtime to stop.
     pub cancelling: bool,
-    /// A schedule started this turn, not a message from me.
     pub scheduled: bool,
 }
 
@@ -902,7 +856,6 @@ mod tests {
 
     use super::*;
 
-    /// `config/fixtures/host/api.json`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -942,7 +895,6 @@ mod tests {
         host_id: String,
         name: String,
         data_dir: String,
-        /// An agent origin on another machine.
         remote_origin: String,
     }
 
@@ -1003,12 +955,9 @@ mod tests {
         assert_eq!(s.model.state, ModelState::Checking);
         assert!(!s.can_send());
         assert_eq!(s.app_version, crate::APP_VERSION);
-        // The snapshot serializes (debug dumps).
         serde_json::to_string(&s).unwrap();
     }
 
-    /// The model status says whether EVY can read what I ask for: only once the model is ready
-    /// on this machine, never with a model elsewhere.
     #[test]
     fn model_status_reads_requests_only_when_ready_on_this_machine() {
         let mut local = ModelStatus::default();

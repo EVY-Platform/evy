@@ -90,11 +90,9 @@ struct Permission {
     cancelled: String,
     /// The tool kind of the fake agent's request, as logged.
     kind: String,
-    /// An option id the fake agent never offers.
     not_offered: String,
     /// A pending limit that lets two requests wait together.
     raised_cap: usize,
-    /// How often the decision is raced against the prompt's final response.
     race_rounds: u32,
     /// Each round the decision waits this much longer than in the one before, so that the
     /// rounds sweep from deciding first to deciding after the prompt ended.
@@ -153,7 +151,6 @@ struct LateReply {
     shell: Vec<String>,
     script: String,
     session: String,
-    /// The drain window the test configures.
     #[serde(rename = "drain_ms", deserialize_with = "millis")]
     drain: Duration,
     #[serde(rename = "within_ms", deserialize_with = "millis")]
@@ -233,7 +230,6 @@ async fn collect(mut rx: mpsc::UnboundedReceiver<TurnEvent>) -> (Vec<TurnEvent>,
     loop {
         match timeout(t(), rx.recv()).await.expect("stream stalled") {
             Some(TurnEvent::Done(outcome)) => {
-                // Nothing follows Done, and the stream then ends.
                 let after = timeout(t(), rx.recv()).await.expect("stream not closed");
                 assert_eq!(after, None, "an event followed Done");
                 return (events, outcome);
@@ -348,7 +344,6 @@ async fn prompt_streams_chunks_then_done_last() {
         "{events:?}"
     );
 
-    // A second prompt in the same session gets its own stream.
     let (events, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.again)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert_eq!(message_text(&events), FAKE.replies.echo(&FX.prompts.again));
@@ -368,7 +363,6 @@ async fn cancel_yields_cancelled() {
     let (_, outcome) = collect(rx).await;
     assert_eq!(outcome, TurnOutcome::Cancelled);
 
-    // The connection is still usable.
     let (events, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.after_cancel)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert_eq!(
@@ -589,8 +583,6 @@ async fn prompt_error_fails_the_turn() {
     a.conn.shutdown(t()).await;
 }
 
-/// Reads the stream up to the next permission request and returns it with the events before
-/// it. The prompt ending first is a failure.
 async fn next_request(
     rx: &mut mpsc::UnboundedReceiver<TurnEvent>,
 ) -> (Vec<TurnEvent>, PermissionRequest) {
@@ -627,7 +619,6 @@ fn withdrawn(events: &[TurnEvent]) -> Vec<&RequestKey> {
         .collect()
 }
 
-/// The fake agent's reply after one request: the exact outcome and one response.
 fn answered_once(outcome: &str) -> String {
     FAKE.replies.permission(outcome, 1)
 }
@@ -682,7 +673,6 @@ fn assert_logs_are_sanitized(lines: &[LogLine]) {
     }
 }
 
-/// Every choice reaches the fake agent once, preserving the request id's wire type.
 #[tokio::test]
 async fn permission_replies_reach_the_agent_exactly_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -759,7 +749,6 @@ async fn permission_double_resolve_sends_one_answer() {
         message_text(&events),
         answered_once(&FAKE.replies.permission_selected(&FAKE.permission.allow.id))
     );
-    // After its prompt ended the request is simply gone.
     assert_eq!(
         a.conn.resolve_permission(key, allow),
         Err(ResolveError::PromptEnded)
@@ -838,7 +827,6 @@ async fn permission_requests_over_the_cap_cancel_the_prompt() {
     })
     .await;
 
-    // The connection is still usable.
     let (events, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.after_cancel)).await;
     assert_eq!(outcome, TurnOutcome::EndTurn);
     assert_eq!(
@@ -848,7 +836,6 @@ async fn permission_requests_over_the_cap_cancel_the_prompt() {
     a.conn.shutdown(t()).await;
 }
 
-/// With a configured cap of two, two requests wait together and each gets its own answer.
 #[tokio::test]
 async fn permission_two_requests_within_a_raised_cap() {
     let settings = evy_host::config::Settings::defaults_with(|o| {
@@ -865,7 +852,6 @@ async fn permission_two_requests_within_a_raised_cap() {
     assert_ne!(first.key, second.key);
     assert_eq!(first.tool_call_id, p.tool_call);
     assert_eq!(second.tool_call_id, p.second_tool_call);
-    // Answered in the other order than they were asked.
     a.conn
         .resolve_permission(&second.key, PermissionReply::Selected(p.reject.id.clone()))
         .unwrap();
@@ -985,8 +971,6 @@ async fn permission_withdrawn_when_the_agent_disconnects() {
     a.conn.shutdown(t()).await;
 }
 
-/// `cancel` answers what waits in that session without granting, and the next prompt in the
-/// session asks afresh.
 #[tokio::test]
 async fn permission_cancel_retires_the_waiting_request() {
     let dir = tempfile::tempdir().unwrap();
@@ -1156,7 +1140,6 @@ async fn child_exit_mid_prompt_fails_turn_and_resolves_closed() {
         .unwrap();
     assert_eq!(reason, again);
 
-    // Everything after the close fails fast.
     let (_, outcome) = collect(a.conn.prompt(&sid, &FX.prompts.hi)).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
     assert!(a.conn.new_session(&FX.cwd).await.is_err());
@@ -1230,7 +1213,6 @@ async fn spawn_fails_cleanly() {
     );
 }
 
-/// A configured initialize timeout bounds how long a silent agent can stall a spawn.
 #[tokio::test]
 async fn configured_initialize_timeout_bounds_a_silent_agent() {
     let (log, _logs) = LogSink::channel();

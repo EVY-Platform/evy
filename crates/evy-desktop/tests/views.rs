@@ -39,8 +39,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 mod history_support;
 use history_support::{Asked, FakeHistory};
 
-/// Test data: host ids, shutdown timings, pointer positions and settings overrides
-/// (`config/fixtures/desktop/views.json`).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -52,7 +50,6 @@ struct Fixture {
     theme_override: serde_json::Value,
     /// Bindings placed before the packaged ones, one set per OS.
     remapped_keys: PerOs<RemappedKeys>,
-    /// Permission questions, grants and history.
     approval: ApprovalFixture,
 }
 
@@ -146,7 +143,6 @@ impl Harness {
         self.events.send(event).unwrap();
     }
 
-    /// A prompt I sent was admitted as `turn_id` (the id it is saved and finished under).
     fn start_user_turn(
         &self,
         conversation_id: &str,
@@ -170,7 +166,6 @@ impl Harness {
         });
     }
 
-    /// A schedule run started in `conversation_id` as `turn_id`.
     fn scheduled_start(&self, conversation_id: &str, turn_id: &str, text: &str) {
         self.send(Event::TurnStarted {
             conversation_id: conversation_id.into(),
@@ -213,7 +208,6 @@ fn open_app(
     open_app_with_fit_probe(cx, snapshot, None)
 }
 
-/// The first binding of `action` in settings parsed for one OS.
 fn binding(settings: &'static DesktopSettings, action: AppAction) -> &'static str {
     settings
         .keybindings
@@ -224,7 +218,6 @@ fn binding(settings: &'static DesktopSettings, action: AppAction) -> &'static st
         .as_str()
 }
 
-/// Every packaged binding of `action`, in declaration order.
 fn packaged_bindings(action: AppAction) -> Vec<&'static str> {
     desktop()
         .keybindings
@@ -245,7 +238,6 @@ fn settings_with(os: Os, adjust: impl FnOnce(&mut serde_json::Value)) -> &'stati
     Box::leak(Box::new(settings))
 }
 
-/// Merge `patch` into `doc`, object by object.
 fn merge(doc: &mut serde_json::Value, patch: &serde_json::Value) {
     match (doc, patch) {
         (serde_json::Value::Object(doc), serde_json::Value::Object(patch)) => {
@@ -304,7 +296,6 @@ fn open_app_with_settings<'a>(
     open_app_inner(cx, snapshot, fit_requests, settings, false)
 }
 
-/// Like [`open_app`], with the history responder holding every request from the start.
 fn open_app_holding_history(
     cx: &mut TestAppContext,
     snapshot: HostSnapshot,
@@ -433,7 +424,6 @@ fn chat<R>(
     app.read_with(cx, |a, cx| f(a.chat().read(cx)))
 }
 
-/// `c1` ("Ferry plans", one turn of mine: "hi" / "hello"), open, with nothing held.
 fn open_ferry_plans(fx: &Harness, cx: &mut VisualTestContext) {
     add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
     add_turn(
@@ -472,7 +462,6 @@ fn click(cx: &mut VisualTestContext, id: &str) {
     cx.run_until_parked();
 }
 
-/// Short text summary of the rows, for readable assertions.
 fn summary(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|r| match r {
@@ -517,7 +506,6 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     });
     cx.run_until_parked();
 
-    // A turn for the same conversation arrives from host B mid-stream.
     add_turn(
         &fx.store,
         peer(),
@@ -540,7 +528,6 @@ fn synced_turn_for_the_open_conversation_appears_once_above_the_streaming_reply(
     ];
     assert_eq!(summary(&rows(&app, cx)), expected);
 
-    // A second StoreChanged (e.g. the sync cursor moved) changes nothing.
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
     assert_eq!(summary(&rows(&app, cx)), expected);
@@ -606,7 +593,6 @@ fn a_peer_rename_relabels_the_open_chat_without_rereading_it(cx: &mut TestAppCon
         RuntimeKind::Hermes,
         3_000,
     );
-    // Peer counters move (an outbound sync, a dial retry): the rows stay as they are.
     fx.set_snapshot(|s| {
         s.peers[0].records_sent += 1;
         s.peers[0].last_error = Some("timed out".into());
@@ -614,7 +600,6 @@ fn a_peer_rename_relabels_the_open_chat_without_rereading_it(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(summary(&rows(&app, cx)), before);
 
-    // The peer's name changes: the tag follows, from the turns already loaded.
     fx.set_snapshot(|s| s.peers[0].name = Some("Laptop".into()));
     cx.run_until_parked();
     assert_eq!(
@@ -636,7 +621,6 @@ fn quitting_sends_shutdown_and_the_window_stays_until_done_resolves(cx: &mut Tes
     let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
     assert_eq!(status.as_ref(), "Closing…");
 
-    // Closing the window is refused while the engine shuts down, and Shutdown is not resent.
     assert!(!cx.simulate_close());
     cx.simulate_keystrokes(quit[0]);
     assert!(fx.commands().is_empty());
@@ -703,7 +687,6 @@ fn enter_sends_the_prompt_and_clears_the_composer(cx: &mut TestAppContext) {
     );
     assert_eq!(composer_text(&app, cx), "");
 
-    // Whitespace only sends nothing.
     cx.simulate_input("   ");
     cx.simulate_keystrokes("enter");
     assert!(fx.commands().is_empty());
@@ -756,7 +739,6 @@ fn chunks_stream_into_the_active_reply_of_a_new_chat(cx: &mut TestAppContext) {
     let title = app.read_with(cx, |a, cx| a.chat().read(cx).title());
     assert_eq!(title.as_ref(), "tell me a story");
 
-    // Chunks for another conversation are ignored by this reply.
     fx.send(Event::Chunk {
         conversation_id: "other".into(),
         kind: ChunkKind::Message,
@@ -831,7 +813,6 @@ fn many_chunks_concatenate_and_a_hidden_chat_keeps_its_stream(cx: &mut TestAppCo
         ]
     );
 
-    // The next turn belongs to a chat that is not open. Its chunks must not touch this one.
     let mut hidden = String::new();
     fx.start_user_turn(
         "hidden",
@@ -911,7 +892,6 @@ fn turn_finished_replaces_the_streaming_text_with_the_stored_turn(cx: &mut TestA
     });
     cx.run_until_parked();
     assert_eq!(summary(&rows(&app, cx)), vec!["me: ping", "evy[Pi]: pong"]);
-    // The sidebar picked the new conversation up and selects it.
     app.read_with(cx, |a, cx| {
         let sidebar = a.sidebar().read(cx);
         assert_eq!(sidebar.conversations().len(), 1);
@@ -928,7 +908,6 @@ fn a_late_finish_for_an_earlier_turn_keeps_the_current_stream(cx: &mut TestAppCo
     fx.start_user_turn("c9", "t-current", "ping", RuntimeKind::Pi);
     fx.send(message("c9", "po"));
     cx.run_until_parked();
-    // An earlier turn of the same chat finishes late: the stream is not that turn.
     fx.send(finished("c9", "t-earlier"));
     cx.run_until_parked();
     assert_eq!(summary(&rows(&app, cx)), vec!["me: ping", "streaming: po"]);
@@ -995,7 +974,6 @@ fn cmd_d_toggles_the_debug_panel(cx: &mut TestAppContext) {
     assert!(app.read_with(cx, |a, _| a.debug_open()));
     cx.simulate_keystrokes(toggle);
     assert!(!app.read_with(cx, |a, _| a.debug_open()));
-    // The header button does the same.
     click(cx, "toggle-debug");
     assert!(app.read_with(cx, |a, _| a.debug_open()));
 }
@@ -1003,7 +981,6 @@ fn cmd_d_toggles_the_debug_panel(cx: &mut TestAppContext) {
 #[gpui::test]
 fn clicking_hermes_sends_switch_runtime(cx: &mut TestAppContext) {
     let (_app, cx, mut fx) = open_app(cx, ready_snapshot());
-    // The selected runtime is a no-op.
     click(cx, "runtime-pi");
     assert!(fx.commands().is_empty());
     click(cx, "runtime-hermes");
@@ -1028,13 +1005,11 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     let status = app.read_with(cx, |a, cx| a.chat().read(cx).status_line());
     assert_eq!(status.as_ref(), "Preparing Pi: checking the Pi install…");
 
-    // Typing still works (a draft), but Enter does not send it.
     cx.simulate_input("draft");
     cx.simulate_keystrokes("enter");
     assert!(fx.commands().is_empty());
     assert_eq!(composer_text(&app, cx), "draft");
 
-    // A switch in progress explains itself.
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Draining;
         s.switch = Some(SwitchStatus {
@@ -1058,7 +1033,6 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     cx.run_until_parked();
     assert!(reason(&app, cx).is_some());
 
-    // Ready: the draft sends.
     fx.set_snapshot(|s| s.runtime.state = RuntimeState::Ready);
     cx.run_until_parked();
     assert_eq!(reason(&app, cx), None);
@@ -1075,8 +1049,6 @@ fn the_composer_is_disabled_with_a_reason_unless_the_runtime_is_ready(cx: &mut T
     );
 }
 
-/// When EVY's own second look at each step could not start, the status line says its rules
-/// decide alone; while it starts or once it runs, nothing is added.
 #[gpui::test]
 fn the_status_line_says_when_evy_checks_steps_with_its_rules_alone(cx: &mut TestAppContext) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
@@ -1135,10 +1107,8 @@ fn the_window_asks_for_the_chat_list_before_the_runtime_is_ready(cx: &mut TestAp
         step: "checking the Pi install…".into(),
     };
     let (app, cx, fx) = open_app_holding_history(cx, preparing);
-    // Asked at once; New chat stays empty and nothing else is read.
     assert_eq!(fx.history.held(), vec![Asked::List]);
     assert_eq!(open_conversation(&app, cx), None);
-    // The window stays responsive while the reply is outstanding.
     cx.simulate_input("draft");
     assert_eq!(composer_text(&app, cx), "draft");
     add_conversation(&fx.store, me(), "c1", "Ferry plans", 1_000);
@@ -1172,7 +1142,6 @@ fn store_changed_refreshes_the_sidebar(cx: &mut TestAppContext) {
     assert!(titles(&app, cx).is_empty());
     add_conversation(&fx.store, me(), "c1", "Older", 1_000);
     add_conversation(&fx.store, peer(), "c2", "Synced from B", 5_000);
-    // Nothing changes until the engine says so.
     assert!(titles(&app, cx).is_empty());
     fx.send(Event::StoreChanged);
     cx.run_until_parked();
@@ -1193,7 +1162,6 @@ fn debug_panel_commands_and_log_cap(cx: &mut TestAppContext) {
         Some(me())
     );
 
-    // Add peer: a bad ID is refused with a reason; a good one is sent and the input clears.
     cx.update(|window, cx| {
         let delta = gpui::ScrollDelta::Pixels(point(px(FX.debug_scroll.x), px(FX.debug_scroll.y)));
         window.scroll("debug-sections", delta, cx);
@@ -1278,7 +1246,6 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
     assert!(has(cx, "show-reply"));
     assert!(app.read_with(cx, |a, cx| a.sidebar().read(cx).conversations().is_empty()));
 
-    // It keeps streaming meanwhile; a switch now waits for it to finish.
     fx.send(Event::Chunk {
         conversation_id: "new1".into(),
         kind: ChunkKind::Message,
@@ -1309,7 +1276,6 @@ fn leaving_a_new_chat_mid_reply_offers_a_way_back_to_it_and_its_stop_button(
     click(cx, "stop");
     assert_eq!(fx.commands(), vec![Command::CancelTurn]);
 
-    // Once the reply has stopped there is nothing to go back to.
     fx.send(Event::TurnFailed {
         conversation_id: "new1".into(),
         error: "Stopped.".into(),
@@ -1341,7 +1307,6 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     click(cx, "send");
     assert!(fx.commands().is_empty());
 
-    // The first reply streams untouched.
     fx.start_user_turn("c1", "t2", "first", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c1".into(),
@@ -1354,7 +1319,6 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
         vec!["me: hi", "evy[Pi]: hello", "me: first", "streaming: One"]
     );
 
-    // It finishes: the kept draft sends.
     add_turn(
         &fx.store,
         me(),
@@ -1379,7 +1343,6 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
         }]
     );
 
-    // Refused before it started: I can send again.
     fx.send(Event::TurnFailed {
         conversation_id: "c1".into(),
         error: "EVY is getting ready. Try again in a moment.".into(),
@@ -1390,8 +1353,6 @@ fn a_second_send_waits_for_the_first_reply_and_keeps_its_draft(cx: &mut TestAppC
     cx.simulate_keystrokes("enter");
     assert_eq!(fx.commands().len(), 1);
 
-    // The engine goes away before answering: the composer stops waiting for a reply and says why
-    // it stays off.
     let reason = |app: &Entity<AppView>, cx: &mut VisualTestContext| {
         app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
     };
@@ -1518,7 +1479,6 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
         app.read_with(cx, |a, cx| a.chat().read(cx).disabled_reason())
     };
 
-    // Not ready: the draft stays, and becoming ready does not think a send is in flight.
     cx.simulate_input("draft");
     cx.simulate_keystrokes("enter");
     assert!(fx.commands().is_empty());
@@ -1534,7 +1494,6 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
         }]
     );
 
-    // Refused before the reply starts.
     fx.send(Event::TurnFailed {
         conversation_id: "c-refused".into(),
         error: "EVY is getting ready. Try again in a moment.".into(),
@@ -1546,7 +1505,6 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert_eq!(fx.commands().len(), 1);
 
-    // Cancel after the reply has started.
     fx.start_user_turn("c-cancel", "t-cancel-2", "second", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
@@ -1572,7 +1530,6 @@ fn the_sending_flag_clears_however_a_send_ends(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert_eq!(fx.commands().len(), 1);
 
-    // The engine goes away mid-reply, on the chat that is open.
     fx.start_user_turn("c-cancel", "t-cancel-3", "third", RuntimeKind::Pi);
     fx.send(Event::Chunk {
         conversation_id: "c-cancel".into(),
@@ -1653,7 +1610,6 @@ fn show_reply_after_the_hidden_reply_finishes_or_fails(cx: &mut TestAppContext) 
         vec!["me: plan my week", "evy[Pi]: Monday: gym"]
     );
 
-    // A later reply fails while this chat is not on screen.
     click(cx, "new-chat");
     cx.simulate_input("and Thursday");
     cx.simulate_keystrokes("enter");
@@ -1923,8 +1879,6 @@ fn double_click_on_blank_transcript_requests_fit(cx: &mut TestAppContext) {
     );
 }
 
-// ---- installed settings ---------------------------------------------------------------------------
-
 /// The quads painted exactly over an element, in scaled pixels.
 fn quads_over(cx: &mut VisualTestContext, id: &str) -> Vec<gpui::Quad> {
     let id = gpui::SharedString::from(id.to_string());
@@ -1957,16 +1911,11 @@ fn scale(cx: &mut VisualTestContext) -> f32 {
     cx.update(|window, _| window.scale_factor())
 }
 
-/// What one window shows of the theme's shared values.
 #[derive(Debug, PartialEq)]
 struct Painted {
-    /// Corner radius of the "New chat" row (sidebar) and the debug toggle (chat header).
     medium_radii: [f32; 2],
-    /// Border width of "New chat", the composer, the debug panel header and the divider line.
     borders: [f32; 4],
-    /// The "New chat" row's side margin and the space above the composer.
     md_steps: [f32; 2],
-    /// Line boxes of small text: the sidebar host name and the composer hint.
     small_text: [f32; 2],
 }
 
@@ -2031,8 +1980,6 @@ fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.5
 }
 
-/// One radius, one spacing step, one text size and the border width, changed once in the theme,
-/// restyle the sidebar, the chat and the debug panel alike.
 #[gpui::test]
 fn a_theme_override_restyles_every_view(
     packaged: &mut TestAppContext,
@@ -2073,7 +2020,6 @@ fn a_theme_override_restyles_every_view(
     assert_ne!(desktop().theme.radii.medium, settings.theme.radii.medium);
     assert_ne!(desktop().theme.border_width, settings.theme.border_width);
     assert_ne!(desktop().theme.spacing.md, settings.theme.spacing.md);
-    // Small text grows in proportion to its size wherever it is used.
     let ratio = settings.theme.text.small.as_f32() / desktop().theme.text.small.as_f32();
     for (b, a) in before.small_text.iter().zip(after.small_text) {
         assert!((a / b - ratio).abs() < 0.05, "{before:?} -> {after:?}");
@@ -2147,8 +2093,6 @@ fn remapped_bindings(cx: &mut TestAppContext, os: Os) {
     assert_eq!(open_conversation(&app, cx), None, "{os:?}");
 }
 
-// ---- permission questions -------------------------------------------------------------------------
-
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalFixture {
@@ -2187,7 +2131,6 @@ struct ChoiceFixture {
     label: String,
 }
 
-/// Text with control and invisible characters, and how the question shows it.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ControlFixture {
@@ -2202,10 +2145,8 @@ struct ControlFixture {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LongFixture {
-    /// One line of a long diff, repeated `lines` times.
     line: String,
     lines: usize,
-    /// How many times the message fact repeats its sentence.
     message_repeats: usize,
 }
 
@@ -2241,7 +2182,6 @@ fn key(name: &str) -> ApprovalKey {
     ApprovalKey(name.into())
 }
 
-/// The packaged question: send an email, medium risk, approve, remember or decline.
 fn question(request: &str, conversation: &str) -> ApprovalView {
     let a = ap();
     ApprovalView {
@@ -2310,7 +2250,6 @@ fn prompt(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Option<ApprovalP
     app.read_with(cx, |app, cx| app.chat().read(cx).approval_prompt())
 }
 
-/// Let the question on screen take clicks (it ignores them for the arm delay after it appears).
 fn arm(cx: &mut VisualTestContext) {
     cx.executor()
         .advance_clock(desktop().chat.approval.arm_delay);
@@ -2333,7 +2272,6 @@ fn visible(cx: &mut VisualTestContext, id: &str) -> bool {
     })
 }
 
-/// Scroll an element to its end.
 fn scroll_down(cx: &mut VisualTestContext, id: &str) {
     let id = gpui::SharedString::from(id.to_string());
     cx.update(|window, cx| {
@@ -2363,7 +2301,6 @@ fn resolve(request: &str, decision: OwnerDecision) -> Command {
     }
 }
 
-/// Open the stored trip chat, send the prompt and let its turn start: EVY is replying there.
 fn replying_in_trip(app: &Entity<AppView>, cx: &mut VisualTestContext, fx: &mut Harness) {
     let a = ap();
     add_conversation(&fx.store, me(), &a.conversation, "Trip", 1_000);
@@ -2418,13 +2355,11 @@ fn approval_after_turn_events_shows_the_exact_effect_above_the_composer(cx: &mut
     assert_eq!(shown.more, 0);
     assert!(!shown.scheduled && !shown.expired && shown.answered.is_none());
     assert!(shown.remaining.ends_with("left"), "{}", shown.remaining);
-    // Details stay folded until I ask for them.
     assert!(!shown.details_open);
     assert!(!has(cx, "approval-details"));
     click(cx, "approval-details-toggle");
     assert!(has(cx, "approval-details"));
 
-    // The question sits between the messages and the composer; Stop stays in the composer.
     let card = element_bounds(cx, "approval");
     let composer = element_bounds(cx, "composer");
     assert!(
@@ -2432,7 +2367,6 @@ fn approval_after_turn_events_shows_the_exact_effect_above_the_composer(cx: &mut
         "{card:?} above {composer:?}"
     );
     assert!(has(cx, "stop"));
-    // The transcript is unchanged.
     assert_eq!(
         summary(&rows(&app, cx)),
         vec![format!("me: {}", a.prompt), "streaming: ".to_string()]
@@ -2481,7 +2415,6 @@ fn approval_for_a_hidden_chat_is_announced_in_the_background_link(cx: &mut TestA
     ask(&fx, vec![scheduled]);
     cx.run_until_parked();
 
-    // Not drawn in the wrong chat: the link to the hidden reply says EVY is asking.
     assert_eq!(prompt(&app, cx), None);
     assert!(!has(cx, "approval"));
     assert_eq!(label(cx, "show-reply").as_deref(), Some("Answer EVY"));
@@ -2520,7 +2453,6 @@ fn approval_shows_the_oldest_of_several_questions_with_a_count(cx: &mut TestAppC
     arm(cx);
     click(cx, &choice("q1", OwnerDecision::Approve));
     assert_eq!(fx.commands(), vec![resolve("q1", OwnerDecision::Approve)]);
-    // The engine takes the first away: the next oldest follows, armed afresh.
     ask(&fx, vec![second, third]);
     cx.run_until_parked();
     let shown = prompt(&app, cx).unwrap();
@@ -2569,7 +2501,6 @@ fn approval_repeat_clicks_send_one_answer_until_a_snapshot_resolves_it(cx: &mut 
     assert!(fx.commands().is_empty());
     assert!(disabled(cx, &approve));
 
-    // Resolved: the question goes away.
     ask(&fx, Vec::new());
     cx.run_until_parked();
     assert_eq!(prompt(&app, cx), None);
@@ -2636,7 +2567,6 @@ fn approval_stop_while_a_question_waits_cancels_the_turn_without_answering(
     assert!(fx.commands().is_empty());
 }
 
-/// Move keyboard focus through the window until it reaches `id`.
 fn focus(cx: &mut VisualTestContext, id: &str) {
     let target = gpui::SharedString::from(id.to_string());
     for _ in 0..ap().focus_attempts {
@@ -2666,7 +2596,6 @@ fn approval_replaced_while_its_button_has_focus_cannot_be_answered_by_a_stale_pr
     focus(cx, &old);
     let old_bounds = element_bounds(cx, &old);
 
-    // The engine withdraws q1 and asks q2 in its place.
     let mut next = question("q2", &a.conversation);
     next.question = a.second_question.clone();
     ask(&fx, vec![next]);
@@ -2681,7 +2610,6 @@ fn approval_replaced_while_its_button_has_focus_cannot_be_answered_by_a_stale_pr
         Some(false),
         "focus does not move to the new question's button"
     );
-    // The keys that would have pressed the old button, and a click where it was.
     cx.simulate_keystrokes("enter");
     cx.simulate_keystrokes("space");
     cx.simulate_click(old_bounds.center(), gpui::Modifiers::default());
@@ -2712,7 +2640,6 @@ fn approval_enter_in_the_composer_never_answers(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&app, cx), "yes, send it");
     assert_eq!(prompt(&app, cx).unwrap().answered, None);
 
-    // Even with nothing running, Enter sends a prompt, not an answer.
     fx.set_snapshot(|s| {
         s.runtime.state = RuntimeState::Ready;
         s.active_turn = None;
@@ -2856,7 +2783,6 @@ fn approval_delivery_failure_is_shown_without_a_retry(cx: &mut TestAppContext) {
     ask(&fx, vec![question("q1", &a.conversation)]);
     cx.run_until_parked();
     arm(cx);
-    // The engine's command channel closed.
     drop(std::mem::replace(
         &mut fx.commands,
         mpsc::unbounded_channel().1,
@@ -2881,7 +2807,6 @@ fn approval_clears_when_the_engine_stops(cx: &mut TestAppContext) {
     ask(&fx, vec![question("q1", &a.conversation)]);
     cx.run_until_parked();
     assert!(prompt(&app, cx).is_some());
-    // The event stream ends: nothing can take an answer any more.
     fx.events = mpsc::unbounded_channel().0;
     cx.run_until_parked();
     assert_eq!(prompt(&app, cx), None);
@@ -2989,7 +2914,6 @@ fn approval_history_tells_declined_completed_and_uncertain_apart(cx: &mut TestAp
             Some(expected.as_str()),
             "outcome {i}"
         );
-        // A check EVY added on its own is marked; the table's are not.
         assert_eq!(
             has(cx, &format!("history-{i}-added")),
             lines[i].added_by_evy,
@@ -3156,8 +3080,6 @@ fn approval_history_read_leaves_stop_responsive(cx: &mut TestAppContext) {
     assert_eq!(fx.history.held(), vec![Asked::Permissions]);
 }
 
-// ---- history ordering (held replies) ------------------------------------------------------------
-
 fn title(app: &Entity<AppView>, cx: &mut VisualTestContext) -> String {
     chat(app, cx, |c| c.title().to_string())
 }
@@ -3174,7 +3096,6 @@ fn open(id: &str) -> Asked {
     Asked::Open(id.into())
 }
 
-/// Two saved chats, `a` ("Alpha") and `b` ("Beta"), one turn each, listed in the sidebar.
 fn seed_two_chats(fx: &Harness, cx: &mut VisualTestContext) {
     add_conversation(&fx.store, me(), "a", "Alpha", 1_000);
     add_turn(
@@ -3202,7 +3123,6 @@ fn seed_two_chats(fx: &Harness, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// Hold A's read, open B, then answer A (`fail`: with an error): B shows none of it.
 fn a_stale_reply_for_a_never_reaches_b(cx: &mut TestAppContext, fail: bool) {
     let (app, cx, fx) = open_app(cx, ready_snapshot());
     seed_two_chats(&fx, cx);
@@ -3226,7 +3146,6 @@ fn a_stale_reply_for_a_never_reaches_b(cx: &mut TestAppContext, fail: bool) {
     assert!(rows(&app, cx).is_empty(), "A's turns never reach B");
     assert_ne!(title(&app, cx), "Alpha");
     assert_eq!(load_error(&app, cx), None, "A's error never reaches B");
-    // B is read next.
     assert_eq!(fx.history.held(), vec![open("b")]);
 
     fx.history.release();
@@ -3370,7 +3289,6 @@ fn a_scheduled_run_filtered_from_history_retires_its_pending_pair(cx: &mut TestA
     fx.history.hold();
     fx.history.take_asked();
 
-    // A schedule run streams and finishes while its start's read is out.
     fx.scheduled_start("c1", "ts-a", "daily summary");
     fx.send(message("c1", "Summary from A"));
     fx.send(finished("c1", "ts-a"));
@@ -3449,7 +3367,6 @@ fn a_failed_refresh_keeps_the_rows_and_the_next_read_clears_the_error(cx: &mut T
     );
     assert!(fx.history.held().is_empty(), "no automatic retry");
 
-    // The next change reads again and recovers.
     add_turn(
         &fx.store,
         me(),
@@ -3496,7 +3413,6 @@ fn a_failed_partial_outlives_refreshes_and_late_replies(cx: &mut TestAppContext)
     ];
     assert_eq!(summary(&rows(&app, cx)), failed);
 
-    // The start's read answers late, then a refresh reads again.
     fx.history.release_first(&open("c1"));
     cx.run_until_parked();
     assert_eq!(summary(&rows(&app, cx)), failed);

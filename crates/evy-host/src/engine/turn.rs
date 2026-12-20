@@ -42,7 +42,6 @@ use crate::runtime::{HistoryTurn, RuntimeAdapter, RuntimeKind};
 use crate::store::{RuntimeSession, Store};
 use crate::tools::Change;
 
-/// The active turn (at most one per host).
 pub(super) struct Turn {
     pub conversation_id: String,
     /// Allocated at admission; `TurnStarted`, the committed `TurnBody` and `TurnFinished` share it.
@@ -54,9 +53,7 @@ pub(super) struct Turn {
     pub started_at_ms: i64,
     /// Ordered canonical turn IDs at admission.
     pub base: Vec<String>,
-    /// `CancelTurn` was received.
     pub cancelling: bool,
-    /// Message text received so far.
     pub reply: String,
     pub phase: TurnPhase,
     pub generation: u64,
@@ -64,14 +61,13 @@ pub(super) struct Turn {
     pub tool_activity: Vec<ToolActivity>,
     /// The latest schedule change made in this turn (tool and arguments) with its result.
     pub last_change: Option<((Change, String), serde_json::Value)>,
-    /// Gate calls, questions and native requests of this turn.
     pub approvals: Approvals,
 }
 
 pub(super) enum TurnPhase {
-    /// The [`SessionJob`] with this operation id is running.
-    Session { op: u64 },
-    /// The prompt was sent.
+    Session {
+        op: u64,
+    },
     Streaming {
         session_id: String,
         stream: mpsc::UnboundedReceiver<TurnEvent>,
@@ -79,7 +75,6 @@ pub(super) enum TurnPhase {
 }
 
 impl Turn {
-    /// The `TurnStarted` for this turn, carrying the id its record is saved under.
     fn started_event(&self) -> Event {
         Event::TurnStarted {
             conversation_id: self.conversation_id.clone(),
@@ -100,7 +95,6 @@ impl Turn {
         }
     }
 
-    /// What the loop waits on for this turn: its stream, and the gates waiting for an answer.
     pub fn watch(
         &mut self,
     ) -> (
@@ -115,16 +109,9 @@ impl Turn {
     }
 }
 
-/// How a turn ended.
 pub(super) enum TurnEnd {
-    /// The commit transaction is done.
-    Committed {
-        turn_id: String,
-    },
-    Failed {
-        error: String,
-        cancelled: bool,
-    },
+    Committed { turn_id: String },
+    Failed { error: String, cancelled: bool },
 }
 
 /// What to do before prompting (see the table in the module docs).
@@ -162,10 +149,8 @@ pub(super) fn plan_session(
     }
 }
 
-/// The native session is ready to be prompted.
 pub(super) struct SessionReady {
     pub session_id: String,
-    /// A previously mapped session that was discarded.
     pub discarded: Option<String>,
 }
 
@@ -272,7 +257,6 @@ impl SessionJob {
 }
 
 impl Core {
-    /// Why a prompt cannot be admitted right now (user-facing), if it cannot.
     pub(super) fn admission_error(&self) -> Option<String> {
         if self.closing.is_some() {
             return Some("EVY is closing.".to_owned());
@@ -718,7 +702,6 @@ impl Core {
     }
 }
 
-/// How a stopped turn ends: with the approval state's reason when it stopped it.
 fn stopped(error: Option<String>) -> TurnEnd {
     match error {
         Some(error) => TurnEnd::Failed {
@@ -807,7 +790,6 @@ mod tests {
                 old: Some(s1.into())
             }
         );
-        // A dirty row with no committed turns (first turn cancelled): a fresh session.
         assert_eq!(
             plan_session(Some(&row(s1, &[], true)), &[], &loaded),
             SessionPlan::New {

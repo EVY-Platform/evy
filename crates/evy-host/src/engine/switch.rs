@@ -22,13 +22,11 @@ use crate::record::now_ms;
 use crate::runtime::{ProgressSink, RuntimeKind, StartedRuntime};
 use crate::store::settings_keys;
 
-/// The switch in progress.
 pub(super) struct Switch {
     pub from: RuntimeKind,
     pub to: RuntimeKind,
     pub step: SwitchStep,
     pub started_at_ms: i64,
-    /// Operation id of the Prepare task.
     pub prepare_op: u64,
     /// Why the switch is rolling back; published by [`Switch::ended`].
     pub error: Option<String>,
@@ -227,7 +225,6 @@ impl Core {
         self.check_model_context();
     }
 
-    /// Stop the target (and its connection, if it started), then restart the previous runtime.
     fn roll_back(
         &mut self,
         target_conn: Option<std::sync::Arc<crate::acp::AcpConnection>>,

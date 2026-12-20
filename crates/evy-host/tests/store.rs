@@ -24,21 +24,18 @@ use tokio::sync::broadcast::error::TryRecvError;
 #[path = "support/integrity.rs"]
 mod integrity;
 
-/// `config/fixtures/host/store.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
     identity: Identity,
     origins: Origins,
     turn: TurnFixture,
-    /// Hex digits of a history hash.
     history_hash_hex_len: usize,
     subscribe_capacity: usize,
     merge: Merge,
     faults: Faults,
 }
 
-/// Generated logs for the merge property.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Merge {
@@ -95,7 +92,6 @@ static FX: LazyLock<Fixture> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../config/fixtures/host/store.json")).unwrap()
 });
 
-/// The two origins.
 fn a() -> &'static str {
     &FX.origins.a
 }
@@ -265,7 +261,6 @@ fn projections_match_records() {
     let s = open(tmp.path());
     append_conv(&s, a(), &conv("c1", 100));
     append_turn(&s, a(), &turn("t1", "c1", 110));
-    // Remote records project the same way.
     assert_eq!(
         s.insert_remote(&conv_record(b(), 1, &conv("c2", 200)))
             .unwrap(),
@@ -358,7 +353,6 @@ fn insert_remote_outcomes() {
     assert_eq!(s.cursors().unwrap().get(b()), Some(&3));
     assert_eq!(s.turn_ids("c1").unwrap(), ids(&["t1", "t2"]));
 
-    // A malformed remote record is an error and stores nothing.
     let mut bad = turn_record(b(), 4, &turn("t3", "c1", 30));
     bad.id = "not-t3".into();
     assert!(s.insert_remote(&bad).is_err());
@@ -409,7 +403,6 @@ fn records_after_pages_by_seq() {
     assert_eq!(s.records_after(a(), 0, usize::MAX).unwrap().len(), 10);
     assert_eq!(s.records_after(b(), 0, 100).unwrap().len(), 1);
     assert!(s.records_after("unknown", 0, 100).unwrap().is_empty());
-    // Pages carry the exact stored records.
     assert_eq!(page2[0].turn().unwrap(), turn("t3", "c1", 13));
     integrity::assert_intact(&db_path(tmp.path()));
 }
@@ -514,12 +507,10 @@ fn runtime_session_put_dirty_read() {
     assert_eq!(dirty.session_id, "evy-1");
     assert_eq!(dirty.seen_hash, clean.seen_hash);
 
-    // Marking a missing row is a no-op.
     s.mark_runtime_session_dirty("c9", RuntimeKind::Hermes)
         .unwrap();
     assert_eq!(s.runtime_session("c9", RuntimeKind::Hermes).unwrap(), None);
 
-    // Put replaces the row.
     let replaced = RuntimeSession {
         dirty: false,
         ..session("c1", RuntimeKind::Pi, "evy-2")
@@ -562,7 +553,6 @@ fn reopening_keeps_everything() {
             .session_id,
         "evy-h"
     );
-    // Appends continue the sequence.
     assert_eq!(append_turn(&s, a(), &turn("t3", "c1", 30)).seq, 3);
     integrity::assert_intact(&db_path(tmp.path()));
 }
@@ -579,7 +569,6 @@ fn conversation_updated_at_follows_latest_turn() {
     let rows = s.conversations().unwrap();
     assert_eq!((rows[0].id.as_str(), rows[0].updated_at_ms), ("c1", 300));
 
-    // An older turn (synced late) does not move updated_at backwards.
     s.insert_remote(&turn_record(b(), 1, &turn("t0", "c1", 150)))
         .unwrap();
     assert_eq!(s.conversation("c1").unwrap().unwrap().updated_at_ms, 300);
@@ -720,7 +709,6 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
         }
     );
 
-    // Second turn in the same conversation, no conversation record.
     let mut t2 = turn("t2", "c1", 120);
     t2.parent_turn_id = Some("t1".into());
     let records = s
@@ -730,7 +718,6 @@ fn commit_turn_writes_conversation_turn_and_clean_session_atomically() {
     let row = s.runtime_session("c1", RuntimeKind::Pi).unwrap().unwrap();
     assert!(!row.dirty);
     assert_eq!(row.seen_hash, Store::history_hash(&ids(&["t1", "t2"])));
-    // The other runtime's row is untouched (it has none).
     assert_eq!(s.runtime_session("c1", RuntimeKind::Hermes).unwrap(), None);
     integrity::assert_intact(&db_path(tmp.path()));
 }
@@ -843,7 +830,6 @@ fn commit_turn_failure_leaves_no_partial_rows() {
     assert_eq!(s.runtime_session("c1", RuntimeKind::Pi).unwrap(), None);
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 
-    // Once the fault is gone, the same commit succeeds with seq 1.
     db.execute_batch(&FX.faults.clear_fail_turns).unwrap();
     let records = s
         .commit_turn(
@@ -948,7 +934,6 @@ fn a_new_runtime_identity_invalidates_only_that_runtimes_sessions() {
     assert!(dirty(RuntimeKind::Pi));
     assert!(!dirty(RuntimeKind::Hermes));
     assert_eq!(store.get_setting(key).unwrap().as_deref(), Some(current));
-    // Unchanged on the next start.
     assert!(
         !store
             .reconcile_runtime_identity(RuntimeKind::Pi, key, current, legacy)
@@ -956,7 +941,6 @@ fn a_new_runtime_identity_invalidates_only_that_runtimes_sessions() {
     );
 }
 
-/// A first launch with an override invalidates sessions cached before identities were recorded.
 #[test]
 fn a_first_launch_with_an_override_invalidates_legacy_sessions() {
     let f = &FX.identity;

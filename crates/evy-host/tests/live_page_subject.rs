@@ -24,7 +24,6 @@ use serde::Deserialize;
 mod support;
 use support::live::{percentile, unload_model};
 
-/// `config/fixtures/host/page_subjects.json`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
@@ -102,7 +101,6 @@ async fn live_page_subjects() {
         split.as_deref().unwrap_or("all")
     );
 
-    // Cold: unload the model, then time one naming.
     unload_model(&settings).await;
     let warm_up = &FX.warm_up;
     let cold = bench::name_page(&settings, &warm_up.address, warm_up.title.as_deref())

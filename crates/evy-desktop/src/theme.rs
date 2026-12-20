@@ -7,7 +7,6 @@ use gpui_kit::component::Theme;
 
 use crate::settings::{ThemeSettings, current};
 
-/// The shared styles of this app's installed settings.
 pub fn theme(cx: &App) -> &'static ThemeSettings {
     &current(cx).theme
 }

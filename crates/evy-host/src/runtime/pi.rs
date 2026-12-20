@@ -90,7 +90,6 @@ pub struct PiAdapter {
     acp: AcpSettings,
     installer: Installer,
     tools: Option<ToolEndpoint>,
-    /// The native tool groups the settings enable.
     groups: Vec<ToolGroup>,
     /// The permission route the gate asks; without one no native tool is activated.
     gate: Option<GateEndpoint>,
@@ -100,7 +99,6 @@ pub struct PiAdapter {
     /// The sink handed to the last `start` or `cleanup`, for `discard_session` and `stop` log
     /// lines.
     log: Mutex<LogSink>,
-    /// The process group of the running pi-acp.
     group: Mutex<Option<u32>>,
 }
 
@@ -144,7 +142,6 @@ impl PiAdapter {
         self
     }
 
-    /// The same adapter with another installer (tests).
     #[cfg(test)]
     fn with_installer(mut self, installer: Installer) -> Self {
         self.installer = installer;
@@ -159,7 +156,6 @@ impl PiAdapter {
         self.launch_from(&self.installed()?, log)
     }
 
-    /// The verified install.
     fn installed(&self) -> Result<Installed> {
         self.installer.locate(install::packaged(RuntimeKind::Pi)?)
     }
@@ -245,7 +241,6 @@ impl PiAdapter {
             .join(&LAUNCH.record)
     }
 
-    /// The mark of what this runtime's commands leave running.
     fn command_marks(&self) -> process::MarkPlace {
         policy::command_marks(&self.layout, RuntimeKind::Pi)
     }
@@ -307,7 +302,6 @@ impl PiAdapter {
             .clone()
     }
 
-    /// Write the EVY-managed config files and create Pi's folders.
     fn write_config(&self, gate: Option<&Activation>) -> Result<()> {
         let agent = self.agent_dir();
         for dir in [
@@ -339,7 +333,6 @@ impl PiAdapter {
         )
     }
 
-    /// Ends the running pi-acp's process group: SIGTERM, the stop wait, then SIGKILL.
     async fn end_group(&self) {
         let group = self
             .group
@@ -360,7 +353,6 @@ impl PiAdapter {
     }
 }
 
-/// Every `*.jsonl` under `dir` whose header `id` is `session_id`.
 fn find_session_files(dir: &Path, session_id: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -567,7 +559,6 @@ mod tests {
     use super::*;
     use crate::contracts::fill;
 
-    /// `config/fixtures/host/pi.json`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fixture {
@@ -597,7 +588,6 @@ mod tests {
         agent: String,
         workspace: String,
         env: BTreeMap<String, String>,
-        /// The host process's own variables.
         host_env: BTreeMap<String, String>,
         absent: Vec<String>,
         passed: Vec<String>,
@@ -689,7 +679,6 @@ mod tests {
         PiAdapter::new(&HostConfig::new(&h.name, &h.data_dir))
     }
 
-    /// An adapter writing below `root`.
     fn adapter_in(root: &Path) -> PiAdapter {
         PiAdapter::new(&HostConfig::new(&FX.host.name, root))
     }
@@ -732,8 +721,6 @@ mod tests {
         (a, installed)
     }
 
-    /// pi-acp runs from the install, in the workspace, with `HOME` and its agent directory in
-    /// the data folder, and only the allowed part of the host's environment.
     #[test]
     fn the_launch_keeps_pi_in_the_data_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -774,7 +761,6 @@ mod tests {
         assert_eq!(path[..first.len()], first[..]);
     }
 
-    /// A start checks the install before anything runs.
     #[tokio::test]
     async fn a_start_without_an_install_runs_nothing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -836,7 +822,6 @@ mod tests {
         );
     }
 
-    /// Imports record the resolved model, not the packaged one.
     #[tokio::test]
     async fn import_records_the_configured_model() {
         let tmp = tempfile::tempdir().unwrap();
@@ -869,7 +854,6 @@ mod tests {
         assert!(text.contains(&cwd), "{text}");
         assert!(text.contains(&i.recalled));
         assert_eq!(text.lines().count(), i.lines);
-        // Never rewrites an existing session file.
         assert!(a.import_history(&i.session_id, &turns).await.is_err());
         for refused in &i.refused_ids {
             assert!(
@@ -912,7 +896,6 @@ mod tests {
         assert!(new < legacy);
         a.import_history(&id(new), &[]).await.unwrap();
         assert!(a.import_history(&id(new + 1), &[]).await.is_err());
-        // Files an earlier version wrote, up to the legacy length and one byte past it.
         for len in [new + 1, legacy, legacy + 1] {
             std::fs::write(a.import_path(&id(len)), b"").unwrap();
         }
@@ -921,7 +904,6 @@ mod tests {
             assert_eq!(lookup(), vec![a.import_path(&id(len))], "{len} bytes");
         }
         assert!(a.session_lookup(&id(legacy + 1)).is_none());
-        // Nothing was deleted or rewritten by looking.
         for len in [new + 1, legacy, legacy + 1] {
             assert!(a.import_path(&id(len)).exists(), "{len} bytes");
         }
@@ -941,9 +923,6 @@ mod tests {
         }
     }
 
-    /// With the files group on and an intact gate, a launch names the gate's file in the
-    /// environment and loads the extension from its staged path; the install stays the same. A
-    /// modified gate leaves all of that out.
     #[test]
     fn launch_activates_only_an_intact_gate() {
         let tmp = tempfile::tempdir().unwrap();

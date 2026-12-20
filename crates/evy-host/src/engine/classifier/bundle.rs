@@ -21,7 +21,6 @@ use super::{Contract, Head, LoadError, features};
 use crate::config::Os;
 use crate::contracts::{FeatureKind, PERMISSION_FEATURES, PERMISSIONS, wire_name};
 
-/// `config/contracts/permission-classifier.json`.
 pub(super) static CONTRACT: LazyLock<ClassifierContract> = LazyLock::new(|| {
     let name = "config/contracts/permission-classifier.json";
     let contract: ClassifierContract = crate::config::defaults::embedded(
@@ -51,12 +50,10 @@ static POLICY_SHA256: LazyLock<String> = LazyLock::new(|| {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ClassifierContract {
-    /// The `CatBoost` release the bundle and the libraries come from.
     pub catboost_version: String,
     /// Native libraries accepted, one per platform, by digest. Any other file is refused before
     /// it is loaded.
     pub libraries: Vec<PinnedLibrary>,
-    /// How a developer or CI machine gets the library for its platform.
     pub fetch: Fetch,
     /// File name of the bundle manifest.
     pub manifest: String,
@@ -81,18 +78,15 @@ pub(super) struct ClassifierContract {
     pub margin_tolerance: MarginTolerance,
 }
 
-/// One platform's `CatBoost` model library.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PinnedLibrary {
-    /// The operating system it runs on.
     pub os: Os,
     /// Rust's names for the processors it runs on (`std::env::consts::ARCH`).
     pub arch: Vec<String>,
     /// The same platform as `uname` names it, for `scripts/fetch-classifier.sh`.
     pub uname: Uname,
     pub file: String,
-    /// Where the file is published.
     pub source: String,
     pub sha256: String,
 }
@@ -226,17 +220,14 @@ impl ClassifierContract {
         Ok(())
     }
 
-    /// The contract entry of `head`.
     pub(super) fn head(&self, head: Head) -> &HeadContract {
         &self.heads[head.index()]
     }
 
-    /// The library pinned for `os` on processor `arch`.
     pub(super) fn library(&self, os: Os, arch: &str) -> Option<&PinnedLibrary> {
         (self.libraries.iter()).find(|l| l.os == os && l.arch.iter().any(|a| a == arch))
     }
 
-    /// The library pinned for the machine this runs on.
     pub(super) fn this_library(&self) -> Result<&PinnedLibrary, LoadError> {
         let os = Os::current().map_err(|e| LoadError::Library(e.to_string()))?;
         self.library(os, std::env::consts::ARCH).ok_or_else(|| {
@@ -249,7 +240,6 @@ impl ClassifierContract {
         })
     }
 
-    /// Position of the evidence fact in the feature vector.
     pub(super) fn evidence_index(&self) -> usize {
         features::columns()
             .position(|name| name == self.evidence.field)
@@ -257,7 +247,6 @@ impl ClassifierContract {
     }
 }
 
-/// How a head's decisions are used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Mode {
@@ -267,7 +256,6 @@ pub(super) enum Mode {
     ShadowOnly,
 }
 
-/// `manifest.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -335,7 +323,6 @@ impl Golden {
     }
 }
 
-/// One head's calibrated policy, checked against the contracts.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct HeadPolicy {
     pub head: Head,
@@ -354,7 +341,6 @@ pub(super) struct HeadPolicy {
     pub unknown: Option<usize>,
 }
 
-/// A bundle whose every record agrees with this build.
 #[derive(Debug)]
 pub(super) struct VerifiedBundle {
     /// One per head, in [`Head::ALL`] order.
@@ -369,7 +355,6 @@ pub(super) use crate::runtime::install::sha256_hex as sha256;
 /// A bundle's files by name: the manifest and one model per head.
 pub(super) type Files<B> = BTreeMap<String, B>;
 
-/// The file `name` of `files`.
 fn file<'a, B: AsRef<[u8]>>(files: &'a Files<B>, name: &str) -> Result<&'a [u8], LoadError> {
     (files.get(name).map(AsRef::as_ref)).ok_or_else(|| LoadError::Missing(name.to_owned()))
 }
@@ -391,7 +376,6 @@ pub(super) fn check_vector(vector: &[String]) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// Verify the bundle of `files`.
 pub(super) fn verify<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle, LoadError> {
     let text = file(files, &CONTRACT.manifest)?;
     let manifest: Manifest =
@@ -518,7 +502,6 @@ fn verify_pinned<B: AsRef<[u8]>>(files: &Files<B>) -> Result<VerifiedBundle, Loa
     verify(files)
 }
 
-/// `<head>.<extension>`.
 pub(super) fn model_file(head: Head) -> String {
     format!("{head}.{}", CONTRACT.model_extension)
 }
@@ -727,7 +710,6 @@ pub(super) mod tests {
         files
     }
 
-    /// `files` with the manifest changed by `edit`.
     pub(in super::super) fn edit_manifest<B: AsRef<[u8]>>(
         files: &Files<B>,
         edit: impl FnOnce(&mut Value),

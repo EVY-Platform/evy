@@ -81,10 +81,6 @@ test("refuses links and vanished replacements without creating a file", (t) => {
 	assert.equal(fs.readFileSync(path, "utf8"), original);
 });
 
-// ---------------------------------------------------------------------------------------------
-// Commands
-// ---------------------------------------------------------------------------------------------
-
 test("a command's environment is the owner's, without Pi's own variables, with the launch's mark", () => {
 	const commands = {
 		set: { HOME: "/owner", PATH: "/owner/bin" },
@@ -246,7 +242,6 @@ test("a command carries the launch's mark, which EVY does not claim", async (t) 
 	assert.equal(fs.readFileSync(join(workspace, "mark.txt"), "utf8"), "launch");
 	assert.ok(fs.readFileSync(join(workspace, "fds.txt"), "utf8").split("\n").includes("9"));
 	assert.equal(verbs[1].arguments.command, command);
-	// Without its mark file a command does not run.
 	fs.rmSync(markFile);
 	await call("c4", { command: "touch unmarked" });
 	assert.equal(fs.existsSync(join(workspace, "unmarked")), false);
@@ -262,10 +257,6 @@ test("a command that differs from the one EVY checked does not run", async (t) =
 		["prepare"],
 	);
 });
-
-// ---------------------------------------------------------------------------------------------
-// A workspace reached through a link above it
-// ---------------------------------------------------------------------------------------------
 
 /** The gate on a workspace named through a link above it, as EVY's data folder under `/tmp` is on
  * macOS: the gate file names `<link>/workspace`, Pi's session folder is the real path. */

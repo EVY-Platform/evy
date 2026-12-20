@@ -29,25 +29,21 @@ use support::live::{
 use support::processes::{RuntimeGuard, processes_under};
 use support::timing::TIMING;
 
-/// `config/fixtures/host/live_hermes.json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fixture {
     /// Temp dir prefix; the colon, comma and space check that the data folder may be any valid
     /// macOS path.
     dir_prefix: String,
-    /// Expected `agentInfo.version` of the pinned Hermes.
     agent_version: String,
     /// Where the rendered profile config lives, relative to the Hermes data dir's parent.
     config_path_suffix: String,
     /// Import files, relative to the data dir.
     import_dir: String,
-    /// In the error of an import over an existing session id.
     reimport_error: String,
     /// Imported history; `{code}` is the recall code.
     history: Vec<Exchange>,
     extra_turn: Exchange,
-    /// Replayed history text that must not appear in a reply.
     leak_markers: Vec<String>,
     long_history: LongHistory,
     cancel_prompt: String,
@@ -117,7 +113,6 @@ impl Harness {
         self.dir.path()
     }
 
-    /// The session cwd the engine would use.
     fn cwd(&self) -> String {
         self.adapter.describe().session_cwd
     }
@@ -153,12 +148,10 @@ impl Harness {
         session_id
     }
 
-    /// Hermes' processes: everything working inside this data folder.
     fn processes(&self) -> Vec<(u32, String)> {
         processes_under(&[self.dir.path().to_path_buf()])
     }
 
-    /// Graceful: close the ACP connection, then stop the gateway.
     async fn stop(&self, conn: AcpConnection) {
         conn.shutdown(TIMING.short_timeout()).await;
         let started = Instant::now();
@@ -198,7 +191,6 @@ async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
     let reply = collect_reply(conn, session_id, &RECALL.ask).await;
     assert_eq!(reply.outcome, TurnOutcome::EndTurn);
     assert!(reply.text.contains(&RECALL.code), "{reply:?}");
-    // Nothing from the history replayed by `session/load` leaks into the reply.
     for replayed in &FX.leak_markers {
         assert!(
             !reply.text.contains(replayed.as_str()),
@@ -207,10 +199,6 @@ async fn assert_recalls_code(conn: &AcpConnection, session_id: &str) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-
-/// (c) the same conversation imported twice in a row under fresh ids: both are listed, the import
-/// files are removed, and both load and recall the planted code (nothing from the replay leaks).
 #[tokio::test]
 #[ignore = "needs Ollama, and installs Hermes"]
 async fn two_imports_of_the_same_conversation() {
@@ -222,11 +210,9 @@ async fn two_imports_of_the_same_conversation() {
     assert_ne!(first, second);
     let listed = conn.list_sessions().await.unwrap();
     assert!(listed.contains(&first) && listed.contains(&second));
-    // The import files are gone once each import finished.
     let import_dir = h.data_dir().join(&FX.import_dir);
     assert_eq!(std::fs::read_dir(import_dir).unwrap().count(), 0);
     assert_recalls_code(&conn, &second).await;
-    // The first is still loadable and promptable.
     conn.load_session(&first, &h.cwd()).await.unwrap();
     assert_recalls_code(&conn, &first).await;
     // Re-importing an existing id is refused (the engine never does this).
@@ -240,7 +226,6 @@ async fn two_imports_of_the_same_conversation() {
     h.stop(conn).await;
 }
 
-/// (d) an import that is never loaded, followed by another import that is.
 #[tokio::test]
 #[ignore = "needs Ollama, and installs Hermes"]
 async fn unloaded_import_then_another_import() {
@@ -286,7 +271,6 @@ async fn long_history_import() {
     h.stop(conn).await;
 }
 
-/// (f) cancel a long answer → `Done(Cancelled)`; then a freshly imported session answers.
 #[tokio::test]
 #[ignore = "needs Ollama, and installs Hermes"]
 async fn cancel_then_prompt_a_fresh_import() {
@@ -294,7 +278,6 @@ async fn cancel_then_prompt_a_fresh_import() {
     let StartedRuntime { conn, .. } = h.start().await;
     let session = conn.new_session(&h.cwd()).await.unwrap();
     let mut rx = conn.prompt(&session, &FX.cancel_prompt);
-    // Cancel once the reply is streaming.
     let started = Instant::now();
     let outcome = tokio::time::timeout(TIMING.live(), async {
         let mut cancelled_at = None;
@@ -325,8 +308,6 @@ async fn cancel_then_prompt_a_fresh_import() {
     h.stop(conn).await;
 }
 
-/// (g) graceful stop while idle leaves no process; a new start on the same data dir lists and
-/// loads the earlier import without a blocked-session error.
 #[tokio::test]
 #[ignore = "needs Ollama, and installs Hermes"]
 async fn stop_and_restart_keeps_sessions_unblocked() {
@@ -344,7 +325,6 @@ async fn stop_and_restart_keeps_sessions_unblocked() {
     assert_recalls_code(&conn, &session).await;
     h.stop(conn).await;
 
-    // cleanup() after a stop is fine.
     h.adapter.cleanup(LogSink::discard()).await.unwrap();
 }
 

@@ -40,15 +40,12 @@ use crate::settings::AppAction;
 gpui::actions!(
     evy,
     [
-        /// Show or hide the debug panel.
         ToggleDebugPanel,
         /// Graceful quit: `Command::Shutdown`, wait for `done` (its key bindings, window close).
         Quit,
-        /// Native full screen.
         ToggleFullscreen,
         /// Fill the usable area of the current display or restore the previous frame.
         FitScreen,
-        /// Start a new chat.
         NewChat,
     ]
 );
@@ -106,7 +103,6 @@ fn menu_item(label: String, action: AppAction) -> MenuItem {
     }
 }
 
-/// Window title for a host, from the settings' title format (`EVY — <name>`).
 pub fn window_title(name: &str) -> String {
     settings::desktop()
         .window
@@ -125,8 +121,6 @@ pub fn instance_offset(name: &str) -> Point<Pixels> {
     point(px(step * placement.step.x), px(step * placement.step.y))
 }
 
-/// The settings' window size, centred and offset per instance name, with the settings' title bar
-/// and minimum size; optionally native full screen.
 pub fn window_options(name: &str, fullscreen: bool, cx: &App) -> WindowOptions {
     let window = &settings::desktop().window;
     let size_of = |s: settings::SizeSetting| size(px(s.width), px(s.height));
@@ -153,8 +147,6 @@ pub fn window_options(name: &str, fullscreen: bool, cx: &App) -> WindowOptions {
     }
 }
 
-/// Open the main window with the root view built from the engine's handle. Resolves once the
-/// window is open.
 pub fn open_main_window(
     handle: EngineHandle,
     name: &str,

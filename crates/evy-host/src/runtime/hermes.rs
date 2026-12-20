@@ -88,7 +88,6 @@ struct HermesLaunch {
     /// Host variables Hermes also keeps.
     pass: Vec<String>,
     env: BTreeMap<String, String>,
-    /// The gateway's arguments.
     gateway: Vec<String>,
     /// The profile EVY manages, below `<data>/profiles/`.
     profile: String,
@@ -127,14 +126,12 @@ static LAUNCH: LazyLock<HermesLaunch> = LazyLock::new(|| {
         .expect("packaged Hermes launch section is valid")
 });
 
-/// How a start runs Hermes: its gateway, and one ACP process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HermesLaunchSpecs {
     pub gateway: LaunchSpec,
     pub acp: LaunchSpec,
 }
 
-/// The running gateway.
 #[derive(Debug)]
 struct Gateway {
     child: tokio::process::Child,
@@ -153,7 +150,6 @@ pub struct HermesAdapter {
     acp: AcpSettings,
     installer: Installer,
     tools: Option<ToolEndpoint>,
-    /// The native tool groups the settings enable.
     groups: Vec<ToolGroup>,
     /// The permission route the gate asks; without one no native tool is activated.
     gate: Option<GateEndpoint>,
@@ -205,7 +201,6 @@ impl HermesAdapter {
         self
     }
 
-    /// The same adapter with another installer (tests).
     #[cfg(test)]
     fn with_installer(mut self, installer: Installer) -> Self {
         self.installer = installer;
@@ -220,7 +215,6 @@ impl HermesAdapter {
         self.launch_from(&self.installed()?, log)
     }
 
-    /// The verified install.
     fn installed(&self) -> Result<Installed> {
         self.installer
             .locate(install::packaged(RuntimeKind::Hermes)?)
@@ -302,7 +296,6 @@ impl HermesAdapter {
         Ok(HermesLaunchSpecs { gateway, acp })
     }
 
-    /// The gateway's and the ACP processes' environment.
     fn environment(
         &self,
         installed: &Installed,
@@ -383,8 +376,6 @@ impl HermesAdapter {
         }
     }
 
-    /// Starts the gateway in its own process group, its output appended to its log, and records
-    /// it.
     fn run_gateway(&self, spec: &LaunchSpec, installed: &Installed) -> Result<Gateway> {
         let log_path = self.layout.logs_dir().join(&LAUNCH.log);
         std::fs::create_dir_all(self.layout.logs_dir())
@@ -524,7 +515,6 @@ fn socket_hash(home: &Path, chars: usize) -> String {
     digest.chars().take(chars).collect()
 }
 
-/// `path` is a real folder (not a link) of the current user.
 #[expect(unsafe_code, reason = "libc::getuid FFI call")]
 fn owned_by_us(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
@@ -534,7 +524,6 @@ fn owned_by_us(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid)
 }
 
-/// Hermes' command in `installed`.
 fn hermes_program(installed: &Installed) -> Result<PathBuf> {
     Ok(installed.path(&LAUNCH.bin, &[])?.join(&LAUNCH.executable))
 }
@@ -814,7 +803,6 @@ impl HermesAdapter {
     }
 }
 
-/// Removes the file when dropped.
 struct RemoveOnDrop(PathBuf);
 
 impl Drop for RemoveOnDrop {
@@ -829,7 +817,6 @@ fn profile_dir(hermes_data: &Path) -> PathBuf {
         .join(&LAUNCH.profile)
 }
 
-/// `<session_id>.json`: the import file of a session.
 fn import_file_name(session_id: &str) -> String {
     format!("{session_id}.{}", HERMES_SESSION.layout.import_extension)
 }
@@ -1018,10 +1005,8 @@ mod tests {
         stop_timeout: Duration,
         /// What precedes the gateway's process group in the line announcing it.
         announced: String,
-        /// What a failing fake probe says.
         probe_error: String,
         never_ready: Vec<NeverReady>,
-        /// The attempt on which a fake probe succeeds.
         ready_on: usize,
         /// The attempt after which the fake gateway has stopped, and why.
         stopped_on: usize,
@@ -1066,8 +1051,6 @@ mod tests {
         Path::new(&FX.host.data_dir)
     }
 
-    /// An adapter below `root` whose host has the fixture's environment (plus `extra` and the
-    /// real `PATH`), on `settings`.
     fn hosted(
         root: &Path,
         settings: crate::config::Settings,
@@ -1143,7 +1126,6 @@ mod tests {
         let mode = a.config_path().metadata().unwrap().permissions().mode();
         let private = u32::from_str_radix(&FX.private_mode, 8).unwrap();
         assert_eq!(mode & 0o777, private);
-        // A new launch's credential replaces the previous one.
         let rotated = ToolEndpoint::rotated_fixture();
         let a = adapter(tmp.path()).with_tools(rotated.clone());
         a.write_files(None).unwrap();
@@ -1164,7 +1146,6 @@ mod tests {
         std::fs::write(a.config_path(), &FX.stale_config).unwrap();
         a.write_files(None).unwrap();
         assert_eq!(std::fs::read_to_string(a.config_path()).unwrap(), expected);
-        // No temp file left behind.
         let names: Vec<_> = std::fs::read_dir(a.config_path().parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1193,7 +1174,6 @@ mod tests {
             .flat_map(|t| [t.user_text.as_str(), t.assistant_text.as_str()])
             .collect();
         assert_eq!(contents, texts);
-        // Float epoch seconds from the turn's completion time.
         for (msg, want) in msgs.iter().zip(&f.timestamps) {
             assert_eq!(msg["timestamp"].as_f64().unwrap(), *want);
         }
@@ -1205,8 +1185,6 @@ mod tests {
         );
     }
 
-    /// A turn that used tools reaches Hermes as two text messages: the tool record is in the
-    /// request and the assistant message is the reply alone.
     #[test]
     fn tool_calls_stay_out_of_the_assistant_message() {
         let f = crate::runtime::tests::tool_history();
@@ -1242,7 +1220,6 @@ mod tests {
                 .map(|m| m["message_uid"].as_str().unwrap().to_string())
                 .collect()
         };
-        // Same turns → same uids, whatever the session id.
         assert_eq!(uids(&first), uids(&second));
         let mut unique = uids(&first);
         unique.sort();
@@ -1261,9 +1238,6 @@ mod tests {
         assert_ne!(message_uid(t1, &roles[0]), message_uid(t1, &roles[1]));
     }
 
-    /// The gateway and ACP processes run from the install with `HERMES_HOME` and the gateway's
-    /// lock folder in the data folder, keep the real home, and get nothing else of the owner's
-    /// Hermes or Python setup.
     #[test]
     fn the_launch_keeps_hermes_in_the_data_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1294,7 +1268,6 @@ mod tests {
             let path = spec.env_value("PATH").unwrap();
             assert_eq!(std::env::split_paths(path).next(), Some(bin.clone()));
         }
-        // The import: the install's Python against the profile, the Hermes source importable.
         let file = a.import_file(&FX.import_spec.session_id);
         let import = a.import_launch(&installed, &file).unwrap();
         assert_eq!(import.program, bin.join(&LAUNCH.python));
@@ -1316,8 +1289,6 @@ mod tests {
         );
     }
 
-    /// The staging file is removed after the import, and also when the import is dropped
-    /// mid-way (quitting aborts it).
     #[tokio::test]
     async fn the_staging_file_never_outlives_the_import() {
         let f = &FX.staging;
@@ -1419,7 +1390,6 @@ mod tests {
             }
         }
 
-        // A probe that succeeds stops the loop on that attempt.
         let calls = Cell::new(0);
         let calls_ref = &calls;
         let ready = until_ready(
@@ -1441,7 +1411,6 @@ mod tests {
         .unwrap();
         assert_eq!((ready, calls.get()), (r.ready_on, r.ready_on));
 
-        // A stopped gateway ends the loop after the attempt that found it, with its reason.
         let calls = Cell::new(0);
         let calls_ref = &calls;
         let result: Result<()> = until_ready(
@@ -1520,9 +1489,6 @@ mod tests {
         }
     }
 
-    /// A gateway a crashed host left running is ended by the next host's cleanup, and the
-    /// control-socket folder it left in a temporary folder is removed; another folder of the
-    /// same shape is not.
     #[tokio::test]
     async fn cleanup_ends_a_gateway_left_by_a_crashed_host() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1651,9 +1617,6 @@ mod tests {
         }
     }
 
-    /// With the files group on and an intact gate, the gateway is launched through the gate from
-    /// its staged path and the profile enables the file toolset; the install stays the same. A
-    /// missing gate means the plain gateway without it.
     #[test]
     fn launch_runs_the_gateway_through_an_intact_gate() {
         let tmp = tempfile::tempdir().unwrap();

@@ -195,7 +195,6 @@ fn intent_reference_gives_the_expected_host_outcome() {
     );
 }
 
-/// What one operation scored.
 #[derive(Default)]
 struct Tally {
     ops: usize,
@@ -357,7 +356,6 @@ async fn live_intent_benchmark() {
         writeln!(out, "{line}").unwrap();
     }
 
-    // Score.
     let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
     let mut false_on_empty = Vec::new();
     let mut service_access = Vec::new();
@@ -408,7 +406,6 @@ async fn live_intent_benchmark() {
             }
         }
     }
-    // Short and long wordings of one scenario should get the same coverage.
     let mut by_scenario: BTreeMap<&str, Vec<&Case>> = BTreeMap::new();
     for case in &cases {
         by_scenario.entry(&case.scenario).or_default().push(case);

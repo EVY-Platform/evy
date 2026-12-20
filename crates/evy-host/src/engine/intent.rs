@@ -29,9 +29,7 @@ pub(crate) mod ollama;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OwnerInput {
-    /// The owner's current message.
     pub text: String,
-    /// What the owner has selected, as the host verified it.
     pub selections: Vec<Selection>,
 }
 
@@ -41,14 +39,11 @@ pub(crate) struct OwnerInput {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
-    /// The name shown to the owner.
     pub label: String,
-    /// Verified host of the service.
     pub domain: Option<String>,
     /// Canonical identity of the exact resource, when the selection is that specific.
     pub document: Option<String>,
     pub account: Option<String>,
-    /// The exact payment terms of a selected offer.
     pub terms: Option<Terms>,
 }
 
@@ -68,7 +63,6 @@ pub(crate) struct Candidates {
     pub unresolved: Vec<String>,
 }
 
-/// One thing the owner may have asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Candidate {
@@ -80,7 +74,6 @@ pub(crate) struct Candidate {
     pub evidence: String,
 }
 
-/// A limit the owner put on the request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Constraint {
@@ -122,7 +115,6 @@ pub(crate) struct Exclusion {
 }
 
 impl Candidates {
-    /// Parse an extractor reply: extra fields and unsupported kinds or terms are refused.
     pub(crate) fn parse(json: &str) -> Result<Candidates> {
         serde_json::from_str(json).context("the intent candidates are not in the agreed shape")
     }
@@ -257,12 +249,10 @@ pub mod benchmark {
     use crate::engine::facts;
     use crate::engine::policy::{Decision, Operation, Sensitivity, assess, decide, match_intent};
 
-    /// The prompt and schema versions every result is recorded with.
     pub fn versions() -> (String, String) {
         (INTENT.prompt_version.clone(), INTENT.schema_version.clone())
     }
 
-    /// The page subject prompt and schema versions.
     pub fn page_versions() -> (String, String) {
         (
             PAGE_SUBJECT.prompt_version.clone(),
@@ -270,10 +260,8 @@ pub mod benchmark {
         )
     }
 
-    /// One naming of a page's subject.
     #[derive(Debug)]
     pub struct Naming {
-        /// The subject word, or why there is none.
         pub subject: Result<String, Failure>,
         /// From sending the request to the checked reply.
         pub elapsed: Duration,
@@ -309,14 +297,11 @@ pub mod benchmark {
         Some(rule.sensitivity > Sensitivity::None)
     }
 
-    /// Whether the agent's model is installed and runnable on the host's Ollama.
     pub async fn probe(settings: &Settings) -> Probe {
         OllamaExtractor::new(settings).probe().await
     }
 
-    /// One extraction.
     pub struct Extraction {
-        /// The validated candidates, as JSON, or why there are none.
         pub candidates: Result<Value, Failure>,
         /// The model's reply text when it arrived and was rejected, for the benchmark's opt-in
         /// debug capture. `None` for accepted replies and for calls that got no reply.
@@ -510,7 +495,6 @@ mod tests {
         assert_eq!(candidates.unresolved, example.unresolved);
         assert!(candidates.constraints.is_empty() && candidates.exclusions.is_empty());
         candidates.validate(&input(&example.text)).unwrap();
-        // Zero requests is a valid reply.
         let empty = serde_json::to_string(&serde_json::json!({
             "requests": [], "constraints": [], "exclusions": [], "unresolved": []
         }))
