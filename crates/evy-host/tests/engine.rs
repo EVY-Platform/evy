@@ -2637,6 +2637,25 @@ async fn shutdown_cancels_the_turn_stops_the_runtime_and_releases_the_lock() {
     fixture.assert_intact();
 }
 
+/// A restart while a session is still being set up stops the old agent at once: the stop does
+/// not wait for the session task that still holds the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_during_session_setup_stops_the_old_agent() {
+    let fixture = HostFixture::new();
+    let fakes = &fixture.fakes;
+    let mut host = fixture.ready().await;
+    let old_pid = fakes.pi.agent_pid().unwrap();
+    fakes.pi.hold_sessions().unwrap();
+    host.begin(None, &FX.prompts.greeting).await;
+
+    host.send(Command::RestartRuntime);
+    wait_until("the old agent stopped", || !alive(old_pid)).await;
+    fakes.pi.release_sessions().unwrap();
+    wait_until("new agent", || fakes.pi.starts() == 2).await;
+    host.wait_ready(RuntimeKind::Pi).await;
+    host.shutdown().await;
+}
+
 /// Once `Shutdown` is in, losing every command sender is not host death: the graceful stop
 /// finishes (the adapter is stopped, which an abrupt stop never does).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

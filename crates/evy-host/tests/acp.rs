@@ -10,7 +10,7 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use evy_host::acp::{
@@ -138,6 +138,9 @@ struct Commands {
     exits: String,
     /// A program that never speaks ACP, with its arguments.
     silent: Vec<String>,
+    /// A shell that writes its pid to the file named next, runs the agent given after that,
+    /// then closes its output and keeps running.
+    lingers: Vec<String>,
 }
 
 /// A shell agent that answers `initialize`, then exits and answers `session/new` from a
@@ -1175,6 +1178,77 @@ async fn shutdown_kills_a_child_that_ignores_stdin_eof() {
     assert!(!process_exists(pid), "child {pid} still exists");
     let (_, outcome) = collect(rx).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
+}
+
+/// The engine stops a connection that a session task may still hold: the stop does not wait
+/// for the other holder, refuses its later requests and answers a repeated call the same way.
+#[tokio::test]
+async fn shutdown_stops_a_connection_that_is_still_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = Arc::new(spawn(dir.path(), &[]).await.conn);
+    let held = conn.clone();
+    let pid = read_pid(dir.path());
+    assert_eq!(conn.shutdown(t()).await, Stopped::Exited);
+    assert!(!process_exists(pid), "child {pid} still exists");
+    assert!(held.new_session(&FX.cwd).await.is_err());
+    assert_eq!(held.shutdown(t()).await, Stopped::Exited);
+
+    let dir = tempfile::tempdir().unwrap();
+    let conn = Arc::new(spawn(dir.path(), &["--ignore-eof"]).await.conn);
+    let held = conn.clone();
+    assert_eq!(conn.shutdown(FX.timeouts.kill_grace).await, Stopped::Killed);
+    assert_eq!(held.shutdown(t()).await, Stopped::Killed);
+}
+
+/// A request that arrives once the stop began is refused, not queued behind the closed input.
+#[tokio::test]
+async fn shutdown_refuses_requests_from_its_first_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = spawn(dir.path(), &["--ignore-eof"]).await;
+    let (stopped, refused) = tokio::join!(a.conn.shutdown(FX.timeouts.kill_grace), async {
+        tokio::task::yield_now().await;
+        a.conn.new_session(&FX.cwd).await
+    });
+    assert_eq!(stopped, Stopped::Killed);
+    assert!(refused.is_err());
+}
+
+/// An agent can close its output and keep running. The connection then reports closed, and the
+/// stop still ends the process while something else holds the connection.
+#[tokio::test]
+async fn shutdown_kills_a_child_that_closed_its_output_but_runs_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir
+        .path()
+        .join(&FAKE.session_files.pid_file)
+        .with_extension("sh");
+    let (program, args) = FX.commands.lingers.split_first().unwrap();
+    let agent = command(dir.path(), &[]);
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .arg(&pid_file)
+        .arg(agent.as_std().get_program())
+        .args(agent.as_std().get_args());
+    let (log, _logs) = LogSink::channel();
+    let (conn, _) = timeout(t(), AcpConnection::spawn(cmd, log, &acp_settings()))
+        .await
+        .expect("spawn timed out")
+        .expect("spawn failed");
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let conn = Arc::new(conn);
+    let _held = conn.clone();
+    assert_eq!(conn.shutdown(t()).await, Stopped::Exited);
+    timeout(FX.timeouts.exit_bound, async {
+        while process_exists(pid) {
+            tokio::time::sleep(TIMING.poll()).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("child {pid} outlived the stop"));
 }
 
 #[tokio::test]

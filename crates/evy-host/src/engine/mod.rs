@@ -1149,7 +1149,7 @@ impl Core {
         let work = async move {
             if let Some((conn, adapter)) = stop {
                 if let Some(conn) = conn {
-                    shutdown_conn(conn, &log, &engine_settings).await;
+                    conn.shutdown(engine_settings.stop_grace).await;
                 }
                 if let Err(e) = adapter.stop().await {
                     let stopped = adapter.kind();
@@ -1514,7 +1514,8 @@ impl Core {
         self.tasks.shutdown().await;
         self.switch = None;
         if let Some(conn) = self.take_conn() {
-            shutdown_conn(conn, &self.log, self.config.settings.engine()).await;
+            conn.shutdown(self.config.settings.engine().stop_grace)
+                .await;
         }
         // Both, not only the current one: a switch in flight, or a rollback whose stop failed, can
         // leave the other runtime running. Stopping one that never ran is quick and quiet.
@@ -1550,24 +1551,6 @@ impl Core {
         self.lock.take();
         self.drain_logs();
         self.publish();
-    }
-}
-
-async fn shutdown_conn(conn: Arc<AcpConnection>, log: &LogSink, settings: &EngineSettings) {
-    match Arc::try_unwrap(conn) {
-        Ok(conn) => {
-            conn.shutdown(settings.stop_grace).await;
-        }
-        Err(conn) => {
-            // Still referenced by a task that is about to fail; the last reference kills it.
-            log.warn(
-                Component::Engine,
-                format!(
-                    "connection {} is still in use; it stops when released",
-                    conn.id()
-                ),
-            );
-        }
     }
 }
 

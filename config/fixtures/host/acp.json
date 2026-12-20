@@ -670,6 +670,12 @@
       "silent": [
         "/bin/sleep",
         "10"
+      ],
+      "lingers": [
+        "/bin/sh",
+        "-c",
+        "echo $$ > \"$1\"; shift; \"$@\"; exec 1>&-; exec /bin/sleep 10",
+        "sh"
       ]
     },
     "late_reply": {
