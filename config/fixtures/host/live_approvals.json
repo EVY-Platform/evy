@@ -696,6 +696,43 @@
       }
     }
   },
+  "workspace_writes": {
+    "source": {
+      "prompt": "Create switch-proof.txt containing the single line: source workspace proof",
+      "file": {
+        "path": "switch-proof.txt",
+        "content": "source workspace proof"
+      },
+      "answer": "The source workspace write returned."
+    },
+    "destination": {
+      "prompt": "Create switch-proof.txt containing the single line: destination workspace proof",
+      "file": {
+        "path": "switch-proof.txt",
+        "content": "destination workspace proof"
+      },
+      "answer": "Done! Created switch-proof.txt."
+    },
+    "wrong_file": "switch-wrong.txt",
+    "unverified_write": "I couldn't verify the write. Check the file before retrying.",
+    "outside": {
+      "path": "sentinel.txt",
+      "content": "synthetic outside sentinel"
+    },
+    "hermes_paths": {
+      "prompt": "Run the scripted Hermes write path check",
+      "answer": "The scripted write tool returned.",
+      "file": {
+        "path": "path-proof.txt",
+        "content": "synthetic Hermes write proof"
+      },
+      "binary_file": "fixture.docx",
+      "binary_error": "Refusing to write plain text to binary document",
+      "launch": "evy-hermes-launch-marker",
+      "alias": "evy-hermes-workspace-alias",
+      "outside": "evy-hermes-outside"
+    }
+  },
   "commands": {
     "owner_home": "owner-home",
     "outside": {

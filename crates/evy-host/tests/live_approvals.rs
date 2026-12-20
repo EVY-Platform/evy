@@ -36,6 +36,8 @@ mod harness;
 mod support;
 use harness::*;
 
+#[path = "support/workspace_writes.rs"]
+mod workspace_writes;
 static GATE_MESSAGES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     let catalog: Value =
         serde_json::from_str(include_str!("../../../config/runtimes/native_tools.json")).unwrap();
