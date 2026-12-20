@@ -4,8 +4,7 @@
 //!   thread. The window talks to the engine only through the `EngineHandle`.
 //! - Quitting: the quit shortcut, closing the last window, SIGINT and SIGTERM all go through
 //!   `AppView::begin_shutdown`: `Command::Shutdown`, "Closing…", wait for the engine's `done`
-//!   (capped), then quit. Dropping every `commands` sender before `Shutdown` counts as host
-//!   death.
+//!   (capped), then quit.
 //! - Configuration: CLI flags win over the allowlisted environment (`config/env.json`), which
 //!   wins over the packaged defaults. The environment is read once, here. Desktop settings
 //!   (`config/desktop.json`: window, theme, formats, this runtime's threads) come from

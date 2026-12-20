@@ -26,7 +26,7 @@
 //! - **Fail closed.** The engine receives each call as an [`ExecutorRequest`] on a bounded queue
 //!   and answers through its one-shot reply. A full queue, a stopped engine, a dropped reply or
 //!   no answer in time is a denial (`prepare`), a refusal (`claim`) or an HTTP error
-//!   (`complete`, also when the engine answers that the outcome was not recorded). Nothing here ever allows by default: a gate proceeds only on a `proceed`
+//!   (`complete`). Nothing here ever allows by default: a gate proceeds only on a `proceed`
 //!   decision followed by an `ok` claim.
 //! - **Withdrawal.** When the gate hangs up or the wait runs out, the reply's receiving end is
 //!   dropped: the engine sees `reply.is_closed()` (or awaits `reply.closed()`) and retires the
@@ -73,23 +73,15 @@ pub(crate) enum ExecutorRequest {
         request: ClaimRequest,
         reply: oneshot::Sender<ClaimReply>,
     },
-    /// After the attempt. Answer whether the outcome was recorded; a dropped reply means only
-    /// that the engine stopped.
+    /// After the attempt. The answer is whether the outcome was recorded; a dropped reply means
+    /// only that the engine stopped.
     Complete {
         runtime: RuntimeKind,
         /// `None` when no turn was active any more: the outcome is recorded all the same.
         generation: Option<u64>,
         request: CompleteRequest,
-        reply: oneshot::Sender<CompleteReply>,
+        reply: oneshot::Sender<bool>,
     },
-}
-
-/// The engine's answer to `complete`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CompleteReply {
-    Recorded,
-    /// The outcome could not be saved: the gate gets an HTTP error, as for no answer at all.
-    NotRecorded,
 }
 
 crate::contracts::wire_enum! {
@@ -456,10 +448,8 @@ async fn preflight(State(state): State<PermissionState>, request: Request) -> Re
                 })
                 .await;
             match recorded {
-                Ok(CompleteReply::Recorded) => Json(json!({})).into_response(),
-                Ok(CompleteReply::NotRecorded) | Err(_) => {
-                    StatusCode::SERVICE_UNAVAILABLE.into_response()
-                }
+                Ok(true) => Json(json!({})).into_response(),
+                Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             }
         }
     }
@@ -828,7 +818,7 @@ mod tests {
             else {
                 panic!("expected the outcome");
             };
-            reply.send(CompleteReply::Recorded).unwrap();
+            reply.send(true).unwrap();
             (generation, request)
         });
         let complete = answer(
@@ -938,7 +928,7 @@ mod tests {
         let Some(ExecutorRequest::Complete { reply, .. }) = h.engine.recv().await else {
             panic!("expected the outcome");
         };
-        reply.send(CompleteReply::NotRecorded).unwrap();
+        reply.send(false).unwrap();
         let (status, _) = call.await.unwrap();
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -1033,7 +1023,7 @@ mod tests {
                 (runtime, generation),
                 (RuntimeKind::Hermes, Some(fx().generation))
             );
-            reply.send(CompleteReply::Recorded).unwrap();
+            reply.send(true).unwrap();
             (prepared, claim, request, h.engine)
         });
 

@@ -214,14 +214,18 @@ async fn spawn_with(
     extra: &[&str],
     settings: &evy_host::config::AcpSettings,
 ) -> Agent {
+    spawn_command(command(state_dir, extra), settings).await
+}
+
+async fn spawn_command(
+    cmd: tokio::process::Command,
+    settings: &evy_host::config::AcpSettings,
+) -> Agent {
     let (log, logs) = LogSink::channel();
-    let (conn, info) = timeout(
-        t(),
-        AcpConnection::spawn(command(state_dir, extra), log, settings),
-    )
-    .await
-    .expect("spawn timed out")
-    .expect("spawn failed");
+    let (conn, info) = timeout(t(), AcpConnection::spawn(cmd, log, settings))
+        .await
+        .expect("spawn timed out")
+        .expect("spawn failed");
     Agent { conn, info, logs }
 }
 
@@ -1147,7 +1151,11 @@ fn process_exists(pid: i32) -> bool {
 }
 
 fn read_pid(state_dir: &Path) -> i32 {
-    std::fs::read_to_string(state_dir.join(&FAKE.session_files.pid_file))
+    read_pid_file(&state_dir.join(&FAKE.session_files.pid_file))
+}
+
+fn read_pid_file(file: &Path) -> i32 {
+    std::fs::read_to_string(file)
         .unwrap()
         .trim()
         .parse()
@@ -1181,7 +1189,7 @@ async fn shutdown_kills_a_child_that_ignores_stdin_eof() {
 }
 
 /// The engine stops a connection that a session task may still hold: the stop does not wait
-/// for the other holder, refuses its later requests and answers a repeated call the same way.
+/// for the other holder and refuses its later requests.
 #[tokio::test]
 async fn shutdown_stops_a_connection_that_is_still_shared() {
     let dir = tempfile::tempdir().unwrap();
@@ -1191,26 +1199,20 @@ async fn shutdown_stops_a_connection_that_is_still_shared() {
     assert_eq!(conn.shutdown(t()).await, Stopped::Exited);
     assert!(!process_exists(pid), "child {pid} still exists");
     assert!(held.new_session(&FX.cwd).await.is_err());
-    assert_eq!(held.shutdown(t()).await, Stopped::Exited);
-
-    let dir = tempfile::tempdir().unwrap();
-    let conn = Arc::new(spawn(dir.path(), &["--ignore-eof"]).await.conn);
-    let held = conn.clone();
-    assert_eq!(conn.shutdown(FX.timeouts.kill_grace).await, Stopped::Killed);
-    assert_eq!(held.shutdown(t()).await, Stopped::Killed);
 }
 
-/// A request that arrives once the stop began is refused, not queued behind the closed input.
+/// A request that arrives once the stop began is refused at once: it does not wait behind the
+/// closed input until the agent is killed.
 #[tokio::test]
 async fn shutdown_refuses_requests_from_its_first_moment() {
     let dir = tempfile::tempdir().unwrap();
     let a = spawn(dir.path(), &["--ignore-eof"]).await;
-    let (stopped, refused) = tokio::join!(a.conn.shutdown(FX.timeouts.kill_grace), async {
-        tokio::task::yield_now().await;
-        a.conn.new_session(&FX.cwd).await
-    });
+    let (stopped, refused) = tokio::join!(
+        a.conn.shutdown(FX.timeouts.kill_grace),
+        timeout(FX.timeouts.pending_probe, a.conn.new_session(&FX.cwd))
+    );
     assert_eq!(stopped, Stopped::Killed);
-    assert!(refused.is_err());
+    assert!(refused.expect("refused before the kill").is_err());
 }
 
 /// An agent can close its output and keep running. The connection then reports closed, and the
@@ -1229,17 +1231,8 @@ async fn shutdown_kills_a_child_that_closed_its_output_but_runs_on() {
         .arg(&pid_file)
         .arg(agent.as_std().get_program())
         .args(agent.as_std().get_args());
-    let (log, _logs) = LogSink::channel();
-    let (conn, _) = timeout(t(), AcpConnection::spawn(cmd, log, &acp_settings()))
-        .await
-        .expect("spawn timed out")
-        .expect("spawn failed");
-    let pid: i32 = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let conn = Arc::new(conn);
+    let conn = Arc::new(spawn_command(cmd, &acp_settings()).await.conn);
+    let pid = read_pid_file(&pid_file);
     let _held = conn.clone();
     assert_eq!(conn.shutdown(t()).await, Stopped::Exited);
     timeout(FX.timeouts.exit_bound, async {
@@ -1315,11 +1308,7 @@ async fn late_session(
     let (program, args) = late.shell.split_first().unwrap();
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args).arg(script);
-    let (log, _logs) = LogSink::channel();
-    let (conn, _) = timeout(t(), AcpConnection::spawn(cmd, log, settings))
-        .await
-        .expect("spawn timed out")
-        .expect("spawn failed");
+    let conn = spawn_command(cmd, settings).await.conn;
     let result = timeout(t(), conn.new_session(&FX.cwd))
         .await
         .expect("session/new stalled");

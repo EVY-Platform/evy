@@ -35,9 +35,9 @@
 //!   other running) → close sync → stop the history worker (a read in progress finishes; queued
 //!   requests are refused) → release the lock → resolve `done`. Ollama keeps running.
 //! - **Host death:** dropping every `commands` sender before `Shutdown` stops the engine
-//!   abruptly, as if the process died (after `Shutdown` the graceful stop carries on): in-flight work is aborted, the ACP child is killed, nothing
+//!   abruptly, as if the process died: in-flight work is aborted, the ACP child is killed, nothing
 //!   more is committed, the history worker stops as on shutdown, the lock is released and `done`
-//!   resolves.
+//!   resolves. After `Shutdown` the graceful stop carries on with no sender left.
 
 mod approval;
 mod classifier;
@@ -1145,11 +1145,11 @@ impl Core {
         let prepare = launch.prepare;
         let tx = self.tasks_tx.clone();
         let log = self.log.clone();
-        let engine_settings = self.config.settings.engine().clone();
+        let stop_grace = self.config.settings.engine().stop_grace;
         let work = async move {
             if let Some((conn, adapter)) = stop {
                 if let Some(conn) = conn {
-                    conn.shutdown(engine_settings.stop_grace).await;
+                    conn.shutdown(stop_grace).await;
                 }
                 if let Err(e) = adapter.stop().await {
                     let stopped = adapter.kind();

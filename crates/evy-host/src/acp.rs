@@ -166,8 +166,6 @@ struct State {
     closed: Option<String>,
     /// `shutdown` began: stdin is closing, so nothing more can be answered.
     closing: bool,
-    /// A `shutdown` had to kill the agent.
-    killed: bool,
     /// The agent's permission requests that wait for a reply (apart from `pending`, which holds
     /// the client's own requests).
     inbound: permission::Inbound,
@@ -514,10 +512,6 @@ impl AcpConnection {
     /// arrive for the prompt are answered `cancelled` at once.
     pub fn cancel(&self, session_id: &str) {
         let mut state = self.shared.lock();
-        if state.closing {
-            // `shutdown` already ended every prompt.
-            return;
-        }
         let prompts: Vec<u64> = state
             .pending
             .iter()
@@ -622,22 +616,17 @@ impl AcpConnection {
     /// stream ends with `Done(Failed(..))`; permission requests still waiting are answered
     /// `cancelled` first.
     ///
-    /// The agent is gone when this returns, whoever else still holds the connection: from the
-    /// first call on, every new request is refused. A repeated call waits for the same exit and
-    /// gives the same answer.
+    /// This stops the agent whoever else still holds the connection, and every later request is
+    /// refused.
     pub async fn shutdown(&self, grace: Duration) -> Stopped {
-        let first = {
+        {
             // Answer what still waits while the agent can read it.
             let mut state = self.shared.lock();
-            let first = !state.closing;
             state.closing = true;
             state.retire_all(&self.out);
-            first
-        };
-        if first {
-            let _ = self.out.send(Outgoing::CloseStdin);
         }
-        if tokio::time::timeout(grace, self.closed()).await.is_err() {
+        let _ = self.out.send(Outgoing::CloseStdin);
+        let stopped = if tokio::time::timeout(grace, self.closed()).await.is_err() {
             self.log.warn(
                 Component::Acp,
                 format!(
@@ -646,7 +635,6 @@ impl AcpConnection {
                     grace.as_millis()
                 ),
             );
-            self.shared.lock().killed = true;
             self.kill_child();
             if tokio::time::timeout(self.shared.settings.kill_wait, self.closed())
                 .await
@@ -657,14 +645,13 @@ impl AcpConnection {
                     format!("connection {}: agent did not exit after kill", self.id),
                 );
             }
-        }
-        // An agent can close its output and keep running: it does not outlive the stop.
-        self.kill_child();
-        if self.shared.lock().killed {
             Stopped::Killed
         } else {
             Stopped::Exited
-        }
+        };
+        // An agent can close its output and keep running: it does not outlive the stop.
+        self.kill_child();
+        stopped
     }
 
     fn kill_child(&self) {
