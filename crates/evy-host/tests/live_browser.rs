@@ -14,12 +14,12 @@
 use std::sync::Arc;
 
 use evy_host::api::{ApprovalKind, ApprovalView, Command, Event, OwnerDecision};
-use evy_host::config::HostConfig;
-use evy_host::engine::{Engine, EngineHandle};
+use evy_host::engine::{Engine, EngineHandle, PermissionRecords};
 use evy_host::record::TurnBody;
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::browser::Browser;
 use evy_host::runtime::policy::{self, ToolGroup};
+use evy_host::store::Store;
 use serde_json::Value;
 
 #[path = "support/browser_fixture.rs"]
@@ -36,7 +36,7 @@ mod harness;
 mod support;
 use harness::*;
 use support::approval_probe::PROBE;
-use support::live::{Dir, host_config, inspect_store, send_prompt, shut_down, wait_until_ready};
+use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready};
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -197,7 +197,7 @@ fn scenario(name: &str) -> &'static Scenario {
 /// the turn was stopped. `stop_at` names a tool whose activity stops the turn.
 async fn run(
     host: &mut EngineHandle,
-    config: &HostConfig,
+    store: &Store,
     name: &str,
     stop_at: Option<&str>,
 ) -> Option<TurnBody> {
@@ -224,7 +224,7 @@ async fn run(
                             "{name} finished; Stop sent {:?} ago",
                             stopped.map(|at: tokio::time::Instant| at.elapsed())
                         );
-                        let turns = inspect_store(config).turns(&conversation_id).unwrap();
+                        let turns = store.turns(&conversation_id).unwrap();
                         return turns.into_iter().find(|turn| turn.id == turn_id);
                     }
                     Event::TurnFailed { error, cancelled, .. } => {
@@ -304,10 +304,11 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
     let mut config = host_config(&BROWSER.host_name, &dir.path, settings, kind);
     config.browser = Some(throwaway.choice());
     let layout = config.layout();
-    let mut host = Engine::start(config.clone()).unwrap();
+    let (mut host, mut observed) = Engine::start_observed(config.clone()).unwrap();
+    let store = &observed.store;
     wait_until_ready(&mut host, kind).await;
 
-    let turn = run(&mut host, &config, "visit", None)
+    let turn = run(&mut host, store, "visit", None)
         .await
         .expect("the visit was recorded");
     let steps = &scenario("visit").steps;
@@ -343,7 +344,7 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
     assert!(
         run(
             &mut host,
-            &config,
+            store,
             "wait",
             Some(&scenario("wait").steps[1].tool)
         )
@@ -392,22 +393,22 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
     runtimes.assert_none_left().await;
     throwaway.stop().await;
 
-    let db = rusqlite::Connection::open(layout.permissions_db()).unwrap();
-    let count = |sql: &str, word: &str| -> i64 { db.query_row(sql, [word], |r| r.get(0)).unwrap() };
-    let unestablished = count(
-        "SELECT count(*) FROM audit WHERE reason = ?1",
-        &BROWSER.audit.unestablished,
-    );
-    let completed = count(
-        "SELECT count(*) FROM audit WHERE outcome = ?1",
-        &BROWSER.audit.completed,
-    );
+    let audit = PermissionRecords::open(&layout.permissions_db())
+        .unwrap()
+        .audit()
+        .unwrap();
+    let unestablished = (audit.iter())
+        .filter(|line| line.reason.as_deref() == Some(BROWSER.audit.unestablished.as_str()))
+        .count();
+    let completed = (audit.iter())
+        .filter(|line| line.outcome == BROWSER.audit.completed)
+        .count();
     assert_eq!(
         unestablished, 0,
         "a browser step on a page EVY did not know"
     );
     // The visit's steps, the wait scenario's opened page and the two approved bank pages.
-    assert_eq!(completed, steps.len() as i64 + 3);
+    assert_eq!(completed, steps.len() + 3);
     let addresses = [sites.timetable(), sites.account(), sites.vault()];
     let private = [
         BROWSER.sites.bank.secret.as_str(),
@@ -417,7 +418,7 @@ async fn browser_steps_follow_page_subjects(kind: RuntimeKind, browser: Browser)
         &addresses[1],
         &addresses[2],
     ];
-    Capture::engine(&config, &private).save();
+    Capture::engine(observed.take_projected(), &config, &private).save();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

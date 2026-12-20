@@ -553,6 +553,7 @@ fn asked_address(url: &url::Url) -> String {
     format!("{}{}", url.origin().ascii_serialization(), url.path())
 }
 
+#[cfg(feature = "test-support")]
 pub(crate) fn page_question(address: &str) -> Option<(String, String)> {
     let (url, site) = web_page(address)?;
     Some((site, asked_address(&url)))

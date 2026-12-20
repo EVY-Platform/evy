@@ -647,7 +647,7 @@ async fn hermes_native_commands_run_as_the_owner() {
 /// both run without a question, and the audit records only the second as not established.
 async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     use evy_host::api::Event;
-    use evy_host::engine::Engine;
+    use evy_host::engine::{Engine, PermissionRecords};
     use support::live::{Dir, host_config, send_prompt, shut_down, wait_until_ready, workspace};
     use support::processes::RuntimeGuard;
     use support::scripted_model::ModelFixture;
@@ -675,7 +675,7 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
     let workspace = workspace(&layout, kind);
     // The folder the workspace command changes.
     std::fs::create_dir_all(workspace.join(&FX.commands.changed).parent().unwrap()).unwrap();
-    let mut host = Engine::start(config.clone()).unwrap();
+    let (mut host, mut observed) = Engine::start_observed(config.clone()).unwrap();
     wait_until_ready(&mut host, kind).await;
 
     for name in ["command_change", "command_outside"] {
@@ -707,13 +707,24 @@ async fn engine_records_what_a_command_touches(kind: RuntimeKind) {
 
     shut_down(host).await;
     runtimes.assert_none_left().await;
-    let db = rusqlite::Connection::open(layout.permissions_db()).unwrap();
-    let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
-    let unestablished = count("SELECT count(*) FROM audit WHERE reason = 'unestablished_resource'");
-    let completed = count("SELECT count(*) FROM audit WHERE outcome = 'completed'");
+    let audit = PermissionRecords::open(&layout.permissions_db())
+        .unwrap()
+        .audit()
+        .unwrap();
+    let unestablished = (audit.iter())
+        .filter(|line| line.reason.as_deref() == Some("unestablished_resource"))
+        .count();
+    let completed = (audit.iter())
+        .filter(|line| line.outcome == "completed")
+        .count();
     assert_eq!((unestablished, completed), (1, 2));
     let commands = &FX.commands;
-    Capture::engine(&config, &[&commands.outside.file, &commands.changed]).save();
+    Capture::engine(
+        observed.take_projected(),
+        &config,
+        &[&commands.outside.file, &commands.changed],
+    )
+    .save();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -911,7 +922,10 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         !alive(&pid)
     };
 
-    let mut host = ready(Engine::start(config()).unwrap()).await;
+    // The classifier inputs of every engine this test starts.
+    let mut projected = Vec::new();
+    let (host, mut observed) = Engine::start_observed(config()).unwrap();
+    let mut host = ready(host).await;
     prompt(&host, "command_background");
     let deadline = std::time::Instant::now() + TIMING.live();
     while pid(&FX.commands.pid).is_none() {
@@ -937,6 +951,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     assert!(mark.is_file());
 
     shut_down(host).await;
+    projected.extend(observed.take_projected());
     assert!(
         !alive(&left),
         "the background process {left} outlived the runtime"
@@ -944,7 +959,8 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
     assert!(!mark.exists());
     runtimes.assert_none_left().await;
 
-    let mut host = ready(Engine::start(config()).unwrap()).await;
+    let (host, mut observed) = Engine::start_observed(config()).unwrap();
+    let mut host = ready(host).await;
     prompt(&host, "command_left_running");
     assert!(!turn_end(&mut host).await);
     let left = pid(&background.left).expect("the background command's process");
@@ -957,9 +973,12 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         .ok();
     tokio::time::sleep(TIMING.settle()).await;
     assert!(alive(&left), "the crash left {left} running");
-    let host = ready(Engine::start(config()).unwrap()).await;
+    projected.extend(observed.take_projected());
+    let (host, mut observed) = Engine::start_observed(config()).unwrap();
+    let host = ready(host).await;
     assert!(gone(left.clone()).await, "cleanup ended {left}");
     shut_down(host).await;
+    projected.extend(observed.take_projected());
     runtimes.assert_none_left().await;
     let names = [
         &FX.commands.pid,
@@ -967,7 +986,7 @@ async fn what_commands_leave_running_ends_with_the_runtime(kind: RuntimeKind) {
         &background.check,
         &background.left,
     ];
-    Capture::engine(&config(), &names.map(String::as_str)).save();
+    Capture::engine(projected, &config(), &names.map(String::as_str)).save();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

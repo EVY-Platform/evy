@@ -16,7 +16,6 @@ use evy_host::engine::EngineHandle;
 use evy_host::record::{ConversationBody, Record, RecordKind, TurnBody, now_ms};
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::policy::ToolGroup;
-use evy_host::store::Store;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -336,12 +335,6 @@ pub fn shared_installs(mut config: HostConfig) -> HostConfig {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
     ));
     config
-}
-
-/// A second connection to the engine's database, for assertions only.
-pub fn inspect_store(config: &HostConfig) -> Store {
-    Store::open(&config.layout().db(), &config.settings.engine().store)
-        .expect("open the store for inspection")
 }
 
 /// A fresh data dir under `target/tmp` with its host key already created (so the test knows the

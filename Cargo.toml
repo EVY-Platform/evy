@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/evy-host", "crates/evy-desktop"]
+members = ["crates/evy-host", "crates/evy-desktop", "crates/test-support"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ rust-version = "1.100"
 # Shared dependency versions. Member crates only say `{ workspace = true }` (plus extra features).
 [workspace.dependencies]
 evy-host = { path = "crates/evy-host" }
+evy-test-support = { path = "crates/test-support" }
 
 # Engine
 agent-client-protocol-schema = { version = "1.24.0", default-features = false }

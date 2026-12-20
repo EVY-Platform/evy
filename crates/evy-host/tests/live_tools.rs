@@ -27,8 +27,7 @@ use tokio::time::timeout;
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
 use support::live::{
-    Dir, collect_reply, host_config, inspect_store, refuse_approval_log, send_prompt, shut_down,
-    wait_until_ready,
+    Dir, collect_reply, host_config, refuse_approval_log, send_prompt, shut_down, wait_until_ready,
 };
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -120,10 +119,8 @@ async fn packaged_tools_run_the_same_schedule_after_a_runtime_switch() {
         model.settings.clone(),
         RuntimeKind::Pi,
     );
-    let inspect = config.clone();
-    let mut host = Engine::start(config).unwrap();
-    // A second connection to the engine's database, for assertions only.
-    let store = inspect_store(&inspect);
+    let (mut host, observed) = Engine::start_observed(config).unwrap();
+    let store = observed.store;
     // The first snapshot already shows the resolved origin and model.
     let expected = model.settings.model();
     assert_eq!(

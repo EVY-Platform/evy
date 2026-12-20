@@ -2258,6 +2258,7 @@ dependencies = [
  "anyhow",
  "clap",
  "evy-host",
+ "evy-test-support",
  "gpui-kit",
  "gpui-pre",
  "jiff 1.1.1",
@@ -2279,6 +2280,7 @@ dependencies = [
  "axum",
  "clap",
  "data-encoding",
+ "evy-test-support",
  "frust-connectivity",
  "futures",
  "iana-time-zone",
@@ -2302,6 +2304,19 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "evy-test-support"
+version = "0.1.0"
+dependencies = [
+ "evy-host",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sysinfo 0.40.5",
+ "tokio",
 ]
 
 [[package]]

@@ -18,7 +18,6 @@ use anyhow::Result;
 use super::{Core, Launch, Runtime, StartReason, TaskMsg};
 use crate::api::{SwitchStatus, SwitchStep};
 use crate::config::Component;
-use crate::record::now_ms;
 use crate::runtime::{ProgressSink, RuntimeKind, StartedRuntime};
 use crate::store::settings_keys;
 
@@ -110,7 +109,7 @@ impl Core {
             from,
             to,
             step: SwitchStep::Prepare,
-            started_at_ms: now_ms(),
+            started_at_ms: self.clock.now_ms(),
             prepare_op: op,
             error: None,
         });

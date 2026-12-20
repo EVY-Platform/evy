@@ -16,7 +16,6 @@ use evy_host::config::{Environment, HostConfig, Settings};
 use evy_host::contracts::{ACP, fill};
 use evy_host::runtime::{HistoryTurn, PiAdapter, ProgressSink, RuntimeAdapter};
 use serde::Deserialize;
-use tokio::sync::mpsc;
 
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
@@ -84,8 +83,6 @@ struct Harness {
     /// Dropped before `dir` is removed: ends Pi even on a failed test.
     _guard: RuntimeGuard,
     dir: tempfile::TempDir,
-    /// Replay summaries (dropped update counts) of the current connection (see [`test_log`]).
-    replays: tokio::sync::Mutex<mpsc::UnboundedReceiver<usize>>,
 }
 
 impl Harness {
@@ -104,7 +101,6 @@ impl Harness {
             adapter,
             _guard: RuntimeGuard::new([dir.path()]),
             dir,
-            replays: tokio::sync::Mutex::new(mpsc::unbounded_channel().1),
         }
     }
 
@@ -123,9 +119,7 @@ impl Harness {
         );
         eprintln!("prepare: {:.2?}", t.elapsed());
         let t = Instant::now();
-        let (log, replays) = test_log();
-        *self.replays.lock().await = replays;
-        let started = self.adapter.start(log).await.unwrap();
+        let started = self.adapter.start(test_log()).await.unwrap();
         eprintln!("start (launch + initialize): {:.2?}", t.elapsed());
         (started.conn, started.info)
     }
@@ -151,27 +145,17 @@ impl Harness {
     }
 }
 
-/// Logs info and above to stderr (`--nocapture` to see them) and forwards the count of every
-/// "dropped <n> replayed updates during session/load" summary.
-fn test_log() -> (LogSink, mpsc::UnboundedReceiver<usize>) {
+/// Logs info and above to stderr (`--nocapture` to see them).
+fn test_log() -> LogSink {
     let (sink, mut rx) = LogSink::channel();
-    let (replays, replays_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(line) = rx.recv().await {
-            let count = line
-                .message
-                .strip_prefix("dropped ")
-                .filter(|rest| rest.contains(" replayed updates during session/load"))
-                .and_then(|rest| rest.split(' ').next()?.parse::<usize>().ok());
-            if let Some(count) = count {
-                let _ = replays.send(count);
-            }
             if line.level >= LogLevel::Info {
                 eprintln!("{line}");
             }
         }
     });
-    (sink, replays_rx)
+    sink
 }
 
 fn ferry_history() -> Vec<HistoryTurn> {
@@ -199,17 +183,11 @@ async fn import_and_load(h: &Harness, conn: &AcpConnection, session_id: &str) {
         .import_history(session_id, &h.turns())
         .await
         .unwrap();
-    let mut replays = h.replays.lock().await;
-    while replays.try_recv().is_ok() {} // earlier loads
-    conn.load_session(session_id, &h.cwd()).await.unwrap();
+    let dropped = conn.load_session(session_id, &h.cwd()).await.unwrap();
     eprintln!("import + load {session_id}: {:.2?}", t.elapsed());
     // The load replayed the history (a user and an assistant message per turn) and the
     // connection dropped it.
-    let dropped = tokio::time::timeout(TIMING.short_timeout(), replays.recv())
-        .await
-        .expect("no replay summary after session/load")
-        .expect("log task ended");
-    let messages = h.turns().len() * 2;
+    let messages = h.turns().len() as u64 * 2;
     assert!(
         dropped >= messages,
         "only {dropped} replayed updates dropped"
@@ -390,7 +368,7 @@ async fn f_stop_and_cleanup_leave_no_process() {
     eprintln!("cleanup: {:.2?}", t.elapsed());
     assert_eq!(h.processes(), vec![]);
 
-    let started = h.adapter.start(test_log().0).await.unwrap();
+    let started = h.adapter.start(test_log()).await.unwrap();
     let sid = started.conn.new_session(&h.cwd()).await.unwrap();
     assert!(!sid.is_empty());
     h.finish(started.conn).await;

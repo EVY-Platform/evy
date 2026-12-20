@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use evy_host::acp::{
     AcpConnection, AgentInfo, PermissionOptionKind, PermissionReply, PermissionRequest, RequestKey,
-    ResolveError, TurnEvent, TurnOutcome, WireId,
+    ResolveError, Stopped, TurnEvent, TurnOutcome, WireId,
 };
 use evy_host::api::{LogLevel, LogLine, LogSink};
 use evy_host::config::operational::millis;
@@ -25,9 +25,7 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-#[path = "../../test-support/timing.rs"]
-mod timing;
-use timing::TIMING;
+use evy_test_support::timing::TIMING;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_evy-fake-agent");
 
@@ -275,15 +273,6 @@ fn drain(logs: &mut mpsc::UnboundedReceiver<LogLine>) -> Vec<LogLine> {
     out
 }
 
-/// The count in "dropped <n> replayed updates during session/load".
-fn replay_count(line: &LogLine) -> usize {
-    line.message
-        .strip_prefix("dropped ")
-        .and_then(|rest| rest.split(' ').next())
-        .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("not a replay summary: {line:?}"))
-}
-
 fn session_path(state_dir: &Path, id: &str) -> std::path::PathBuf {
     state_dir.join(format!("{id}.{}", FAKE.session_files.extension))
 }
@@ -453,7 +442,9 @@ async fn replay_isolation_with_paused_consumer() {
     write_session(dir.path(), &h.session, &history);
 
     let mut a = spawn(dir.path(), &[]).await;
-    a.conn.load_session(&h.session, &FX.cwd).await.unwrap();
+    let dropped = a.conn.load_session(&h.session, &FX.cwd).await.unwrap();
+    // At least one update per replayed message, however the fake splits them into chunks.
+    assert!(dropped >= history.len() as u64, "{dropped}");
     // The dispatcher logs one summary before the load returns, not a line per replayed update.
     let lines = drain(&mut a.logs);
     let summaries: Vec<_> = lines
@@ -462,8 +453,6 @@ async fn replay_isolation_with_paused_consumer() {
         .collect();
     assert_eq!(summaries.len(), 1, "{lines:?}");
     assert_eq!(summaries[0].level, LogLevel::Debug);
-    // At least one update per replayed message, however the fake splits them into chunks.
-    assert!(replay_count(summaries[0]) >= history.len(), "{lines:?}");
     assert!(
         !lines
             .iter()
@@ -1168,10 +1157,7 @@ async fn shutdown_closes_stdin_and_reaps_the_child() {
     let a = spawn(dir.path(), &[]).await;
     let pid = read_pid(dir.path());
     assert!(process_exists(pid));
-    let started = std::time::Instant::now();
-    a.conn.shutdown(t()).await;
-    // The fake exits on stdin EOF, so this is well under the grace period.
-    assert!(started.elapsed() < FX.timeouts.exit_bound);
+    assert_eq!(a.conn.shutdown(t()).await, Stopped::Exited);
     assert!(!process_exists(pid), "child {pid} still exists");
 }
 
@@ -1182,9 +1168,10 @@ async fn shutdown_kills_a_child_that_ignores_stdin_eof() {
     let pid = read_pid(dir.path());
     let sid = a.conn.new_session(&FX.cwd).await.unwrap();
     let rx = a.conn.prompt(&sid, &FAKE.keywords.slow);
-    let started = std::time::Instant::now();
-    a.conn.shutdown(FX.timeouts.kill_grace).await;
-    assert!(started.elapsed() < FX.timeouts.exit_bound);
+    assert_eq!(
+        a.conn.shutdown(FX.timeouts.kill_grace).await,
+        Stopped::Killed
+    );
     assert!(!process_exists(pid), "child {pid} still exists");
     let (_, outcome) = collect(rx).await;
     assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");

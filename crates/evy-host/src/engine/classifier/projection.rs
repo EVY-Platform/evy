@@ -455,6 +455,7 @@ pub(crate) fn project(facts: &Facts) -> Result<Vec<String>> {
 /// The live tests' view of the projection, re-exported as `evy_host::engine::permission_capture`.
 /// A test that stands in for the host's permission route replays each gate call through it and
 /// gets the inputs the host would project for the same call. Nothing in the host uses it.
+#[cfg(feature = "test-support")]
 pub mod capture {
     use std::collections::BTreeMap;
     use std::fmt;

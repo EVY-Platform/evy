@@ -24,7 +24,7 @@ use evy_host::api::{Command, Event, HostSnapshot, LogLevel, PeerState, RuntimeSt
 use evy_host::config::operational::millis;
 use evy_host::config::{DataLayout, Os, PerOs};
 use evy_host::contracts::OLLAMA;
-use evy_host::engine::{Engine, EngineHandle, EngineParts};
+use evy_host::engine::{Engine, EngineParts};
 use evy_host::model::{OllamaConfig, OllamaManager};
 use evy_host::runtime::{HermesAdapter, PiAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::store::{InsertOutcome, Store};
@@ -39,7 +39,7 @@ mod support;
 mod write_trials;
 use support::engine_events::{TurnReply, is_admission, is_message_chunk, is_turn_end};
 use support::live::{
-    ADAPTERS, Asked, Dir, LIVE, RECALL, SWITCH, fixture, inspect_store, live_config, live_settings,
+    ADAPTERS, Asked, Dir, LIVE, RECALL, SWITCH, fixture, live_config, live_settings,
     refuse_approval_log, workspace,
 };
 use support::processes::{RuntimeGuard, processes_under};
@@ -131,7 +131,7 @@ struct Host {
     seen: Vec<Event>,
     pos: usize,
     snapshot: watch::Receiver<HostSnapshot>,
-    /// A second connection to the engine's database, opened after startup for assertions only.
+    /// The engine's own store, read for assertions only.
     store: Arc<Store>,
     done: Option<oneshot::Receiver<()>>,
     /// Lines from the engine log at warn level or above, printed as they arrive.
@@ -154,9 +154,8 @@ impl Host {
             config.peers = vec![peer.clone()];
             config.peer_addrs = BTreeMap::from([(peer.clone(), vec![*addr])]);
         }
-        let inspect = config.clone();
-        let handle: EngineHandle = match build {
-            Build::App | Build::Files => Engine::start(config).expect("engine start"),
+        let (handle, observed) = match build {
+            Build::App | Build::Files => Engine::start_observed(config).expect("engine start"),
             Build::Parts(sync, _) => {
                 let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::new(&config));
                 let hermes: Arc<dyn RuntimeAdapter> = Arc::new(HermesAdapter::new(&config));
@@ -166,12 +165,11 @@ impl Host {
                     &config.settings,
                     &config.layout(),
                 )));
-                Engine::start_with(config, EngineParts::new(adapters, model, *sync))
+                Engine::start_with_observed(config, EngineParts::new(adapters, model, *sync))
                     .expect("engine start")
             }
         };
         assert_eq!(handle.snapshot.borrow().host_id, dir.host_id);
-        let store = inspect_store(&inspect);
         Host {
             name,
             commands: Some(handle.commands),
@@ -179,7 +177,7 @@ impl Host {
             seen: Vec::new(),
             pos: 0,
             snapshot: handle.snapshot,
-            store: Arc::new(store),
+            store: observed.store,
             done: Some(handle.done),
             warnings: Vec::new(),
             expects_approvals: false,

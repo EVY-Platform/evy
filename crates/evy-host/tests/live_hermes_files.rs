@@ -26,9 +26,7 @@ use tokio::time::timeout;
 
 #[allow(dead_code, reason = "each test binary uses a different part")]
 mod support;
-use support::live::{
-    Dir, fixture, host_config, inspect_store, send_prompt, shut_down, wait_until_ready,
-};
+use support::live::{Dir, fixture, host_config, send_prompt, shut_down, wait_until_ready};
 use support::permission_capture::Capture;
 use support::processes::RuntimeGuard;
 use support::scripted_model::{ModelFixture, Reply, Script, ToolCall, Turn};
@@ -147,8 +145,8 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
     let config = host_config(&FX.host_name, &dir.path, settings, RuntimeKind::Hermes);
     let workspace = config.layout().hermes_workspace();
     let inspect = config.clone();
-    let mut host = Engine::start(config).unwrap();
-    let store = inspect_store(&inspect);
+    let (mut host, mut observed) = Engine::start_observed(config).unwrap();
+    let store = observed.store.clone();
     wait_until_ready(&mut host, RuntimeKind::Hermes).await;
     plant(&workspace);
 
@@ -214,7 +212,12 @@ async fn packaged_hermes_reads_then_edits_are_separate_questions() {
     assert!(model.completions() > 0, "no request reached the fixture");
     model.assert_default_port_untouched();
     let private = [&FX.marker, &FX.file.path, &FX.other.path];
-    Capture::engine(&inspect, &private.map(String::as_str)).save();
+    Capture::engine(
+        observed.take_projected(),
+        &inspect,
+        &private.map(String::as_str),
+    )
+    .save();
 }
 
 struct Asked {

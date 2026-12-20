@@ -41,6 +41,7 @@
 
 mod approval;
 mod classifier;
+mod clock;
 pub(crate) mod facts;
 pub(crate) mod grants;
 mod history;
@@ -48,19 +49,26 @@ pub(crate) mod intent;
 pub(crate) mod operations;
 mod peers;
 pub(crate) mod policy;
+#[cfg(feature = "test-support")]
+mod records;
 mod scheduler;
 mod switch;
 mod turn;
 mod write_verification;
 
 /// Where `scripts/fetch-classifier.sh` puts the native library, for tests.
-#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub use classifier::fetched_library_dir;
 /// The live tests' replay of the classifier inputs (`tests/support/permission_capture.rs`).
-#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub use classifier::projection::capture as permission_capture;
 pub use classifier::reference as permission_reference;
+pub use clock::Clock;
+#[cfg(feature = "test-support")]
+pub use clock::ClockHand;
 pub use history::HistoryGate;
+#[cfg(feature = "test-support")]
+pub use records::{AuditRecord, PermissionRecords};
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -69,8 +77,8 @@ use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -89,7 +97,7 @@ use crate::config::{
 };
 use crate::host_rank::{self, HostRank, HostRankSample};
 use crate::model::{ModelManager, OllamaConfig, OllamaManager};
-use crate::record::{Record, now_ms};
+use crate::record::Record;
 use crate::runtime::{
     HermesAdapter, PiAdapter, ProgressSink, RuntimeAdapter, RuntimeKind, StartedRuntime, profiles,
 };
@@ -136,7 +144,12 @@ pub struct EngineParts {
     /// Real Ollama (`OllamaManager`) or `NoopModelManager`.
     pub model: Arc<dyn ModelManager>,
     pub sync: SyncConfig,
+    #[cfg(feature = "test-support")]
     pub hooks: EngineHooks,
+    #[cfg(not(feature = "test-support"))]
+    hooks: EngineHooks,
+    /// The system's, unless a test moves time itself.
+    pub clock: Clock,
     intent: Arc<dyn IntentExtractor>,
     /// Names what a web page is about, once per site.
     pages: Arc<dyn PageNamer>,
@@ -162,6 +175,7 @@ impl EngineParts {
             model,
             sync,
             hooks: EngineHooks::default(),
+            clock: Clock::system(),
             intent: Arc::new(intent::Unavailable),
             pages: Arc::new(intent::Unavailable),
             classifier: ClassifierSource::Absent,
@@ -239,18 +253,76 @@ pub struct EngineHooks {
     pub die_before_commit: Arc<AtomicBool>,
     /// Supervised restart delays instead of [`EngineSettings::restart_backoff`] (the attempt count is the length).
     pub restart_backoff: Option<Vec<Duration>>,
-    /// Filled at start with the tool server's loopback URL and each runtime's `Authorization`
-    /// header, so a test can call tools the way a runtime does.
-    pub tool_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
-    /// Filled at start with the private permission route's loopback URL and each runtime's
-    /// adapter `Authorization` header, so a test can ask the way a runtime's gate does.
-    pub permission_endpoints: Arc<OnceLock<HashMap<RuntimeKind, (String, String)>>>,
     /// Each history read first waits for one message on this gate (or for its sender to be
     /// dropped), so a test can hold a read open.
     pub history_gate: Option<HistoryGate>,
-    /// Filled at start with the engine's own store, for engine tests only: their writes must
-    /// reach the engine's commit feed, which a second connection's would not.
-    pub store_observer: Arc<OnceLock<Weak<Store>>>,
+    /// Receives the classifier inputs of every operation the gate asks about, whether or not
+    /// the classifier is running. An observed start sets it, replacing any other.
+    pub projected: Option<mpsc::UnboundedSender<Projected>>,
+}
+
+/// The classifier inputs the engine projected for one operation: contract words only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Projected {
+    pub operation: String,
+    pub runtime: RuntimeKind,
+    pub tool: String,
+    pub features: Vec<String>,
+}
+
+/// What a test reads of a started engine besides its handle
+/// ([`Engine::start_observed`], [`Engine::start_with_observed`]).
+#[cfg(feature = "test-support")]
+#[derive(Debug)]
+pub struct Observed {
+    /// The engine's own store: reads see its state and writes reach its commit feed.
+    pub store: Arc<Store>,
+    /// The tool server's loopback URL and each runtime's `Authorization` header, to call tools
+    /// the way a runtime does.
+    pub tool_endpoints: HashMap<RuntimeKind, (String, String)>,
+    /// The private permission route's loopback URL and each runtime's adapter `Authorization`
+    /// header, to ask the way a runtime's gate does.
+    pub permission_endpoints: HashMap<RuntimeKind, (String, String)>,
+    projected: mpsc::UnboundedReceiver<Projected>,
+}
+
+#[cfg(feature = "test-support")]
+impl Observed {
+    /// The classifier inputs of the next operation the gate asks about (`None`: the engine is
+    /// gone).
+    pub async fn next_projected(&mut self) -> Option<Projected> {
+        self.projected.recv().await
+    }
+
+    /// The classifier inputs of every operation the gate asked about since the last call.
+    pub fn take_projected(&mut self) -> Vec<Projected> {
+        std::iter::from_fn(|| self.projected.try_recv().ok()).collect()
+    }
+
+    fn of(
+        store: &Arc<Store>,
+        tools: &ToolServer,
+        projected: mpsc::UnboundedReceiver<Projected>,
+    ) -> Observed {
+        let all = |endpoint: &dyn Fn(RuntimeKind) -> (String, String)| {
+            RuntimeKind::ALL
+                .into_iter()
+                .map(|kind| (kind, endpoint(kind)))
+                .collect()
+        };
+        Observed {
+            projected,
+            store: store.clone(),
+            tool_endpoints: all(&|kind| {
+                let endpoint = tools.endpoint(kind);
+                (endpoint.url().to_owned(), endpoint.authorization())
+            }),
+            permission_endpoints: all(&|kind| {
+                let endpoint = tools.permission_endpoint(kind);
+                (endpoint.url().to_owned(), endpoint.authorization())
+            }),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -265,45 +337,79 @@ impl Engine {
     /// everything after that is reported through events and the snapshot. Must be called inside a
     /// tokio runtime (it spawns the engine loop).
     pub fn start(config: HostConfig) -> Result<EngineHandle> {
-        start_inner(config, |config, tools| {
-            let pi: Arc<dyn RuntimeAdapter> = Arc::new(
-                PiAdapter::new(config)
-                    .with_tools(tools.endpoint(RuntimeKind::Pi))
-                    .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
-            );
-            let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
-                HermesAdapter::new(config)
-                    .with_tools(tools.endpoint(RuntimeKind::Hermes))
-                    .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
-            );
-            let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
-            EngineParts::new(
-                adapters,
-                Arc::new(OllamaManager::new(OllamaConfig::for_host(
-                    &config.settings,
-                    &config.layout(),
-                ))),
-                SyncConfig::from_host_config(config),
-            )
-            // The one place the intent extractor and the page namer are chosen: the agent's
-            // model on the Ollama on this machine only. Extraction runs on every interactive
-            // turn; naming once per site a browser step opens.
-            .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
+        let parts = |config: &HostConfig, tools: &ToolServer, _: &Arc<Store>| {
+            (Self::real_parts(config, tools), ())
+        };
+        start_inner(config, parts).map(|(handle, ())| handle)
+    }
+
+    /// [`Self::start`], with what a test reads of the engine.
+    #[cfg(feature = "test-support")]
+    pub fn start_observed(config: HostConfig) -> Result<(EngineHandle, Observed)> {
+        observed(config, Self::real_parts)
+    }
+
+    fn real_parts(config: &HostConfig, tools: &ToolServer) -> EngineParts {
+        let pi: Arc<dyn RuntimeAdapter> = Arc::new(
+            PiAdapter::new(config)
+                .with_tools(tools.endpoint(RuntimeKind::Pi))
+                .with_gate(tools.permission_endpoint(RuntimeKind::Pi).into()),
+        );
+        let hermes: Arc<dyn RuntimeAdapter> = Arc::new(
+            HermesAdapter::new(config)
+                .with_tools(tools.endpoint(RuntimeKind::Hermes))
+                .with_gate(tools.permission_endpoint(RuntimeKind::Hermes).into()),
+        );
+        let adapters = HashMap::from([(RuntimeKind::Pi, pi), (RuntimeKind::Hermes, hermes)]);
+        EngineParts::new(
+            adapters,
+            Arc::new(OllamaManager::new(OllamaConfig::for_host(
                 &config.settings,
-            )))
-            .with_packaged_classifier()
-        })
+                &config.layout(),
+            ))),
+            SyncConfig::from_host_config(config),
+        )
+        // The one place the intent extractor and the page namer are chosen: the agent's
+        // model on the Ollama on this machine only. Extraction runs on every interactive
+        // turn; naming once per site a browser step opens.
+        .with_local_model(Arc::new(intent::ollama::OllamaExtractor::new(
+            &config.settings,
+        )))
+        .with_packaged_classifier()
     }
 
     pub fn start_with(config: HostConfig, parts: EngineParts) -> Result<EngineHandle> {
-        start_inner(config, |_, _| parts)
+        start_inner(config, |_, _, _| (parts, ())).map(|(handle, ())| handle)
+    }
+
+    /// [`Self::start_with`], with what a test reads of the engine.
+    #[cfg(feature = "test-support")]
+    pub fn start_with_observed(
+        config: HostConfig,
+        parts: EngineParts,
+    ) -> Result<(EngineHandle, Observed)> {
+        observed(config, |_, _| parts)
     }
 }
 
-fn start_inner(
-    mut config: HostConfig,
+#[cfg(feature = "test-support")]
+fn observed(
+    config: HostConfig,
     make_parts: impl FnOnce(&HostConfig, &ToolServer) -> EngineParts,
-) -> Result<EngineHandle> {
+) -> Result<(EngineHandle, Observed)> {
+    start_inner(config, |config, tools, store| {
+        let mut parts = make_parts(config, tools);
+        let (projected, inputs) = mpsc::unbounded_channel();
+        parts.hooks.projected = Some(projected);
+        (parts, Observed::of(store, tools, inputs))
+    })
+}
+
+/// Starts the engine on the parts `make_parts` builds, and returns what else it built.
+fn start_inner<T>(
+    mut config: HostConfig,
+    make_parts: impl FnOnce(&HostConfig, &ToolServer, &Arc<Store>) -> (EngineParts, T),
+) -> Result<(EngineHandle, T)> {
     let rt = tokio::runtime::Handle::try_current()
         .context("the engine must be started inside a tokio runtime")?;
     // Reject an invalid configuration before creating directories, opening the database,
@@ -316,26 +422,7 @@ fn start_inner(
     let host_id = host_id_of(&secret_key);
     let (tool_server, tool_requests, permission_requests) =
         ToolServer::start(&config.settings).context("starting the host tool server")?;
-    let parts = make_parts(&config, &tool_server);
-    let _ = parts.hooks.tool_endpoints.set(
-        RuntimeKind::ALL
-            .into_iter()
-            .map(|kind| {
-                let endpoint = tool_server.endpoint(kind);
-                (kind, (endpoint.url().to_owned(), endpoint.authorization()))
-            })
-            .collect(),
-    );
-    let _ = parts.hooks.permission_endpoints.set(
-        RuntimeKind::ALL
-            .into_iter()
-            .map(|kind| {
-                let endpoint = tool_server.permission_endpoint(kind);
-                (kind, (endpoint.url().to_owned(), endpoint.authorization()))
-            })
-            .collect(),
-    );
-    let _ = parts.hooks.store_observer.set(Arc::downgrade(&store));
+    let (parts, extra) = make_parts(&config, &tool_server, &store);
     for kind in RuntimeKind::ALL {
         if !parts.adapters.contains_key(&kind) {
             bail!("no adapter for {kind}");
@@ -386,7 +473,7 @@ fn start_inner(
     let (events, events_rx) = mpsc::unbounded_channel();
     let (tasks_tx, tasks_rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel();
-    let permissions = approval::open_permissions(&config, &log);
+    let permissions = approval::open_permissions(&config, &log, parts.clock.now_ms());
     // Serves saved chats from now on, while startup below runs.
     let (history_tx, history_rx) = mpsc::unbounded_channel();
     let gate = parts.hooks.history_gate.clone();
@@ -403,7 +490,7 @@ fn start_inner(
         .open(layout.host_log())
         .ok();
 
-    let scheduler = Scheduler::new(&config.settings.engine().scheduler);
+    let scheduler = Scheduler::new(&config.settings.engine().scheduler, &parts.clock);
     let mut tasks = JoinSet::new();
     let (rank_tx, host_rank) = watch::channel(parts.hooks.host_rank.map(|rank| HostRankSample {
         rank,
@@ -427,6 +514,7 @@ fn start_inner(
         peers,
         sync_setup: Some((secret_key, parts.sync)),
         hooks: parts.hooks,
+        clock: parts.clock,
         lock: Some(lock),
         log,
         commands,
@@ -468,13 +556,14 @@ fn start_inner(
     };
     rt.spawn(core.run(done_tx));
 
-    Ok(EngineHandle {
+    let handle = EngineHandle {
         commands: commands_tx,
         events: events_rx,
         snapshot: snapshot_rx,
         history: history_tx,
         done: done_rx,
-    })
+    };
+    Ok((handle, extra))
 }
 
 struct Running {
@@ -613,6 +702,7 @@ pub(crate) struct Core {
     sync_setup: Option<(SecretKey, SyncConfig)>,
     peers: PeerBook,
     hooks: EngineHooks,
+    clock: Clock,
     lock: Option<HostLock>,
     log: LogSink,
 
@@ -801,7 +891,7 @@ impl Core {
             Some(line) = self.log_rx.recv() => Input::Log(line),
             ok = watch_changed(self.peers_rx.as_mut()) => Input::Peers(ok),
             ok = watch_changed(self.model_rx.as_mut()) => Input::Model(ok),
-            () = sleep_until(deadline) => Input::Timer,
+            () = self.clock.wait(deadline) => Input::Timer,
         }
     }
 
@@ -869,7 +959,7 @@ impl Core {
                 if self.closing.is_none() {
                     self.log.info(Component::Engine, "shutdown requested");
                     self.closing =
-                        Some(Instant::now() + self.config.settings.engine().shutdown_turn_wait);
+                        Some(self.clock.now() + self.config.settings.engine().shutdown_turn_wait);
                     self.cancel_turn();
                 }
             }
@@ -923,9 +1013,9 @@ impl Core {
 
     fn on_timer(&mut self) -> Option<Exit> {
         self.expire_approvals();
-        let now = Instant::now();
+        let now = self.clock.now();
         if !self.snap.grants.is_empty() {
-            let now_ms = now_ms();
+            let now_ms = self.clock.now_ms();
             self.snap
                 .grants
                 .retain(|grant| grant.expires_at_ms > now_ms);
@@ -1157,7 +1247,7 @@ impl Core {
             ),
         );
         self.snap.runtime.agent = Some(info);
-        self.snap.runtime.started_at_ms = Some(now_ms());
+        self.snap.runtime.started_at_ms = Some(self.clock.now_ms());
         self.runtime = Runtime::Running(Running {
             conn: Arc::new(conn),
             loaded: HashSet::new(),
@@ -1212,7 +1302,7 @@ impl Core {
                 ),
             );
             self.runtime = Runtime::Backoff {
-                until: Instant::now() + *delay,
+                until: self.clock.now() + *delay,
             };
         } else {
             self.log.error(
@@ -1321,7 +1411,8 @@ impl Core {
 
     fn schedule_refresh(&mut self) {
         if self.refresh_at.is_none() {
-            self.refresh_at = Some(Instant::now() + self.config.settings.engine().refresh_interval);
+            self.refresh_at =
+                Some(self.clock.now() + self.config.settings.engine().refresh_interval);
         }
     }
 
@@ -1459,7 +1550,9 @@ impl Core {
 
 async fn shutdown_conn(conn: Arc<AcpConnection>, log: &LogSink, settings: &EngineSettings) {
     match Arc::try_unwrap(conn) {
-        Ok(conn) => conn.shutdown(settings.stop_grace).await,
+        Ok(conn) => {
+            conn.shutdown(settings.stop_grace).await;
+        }
         Err(conn) => {
             // Still referenced by a task that is about to fail; the last reference kills it.
             log.warn(
@@ -1497,13 +1590,6 @@ async fn conn_closed(conn: Option<Arc<AcpConnection>>) -> (u64, String) {
 async fn watch_changed<T>(rx: Option<&mut watch::Receiver<T>>) -> bool {
     match rx {
         Some(rx) => rx.changed().await.is_ok(),
-        None => std::future::pending().await,
-    }
-}
-
-async fn sleep_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
 }

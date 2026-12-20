@@ -9,12 +9,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::Clock;
+
 use super::Core;
 use super::turn::TurnPhase;
 use crate::api::{MissedSchedule, ModelState, ScheduleRank};
 use crate::config::{Component, SchedulerSettings};
 use crate::host_rank::{HostRank, select_host};
-use crate::record::{ConversationBody, format_utc_ms, new_id, now_ms};
+use crate::record::{ConversationBody, format_utc_ms, new_id};
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Frequency, Occurrence, Recurrence, Schedule, ScheduleStatus, time_zone};
 use crate::store::Store;
@@ -58,12 +60,12 @@ pub(super) struct Scheduler {
 }
 
 impl Scheduler {
-    pub(super) fn new(settings: &SchedulerSettings) -> Self {
-        let wall_time = now_ms();
+    pub(super) fn new(settings: &SchedulerSettings, clock: &Clock) -> Self {
+        let wall_time = clock.now_ms();
         Self {
             settings: settings.clone(),
-            tick_at: Instant::now(),
-            started: Instant::now(),
+            tick_at: clock.now(),
+            started: clock.now(),
             last_tick_ms: wall_time,
             open_since_ms: wall_time,
             scan_error: None,
@@ -91,15 +93,19 @@ impl Core {
                 Vec::new()
             });
         for (occurrence, version) in open {
-            let closed =
-                self.store
-                    .finish_run(&self.host_id, &occurrence, &version, None, now_ms());
+            let closed = self.store.finish_run(
+                &self.host_id,
+                &occurrence,
+                &version,
+                None,
+                self.clock.now_ms(),
+            );
             self.log_run_error(&occurrence, closed);
         }
     }
 
     pub(super) fn close_scheduled_turn(&self, run: &ScheduledTurn, error: &str, cancelled: bool) {
-        let (origin, now) = (&self.host_id, now_ms());
+        let (origin, now) = (&self.host_id, self.clock.now_ms());
         let (occurrence, version) = (&run.occurrence, run.version.as_str());
         let recorded = if run.claimed {
             self.store
@@ -198,8 +204,8 @@ impl Core {
     }
 
     pub(super) fn tick_scheduler(&mut self) {
-        self.scheduler.tick_at = Instant::now() + self.scheduler.settings.tick;
-        let now = now_ms();
+        self.scheduler.tick_at = self.clock.now() + self.scheduler.settings.tick;
+        let now = self.clock.now_ms();
         if now.saturating_sub(self.scheduler.last_tick_ms)
             > self.scheduler.settings.offline_gap.as_millis() as i64
         {
@@ -295,7 +301,7 @@ impl Core {
                 let waiting = scheduler
                     .setup_retries
                     .get(&occurrence)
-                    .is_some_and(|(_, retry_at)| *retry_at > Instant::now());
+                    .is_some_and(|(_, retry_at)| *retry_at > self.clock.now());
                 let earlier = next
                     .as_ref()
                     .is_none_or(|(turn, _)| occurrence.due_ms < turn.occurrence.due_ms);
@@ -337,7 +343,7 @@ impl Core {
             &run.occurrence,
             &run.version,
             &run.superseded,
-            now_ms(),
+            self.clock.now_ms(),
         )?;
         if run.claimed {
             self.scheduler.setup_retries.remove(&run.occurrence);
@@ -351,7 +357,7 @@ impl Core {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert((
                     turn.version.clone(),
-                    Instant::now() + self.scheduler.settings.setup_retry,
+                    self.clock.now() + self.scheduler.settings.setup_retry,
                 ));
                 true
             }
@@ -383,7 +389,7 @@ impl Core {
         let Some(schedule) = self.store.schedule(schedule_id)? else {
             return Ok(());
         };
-        let now = now_ms();
+        let now = self.clock.now_ms();
         let mut cursor = (self.scheduler.missed_from.get(version).copied())
             .unwrap_or(schedule.effective_ms.saturating_sub(1));
         let until = now.min(self.scheduler.live_since.saturating_sub(1));
@@ -435,7 +441,7 @@ impl Core {
                     && matches!(turn.phase, TurnPhase::Streaming { .. })
             })
             .ok_or_else(|| anyhow!("The turn that requested this tool is no longer active."))?;
-        let now = now_ms();
+        let now = self.clock.now_ms();
         // Any other call in between, or a failed one, ends the repeat (see below).
         let last_change = turn.last_change.take();
         let change = match tool {
@@ -480,7 +486,14 @@ impl Core {
             return Ok(result);
         }
         let conversation = turn.conversation_body();
-        let result = apply_change(&self.store, &self.host_id, change, arguments, &conversation)?;
+        let result = apply_change(
+            &self.store,
+            &self.host_id,
+            change,
+            arguments,
+            &conversation,
+            now,
+        )?;
         turn.last_change = Some((key, result.clone()));
         Ok(result)
     }
@@ -492,8 +505,8 @@ fn apply_change(
     change: Change,
     mut arguments: Value,
     conversation: &ConversationBody,
+    now: i64,
 ) -> Result<Value> {
-    let now = now_ms();
     Ok(match change {
         Change::Create | Change::Update => {
             let id = if change == Change::Update {
