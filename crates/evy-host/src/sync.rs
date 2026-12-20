@@ -1,6 +1,6 @@
 //! Host-to-host sync over Iroh (owner: Task 4).
 //!
-//! - ALPN `alpn` in `config/contracts/sync.json`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
+//! - ALPN `contracts::SYNC.alpn`. Endpoint: `presets::N0` plus `MdnsAddressLookup` with service name
 //!   the configured mDNS service; `relay: false` uses `presets::Minimal` with `RelayMode::Disabled`.
 //!   [`SyncService::add_static_addrs`] go into a `MemoryLookup`. Never await `endpoint.online()`
 //!   (it never returns with relays disabled).
@@ -21,7 +21,7 @@
 //!     peer's `Hello` cursors, the writer raises it as it sends, and the reader raises it **before**
 //!     inserting a received record. So a record that came from the peer is never sent back to it
 //!     (no echo), even though inserting it announces it on the commit feed.
-//! - Frames are `u32` big-endian length + JSON, at most `max_frame_bytes` (`config/contracts/sync.json`).
+//! - Frames are `u32` big-endian length + JSON, at most `contracts::SYNC.max_frame_bytes`.
 //! - The reader calls `Store::insert_remote`. `Inserted` needs nothing more (the commit feed tells
 //!   the engine and the other sessions). On `Gap` the session ends; the dialer reconnects and both
 //!   sides restart from their durable cursors.

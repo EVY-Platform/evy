@@ -8,17 +8,16 @@
 //! - Turn order within a conversation: `completed_at_ms`, then `id`.
 
 use anyhow::{Context, Result, bail};
-use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
 use crate::api::ToolActivity;
-use crate::contracts::{RECORDS, wire_names};
+use crate::contracts::RECORDS;
 use crate::runtime::RuntimeKind;
 use crate::schedule::{Occurrence, RunEvent, Schedule};
 
 /// A record body above this size (serialized JSON bytes) is rejected, so every stored record fits
-/// in one sync frame (`max_body_bytes` in `config/contracts/records.json`).
+/// in one sync frame (`contracts::RECORDS.max_body_bytes`).
 pub fn max_body_bytes() -> usize {
     RECORDS.max_body_bytes
 }
@@ -32,31 +31,14 @@ pub struct Record {
     pub body: serde_json::Value,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RecordKind {
-    Conversation,
-    Turn,
-    Schedule,
-    Run,
-}
-
-impl RecordKind {
-    pub const ALL: [RecordKind; 4] = [
-        RecordKind::Conversation,
-        RecordKind::Turn,
-        RecordKind::Schedule,
-        RecordKind::Run,
-    ];
-
-    /// The value stored in `records.kind`: the variant's serde name.
-    pub fn as_str(self) -> &'static str {
-        static NAMES: LazyLock<[(RecordKind, &str); 4]> =
-            LazyLock::new(|| wire_names(RecordKind::ALL));
-        NAMES
-            .iter()
-            .find_map(|(kind, name)| (*kind == self).then_some(*name))
-            .expect("every kind is named")
+crate::contracts::wire_enum! {
+    /// The wire name is the value stored in `records.kind`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum RecordKind {
+        Conversation => "conversation",
+        Turn => "turn",
+        Schedule => "schedule",
+        Run => "run",
     }
 }
 
@@ -191,14 +173,14 @@ pub fn title_from_prompt(text: &str, max_chars: usize) -> String {
         .unwrap_or("");
     let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
-        return RECORDS.untitled.clone();
+        return RECORDS.untitled.to_owned();
     }
     if collapsed.chars().count() <= max {
         return collapsed;
     }
     let mut cut: String = collapsed.chars().take(max - 1).collect();
     cut.truncate(cut.trim_end().len());
-    cut.push_str(&RECORDS.truncation_marker);
+    cut.push(RECORDS.truncation_marker);
     cut
 }
 
@@ -385,7 +367,7 @@ mod tests {
         for &max in &titles.long.max_chars {
             let t = title_from_prompt(&long, max);
             assert_eq!(t.chars().count(), max);
-            assert!(t.ends_with(&RECORDS.truncation_marker));
+            assert!(t.ends_with(RECORDS.truncation_marker));
         }
     }
 

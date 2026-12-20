@@ -211,7 +211,7 @@ hashed Python locks in `training/permissions/`, which Dependabot cannot read (it
 tool versions in the workflows; and the pins in `config/runtimes/*/install.json`,
 `config/runtimes/toolchain.json` and `config/contracts/permission-classifier.json`.
 
-The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
+The tests check for hardcoded settings: endpoints, durations, queue sizes, UI sizes, command-line defaults and fallback values. Keep settings in [`config/`](config/) and test data in [`config/fixtures/`](config/fixtures/). A contract that something besides Rust reads (a gate, a training script, SQL, owner-facing text) goes in [`config/contracts/`](config/contracts/). Names only Rust uses (enum spellings, protocol ids, OS constants) are typed constants in the code.
 
 The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`, and `live_intent` and `live_page_subject` below) never run in CI: run them on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 

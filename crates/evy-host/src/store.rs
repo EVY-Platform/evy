@@ -29,7 +29,7 @@ use crate::record::{ConversationBody, Record, RecordBody, RecordKind, TurnBody, 
 use crate::runtime::RuntimeKind;
 use crate::schedule::RunState;
 
-mod schedules;
+pub(crate) mod schedules;
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {

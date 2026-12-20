@@ -7,13 +7,5 @@
   "settings_keys": {
     "selected_runtime": "selected_runtime",
     "name": "name"
-  },
-  "run_ranks": {
-    "requested": 0,
-    "skipped": 1,
-    "started": 2,
-    "interrupted": 3,
-    "failed": 4,
-    "completed": 5
   }
 }

@@ -316,7 +316,7 @@ async fn permission(
     if let Some(m) = meddle {
         std::fs::write(&m.path, &m.contents).unwrap();
     }
-    match PREFLIGHT.verbs.iter().position(|known| known == verb) {
+    match PREFLIGHT.verbs().iter().position(|known| *known == verb) {
         // prepare
         Some(0) => {
             let text = request.to_string();
@@ -847,7 +847,7 @@ impl ApprovalProbe {
     async fn open(&mut self, cwd: &str, limit: Duration) -> Result<(), String> {
         let methods = &ACP.methods;
         self.call(
-            &methods.initialize,
+            methods.initialize,
             json!({
                 "protocolVersion": ACP.protocol_version,
                 "clientCapabilities": {},
@@ -856,10 +856,10 @@ impl ApprovalProbe {
             limit,
         )
         .await?;
-        self.call(&methods.session_list, json!({}), limit).await?;
+        self.call(methods.session_list, json!({}), limit).await?;
         let session = self
             .call(
-                &methods.session_new,
+                methods.session_new,
                 json!({"cwd": cwd, "mcpServers": []}),
                 limit,
             )
@@ -899,7 +899,7 @@ impl ApprovalProbe {
                 turn.error = Some(json!(format!("the runtime exited\n{}", self.stderr())));
                 return turn;
             };
-            if message["method"].as_str() == Some(ACP.methods.request_permission.as_str()) {
+            if message["method"].as_str() == Some(ACP.methods.request_permission) {
                 waiting.push_back((Instant::now() + TIMING.settle(), message.clone()));
                 turn.requests.push(message);
             } else if self.record(id, &message, &mut turn).await {
@@ -932,7 +932,7 @@ impl ApprovalProbe {
                 turn.error = Some(json!(format!("the runtime exited\n{}", self.stderr())));
                 return turn;
             };
-            if message["method"].as_str() == Some(ACP.methods.request_permission.as_str()) {
+            if message["method"].as_str() == Some(ACP.methods.request_permission) {
                 panic!("unexpected permission request: {message}");
             } else if self.record(id, &message, &mut turn).await {
                 return turn;
@@ -945,7 +945,7 @@ impl ApprovalProbe {
             "sessionId": self.session_id,
             "prompt": [{"type": "text", "text": text}],
         });
-        self.request(&ACP.methods.session_prompt, params)
+        self.request(ACP.methods.session_prompt, params)
             .await
             .unwrap_or_else(|e| panic!("{e}"))
     }
@@ -954,7 +954,7 @@ impl ApprovalProbe {
     /// method the probe does not offer (refused), or the prompt's end. Returns whether it ended.
     async fn record(&mut self, id: u64, message: &Value, turn: &mut Turn) -> bool {
         let method = message["method"].as_str();
-        if method == Some(ACP.methods.session_update.as_str()) {
+        if method == Some(ACP.methods.session_update) {
             turn.updates.push(message["params"]["update"].clone());
         } else if method.is_some() && message.get("id").is_some() {
             let error = json!({"code": PROBE.wire.method_not_found, "message": method});

@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Result;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 
 pub use super::limits::Limits;
 use super::limits::{
@@ -28,37 +28,18 @@ pub struct Operational {
     pub limits: Limits,
 }
 
-/// A component that writes to the host log, named by its stable identifier. The runtimes log
-/// under their own [`RuntimeKind`](crate::runtime::RuntimeKind) names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Component {
-    Engine,
-    Scheduler,
-    Acp,
-    /// A runtime agent's own stderr, kept apart from EVY's ACP messages.
-    Agent,
-    Model,
-    Sync,
-}
-
-impl Component {
-    pub const ALL: [Component; 6] = [
-        Component::Engine,
-        Component::Scheduler,
-        Component::Acp,
-        Component::Agent,
-        Component::Model,
-        Component::Sync,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        static NAMES: LazyLock<[(Component, &'static str); 6]> =
-            LazyLock::new(|| crate::contracts::wire_names(Component::ALL));
-        NAMES
-            .iter()
-            .find(|(c, _)| *c == self)
-            .map_or_default(|(_, name)| *name)
+crate::contracts::wire_enum! {
+    /// A component that writes to the host log, named by its stable identifier. The runtimes log
+    /// under their own [`RuntimeKind`](crate::runtime::RuntimeKind) names.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Component {
+        Engine => "engine",
+        Scheduler => "scheduler",
+        Acp => "acp",
+        /// A runtime agent's own stderr, kept apart from EVY's ACP messages.
+        Agent => "agent",
+        Model => "model",
+        Sync => "sync",
     }
 }
 
@@ -116,12 +97,6 @@ pub enum ConnectivityProbe {
     DefaultRoute {
         routes: String,
         interfaces: String,
-        /// `RTF_UP` (`linux/route.h`): the bit of the hexadecimal `Flags` column that marks a
-        /// usable route.
-        up_flag: u32,
-        /// `RTF_REJECT` (`linux/route.h`): unreachable and prohibit routes, which the kernel also
-        /// marks up.
-        reject_flag: u32,
     },
 }
 

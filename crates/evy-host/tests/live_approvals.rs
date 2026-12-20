@@ -50,8 +50,8 @@ fn message(name: &str) -> &'static str {
 
 fn verb(name: &str) -> &'static str {
     PREFLIGHT
-        .verbs
-        .iter()
+        .verbs()
+        .into_iter()
         .find(|verb| *verb == name)
         .unwrap_or_else(|| panic!("no verb {name}"))
 }

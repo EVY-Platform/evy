@@ -224,12 +224,12 @@ impl OllamaExtractor {
             return probe;
         }
         let paths = &OLLAMA.paths;
-        let Ok(version) = self.get::<VersionReply>(&paths.version).await else {
+        let Ok(version) = self.get::<VersionReply>(paths.version).await else {
             probe.failure = Some(Failure::Unreachable);
             return probe;
         };
         probe.version = Some(version.version.clone());
-        let Ok(tags) = self.get::<TagsResponse>(&paths.tags).await else {
+        let Ok(tags) = self.get::<TagsResponse>(paths.tags).await else {
             probe.failure = Some(Failure::Unreachable);
             return probe;
         };
@@ -240,7 +240,7 @@ impl OllamaExtractor {
         probe.digest = found.digest.clone();
         let shown = self
             .http
-            .post(self.url(&paths.show))
+            .post(self.url(paths.show))
             .timeout(self.probe_timeout)
             .json(&ShowRequest { model: &self.model })
             .send()
@@ -396,7 +396,7 @@ impl OllamaExtractor {
         };
         let mut response = self
             .http
-            .post(self.url(&OLLAMA.paths.chat))
+            .post(self.url(OLLAMA.paths.chat))
             .json(request)
             .send()
             .await
@@ -706,10 +706,10 @@ mod tests {
     async fn serve(fake: Arc<Fake>) -> String {
         let paths = &OLLAMA.paths;
         let app = Router::new()
-            .route(&paths.chat, post(chat))
-            .route(&paths.version, get(version))
-            .route(&paths.tags, get(tags))
-            .route(&paths.show, post(show))
+            .route(paths.chat, post(chat))
+            .route(paths.version, get(version))
+            .route(paths.tags, get(tags))
+            .route(paths.show, post(show))
             .fallback(other)
             .with_state(fake);
         let listener = tokio::net::TcpListener::bind(&FX.fake.bind).await.unwrap();

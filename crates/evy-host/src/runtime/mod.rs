@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -26,34 +26,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::{AcpConnection, AgentInfo};
 use crate::api::{LogSink, ToolActivity};
-use crate::contracts::{RUNTIMES, fill, wire_names};
+use crate::contracts::{RUNTIMES, fill};
 use crate::record::TurnBody;
 
 pub use fake::FakeAdapter;
 pub use hermes::HermesAdapter;
 pub use pi::PiAdapter;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RuntimeKind {
-    Pi,
-    Hermes,
+crate::contracts::wire_enum! {
+    /// The wire name is the stable id: settings values, `runtime_sessions.runtime`, CLI
+    /// `--runtime`, install folder prefix.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+    pub enum RuntimeKind {
+        Pi => "pi",
+        Hermes => "hermes",
+    }
 }
 
 impl RuntimeKind {
-    pub const ALL: [RuntimeKind; 2] = [RuntimeKind::Pi, RuntimeKind::Hermes];
-
-    /// Stable lowercase id (the variant's serde name): settings values,
-    /// `runtime_sessions.runtime`, CLI `--runtime`, install folder prefix.
-    pub fn as_str(self) -> &'static str {
-        static NAMES: LazyLock<[(RuntimeKind, &str); 2]> =
-            LazyLock::new(|| wire_names(RuntimeKind::ALL));
-        NAMES
-            .iter()
-            .find_map(|(kind, name)| (*kind == self).then_some(*name))
-            .expect("every runtime is named")
-    }
-
     pub fn display_name(self) -> &'static str {
         &RUNTIMES.labels[&self]
     }
@@ -316,6 +306,8 @@ pub trait RuntimeAdapter: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
 
     #[derive(Deserialize)]

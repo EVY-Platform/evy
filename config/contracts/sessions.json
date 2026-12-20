@@ -1,5 +1,0 @@
-{
-  "identity_setting_prefix": "runtime_identity.",
-  "identity_version": 1,
-  "roles": { "user": "user", "assistant": "assistant" }
-}

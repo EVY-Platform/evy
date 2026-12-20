@@ -97,6 +97,13 @@ use crate::sync::{SyncConfig, SyncService};
 use crate::tools::permissions::{self as tools_permissions, ExecutorRequest, PermissionReceiver};
 use crate::tools::{ToolRequest, ToolServer};
 
+/// The embedded resources of the engine's private modules, for `contracts::force_all`.
+#[cfg(test)]
+pub(crate) fn force_contracts() {
+    approval::force_contracts();
+    classifier::force_contracts();
+}
+
 use grants::PermissionStore;
 use history::HistoryWorker;
 use intent::{IntentExtractor, PageNamer};

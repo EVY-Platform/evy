@@ -24,13 +24,18 @@ pub(crate) mod projection;
 #[cfg(test)]
 mod replay;
 
+#[cfg(test)]
+pub(super) fn force_contracts() {
+    std::sync::LazyLock::force(&CONTRACT);
+    projection::force_contracts();
+}
+
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::Map;
 use serde_json::Value;
@@ -40,28 +45,18 @@ use super::policy::{self, Category, Opinion, Risk};
 use crate::config::ClassifierSettings;
 use bundle::{CONTRACT, Golden, HeadPolicy, Mode, VerifiedBundle};
 
-/// The four heads, in bundle order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Head {
-    Access,
-    Action,
-    Risk,
-    Category,
+crate::contracts::wire_enum! {
+    /// The four heads, in bundle order.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) enum Head {
+        Access => "access",
+        Action => "action",
+        Risk => "risk",
+        Category => "category",
+    }
 }
 
 impl Head {
-    const ALL: [Head; 4] = [Head::Access, Head::Action, Head::Risk, Head::Category];
-
-    fn as_str(self) -> &'static str {
-        static NAMES: LazyLock<[(Head, &'static str); 4]> =
-            LazyLock::new(|| crate::contracts::wire_names(Head::ALL));
-        NAMES
-            .iter()
-            .find(|(h, _)| *h == self)
-            .map_or_default(|(_, name)| *name)
-    }
-
     /// Position in [`Head::ALL`].
     fn index(self) -> usize {
         self as usize
@@ -652,6 +647,8 @@ mod tests {
 
     use super::bundle::Files;
     use super::bundle::tests::{Kind, synthetic};
+    use serde::Deserialize;
+
     use super::*;
 
     /// `config/fixtures/host/classifier.json`: a synthetic bundle, the mismatches it must

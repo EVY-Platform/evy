@@ -276,7 +276,7 @@ async fn rpc(State(state): State<RpcState>, request: Request) -> Response {
     };
     let id = request.get("id");
     let method = request.get("method").and_then(Value::as_str);
-    if request["jsonrpc"] != RPC.jsonrpc.as_str() || method.is_none() {
+    if request["jsonrpc"] != RPC.jsonrpc || method.is_none() {
         return rpc_error(
             id.unwrap_or(&Value::Null),
             RPC.codes.invalid_request,

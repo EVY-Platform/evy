@@ -1196,11 +1196,8 @@ mod tests {
         assert_eq!(
             sent,
             [
-                (SESSIONS.roles.user.as_str(), f.user_text.as_str()),
-                (
-                    SESSIONS.roles.assistant.as_str(),
-                    f.turn.assistant_text.as_str()
-                ),
+                (SESSIONS.roles.user, f.user_text.as_str()),
+                (SESSIONS.roles.assistant, f.turn.assistant_text.as_str()),
             ]
         );
     }

@@ -33,7 +33,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
-use std::sync::LazyLock;
 
 use anyhow::{Result, anyhow, bail, ensure};
 use data_encoding::HEXLOWER;
@@ -41,28 +40,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::intent::{Candidates, Constraint, OwnerInput, Selection, Term};
-use crate::contracts::{PERMISSIONS, wire_name, wire_names};
+use crate::contracts::{PERMISSIONS, wire_name};
 use crate::runtime::RuntimeKind;
 
-/// The two things an owner permits: gaining access to information, and taking an action.
-/// Access is resolved first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
-    Access,
-    Action,
-}
-
-impl Kind {
-    pub(crate) const ALL: [Kind; 2] = [Kind::Access, Kind::Action];
-
-    /// The stable wire name (grant keys, audit records).
-    pub(crate) fn as_str(self) -> &'static str {
-        static NAMES: LazyLock<[(Kind, &str); 2]> = LazyLock::new(|| wire_names(Kind::ALL));
-        NAMES
-            .iter()
-            .find_map(|(kind, name)| (*kind == self).then_some(*name))
-            .expect("every kind is named")
+crate::contracts::wire_enum! {
+    /// The two things an owner permits: gaining access to information, and taking an action.
+    /// Access is resolved first. The wire name is used in grant keys and audit records.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub(crate) enum Kind {
+        Access => "access",
+        Action => "action",
     }
 }
 
@@ -898,6 +885,7 @@ pub(crate) enum CheckSource {
 }
 
 impl CheckSource {
+    #[cfg(test)]
     pub(crate) const ALL: [CheckSource; 3] = [
         CheckSource::Table,
         CheckSource::Classifier,
@@ -1597,6 +1585,8 @@ pub(crate) fn match_intent(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeMap;
+
+    use std::sync::LazyLock;
 
     use super::*;
     use crate::engine::facts::derive;

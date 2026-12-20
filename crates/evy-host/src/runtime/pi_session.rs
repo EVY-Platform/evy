@@ -183,7 +183,7 @@ pub fn render(
                 parent_id: parent,
                 timestamp: format_utc_ms(user_ms),
                 message: Message {
-                    role: &SESSIONS.roles.user,
+                    role: SESSIONS.roles.user,
                     content: [TextBlock {
                         kind: &PI_SESSION.content_type,
                         text: &turn.user_text,
@@ -207,7 +207,7 @@ pub fn render(
                 parent_id: user_id,
                 timestamp: format_utc_ms(assistant_ms),
                 message: Message {
-                    role: &SESSIONS.roles.assistant,
+                    role: SESSIONS.roles.assistant,
                     content: [TextBlock {
                         kind: &PI_SESSION.content_type,
                         text: &turn.assistant_text,
@@ -345,11 +345,8 @@ mod tests {
         assert_eq!(
             sent,
             [
-                (SESSIONS.roles.user.as_str(), f.user_text.as_str()),
-                (
-                    SESSIONS.roles.assistant.as_str(),
-                    f.turn.assistant_text.as_str()
-                ),
+                (SESSIONS.roles.user, f.user_text.as_str()),
+                (SESSIONS.roles.assistant, f.turn.assistant_text.as_str()),
             ]
         );
     }

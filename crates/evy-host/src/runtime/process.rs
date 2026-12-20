@@ -292,12 +292,15 @@ pub struct MarkPlace {
     pub path: PathBuf,
     /// The variable a command's environment carries the mark's value in.
     pub variable: String,
-    /// The descriptor a command's shell holds the mark file open on (0–9: every shell takes it).
-    pub descriptor: u8,
-    /// macOS: `PROC_PIDFDVNODEINFO` of `<sys/proc_info.h>`, the `proc_pidfdinfo` flavor that
-    /// describes an open file (the `libc` crate does not name it).
-    pub macos_file_flavor: i32,
 }
+
+/// The descriptor a command's shell holds the mark file open on (0–9: every shell takes it).
+const MARK_DESCRIPTOR: u8 = 9;
+
+/// `PROC_PIDFDVNODEINFO` of `<sys/proc_info.h>`: the `proc_pidfdinfo` flavor that describes an
+/// open file (the `libc` crate does not name it).
+#[cfg(target_os = "macos")]
+const PROC_PIDFDVNODEINFO: i32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct CommandMark {
@@ -315,9 +318,6 @@ struct Mark {
     entry: OsString,
     dev: u64,
     ino: u64,
-    /// [`MarkPlace::macos_file_flavor`].
-    #[cfg(target_os = "macos")]
-    flavor: i32,
 }
 
 #[derive(Debug, Default)]
@@ -352,7 +352,7 @@ impl MarkPlace {
             variable: self.variable.clone(),
             prefix: format!(
                 "exec {}<{} || exit 126\n",
-                self.descriptor,
+                MARK_DESCRIPTOR,
                 shell_word(path)
             ),
             value,
@@ -372,8 +372,6 @@ impl MarkPlace {
             entry,
             dev: meta.dev(),
             ino: meta.ino(),
-            #[cfg(target_os = "macos")]
-            flavor: self.macos_file_flavor,
         })
     }
 
@@ -558,7 +556,13 @@ fn holds_file(pid: u32, mark: &Mark) -> Option<bool> {
         let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
         // SAFETY: the buffer holds `wanted` bytes of `vnode_fdinfo`.
         let filled = unsafe {
-            libc::proc_pidfdinfo(pid, fd.proc_fd, mark.flavor, (&raw mut info).cast(), wanted)
+            libc::proc_pidfdinfo(
+                pid,
+                fd.proc_fd,
+                PROC_PIDFDVNODEINFO,
+                (&raw mut info).cast(),
+                wanted,
+            )
         };
         // A descriptor closed since the list was taken fills nothing; a struct of another size
         // than the system's is never filled exactly.
@@ -630,8 +634,6 @@ mod tests {
     struct MarkFixture {
         variable: String,
         file: String,
-        descriptor: u8,
-        macos_file_flavor: i32,
     }
 
     static F: LazyLock<Fixture> = LazyLock::new(|| {
@@ -819,8 +821,6 @@ mod tests {
         MarkPlace {
             path: dir.join(&F.mark.file),
             variable: F.mark.variable.clone(),
-            descriptor: F.mark.descriptor,
-            macos_file_flavor: F.mark.macos_file_flavor,
         }
     }
 
@@ -855,7 +855,7 @@ mod tests {
         let script = script
             .replace("{pid}", &F.pid)
             .replace("{variable}", &F.mark.variable)
-            .replace("{descriptor}", &F.mark.descriptor.to_string());
+            .replace("{descriptor}", &MARK_DESCRIPTOR.to_string());
         let text = mark.map_or(String::new(), |m| m.prefix.clone()) + &script;
         let mut command = tokio::process::Command::new(&F.shell);
         command
@@ -1012,7 +1012,7 @@ mod tests {
         assert!(
             second
                 .prefix
-                .starts_with(&format!("exec {}<'", F.mark.descriptor))
+                .starts_with(&format!("exec {MARK_DESCRIPTOR}<'"))
         );
         assert_eq!(shell_word("it's"), r"'it'\''s'");
     }

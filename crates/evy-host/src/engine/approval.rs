@@ -66,6 +66,11 @@ use crate::tools::permissions::{
 };
 
 mod view;
+
+#[cfg(test)]
+pub(super) fn force_contracts() {
+    std::sync::LazyLock::force(&TEXT);
+}
 use view::TEXT;
 
 pub(super) fn turn_errors() -> &'static view::TurnErrors {

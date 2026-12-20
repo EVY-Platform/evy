@@ -45,7 +45,7 @@ pub fn refuse_approval(event: &TurnEvent) {
 /// client warn, naming the method, about every permission request they refuse.
 pub fn refuse_approval_log(line: &LogLine) {
     assert!(
-        line.level < LogLevel::Warn || !line.message.contains(&ACP.methods.request_permission),
+        line.level < LogLevel::Warn || !line.message.contains(ACP.methods.request_permission),
         "a runtime asked for permission: {line}"
     );
 }

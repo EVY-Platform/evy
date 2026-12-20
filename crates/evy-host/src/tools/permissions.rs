@@ -84,16 +84,13 @@ pub(crate) enum ExecutorRequest {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Verb {
-    Prepare,
-    Claim,
-    Complete,
-}
-
-impl Verb {
-    pub(crate) const ALL: [Verb; 3] = [Verb::Prepare, Verb::Claim, Verb::Complete];
+crate::contracts::wire_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Verb {
+        Prepare => "prepare",
+        Claim => "claim",
+        Complete => "complete",
+    }
 }
 
 /// `prepare`: one native tool call the runtime is about to execute.
@@ -166,17 +163,14 @@ impl fmt::Debug for CompleteRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
-    Completed,
-    Failed,
-    /// It may have happened: the result never arrived. Never a reason to try again.
-    Unknown,
-}
-
-impl Outcome {
-    pub(crate) const ALL: [Outcome; 3] = [Outcome::Completed, Outcome::Failed, Outcome::Unknown];
+crate::contracts::wire_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Outcome {
+        Completed => "completed",
+        Failed => "failed",
+        /// It may have happened: the result never arrived. Never a reason to try again.
+        Unknown => "unknown",
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -755,8 +749,8 @@ mod tests {
         let declared: Vec<&str> = MCP.tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, declared);
         assert_eq!(listed["result"]["tools"], json!(crate::tools::tool_list()));
-        for verb in &PREFLIGHT.verbs {
-            assert!(!names.contains(&verb.as_str()));
+        for verb in Verb::ALL.map(Verb::as_str) {
+            assert!(!names.contains(&verb));
             let call = json!({
                 "jsonrpc": RPC.jsonrpc,
                 "method": MCP.methods.tools_call,

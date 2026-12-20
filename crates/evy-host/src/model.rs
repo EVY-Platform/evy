@@ -366,7 +366,7 @@ impl Worker {
     }
 
     async fn version(&self) -> Result<String> {
-        let v: VersionResponse = self.get_json(&OLLAMA.paths.version).await?;
+        let v: VersionResponse = self.get_json(OLLAMA.paths.version).await?;
         Ok(v.version)
     }
 
@@ -417,7 +417,7 @@ impl Worker {
     async fn ensure_model(&mut self) -> Result<(), String> {
         let model = self.config.model.clone();
         let tags: TagsResponse = self
-            .get_json(&OLLAMA.paths.tags)
+            .get_json(OLLAMA.paths.tags)
             .await
             .map_err(|e| format!("Could not list Ollama models: {e:#}"))?;
         if let Some(found) = tags.find(&model) {
@@ -441,7 +441,7 @@ impl Worker {
         self.pull_failed = pulled.is_err();
         pulled.map_err(|e| format!("Could not download {model}: {e:#}"))?;
         let tags: TagsResponse = self
-            .get_json(&OLLAMA.paths.tags)
+            .get_json(OLLAMA.paths.tags)
             .await
             .map_err(|e| format!("Could not list Ollama models: {e:#}"))?;
         let found = tags
@@ -536,7 +536,7 @@ impl Worker {
             if self.child.is_some() && !self.owns_ollama() {
                 self.update(|s| s.managed = false);
             }
-            let ps: PsResponse = match self.get_json(&OLLAMA.paths.ps).await {
+            let ps: PsResponse = match self.get_json(OLLAMA.paths.ps).await {
                 Ok(ps) => ps,
                 Err(err) => {
                     let message = format!("Ollama stopped answering: {err:#}");
@@ -1208,7 +1208,7 @@ mod tests {
         let succeeds = f
             .pull_lines
             .iter()
-            .any(|l| l["status"] == OLLAMA.pull_success.as_str());
+            .any(|l| l["status"] == OLLAMA.pull_success);
         if succeeds {
             f.tags
                 .lock()
@@ -1239,10 +1239,10 @@ mod tests {
     async fn serve(fake: Arc<Fake>) -> String {
         let paths = &OLLAMA.paths;
         let app = Router::new()
-            .route(&paths.version, get(version))
-            .route(&paths.tags, get(tags))
-            .route(&paths.ps, get(ps))
-            .route(&paths.pull, post(pull))
+            .route(paths.version, get(version))
+            .route(paths.tags, get(tags))
+            .route(paths.ps, get(ps))
+            .route(paths.pull, post(pull))
             .with_state(fake);
         let listener = tokio::net::TcpListener::bind(&FX.fake_ollama.bind)
             .await

@@ -134,10 +134,6 @@ struct MarkRules {
     variable: String,
     /// The mark file's name in the runtime's folder, next to its process record.
     file: String,
-    /// The descriptor a command's shell holds the mark file open on.
-    descriptor: u8,
-    /// See [`process::MarkPlace::macos_file_flavor`].
-    macos_file_flavor: i32,
 }
 
 pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
@@ -145,8 +141,6 @@ pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPla
     process::MarkPlace {
         path: layout.runtime_dir(kind).join(&rules.file),
         variable: rules.variable.clone(),
-        descriptor: rules.descriptor,
-        macos_file_flavor: rules.macos_file_flavor,
     }
 }
 
@@ -898,7 +892,6 @@ mod tests {
                 place.path.parent(),
                 Some(layout.runtime_dir(kind).as_path())
             );
-            assert!(place.descriptor <= 9);
             assert!(!rules.owner_variables.contains(&place.variable));
             assert!(
                 !(rules.runtime_prefixes.values().flatten())
@@ -1076,11 +1069,11 @@ mod tests {
             .unwrap();
             let p = &config["protocol"];
             assert_eq!(p["version"], PREFLIGHT.version);
-            for verb in &PREFLIGHT.verbs {
-                assert_eq!(p["verbs"][verb], Value::from(verb.as_str()));
+            for verb in Verb::ALL.map(Verb::as_str) {
+                assert_eq!(p["verbs"][verb], Value::from(verb));
             }
-            for outcome in &PREFLIGHT.outcomes {
-                assert_eq!(p["outcomes"][outcome], Value::from(outcome.as_str()));
+            for outcome in Outcome::ALL.map(Outcome::as_str) {
+                assert_eq!(p["outcomes"][outcome], Value::from(outcome));
             }
             assert_eq!(config["authorization"], endpoint().authorization);
             assert_eq!(

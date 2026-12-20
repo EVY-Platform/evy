@@ -11,9 +11,7 @@
   "record": "process.json",
   "mark": {
     "variable": "EVY_COMMAND_MARK_TEST",
-    "file": "commands.mark",
-    "descriptor": 9,
-    "macos_file_flavor": 1
+    "file": "commands.mark"
   },
   "child_sleep_ms": 600000,
   "pid": "child.pid",

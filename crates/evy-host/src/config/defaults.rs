@@ -1,7 +1,7 @@
 //! Packaged defaults: the JSON resources under `config/`, embedded at compile time so they never
 //! depend on the working directory, and deserialized into strict types (every field required,
-//! unknown fields rejected). A malformed resource is a build defect: the `defaults_*` unit tests
-//! parse each one, so it fails `cargo test` before it can ship.
+//! unknown fields rejected). A malformed resource is a build defect: `contracts::force_all`
+//! parses each one in a test, so it fails `cargo test` before it can ship.
 
 use std::sync::LazyLock;
 
@@ -41,7 +41,6 @@ pub(crate) struct HostResource {
         std::collections::BTreeMap<RuntimeKind, Vec<crate::runtime::policy::ToolGroup>>,
     /// The loopback address the MCP tool server binds and development hosts sync over.
     pub loopback: std::net::IpAddr,
-    pub layout: LayoutNames,
     pub tool_server: ToolServerResource,
     pub host_rank: ProbesResource,
     pub sync: DiscoveryResource,
@@ -72,30 +71,6 @@ pub(crate) struct DataDirResource {
     /// Under an absolute `$XDG_DATA_HOME` on Linux: that variable is the base directory, not the
     /// EVY directory.
     pub relative_to_data_home: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LayoutNames {
-    pub lock: String,
-    pub secret_key: String,
-    pub db: String,
-    pub sync_addr: String,
-    pub logs: String,
-    pub host_log: String,
-    pub ollama_log: String,
-    pub runtimes: String,
-    /// Below `runtimes`: the runtime installs, one folder per runtime and identity.
-    pub installs: String,
-    pub pi_home: String,
-    pub hermes_data: String,
-    pub workspace: String,
-    /// Owner-only directory of the permission store, outside every runtime folder.
-    pub permissions: String,
-    pub permissions_db: String,
-    /// The staged runtime gates, outside every runtime folder: each launch names one of its
-    /// sealed, digest-named directories.
-    pub policies: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -258,17 +233,6 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
-
-    #[test]
-    fn defaults_parse() {
-        LazyLock::force(&HOST);
-        LazyLock::force(&MODEL);
-        LazyLock::force(&ENV);
-        LazyLock::force(&crate::config::operational::PACKAGED);
-        LazyLock::force(&crate::config::timing::PACKAGED);
-        LazyLock::force(&crate::config::limits::PACKAGED);
-        LazyLock::force(&DEV);
-    }
 
     #[test]
     fn defaults_reject_unknown_fields() {

@@ -19,6 +19,7 @@
 //! `cargo test -p evy-host --lib classifier::replay::classifier_cost -- --ignored --nocapture`.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};

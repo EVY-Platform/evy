@@ -73,17 +73,9 @@ impl Connectivity {
     fn read(probe: &ConnectivityProbe) -> (Self, Option<NetworkInterface>) {
         match probe {
             ConnectivityProbe::System {} => Self::current(),
-            ConnectivityProbe::DefaultRoute {
-                routes,
-                interfaces,
-                up_flag,
-                reject_flag,
-            } => read_default_route(
-                Path::new(routes),
-                Path::new(interfaces),
-                *up_flag,
-                *reject_flag,
-            ),
+            ConnectivityProbe::DefaultRoute { routes, interfaces } => {
+                read_default_route(Path::new(routes), Path::new(interfaces))
+            }
         }
     }
 
@@ -357,13 +349,11 @@ fn sysfs_line(path: &Path) -> Option<String> {
 fn read_default_route(
     routes: &Path,
     interfaces: &Path,
-    up_flag: u32,
-    reject_flag: u32,
 ) -> (Connectivity, Option<NetworkInterface>) {
     let Ok(table) = std::fs::read_to_string(routes) else {
         return (Connectivity::Unknown, None);
     };
-    let Some(iface) = default_interface(&table, up_flag, reject_flag) else {
+    let Some(iface) = default_interface(&table) else {
         return (Connectivity::Unknown, None);
     };
     let interface = interfaces.join(&iface);
@@ -377,7 +367,14 @@ fn read_default_route(
     }
 }
 
-fn default_interface(table: &str, up_flag: u32, reject_flag: u32) -> Option<String> {
+/// `RTF_UP` (`linux/route.h`): the bit of the hexadecimal `Flags` column that marks a usable
+/// route.
+const RTF_UP: u32 = 0x1;
+/// `RTF_REJECT` (`linux/route.h`): unreachable and prohibit routes, which the kernel also marks
+/// up.
+const RTF_REJECT: u32 = 0x200;
+
+fn default_interface(table: &str) -> Option<String> {
     let mut lines = table.lines().filter(|line| !line.trim().is_empty());
     let columns: Vec<&str> = lines.next()?.split_whitespace().collect();
     let iface_at = columns.iter().position(|column| *column == "Iface")?;
@@ -398,7 +395,7 @@ fn default_interface(table: &str, up_flag: u32, reject_flag: u32) -> Option<Stri
             continue;
         };
         let usable = u32::from_str_radix(flags, 16)
-            .is_ok_and(|flags| flags & up_flag != 0 && flags & reject_flag == 0);
+            .is_ok_and(|flags| flags & RTF_UP != 0 && flags & RTF_REJECT == 0);
         if dest != "00000000" || mask != "00000000" || !usable {
             continue;
         }
@@ -636,15 +633,6 @@ mod tests {
 
     #[test]
     fn linux_default_route_uses_the_lowest_metric_and_the_wireless_directory() {
-        let settings = crate::config::Settings::defaults_for(crate::config::Os::Linux);
-        let ConnectivityProbe::DefaultRoute {
-            up_flag,
-            reject_flag,
-            ..
-        } = settings.engine().host_rank.connectivity_probe
-        else {
-            panic!("the packaged Linux connectivity probe reads the default route");
-        };
         for case in &FX.routes {
             let dir = tempfile::tempdir().unwrap();
             let routes = dir.path().join("route");
@@ -657,8 +645,7 @@ mod tests {
             for iface in &case.wireless {
                 std::fs::create_dir(interfaces.join(iface).join("wireless")).unwrap();
             }
-            let (connectivity, interface) =
-                read_default_route(&routes, &interfaces, up_flag, reject_flag);
+            let (connectivity, interface) = read_default_route(&routes, &interfaces);
             assert_eq!(connectivity, case.connectivity, "{}", case.name);
             assert_eq!(interface, case.interface, "{}", case.name);
         }
