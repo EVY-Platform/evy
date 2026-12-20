@@ -114,23 +114,23 @@ script.
 ```sh
 scripts/fetch-classifier.sh
 cargo fmt --all -- --check
-python3 -m unittest discover -s training/permissions/tests
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings
+scripts/python-tests.sh training/permissions/artifacts/venv
+scripts/clippy.sh
 cargo nextest run --workspace --locked --no-fail-fast
 cargo test --workspace --locked --doc
 cargo shear --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-ty check training/permissions
 ```
 
-Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version the "Install cargo tools" step in [`ci.yml`](.github/workflows/ci.yml) pins (`cargo install cargo-shear --locked --version <version>`). The `ty` type checker comes from `training/permissions/requirements-dev.lock`, installed into the same environment (see the [training README](training/permissions/README.md)).
+Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) with the prebuilt installer (`curl -LsSf https://get.nexte.st/install.sh | sh`). Nextest sizes concurrency from available logical CPUs and skips doctests, so doctests stay on `cargo test --doc`. Install [cargo-shear](https://github.com/Boshen/cargo-shear), which finds unused and misplaced dependencies, at the version the "Install cargo tools" step in [`ci.yml`](.github/workflows/ci.yml) pins (`cargo install cargo-shear --locked --version <version>`). [`scripts/python-tests.sh`](scripts/python-tests.sh) takes the training environment's folder, type-checks the training scripts with `ty` (from `training/permissions/requirements-dev.lock`, see the [training README](training/permissions/README.md)) and runs their tests; it fails if Python discovers no tests or skips any. It then runs the Hermes gate's shared cases. [`scripts/clippy.sh`](scripts/clippy.sh) runs Clippy on every target, the screenshots target included.
 
-**EVY Lint** also type-checks the Pi gate (`runtimes/pi/evy-approval.ts`) with `tsc --strict` against the Pi package pinned in [`config/runtimes/pi/install.json`](config/runtimes/pi/install.json) and the types of the Node EVY installs. The step "Type-check the Pi gate" in [`ci.yml`](.github/workflows/ci.yml) holds the TypeScript and `@types/node` pins and the compiler options. To run it locally, set `RUNNER_TEMP` to a fresh temporary folder, `TYPESCRIPT_VERSION` and `TYPES_NODE_VERSION` to those pins, and run the step's commands from the repository root; it installs into that folder, never into `runtimes/pi`.
+**EVY Lint** also type-checks the Pi gate (`runtimes/pi/evy-approval.ts`) with `tsc --strict` against the Pi package pinned in [`config/runtimes/pi/install.json`](config/runtimes/pi/install.json) and the types of the Node EVY installs. [`scripts/pi-gate-check.sh`](scripts/pi-gate-check.sh) holds the compiler options, and [`scripts/versions.env`](scripts/versions.env) the TypeScript and `@types/node` pins. The script then runs the gate's tests on the `node` on your `PATH`, which must run TypeScript files as Node 24 does. To run it locally, pass it a scratch folder (`scripts/pi-gate-check.sh "$(mktemp -d)"`); it installs into that folder, never into `runtimes/pi`.
+
+The two gates are separate programs (TypeScript in Pi, Python in Hermes), so both run the same cases from [`config/fixtures/gates/cases.json`](config/fixtures/gates/cases.json): paths inside and outside the workspace, links, a tool that is not turned on, a tool the gate does not know, EVY's own tools and a gate folder left writable. Each case states one verdict that both gates must give. Their test suites load the gate file's fixed part from `config/fixtures/gates/pi.json` and `hermes.json`, which a host test keeps equal to what the host renders (`cargo test -p evy-host --lib -- --ignored write_gate_fixtures` regenerates them).
 
 **Before you push.** Install [prek](https://prek.j178.dev/) (`brew install prek` or `uv tool install prek`) and run `prek install` once in the repository; it installs a pre-commit and a pre-push hook from [`.pre-commit-config.yaml`](.pre-commit-config.yaml). Each commit runs `cargo fmt --check`, ruff on the Python files, shellcheck on the scripts, actionlint on the workflows, Biome on the Pi gate and gitleaks on the staged changes. Each push runs Clippy on every target, the screenshots test included. `prek run --all-files` runs the commit hooks on every file. Hook versions are pinned in that file and prek downloads them on first use. **EVY Lint** runs the same hooks in CI, except the two cargo hooks (other jobs run those) and gitleaks, then type-checks the Pi gate.
 
-**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the hooks, cargo-deny, the Python type check and tests, the Pi gate type check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`ci.yml`](.github/workflows/ci.yml), creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs is not installed. `scripts/check.sh --changed` also checks the coverage of the lines your branch changes against `dev`, with diff-cover.
+**Every check in one command.** [`scripts/check.sh`](scripts/check.sh) runs the checks above and the ones below (the hooks, cargo-deny, the Python type check and tests, the Pi gate type check, Clippy, the tests with coverage and its floor, doctests, the screenshots, cargo-shear and the docs), in parallel where they do not share a Cargo build. It prints one line per check with its result and its warning count, writes each check's output to `target/check/<check>.log` and the coverage report to `target/llvm-cov/html/index.html`, and exits with 1 if a check failed. It reads the tool versions and thresholds from [`scripts/versions.env`](scripts/versions.env), as CI does, creates the training environment in `training/permissions/artifacts/venv` if it is missing, and stops if a tool it needs is not installed. `scripts/check.sh --changed` also checks the coverage of the lines your branch changes against `dev`, with diff-cover.
 
 **EVY Formatting**, **EVY Lint** and **EVY Permission tests** run on Ubuntu. **EVY Permission
 tests** type-checks the training scripts with ty, then runs them; CI fails if Python
@@ -150,16 +150,16 @@ scenes in `training/permissions/artifacts/approvals/screenshots/`.
 [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov), and two steps gate the job:
 
 - **Coverage floor**: line coverage of the workspace must stay at or above `COVERAGE_FLOOR`
-  in [`ci.yml`](.github/workflows/ci.yml), set to the measured share rounded down, minus one.
+  in [`scripts/versions.env`](scripts/versions.env), set to the measured share rounded down, minus one.
   Raise it as coverage grows.
 - **Coverage of changed lines**: on a pull request,
-  [diff-cover](https://github.com/Bachmann1234/diff_cover) requires that at least 80% of the
-  measured lines it adds or changes run in a test. A pull request that changes no measured
+  [diff-cover](https://github.com/Bachmann1234/diff_cover) requires that a share of the
+  measured lines it adds or changes run in a test (`CHANGED_LINES_FLOOR` in the same file). A pull request that changes no measured
   line passes.
 
 Both write their report to the job summary. Coverage leaves out `tests/` folders, the
 `test-support` crate, `src/bin/` and the desktop's `main.rs`: the `COVERAGE_IGNORE` pattern in
-`ci.yml`. Adding a path to that pattern, in a reviewed pull request, is the only way around the
+`scripts/versions.env`. Adding a path to that pattern, in a reviewed pull request, is the only way around the
 gates. To see coverage locally, install cargo-llvm-cov at the version "Install cargo tools"
 pins (`cargo install cargo-llvm-cov --locked --version <version>`) and
 `rustup component add llvm-tools`, then run the command below. It builds in
@@ -168,8 +168,8 @@ pins (`cargo install cargo-llvm-cov --locked --version <version>`) and
 little higher.
 
 ```sh
-cargo llvm-cov nextest --workspace --locked --html \
-  --ignore-filename-regex '(/tests/|/test-support/|/src/bin/|evy-desktop/src/main\.rs)'
+. scripts/versions.env
+cargo llvm-cov nextest --workspace --locked --html --ignore-filename-regex "$COVERAGE_IGNORE"
 ```
 
 **Dependencies.** **EVY Dependencies** ([`deps.yml`](.github/workflows/deps.yml)) runs
@@ -211,7 +211,7 @@ hashed Python locks in `training/permissions/`, which Dependabot cannot read (it
 tool versions in the workflows; and the pins in `config/runtimes/*/install.json`,
 `config/runtimes/toolchain.json` and `config/contracts/permission-classifier.json`.
 
-The tests check for hardcoded values. Keep settings in [`config/`](config/), protocol and storage contracts in [`config/contracts/`](config/contracts/) and test data in [`config/fixtures/`](config/fixtures/).
+The tests check for hardcoded settings: endpoints, durations, queue sizes, UI sizes, command-line defaults and fallback values. Keep settings in [`config/`](config/) and test data in [`config/fixtures/`](config/fixtures/). A contract that something besides Rust reads (a gate, a training script, SQL, owner-facing text) goes in [`config/contracts/`](config/contracts/). Names only Rust uses (enum spellings, protocol ids, OS constants) are typed constants in the code.
 
 The suites that need a real model (`live_pi`, `live_hermes` and `live_engine`, and `live_intent` and `live_page_subject` below) never run in CI: run them on your machine before you merge a change to `crates/evy-host`, `runtimes/` or `config/`. Run each live suite serially. The first run downloads and builds Pi and Hermes once in `target/tmp/runtime-installs/`. Every live test shares that install and uses its own temporary data directory. The runtime and engine tests need Ollama serving the configured model for your platform, with the configured context window (`EVY_OLLAMA_CONTEXT_LENGTH`): `live_engine` fails when Ollama serves another. When none answers at a loopback address, EVY starts one with that window.
 

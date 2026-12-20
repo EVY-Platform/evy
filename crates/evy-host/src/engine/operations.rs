@@ -55,19 +55,6 @@ pub(crate) enum State {
     Revoked,
 }
 
-impl State {
-    pub(crate) const ALL: [State; 8] = [
-        State::Pending,
-        State::Dispatching,
-        State::Completed,
-        State::Failed,
-        State::Unknown,
-        State::Expired,
-        State::Cancelled,
-        State::Revoked,
-    ];
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Source {
@@ -80,6 +67,7 @@ pub(crate) enum Source {
 }
 
 impl Source {
+    #[cfg(test)]
     pub(crate) const ALL: [Source; 5] = [
         Source::OwnerRequest,
         Source::Prompt,
@@ -112,28 +100,6 @@ pub(crate) enum Code {
     /// The outcome is already recorded.
     NotRecordable,
     Restart,
-}
-
-impl Code {
-    pub(crate) const ALL: [Code; 17] = [
-        Code::UnknownOperation,
-        Code::UnknownGrant,
-        Code::HighRisk,
-        Code::InvalidGrant,
-        Code::GrantMismatch,
-        Code::InvalidAuthority,
-        Code::DigestChanged,
-        Code::PolicyChanged,
-        Code::AuthorityExpired,
-        Code::AuthorityConsumed,
-        Code::GrantRevoked,
-        Code::AccountDisconnected,
-        Code::AlreadyDispatched,
-        Code::Cancelled,
-        Code::NotDispatched,
-        Code::NotRecordable,
-        Code::Restart,
-    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1705,7 +1671,7 @@ mod tests {
             assert_eq!(latest.outcome, said.verdict.outcome());
         }
         let subject = &PERMISSION_STORE.history.subjects[category(&op("x", "send")).as_str()];
-        for outcome in &PERMISSION_STORE.outcomes {
+        for outcome in &crate::contracts::AUDIT_OUTCOMES {
             for source in Source::ALL {
                 for kind in [None, Some(Kind::Access), Some(Kind::Action)] {
                     let checks = CheckSource::ALL.map(Some);

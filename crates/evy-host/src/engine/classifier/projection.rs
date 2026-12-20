@@ -1,6 +1,7 @@
 //! From the facts the host verified about one operation ([`Facts`]) to the classifier inputs of
 //! `config/contracts/permission-features.json`, by the mapping in
-//! `config/contracts/permission-projection.json` (the Python tests read its evidence rule).
+//! `config/contracts/permission-projection.json`. The training scripts ask for its evidence rule
+//! through [`super::reference`].
 //!
 //! Only what the host established goes in. A fact it could not establish takes the field's
 //! `missing` value. Paths, addresses, accounts, names, recipients, amounts and the owner's words
@@ -115,6 +116,11 @@ struct Evidence {
     verified: String,
     partial: String,
     none: String,
+}
+
+#[cfg(test)]
+pub(super) fn force_contracts() {
+    LazyLock::force(&PROJECTION);
 }
 
 static PROJECTION: LazyLock<Projection> = LazyLock::new(|| {
@@ -366,6 +372,13 @@ fn evidence<'a>(rule: &'a Evidence, inputs: &Map<String, Value>, kind: Option<&s
     } else {
         &rule.partial
     }
+}
+
+/// The evidence word the projection gives inputs keyed by their contract names, whose resource
+/// kind is the one among them.
+pub(super) fn evidence_of(inputs: &Map<String, Value>) -> &'static str {
+    let kind = inputs.get("resource_kind").and_then(Value::as_str);
+    evidence(&PROJECTION.evidence, inputs, kind)
 }
 
 /// The classifier inputs for `facts`, in contract order.
@@ -852,12 +865,18 @@ mod tests {
     #[test]
     fn projection_capture_replays_gate_calls() {
         use crate::contracts::PREFLIGHT;
-        let envelope = |verb: usize, mut body: Value| {
+        use crate::tools::permissions::Verb;
+        let envelope = |verb: Verb, mut body: Value| {
             body[&PREFLIGHT.envelope.version] = PREFLIGHT.version.into();
-            body[&PREFLIGHT.envelope.verb] = PREFLIGHT.verbs[verb].clone().into();
+            body[&PREFLIGHT.envelope.verb] = verb.as_str().into();
             body
         };
-        let call = |name: &str| envelope(0, case(name).gate.as_ref().unwrap().request.clone());
+        let call = |name: &str| {
+            envelope(
+                Verb::Prepare,
+                case(name).gate.as_ref().unwrap().request.clone(),
+            )
+        };
         let mut replay = capture::Replay::new(RuntimeKind::Pi, GATE.workspace.as_str());
         for name in [
             "a workspace read",
@@ -874,7 +893,7 @@ mod tests {
         let unknown = replay.prepare(&form, None).unwrap();
         assert_ne!(unknown, case("a form submission").vector);
         let open = envelope(
-            0,
+            Verb::Prepare,
             serde_json::json!({
                 "session_id": "session-1", "tool_call_id": "call-2",
                 "tool": "mcp__chrome_devtools__list_pages", "arguments": {}, "cwd": GATE.workspace,
@@ -884,7 +903,7 @@ mod tests {
         let done = serde_json::json!({
             "operation": "op-1", "outcome": "completed", "reply": GATE.open_pages,
         });
-        replay.complete(&envelope(2, done)).unwrap();
+        replay.complete(&envelope(Verb::Complete, done)).unwrap();
         assert_eq!(
             replay.prepare(&form, None).unwrap(),
             case("a form submission").vector

@@ -1,5 +1,5 @@
-//! The ordered classifier input, shared with `training/permissions/features.py` through
-//! `config/contracts/permission-features.json`.
+//! The ordered classifier input of `config/contracts/permission-features.json`. The training
+//! scripts encode through [`super::reference`].
 //!
 //! Strict by design: a key outside the contract (a label, a grant, the owner's words, a service
 //! name) or a value outside a field's vocabulary is rejected. A fact
@@ -91,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn rust_encodes_like_python() {
+    fn examples_encode_to_their_vectors() {
         for example in &FX.examples {
             assert_eq!(
                 encode(&example.features).unwrap(),

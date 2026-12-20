@@ -1,8 +1,13 @@
 //! Fixed protocol and storage contracts: values that must be identical on every machine and
 //! across versions (wire identifiers, error codes, frame bounds, record and session formats, SQL
-//! schema and ranks). They live under `config/contracts/`, are embedded at compile time and are
-//! never environment settings. Each is parsed strictly and validated once; the `contracts_*`
-//! unit tests force them all, so a malformed resource fails `cargo test` before it can ship.
+//! schema). None is an environment setting.
+//!
+//! A contract only Rust reads is a typed static here (`RPC`, `ACP`, `SYNC`, `RECORDS`,
+//! `SESSIONS`, `OLLAMA`, `FILES`), and an enum's wire names are written once in `wire_enum!`.
+//! A contract something else reads too (the gates, the training scripts, SQL, owner-facing
+//! text) stays a file under `config/contracts/`, embedded at compile time, parsed strictly and
+//! validated once. `force_all` loads every one, so a malformed resource fails `cargo test`
+//! before it can ship.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -14,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::AuditOutcome;
 use crate::engine::intent::Term;
-use crate::engine::operations::{Code, Source, State};
+use crate::engine::operations::Source;
 use crate::engine::policy::{
     AccessLabel, ActionLabel, Audience, CheckSource, EffectKind, Kind, Reason, Risk, Sensitivity,
 };
@@ -37,30 +42,12 @@ fn load<T: DeserializeOwned>((name, text): (&str, &str), validate: fn(&T) -> Res
     value
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "has the validator signature `load` takes"
-)]
-fn valid<T>(_: &T) -> Result<()> {
-    Ok(())
-}
-
-pub static RPC: LazyLock<RpcContract> = LazyLock::new(|| load(resource!("rpc.json"), valid));
-pub static ACP: LazyLock<AcpContract> = LazyLock::new(|| load(resource!("acp.json"), valid));
 pub static MCP: LazyLock<McpContract> =
     LazyLock::new(|| load(resource!("mcp.json"), McpContract::validate));
 pub static PREFLIGHT: LazyLock<PreflightContract> =
     LazyLock::new(|| load(resource!("preflight.json"), PreflightContract::validate));
-pub static OLLAMA: LazyLock<OllamaContract> =
-    LazyLock::new(|| load(resource!("ollama.json"), valid));
-pub static SESSIONS: LazyLock<SessionsContract> =
-    LazyLock::new(|| load(resource!("sessions.json"), SessionsContract::validate));
-pub static RECORDS: LazyLock<RecordsContract> =
-    LazyLock::new(|| load(resource!("records.json"), RecordsContract::validate));
-pub static SYNC: LazyLock<SyncContract> =
-    LazyLock::new(|| load(resource!("sync.json"), SyncContract::validate));
 pub static STORAGE: LazyLock<StorageContract> =
-    LazyLock::new(|| load(resource!("storage.json"), StorageContract::validate));
+    LazyLock::new(|| load(resource!("storage.json"), |_| Ok(())));
 pub static SCHEDULES: LazyLock<SchedulesContract> =
     LazyLock::new(|| load(resource!("schedules.json"), SchedulesContract::validate));
 pub static RUNTIMES: LazyLock<RuntimesContract> =
@@ -74,7 +61,6 @@ pub static HERMES_SESSION: LazyLock<HermesSessionContract> = LazyLock::new(|| {
     )
 });
 
-pub static FILES: LazyLock<FilesContract> = LazyLock::new(|| load(resource!("files.json"), valid));
 pub(crate) static PERMISSIONS: LazyLock<PermissionsContract> =
     LazyLock::new(|| load(resource!("permissions.json"), PermissionsContract::validate));
 pub(crate) static PERMISSION_STORE: LazyLock<PermissionStoreContract> = LazyLock::new(|| {
@@ -113,6 +99,35 @@ pub static SCHEDULE_QUERIES: LazyLock<ScheduleQueries> = LazyLock::new(|| {
     queries
 });
 
+/// Loads and validates every embedded resource, so a broken one fails a test by name and not
+/// the first start that happens to read it.
+#[cfg(test)]
+pub(crate) fn force_all() {
+    use crate::config::{defaults, limits, operational, timing};
+    LazyLock::force(&MCP);
+    LazyLock::force(&PREFLIGHT);
+    LazyLock::force(&STORAGE);
+    LazyLock::force(&SCHEDULES);
+    LazyLock::force(&RUNTIMES);
+    LazyLock::force(&PI_SESSION);
+    LazyLock::force(&HERMES_SESSION);
+    LazyLock::force(&SCHEDULE_QUERIES);
+    LazyLock::force(&PERMISSIONS);
+    LazyLock::force(&PERMISSION_FEATURES);
+    LazyLock::force(&INTENT);
+    LazyLock::force(&PAGE_SUBJECT);
+    LazyLock::force(&PERMISSION_STORE);
+    LazyLock::force(&crate::engine::facts::TOOL_FACTS);
+    crate::engine::force_contracts();
+    LazyLock::force(&defaults::HOST);
+    LazyLock::force(&defaults::MODEL);
+    LazyLock::force(&defaults::ENV);
+    LazyLock::force(&defaults::DEV);
+    LazyLock::force(&operational::PACKAGED);
+    LazyLock::force(&timing::PACKAGED);
+    LazyLock::force(&limits::PACKAGED);
+}
+
 /// The wire name serde gives a unit variant (`rename_all` on the enum decides it).
 pub(crate) fn wire_name<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
@@ -121,13 +136,49 @@ pub(crate) fn wire_name<T: Serialize>(value: &T) -> String {
     }
 }
 
-/// `(variant, wire name)` for every variant, with the names kept for the process lifetime so
-/// `as_str` can hand out `&'static str`.
-pub(crate) fn wire_names<T: Serialize + Copy, const N: usize>(
-    all: [T; N],
-) -> [(T, &'static str); N] {
-    all.map(|v| (v, &*Box::leak(wire_name(&v).into_boxed_str())))
+/// An enum whose every variant has one wire name, written once beside it. Generates the enum,
+/// `ALL` (in the order written), `as_str` and serde impls that read and write that name.
+macro_rules! wire_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident => $wire:literal),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        $vis enum $name {
+            $($(#[$variant_meta])* $variant),+
+        }
+
+        impl $name {
+            $vis const ALL: [$name; [$($wire),+].len()] = [$($name::$variant),+];
+
+            /// The stable wire name.
+            $vis fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $wire),+
+                }
+            }
+        }
+
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let name = <std::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(d)?;
+                $name::ALL
+                    .into_iter()
+                    .find(|variant| variant.as_str() == name)
+                    .ok_or_else(|| serde::de::Error::unknown_variant(&name, &[$($wire),+]))
+            }
+        }
+    };
 }
+pub(crate) use wire_enum;
 
 pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     values
@@ -147,27 +198,24 @@ fn placeholders(template: &str, names: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// `config/contracts/files.json`: Unix permission bits, written in octal.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Unix permission bits.
+#[derive(Debug)]
 pub struct FilesContract {
     /// Mode of files holding a secret (the host key, runtime credentials).
-    #[serde(deserialize_with = "octal")]
     pub private_mode: u32,
     /// Mode of a directory only the owner may enter (the permission store).
-    #[serde(deserialize_with = "octal")]
     pub private_dir_mode: u32,
     /// Mode of a directory the owner may read but not change (a staged runtime gate).
-    #[serde(deserialize_with = "octal")]
     pub sealed_dir_mode: u32,
-    #[serde(deserialize_with = "octal")]
     pub executable_bits: u32,
 }
 
-fn octal<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    u32::from_str_radix(&text, 8).map_err(serde::de::Error::custom)
-}
+pub static FILES: FilesContract = FilesContract {
+    private_mode: 0o600,
+    private_dir_mode: 0o700,
+    sealed_dir_mode: 0o500,
+    executable_bits: 0o111,
+};
 
 /// `config/contracts/permissions.json`: the permission vocabulary and the versioned decision
 /// table [`crate::engine::policy`] assesses operations with. Shared with the training corpus
@@ -354,13 +402,6 @@ pub(crate) struct PermissionStoreContract {
     pub migration_marker: String,
     /// Suffixes of the files SQLite keeps beside the database. Each is owner-only.
     pub side_files: Vec<String>,
-    pub states: Vec<State>,
-    pub sources: Vec<Source>,
-    /// Which answer required a check: the decision table, the local classifier or both.
-    pub check_sources: Vec<CheckSource>,
-    pub outcomes: Vec<AuditOutcome>,
-    /// The store's own reason codes, beside the policy's.
-    pub reasons: Vec<Code>,
     pub history: HistoryText,
     pub grants: GrantText,
 }
@@ -419,26 +460,6 @@ impl PermissionStoreContract {
                 && !self.side_files.is_empty(),
             "pragmas, the health answer, the migration marker and side files are required"
         );
-        ensure!(
-            self.states == State::ALL,
-            "states must list every state in order"
-        );
-        ensure!(
-            self.sources == Source::ALL,
-            "sources must list every source in order"
-        );
-        ensure!(
-            self.check_sources == CheckSource::ALL,
-            "check sources must list every check source in order"
-        );
-        ensure!(
-            self.outcomes == AUDIT_OUTCOMES,
-            "outcomes must list every audit outcome in order"
-        );
-        ensure!(
-            self.reasons == Code::ALL,
-            "reasons must list every code in order"
-        );
         let vocabulary = &PERMISSIONS.vocabulary;
         let mut wanted: BTreeSet<&String> = vocabulary.categories.iter().collect();
         wanted.insert(&vocabulary.unknown_category);
@@ -479,7 +500,7 @@ impl PermissionStoreContract {
     }
 }
 
-const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
+pub(crate) const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
     AuditOutcome::Requested,
     AuditOutcome::Allowed,
     AuditOutcome::Denied,
@@ -492,15 +513,14 @@ const AUDIT_OUTCOMES: [AuditOutcome; 10] = [
     AuditOutcome::Unknown,
 ];
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// JSON-RPC 2.0: the version tag and the error codes EVY sends and reads.
+#[derive(Debug)]
 pub struct RpcContract {
-    pub jsonrpc: String,
+    pub jsonrpc: &'static str,
     pub codes: RpcCodes,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct RpcCodes {
     pub parse_error: i64,
     pub invalid_request: i64,
@@ -510,28 +530,56 @@ pub struct RpcCodes {
     pub resource_not_found: i64,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+pub static RPC: RpcContract = RpcContract {
+    jsonrpc: "2.0",
+    codes: RpcCodes {
+        parse_error: -32700,
+        invalid_request: -32600,
+        method_not_found: -32601,
+        invalid_params: -32602,
+        internal_error: -32603,
+        resource_not_found: -32002,
+    },
+};
+
+/// The Agent Client Protocol as EVY speaks it.
+#[derive(Debug)]
 pub struct AcpContract {
-    pub client_name: String,
+    pub client_name: &'static str,
     pub protocol_version: u16,
     pub methods: AcpMethods,
     pub first_connection_id: u64,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct AcpMethods {
-    pub initialize: String,
-    pub session_new: String,
-    pub session_load: String,
-    pub session_list: String,
-    pub session_close: String,
-    pub session_prompt: String,
-    pub session_cancel: String,
-    pub request_permission: String,
-    pub session_update: String,
+    pub initialize: &'static str,
+    pub session_new: &'static str,
+    pub session_load: &'static str,
+    pub session_list: &'static str,
+    pub session_close: &'static str,
+    pub session_prompt: &'static str,
+    pub session_cancel: &'static str,
+    pub request_permission: &'static str,
+    pub session_update: &'static str,
 }
+
+pub static ACP: AcpContract = AcpContract {
+    client_name: "evy-host",
+    protocol_version: 1,
+    methods: AcpMethods {
+        initialize: "initialize",
+        session_new: "session/new",
+        session_load: "session/load",
+        session_list: "session/list",
+        session_close: "session/close",
+        session_prompt: "session/prompt",
+        session_cancel: "session/cancel",
+        request_permission: "session/request_permission",
+        session_update: "session/update",
+    },
+    first_connection_id: 1,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -635,11 +683,6 @@ pub struct PreflightContract {
     pub route: String,
     pub authorization_scheme: String,
     pub envelope: PreflightEnvelope,
-    /// What a gate may ask, in order: before a tool runs, immediately before its effect and
-    /// after it.
-    pub verbs: Vec<String>,
-    /// What a gate reports about an effect it was allowed to attempt.
-    pub outcomes: Vec<String>,
     pub reasons: PreflightReasons,
 }
 
@@ -664,8 +707,13 @@ pub struct PreflightReasons {
 }
 
 impl PreflightContract {
+    /// What a gate may ask, in order: before a tool runs, immediately before its effect and
+    /// after it.
+    pub fn verbs(&self) -> [&'static str; 3] {
+        crate::tools::permissions::Verb::ALL.map(crate::tools::permissions::Verb::as_str)
+    }
+
     fn validate(&self) -> Result<()> {
-        use crate::tools::permissions::{Outcome, Verb};
         ensure!(
             self.route.starts_with('/') && self.route != MCP.route,
             "the preflight route must be a path of its own"
@@ -674,8 +722,6 @@ impl PreflightContract {
             self.envelope.version != self.envelope.verb,
             "the envelope fields must differ"
         );
-        every_name("verbs", &self.verbs, &Verb::ALL)?;
-        every_name("outcomes", &self.outcomes, &Outcome::ALL)?;
         let reasons = [
             &self.reasons.no_active_turn,
             &self.reasons.unavailable,
@@ -690,128 +736,129 @@ impl PreflightContract {
     }
 }
 
-fn every_name<T: Serialize>(what: &str, got: &[String], all: &[T]) -> Result<()> {
-    let want: Vec<String> = all.iter().map(wire_name).collect();
-    ensure!(got == want, "{what} must list every wire name in order");
-    Ok(())
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Ollama's HTTP API as EVY uses it.
+#[derive(Debug)]
 pub struct OllamaContract {
     pub paths: OllamaPaths,
     pub pull_stream: bool,
     /// The pull progress status that means done.
-    pub pull_success: String,
+    pub pull_success: &'static str,
     /// The tag a model name without one means.
-    pub implicit_tag: String,
+    pub implicit_tag: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct OllamaPaths {
-    pub version: String,
-    pub tags: String,
-    pub pull: String,
-    pub ps: String,
+    pub version: &'static str,
+    pub tags: &'static str,
+    pub pull: &'static str,
+    pub ps: &'static str,
     /// Native chat, for local intent extraction.
-    pub chat: String,
+    pub chat: &'static str,
     /// A model's details, including the least Ollama version it runs on.
-    pub show: String,
+    pub show: &'static str,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+pub static OLLAMA: OllamaContract = OllamaContract {
+    paths: OllamaPaths {
+        version: "/api/version",
+        tags: "/api/tags",
+        pull: "/api/pull",
+        ps: "/api/ps",
+        chat: "/api/chat",
+        show: "/api/show",
+    },
+    pull_stream: true,
+    pull_success: "success",
+    implicit_tag: "latest",
+};
+
+#[derive(Debug)]
 pub struct SessionsContract {
     /// Prefix of the per-runtime key in the local `settings` table.
-    pub identity_setting_prefix: String,
+    pub identity_setting_prefix: &'static str,
     /// Part of every digest: bump it to invalidate every cached session once.
     pub identity_version: u32,
     /// The roles of an imported transcript, in Pi's session file and Hermes' import alike.
     pub roles: Roles,
 }
 
-impl SessionsContract {
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.roles.user.is_empty() && self.roles.user != self.roles.assistant,
-            "the user and assistant roles must be distinct and named"
-        );
-        Ok(())
-    }
-}
+pub static SESSIONS: SessionsContract = SessionsContract {
+    identity_setting_prefix: "runtime_identity.",
+    identity_version: 1,
+    roles: Roles {
+        user: "user",
+        assistant: "assistant",
+    },
+};
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct RecordsContract {
     /// A record body above this size (serialized JSON bytes) is rejected, so every stored record
     /// fits in one sync frame.
     pub max_body_bytes: usize,
     /// Title of a conversation whose first prompt has no text.
-    pub untitled: String,
+    pub untitled: &'static str,
     /// Ends a title cut short.
-    pub truncation_marker: String,
+    pub truncation_marker: char,
 }
 
-impl RecordsContract {
-    fn validate(&self) -> Result<()> {
-        ensure!(self.max_body_bytes > 0, "max_body_bytes must be positive");
-        ensure!(
-            self.truncation_marker.chars().count() == 1,
-            "truncation_marker must be one character"
-        );
-        ensure!(!self.untitled.is_empty(), "untitled must not be empty");
-        Ok(())
-    }
-}
+pub static RECORDS: RecordsContract = RecordsContract {
+    max_body_bytes: 4 * 1024 * 1024,
+    untitled: "New chat",
+    truncation_marker: '…',
+};
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The sync wire format between hosts.
+#[derive(Debug)]
 pub struct SyncContract {
-    pub alpn: String,
+    pub alpn: &'static str,
     /// Largest frame accepted, which must hold the largest record body.
     pub max_frame_bytes: usize,
-    /// Big-endian length prefix of every frame.
+    /// Big-endian `u32` length prefix of every frame.
     pub length_prefix_bytes: usize,
     pub close: SyncClose,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct SyncClose {
     pub normal: CloseCode,
     pub refused: CloseCode,
     pub error: CloseCode,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct CloseCode {
     pub code: u32,
-    pub reason: String,
+    pub reason: &'static str,
 }
 
-impl SyncContract {
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            self.length_prefix_bytes == size_of::<u32>(),
-            "frames carry a u32 length prefix"
-        );
-        ensure!(
-            u32::try_from(self.max_frame_bytes).is_ok(),
-            "max_frame_bytes must fit the length prefix"
-        );
-        ensure!(
-            self.max_frame_bytes > RECORDS.max_body_bytes,
-            "a frame must hold the largest record body"
-        );
-        let codes: BTreeSet<_> = [&self.close.normal, &self.close.refused, &self.close.error]
-            .map(|c| c.code)
-            .into();
-        ensure!(codes.len() == 3, "close codes must be distinct");
-        Ok(())
-    }
+pub static SYNC: SyncContract = SyncContract {
+    alpn: "evy-sync/0",
+    max_frame_bytes: 8 * 1024 * 1024,
+    length_prefix_bytes: size_of::<u32>(),
+    close: SyncClose {
+        normal: CloseCode {
+            code: 0,
+            reason: "done",
+        },
+        refused: CloseCode {
+            code: 1,
+            reason: "not allowlisted",
+        },
+        error: CloseCode {
+            code: 2,
+            reason: "sync error",
+        },
+    },
+};
 
+// A frame must hold the largest record body, and its length must fit the prefix.
+const _: () = assert!(
+    SYNC.max_frame_bytes > RECORDS.max_body_bytes && SYNC.max_frame_bytes <= u32::MAX as usize
+);
+
+impl SyncContract {
     pub fn alpn(&self) -> &[u8] {
         self.alpn.as_bytes()
     }
@@ -822,7 +869,6 @@ impl SyncContract {
 pub struct StorageContract {
     pub pragmas: Vec<(String, String)>,
     pub settings_keys: SettingsKeys,
-    pub run_ranks: RunRanks,
 }
 
 #[derive(Debug, Deserialize)]
@@ -831,45 +877,7 @@ pub struct SettingsKeys {
     /// A runtime id (`RuntimeKind::as_str`).
     pub selected_runtime: String,
     /// JSON array of allowlisted peer host IDs.
-    pub peers: String,
     pub name: String,
-}
-
-/// Precedence of run states: the strongest evidence wins. From `started` up, the occurrence
-/// reached a runtime.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunRanks {
-    pub requested: u8,
-    pub skipped: u8,
-    pub started: u8,
-    pub interrupted: u8,
-    pub failed: u8,
-    pub completed: u8,
-}
-
-impl StorageContract {
-    fn validate(&self) -> Result<()> {
-        let r = &self.run_ranks;
-        let order = [
-            r.requested,
-            r.skipped,
-            r.started,
-            r.interrupted,
-            r.failed,
-            r.completed,
-        ];
-        ensure!(
-            order.windows(2).all(|w| w[0] < w[1]),
-            "run ranks must increase from requested to completed"
-        );
-        Ok(())
-    }
-
-    /// The predicate spelling a queued run, which the partial index and queries share.
-    fn queued_predicate(&self) -> String {
-        format!("rank={}", self.run_ranks.requested)
-    }
 }
 
 /// `config/contracts/schedule-queries.sql`: rank-sensitive statements, by `-- name:`.
@@ -910,7 +918,7 @@ impl ScheduleQueries {
     }
 
     fn validate(&self) -> Result<()> {
-        let queued = STORAGE.queued_predicate();
+        let queued = format!("rank={}", crate::store::schedules::REQUESTED);
         for (name, sql) in [
             ("schedules.sql", SCHEDULES_SQL),
             ("queued_for_schedule", self.queued_for_schedule.as_str()),
@@ -1021,11 +1029,10 @@ impl RuntimesContract {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct Roles {
-    pub user: String,
-    pub assistant: String,
+    pub user: &'static str,
+    pub assistant: &'static str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1389,7 +1396,8 @@ pub(crate) struct PageSubjectContract {
     pub schema_version: String,
     pub stream: bool,
     pub think: bool,
-    /// The context matches intent extraction's, so naming never reloads the shared model.
+    /// The context is intent extraction's, so naming never reloads the shared model.
+    #[serde(deserialize_with = "naming_options")]
     pub options: IntentOptions,
     pub roles: IntentRoles,
     /// The system prompt, one line per entry.
@@ -1397,6 +1405,21 @@ pub(crate) struct PageSubjectContract {
     pub user: PageSubjectUser,
     /// The JSON schema of a reply, sent as Ollama's `format`.
     pub schema: serde_json::Value,
+}
+
+fn naming_options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IntentOptions, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Own {
+        temperature: f64,
+        num_predict: u64,
+    }
+    let own = Own::deserialize(d)?;
+    Ok(IntentOptions {
+        temperature: own.temperature,
+        num_ctx: INTENT.options.num_ctx,
+        num_predict: own.num_predict,
+    })
 }
 
 /// How the user turn is laid out: the address line, then the title line.
@@ -1438,10 +1461,6 @@ impl PageSubjectContract {
     fn validate(&self) -> Result<()> {
         let chat = self.chat();
         chat.validate("naming", [&self.prompt_version, &self.schema_version])?;
-        ensure!(
-            self.options.num_ctx == INTENT.options.num_ctx,
-            "naming must load the model with the context intent extraction uses"
-        );
         placeholders(&self.user.address, &["address"])?;
         placeholders(&self.user.title, &["title"])?;
         ensure!(
@@ -1458,26 +1477,7 @@ mod tests {
 
     #[test]
     fn contracts_parse_and_validate() {
-        LazyLock::force(&RPC);
-        LazyLock::force(&ACP);
-        LazyLock::force(&MCP);
-        LazyLock::force(&PREFLIGHT);
-        LazyLock::force(&OLLAMA);
-        LazyLock::force(&SESSIONS);
-        LazyLock::force(&RECORDS);
-        LazyLock::force(&SYNC);
-        LazyLock::force(&STORAGE);
-        LazyLock::force(&SCHEDULES);
-        LazyLock::force(&RUNTIMES);
-        LazyLock::force(&PI_SESSION);
-        LazyLock::force(&HERMES_SESSION);
-        LazyLock::force(&SCHEDULE_QUERIES);
-        LazyLock::force(&FILES);
-        LazyLock::force(&PERMISSIONS);
-        LazyLock::force(&PERMISSION_FEATURES);
-        LazyLock::force(&INTENT);
-        LazyLock::force(&PAGE_SUBJECT);
-        LazyLock::force(&PERMISSION_STORE);
+        force_all();
     }
 
     fn permissions_json() -> serde_json::Value {

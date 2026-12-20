@@ -58,7 +58,7 @@ use crate::runtime::browser::BrowserServer;
 use crate::runtime::install::{self, HostEnvironment};
 use crate::runtime::process::{self, CommandMark};
 use crate::runtime::{RuntimeKind, write_atomic_private};
-use crate::tools::permissions::{Outcome, PermissionEndpoint, Verb};
+use crate::tools::permissions::{Outcome, PermissionEndpoint, ReplyNames, Verb, reply_names};
 
 const PI_GATE: &str = include_str!("../../../../runtimes/pi/evy-approval.ts");
 const HERMES_GATE: &str = include_str!("../../../../runtimes/hermes/evy_policy.py");
@@ -87,8 +87,8 @@ struct Catalog {
     browser: BrowserRules,
     hermes: HermesRules,
     staging: Staging,
-    /// The gate's field names and texts, passed through to it.
-    gate: GateNames,
+    /// The gate's argument names and texts, passed through to it.
+    gate: GateRules,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -134,10 +134,6 @@ struct MarkRules {
     variable: String,
     /// The mark file's name in the runtime's folder, next to its process record.
     file: String,
-    /// The descriptor a command's shell holds the mark file open on.
-    descriptor: u8,
-    /// See [`process::MarkPlace::macos_file_flavor`].
-    macos_file_flavor: i32,
 }
 
 pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPlace {
@@ -145,8 +141,6 @@ pub fn command_marks(layout: &DataLayout, kind: RuntimeKind) -> process::MarkPla
     process::MarkPlace {
         path: layout.runtime_dir(kind).join(&rules.file),
         variable: rules.variable.clone(),
-        descriptor: rules.descriptor,
-        macos_file_flavor: rules.macos_file_flavor,
     }
 }
 
@@ -165,17 +159,21 @@ struct Staging {
     sources: BTreeMap<RuntimeKind, String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GateNames {
-    decision_field: String,
-    proceed: String,
-    claimed_field: String,
-    reason_field: String,
-    operation_field: String,
-    permit_field: String,
+struct GateRules {
+    /// The arguments a gate reads a call's path and command from.
     argument_keys: BTreeMap<String, String>,
     messages: BTreeMap<String, String>,
+}
+
+/// What a gate reads replies and arguments by, and the texts it answers with.
+#[derive(Debug, Serialize)]
+struct GateNames {
+    #[serde(flatten)]
+    replies: ReplyNames,
+    argument_keys: BTreeMap<String, String>,
+    messages: &'static BTreeMap<String, String>,
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
@@ -237,17 +235,6 @@ impl Catalog {
                 "{tool} is not a Hermes tool"
             );
         }
-        // The names a gate compares replies with are the route's own.
-        let proceed = serde_json::to_value(crate::tools::permissions::PrepareReply::Proceed {
-            operation: String::new(),
-            permit: String::new(),
-        })?;
-        ensure!(
-            proceed[&self.gate.decision_field] == self.gate.proceed.as_str()
-                && proceed.get(&self.gate.operation_field).is_some()
-                && proceed.get(&self.gate.permit_field).is_some(),
-            "gate names do not match the permission route's replies"
-        );
         Ok(())
     }
 }
@@ -542,9 +529,10 @@ struct GateConfig {
     policy_dir: String,
     tools: Vec<String>,
     commands: CommandEnvironment,
-    /// The built-in tools refused without asking.
-    blocked: Vec<String>,
-    gate: &'static GateNames,
+    /// Pi: the built-in tools it keeps out of the active tools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked: Option<Vec<String>>,
+    gate: GateNames,
     /// Hermes: the tools that run a command (the `shell` group's).
     #[serde(skip_serializing_if = "Option::is_none")]
     command_tools: Option<Vec<String>>,
@@ -555,7 +543,8 @@ struct GateConfig {
     path_defaults: Option<&'static BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     refused_arguments: Option<&'static BTreeMap<String, Vec<String>>>,
-    /// Hermes: EVY's MCP server, whose tools pass (the tool server checks them itself).
+    /// Hermes: EVY's MCP server, whose tools pass (the tool server checks them itself). Pi's
+    /// gate passes the MCP tools Pi names as such, apart from the browser server's.
     #[serde(skip_serializing_if = "Option::is_none")]
     mcp_server: Option<&'static str>,
     /// Hermes: the program the launcher runs as.
@@ -602,6 +591,12 @@ impl GateConfig {
                 reply_tools: crate::engine::facts::reply_tools(),
                 reply_chars: CATALOG.browser.reply_chars,
             });
+        // A change carries the file's version in the argument the facts read it from.
+        let mut argument_keys = CATALOG.gate.argument_keys.clone();
+        argument_keys.insert(
+            "target".to_owned(),
+            crate::engine::facts::TOOL_FACTS.files.target.clone(),
+        );
         GateConfig {
             url: endpoint.url.clone(),
             authorization: endpoint.authorization.clone(),
@@ -625,8 +620,12 @@ impl GateConfig {
             policy_dir: policy_dir.to_string_lossy().into_owned(),
             tools: tools(kind, &builtin),
             commands: launch.commands.clone(),
-            blocked: blocked(kind, groups),
-            gate: &CATALOG.gate,
+            blocked: (!hermes).then(|| blocked(kind, groups)),
+            gate: GateNames {
+                replies: reply_names(),
+                argument_keys,
+                messages: &CATALOG.gate.messages,
+            },
             command_tools: hermes.then(|| tools(kind, &[ToolGroup::Shell])),
             changes: hermes.then_some(rules.changes.as_slice()),
             path_defaults: hermes.then_some(&rules.path_defaults),
@@ -759,6 +758,7 @@ mod tests {
 
     use super::*;
     use crate::config::Settings;
+    use crate::tools::permissions::{ClaimReply, PrepareReply};
 
     fn layout() -> (tempfile::TempDir, DataLayout) {
         let dir = tempfile::tempdir().unwrap();
@@ -892,7 +892,6 @@ mod tests {
                 place.path.parent(),
                 Some(layout.runtime_dir(kind).as_path())
             );
-            assert!(place.descriptor <= 9);
             assert!(!rules.owner_variables.contains(&place.variable));
             assert!(
                 !(rules.runtime_prefixes.values().flatten())
@@ -1070,11 +1069,11 @@ mod tests {
             .unwrap();
             let p = &config["protocol"];
             assert_eq!(p["version"], PREFLIGHT.version);
-            for verb in &PREFLIGHT.verbs {
-                assert_eq!(p["verbs"][verb], Value::from(verb.as_str()));
+            for verb in Verb::ALL.map(Verb::as_str) {
+                assert_eq!(p["verbs"][verb], Value::from(verb));
             }
-            for outcome in &PREFLIGHT.outcomes {
-                assert_eq!(p["outcomes"][outcome], Value::from(outcome.as_str()));
+            for outcome in Outcome::ALL.map(Outcome::as_str) {
+                assert_eq!(p["outcomes"][outcome], Value::from(outcome));
             }
             assert_eq!(config["authorization"], endpoint().authorization);
             assert_eq!(
@@ -1089,8 +1088,128 @@ mod tests {
             );
             let hermes = kind == RuntimeKind::Hermes;
             assert_eq!(config.get("mcp_server").is_some(), hermes);
+            assert_eq!(config.get("blocked").is_some(), !hermes);
+            // The names a gate reads replies by are the route's own.
+            let g = &config["gate"];
+            let proceed = serde_json::to_value(PrepareReply::Proceed {
+                operation: String::new(),
+                permit: String::new(),
+            })
+            .unwrap();
+            assert_eq!(proceed[g["decision_field"].as_str().unwrap()], g["proceed"]);
+            assert!(
+                proceed
+                    .get(g["operation_field"].as_str().unwrap())
+                    .is_some()
+            );
+            assert!(proceed.get(g["permit_field"].as_str().unwrap()).is_some());
+            let claimed = serde_json::to_value(ClaimReply::Claimed {
+                idempotency_key: String::new(),
+            })
+            .unwrap();
+            assert_eq!(claimed[g["claimed_field"].as_str().unwrap()], true);
+            assert_eq!(
+                g["argument_keys"]["target"],
+                crate::engine::facts::TOOL_FACTS.files.target.as_str()
+            );
             assert_eq!(config.get("program").is_some(), hermes);
             assert_eq!(config.get("changes").is_some(), hermes);
+        }
+    }
+
+    /// The part of a gate file that is the same for every launch, with the files and the shell
+    /// on. The gates' own test suites load it (`config/fixtures/gates/<runtime>.json`), so they
+    /// speak the names the host renders.
+    fn gate_fixture(kind: RuntimeKind) -> Value {
+        let (_dir, layout) = layout();
+        let mut config = serde_json::to_value(GateConfig::new(
+            kind,
+            &endpoint(),
+            &[ToolGroup::Files, ToolGroup::Shell],
+            Settings::defaults().tools(),
+            &gate_launch(&layout, kind),
+            staged(&layout, kind).dir(),
+        ))
+        .unwrap();
+        let fields = config.as_object_mut().unwrap();
+        for launch in [
+            "url",
+            "authorization",
+            "workspace",
+            "policy_dir",
+            "commands",
+            "program",
+        ] {
+            fields.remove(launch);
+        }
+        config
+    }
+
+    fn repo_file(path: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path)
+    }
+
+    fn gate_fixture_path(kind: RuntimeKind) -> PathBuf {
+        repo_file(match kind {
+            RuntimeKind::Pi => "config/fixtures/gates/pi.json",
+            RuntimeKind::Hermes => "config/fixtures/gates/hermes.json",
+        })
+    }
+
+    /// Regenerate with `cargo test -p evy-host --lib -- --ignored write_gate_fixtures`.
+    #[test]
+    fn the_gate_suites_load_what_the_host_renders() {
+        for kind in RuntimeKind::ALL {
+            let path = gate_fixture_path(kind);
+            let recorded: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(
+                recorded,
+                gate_fixture(kind),
+                "{} is stale; regenerate it (see this test's doc comment)",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "writes config/fixtures/gates"]
+    fn write_gate_fixtures() {
+        for kind in RuntimeKind::ALL {
+            let text = serde_json::to_string_pretty(&gate_fixture(kind)).unwrap();
+            let path = gate_fixture_path(kind);
+            std::fs::write(path, text + "\n").unwrap();
+        }
+    }
+
+    /// The cases both gate suites run (`config/fixtures/gates/cases.json`) name real tools and
+    /// real refusals.
+    #[test]
+    fn the_shared_gate_cases_name_real_tools_and_refusals() {
+        let cases: Value = serde_json::from_str(
+            &std::fs::read_to_string(repo_file("config/fixtures/gates/cases.json")).unwrap(),
+        )
+        .unwrap();
+        for kind in RuntimeKind::ALL {
+            let names = &cases["tools"][kind.as_str()];
+            let on = tools(kind, &[ToolGroup::Files, ToolGroup::Shell]);
+            let name = |role: &str| names[role].as_str().unwrap().to_owned();
+            assert!(on.contains(&name("read")), "{kind:?} read");
+            assert!(
+                blocked(kind, &[ToolGroup::Files, ToolGroup::Shell]).contains(&name("off")),
+                "{kind:?} off"
+            );
+            assert!(
+                !CATALOG.builtin_tools[&kind].contains(&name("unknown")),
+                "{kind:?} unknown"
+            );
+        }
+        for case in cases["cases"].as_array().unwrap() {
+            if let Some(refused) = case["refused"].as_str() {
+                assert!(CATALOG.gate.messages.contains_key(refused), "{refused}");
+            }
         }
     }
 

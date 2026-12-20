@@ -146,7 +146,7 @@ pub struct AcpConnection {
     log: LogSink,
 }
 
-/// Connections opened so far in this process; ids count from `first_connection_id` (acp.json).
+/// Connections opened so far in this process; ids count from `contracts::ACP.first_connection_id`.
 static CONNECTIONS_OPENED: LazyLock<AtomicU64> = LazyLock::new(AtomicU64::default);
 
 /// State shared between the public API (which registers requests) and the dispatcher (which
@@ -351,7 +351,7 @@ impl AcpConnection {
         let request = initialize_request();
         let result = match tokio::time::timeout(
             settings.initialize_timeout,
-            conn.call(&ACP.methods.initialize, to_params(&request)?),
+            conn.call(ACP.methods.initialize, to_params(&request)?),
         )
         .await
         {
@@ -394,7 +394,7 @@ impl AcpConnection {
     pub async fn new_session(&self, cwd: &str) -> Result<String> {
         let result = self
             .call(
-                &ACP.methods.session_new,
+                ACP.methods.session_new,
                 to_params(&NewSessionRequest::new(cwd).mcp_servers(Vec::new()))?,
             )
             .await?;
@@ -413,8 +413,8 @@ impl AcpConnection {
             &LoadSessionRequest::new(session_id.to_owned(), cwd).mcp_servers(Vec::new()),
         )?;
         let (tx, rx) = oneshot::channel();
-        self.send_request(&ACP.methods.session_load, params, Pending::Load { tx })?;
-        finish_call(&ACP.methods.session_load, rx.await, &self.shared)?;
+        self.send_request(ACP.methods.session_load, params, Pending::Load { tx })?;
+        finish_call(ACP.methods.session_load, rx.await, &self.shared)?;
         Ok(())
     }
 
@@ -424,7 +424,7 @@ impl AcpConnection {
         for _ in 0..self.shared.settings.limits.list_pages {
             let request = ListSessionsRequest::new().cursor(cursor.clone());
             let result = self
-                .call(&ACP.methods.session_list, to_params(&request)?)
+                .call(ACP.methods.session_list, to_params(&request)?)
                 .await?;
             let sessions = result
                 .get("sessions")
@@ -463,7 +463,7 @@ impl AcpConnection {
             return Ok(());
         }
         self.call(
-            &ACP.methods.session_close,
+            ACP.methods.session_close,
             to_params(&CloseSessionRequest::new(session_id.to_owned()))?,
         )
         .await?;
@@ -491,7 +491,7 @@ impl AcpConnection {
             cancelled: false,
             watch: None,
         };
-        if let Err(e) = self.send_request(&ACP.methods.session_prompt, params, pending) {
+        if let Err(e) = self.send_request(ACP.methods.session_prompt, params, pending) {
             let _ = tx.send(TurnEvent::Done(TurnOutcome::Failed(format!("{e:#}"))));
         }
         rx
@@ -1402,7 +1402,7 @@ fn clip(s: &str, max: usize) -> String {
 fn initialize_request() -> InitializeRequest {
     InitializeRequest::new(ProtocolVersion::from(ACP.protocol_version))
         .client_capabilities(ClientCapabilities::default())
-        .client_info(Implementation::new(&ACP.client_name, crate::APP_VERSION))
+        .client_info(Implementation::new(ACP.client_name, crate::APP_VERSION))
 }
 
 #[cfg(test)]

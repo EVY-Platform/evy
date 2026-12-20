@@ -7,31 +7,23 @@
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Os {
-    #[default]
-    Macos,
-    Linux,
+crate::contracts::wire_enum! {
+    /// The wire name is the config and fixture key.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub enum Os {
+        #[default]
+        Macos => "macos",
+        Linux => "linux",
+    }
 }
 
 impl Os {
-    pub const ALL: [Os; 2] = [Os::Macos, Os::Linux];
-
     /// The OS this build runs on.
     ///
     /// Fails, naming the supported systems, when [`std::env::consts::OS`] is anything else, so a
     /// dictionary is never read for an OS it does not have.
     pub fn current() -> Result<Os> {
         parse(std::env::consts::OS)
-    }
-
-    /// Config and fixture key (`macos`, `linux`). Same spelling serde uses for [`Os`].
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Os::Macos => "macos",
-            Os::Linux => "linux",
-        }
     }
 }
 

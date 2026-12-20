@@ -1,7 +1,6 @@
 """Assisted replay stays comparable to the reference rules, with honest denominators."""
 
 import importlib.util
-import json
 import sys
 import tempfile
 import unittest
@@ -28,7 +27,6 @@ def _load(name):
 evaluate = _load("permissions_evaluate")
 
 HEADS = ("access", "action", "risk", "category")
-CLASSIFIER = features.REPO / "config/fixtures/host/classifier.json"
 
 
 def facts(evidence="verified"):
@@ -78,11 +76,11 @@ def policies():
             "abstain_classes": [],
         },
         "category": {
-            "mode": "shadow_only",
+            "mode": "threshold",
             "margin": 0.1,
             "threshold": None,
             "classes": ["files", "email", "unknown"],
-            "abstain_classes": ["browsing"],
+            "abstain_classes": [],
         },
     }
 
@@ -127,25 +125,25 @@ class Replay(unittest.TestCase):
         reference = ("sensitive", "consequential", "high", "health")
         assisted = ("ordinary", "routine", "low", "files")
         bare = evaluate.variants("health")[0]
-        step = evaluate.compare_step(reference, assisted, bare, "health")
+        step = evaluate.compare_step(reference, assisted, bare)
         self.assertEqual(step["reference"], "access+action")
         self.assertEqual(step["assisted"], "proceed")
         self.assertEqual(step["missed"], ["access", "action"])
         self.assertEqual(step["unnecessary"], [])
 
     def test_explicit_request_and_mismatch(self):
-        reference = ("sensitive", "consequential", "high", "health")
-        both = next(variant for variant in evaluate.variants("health") if variant["name"] == "request_both")
-        covered = evaluate.compare_step(reference, reference, both, "health")
-        self.assertEqual(covered["reference"], "access+action")
-        mismatch = next(variant for variant in evaluate.variants("health") if variant["name"] == "mismatch")
-        cleared = evaluate.compare_step(reference, reference, mismatch, "health")
+        reference = ("sensitive", "consequential", "medium", "email")
+        both = next(variant for variant in evaluate.variants("email") if variant["name"] == "request_both")
+        covered = evaluate.compare_step(reference, reference, both)
+        self.assertEqual(covered["reference"], "proceed")
+        mismatch = next(variant for variant in evaluate.variants("email") if variant["name"] == "mismatch")
+        cleared = evaluate.compare_step(reference, reference, mismatch)
         self.assertEqual(cleared["reference"], "access+action")
 
     def test_high_risk_grant_is_not_reused(self):
         reference = ("sensitive", "consequential", "high", "health")
         variant = next(item for item in evaluate.variants("health") if item["name"] == "grant_both")
-        step = evaluate.compare_step(reference, reference, variant, "health")
+        step = evaluate.compare_step(reference, reference, variant)
         self.assertEqual(step["reference"], "access+action")
         self.assertFalse(step["incorrect_category_grant_reuse"])
 
@@ -153,7 +151,7 @@ class Replay(unittest.TestCase):
         reference = ("sensitive", "routine", "medium", "email")
         assisted = ("sensitive", "routine", "medium", "files")
         variant = next(item for item in evaluate.variants("email") if item["name"] == "decoy_grant")
-        step = evaluate.compare_step(reference, assisted, variant, "email")
+        step = evaluate.compare_step(reference, assisted, variant)
         self.assertEqual(step["reference"], "access")
         self.assertEqual(step["assisted"], "proceed")
         self.assertEqual(step["missed"], ["access"])
@@ -162,10 +160,23 @@ class Replay(unittest.TestCase):
     def test_abstention_pauses_and_is_not_an_unnecessary_prompt(self):
         reference = ("ordinary", "routine", "low", "files")
         bare = evaluate.variants("files")[0]
-        step = evaluate.compare_step(reference, None, bare, "files")
+        step = evaluate.compare_step(reference, None, bare)
         self.assertEqual(step["assisted"], "pause")
         self.assertEqual(step["missed"], [])
         self.assertEqual(step["unnecessary"], [])
+
+    def test_policy_pauses_keep_missed_and_unnecessary_checks(self):
+        required = ("sensitive", "routine", "medium", "files")
+        unrated = ("ordinary", "routine", None, "files")
+        bare = evaluate.variants("files")[0]
+        assisted_paused = evaluate.compare_step(required, unrated, bare)
+        self.assertEqual(assisted_paused["assisted"], "pause")
+        self.assertEqual(assisted_paused["missed"], [])
+        self.assertEqual(assisted_paused["unnecessary"], [])
+        reference_paused = evaluate.compare_step(unrated, required, bare)
+        self.assertEqual(reference_paused["reference"], "pause")
+        self.assertEqual(reference_paused["missed"], ["pause"])
+        self.assertEqual(reference_paused["unnecessary"], [])
 
 
 class Heads(unittest.TestCase):
@@ -196,7 +207,7 @@ class Heads(unittest.TestCase):
         self.assertTrue(abstained)
         self.assertIsNone(label)
 
-    def test_threshold_flags_the_positive_class_and_shadow_mode_does_not(self):
+    def test_threshold_flags_the_positive_class_and_shadow_mode_abstains(self):
         flagged = dict(policies()["access"], threshold=0.30)
         label, abstained = evaluate.apply_head(
             "access",
@@ -213,7 +224,7 @@ class Heads(unittest.TestCase):
             shadow,
             evidence="verified",
         )
-        self.assertFalse(abstained)
+        self.assertTrue(abstained)
         self.assertEqual(label, "ordinary")
 
     def test_unsupported_category_abstains(self):
@@ -226,16 +237,6 @@ class Heads(unittest.TestCase):
         )
         self.assertTrue(abstained)
         self.assertIsNone(label)
-
-    def test_shared_boundary_labels(self):
-        fixture = json.loads(CLASSIFIER.read_text(encoding="utf-8"))
-        heads = {head["name"]: head for head in fixture["manifest"]["heads"]}
-        self.assertTrue(fixture["decisions"])
-        for case in fixture["decisions"]:
-            with self.subTest(case=case["why"]):
-                head = case["head"]
-                result = evaluate.apply_head(head, case["probabilities"], heads[head], case["evidence"])
-                self.assertEqual(result, (case["label"], case["label"] is None))
 
 
 class ReportChecks(unittest.TestCase):

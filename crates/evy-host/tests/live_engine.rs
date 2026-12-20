@@ -93,13 +93,21 @@ enum Build {
     /// `Engine::start` exactly as the app does (relays off so the test stays local).
     App,
     Files,
-    /// `Engine::start_with` the real adapters and Ollama manager, and this sync config.
-    Parts(Box<SyncConfig>),
+    /// `Engine::start_with` the real adapters and Ollama manager, this sync config, and the
+    /// peer pinned at launch (its ID and address), if any.
+    Parts(Box<SyncConfig>, Option<(String, SocketAddr)>),
 }
 
 impl Build {
     fn parts(sync: SyncConfig) -> Build {
-        Build::Parts(Box::new(sync))
+        Build::Parts(Box::new(sync), None)
+    }
+
+    /// Sync bound to `bind`, with one peer pinned at `peer_addr`.
+    fn peered(name: &str, bind: SocketAddr, peer_id: &str, peer_addr: SocketAddr) -> Build {
+        let mut sync = SyncConfig::local_test(name);
+        sync.bind_addr = Some(bind);
+        Build::Parts(Box::new(sync), Some((peer_id.to_owned(), peer_addr)))
     }
 }
 
@@ -142,10 +150,14 @@ impl Host {
             );
         }
         config.no_relay = true;
+        if let Build::Parts(_, Some((peer, addr))) = &build {
+            config.peers = vec![peer.clone()];
+            config.peer_addrs = BTreeMap::from([(peer.clone(), vec![*addr])]);
+        }
         let inspect = config.clone();
         let handle: EngineHandle = match build {
             Build::App | Build::Files => Engine::start(config).expect("engine start"),
-            Build::Parts(sync) => {
+            Build::Parts(sync, _) => {
                 let pi: Arc<dyn RuntimeAdapter> = Arc::new(PiAdapter::new(&config));
                 let hermes: Arc<dyn RuntimeAdapter> = Arc::new(HermesAdapter::new(&config));
                 let adapters =
@@ -491,24 +503,17 @@ fn free_loopback_addr() -> SocketAddr {
 /// Two engines (A on Pi, B on Hermes) as mutual peers over loopback static addresses.
 async fn synced_pair(a_dir: &Dir, b_dir: &Dir) -> (Host, Host) {
     let (a_addr, b_addr) = (free_loopback_addr(), free_loopback_addr());
-    let sync = |name: &str, bind: SocketAddr, peer: &Dir, peer_addr: SocketAddr| {
-        let mut s = SyncConfig::local_test(name);
-        s.bind_addr = Some(bind);
-        s.peers = vec![peer.host_id.clone()];
-        s.static_addrs = BTreeMap::from([(peer.host_id.clone(), vec![peer_addr])]);
-        s
-    };
     let mut a = Host::start(
         &FX.hosts.a,
         a_dir,
         Some(RuntimeKind::Pi),
-        Build::parts(sync(&FX.hosts.a, a_addr, b_dir, b_addr)),
+        Build::peered(&FX.hosts.a, a_addr, &b_dir.host_id, b_addr),
     );
     let mut b = Host::start(
         &FX.hosts.b,
         b_dir,
         Some(RuntimeKind::Hermes),
-        Build::parts(sync(&FX.hosts.b, b_addr, a_dir, a_addr)),
+        Build::peered(&FX.hosts.b, b_addr, &a_dir.host_id, a_addr),
     );
     a.wait_ready(RuntimeKind::Pi).await;
     b.wait_ready(RuntimeKind::Hermes).await;
@@ -773,14 +778,6 @@ async fn ollama_serves_the_model_on_the_expected_runner_for_both_runtimes() {
     guard.assert_none_left().await;
 }
 
-fn peer_sync(name: &str, bind: SocketAddr, peer_id: &str, peer_addr: SocketAddr) -> SyncConfig {
-    let mut sync = SyncConfig::local_test(name);
-    sync.bind_addr = Some(bind);
-    sync.peers = vec![peer_id.to_owned()];
-    sync.static_addrs = BTreeMap::from([(peer_id.to_owned(), vec![peer_addr])]);
-    sync
-}
-
 #[expect(unsafe_code, reason = "libc::kill FFI call")]
 fn kill_runtime(dir: &Dir) {
     let processes = processes_under(std::slice::from_ref(&dir.path));
@@ -977,21 +974,15 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     let (a_dir, b_dir) = (Dir::new(), Dir::new());
     let guard = RuntimeGuard::new([&a_dir.path, &b_dir.path]);
     let (a_addr, b_addr) = (free_loopback_addr(), free_loopback_addr());
-    let a_sync = peer_sync(&FX.hosts.a, a_addr, &b_dir.host_id, b_addr);
-    let b_sync = peer_sync(&FX.hosts.b, b_addr, &a_dir.host_id, a_addr);
+    let b_build = || Build::peered(&FX.hosts.b, b_addr, &a_dir.host_id, a_addr);
 
     let mut a = Host::start(
         &FX.hosts.a,
         &a_dir,
         Some(RuntimeKind::Pi),
-        Build::parts(a_sync),
+        Build::peered(&FX.hosts.a, a_addr, &b_dir.host_id, b_addr),
     );
-    let mut b = Host::start(
-        &FX.hosts.b,
-        &b_dir,
-        Some(RuntimeKind::Hermes),
-        Build::parts(b_sync.clone()),
-    );
+    let mut b = Host::start(&FX.hosts.b, &b_dir, Some(RuntimeKind::Hermes), b_build());
     a.wait_ready(RuntimeKind::Pi).await;
     b.wait_ready(RuntimeKind::Hermes).await;
     let peer = b_dir.host_id.clone();
@@ -1008,7 +999,7 @@ async fn an_offline_host_catches_up_and_continues_on_the_other_runtime() {
     told.ok();
     let conv = told.conversation_id.clone();
 
-    let mut b = Host::start(&FX.hosts.b, &b_dir, None, Build::parts(b_sync));
+    let mut b = Host::start(&FX.hosts.b, &b_dir, None, b_build());
     b.wait_ready(RuntimeKind::Hermes).await;
     assert_eq!(b.snapshot.borrow().selected_runtime, RuntimeKind::Hermes);
     wait_turns(&mut b, &conv, 1).await;

@@ -11,12 +11,9 @@ repos:
         language: system
         types: [rust]
         pass_filenames: false
-      # The screenshots target has `test = false`, so --all-targets leaves it out.
       - id: cargo-clippy
         name: cargo clippy
-        entry: >-
-          sh -c 'cargo clippy --workspace --all-targets --locked -- -D warnings
-          && cargo clippy --locked -p evy-desktop --test screenshots -- -D warnings'
+        entry: scripts/clippy.sh
         language: system
         types: [rust]
         pass_filenames: false
@@ -32,7 +29,9 @@ repos:
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: 8dc88d495a00d8777322d609d3bbeb32fe16bfda  # frozen: v0.12.0.1
     hooks:
+      # -x: follow the scripts' `source` of scripts/versions.env.
       - id: shellcheck
+        args: [-x]
   - repo: https://github.com/rhysd/actionlint
     rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
     hooks:

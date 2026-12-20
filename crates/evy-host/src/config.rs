@@ -62,7 +62,7 @@ pub use operational::{
     PiLifecycle, SchedulerSettings, StoreSettings, SyncSettings,
 };
 pub use os::{Os, PerOs};
-pub use timing::Timing;
+pub use timing::{ModelTiming, Timing};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostConfig {
@@ -70,7 +70,8 @@ pub struct HostConfig {
     pub name: String,
     /// `--data-dir`, else `EVY_DATA_DIR`, else [`HostSettings::data_dir`].
     pub data_dir: PathBuf,
-    /// Peer host IDs from `--peer` (merged with `settings.peers` by the engine).
+    /// Peer host IDs from `--peer` and `--peer-addr`. They are pinned: sync always allows them and
+    /// the owner cannot remove them while this host runs.
     pub peers: Vec<String>,
     /// Static peer addresses from `--peer-addr <id>=<ip:port>` (tests, same-machine runs).
     pub peer_addrs: BTreeMap<String, Vec<SocketAddr>>,
@@ -198,8 +199,8 @@ pub(crate) struct ToolSettings {
     /// `complete`.
     pub tool_wait: Duration,
     /// How long a gate's `prepare` may stay open for the decision. The owner may be answering a
-    /// question, so it is the approval timeout plus the grace: the engine's own expiry always
-    /// answers first, and each question is capped at the time left after that grace.
+    /// question, so it is the approval timeout plus its reply margin: the engine's own expiry
+    /// always answers first, and each question is capped at the time left after that margin.
     pub prepare_wait: Duration,
 }
 
@@ -250,21 +251,6 @@ pub struct ModelSettings {
     host_variable: String,
     use_proxy: bool,
     not_installed: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModelTiming {
-    /// Bound for short calls (`/api/version`, `/api/tags`, `/api/ps`).
-    pub request_timeout: Duration,
-    pub connect_timeout: Duration,
-    /// A pull that receives nothing for this long is stalled (the client's read timeout).
-    pub pull_idle_timeout: Duration,
-    /// Gap between version checks while waiting for a spawned `ollama serve`.
-    pub start_poll: Duration,
-    /// `/api/ps` poll and retry interval.
-    pub poll_interval: Duration,
-    /// How long to wait for `/api/version` after spawning `ollama serve`.
-    pub start_timeout: Duration,
 }
 
 impl ModelSettings {
@@ -394,7 +380,7 @@ impl Settings {
             tokens(env, EnvTarget::OllamaContextLength)?.unwrap_or(MODEL.context.ollama_tokens);
         // Pi plans for the whole window Ollama serves unless told to use less.
         let pi_context = tokens(env, EnvTarget::PiContextLength)?.unwrap_or(ollama_context);
-        let timing = model_timing(&operational.timing);
+        let timing = operational.timing.model;
         let mut binary_candidates: Vec<PathBuf> =
             env.path(EnvTarget::OllamaBinary)?.into_iter().collect();
         binary_candidates.extend(
@@ -609,23 +595,12 @@ fn data_directory(os: Os, env: &Environment, home: Option<&Path>) -> Result<Path
     Ok(base.join(HOST.data_dir.relative_to_home.get(os)))
 }
 
-fn model_timing(t: &Timing) -> ModelTiming {
-    ModelTiming {
-        request_timeout: t.request_timeout,
-        connect_timeout: t.connect_timeout,
-        pull_idle_timeout: t.long_operation_timeout,
-        start_poll: t.poll,
-        poll_interval: t.background_refresh,
-        start_timeout: t.command_timeout,
-    }
-}
-
 fn tool_settings(o: &Operational) -> ToolSettings {
     ToolSettings {
         limits: o.limits.tools,
-        body_wait: o.timing.bounded_wait,
-        tool_wait: o.timing.operation_timeout,
-        prepare_wait: o.timing.approval_timeout.saturating_add(o.timing.grace),
+        body_wait: o.timing.tools.body_wait,
+        tool_wait: o.timing.tools.tool_wait,
+        prepare_wait: (o.timing.approvals.timeout).saturating_add(o.timing.approvals.reply_margin),
     }
 }
 
@@ -644,6 +619,47 @@ pub fn parse_peer_addr(s: &str) -> Result<(String, SocketAddr)> {
     Ok((id.to_string(), addr))
 }
 
+/// The names of the files and folders in the data folder.
+struct LayoutNames {
+    lock: &'static str,
+    secret_key: &'static str,
+    db: &'static str,
+    sync_addr: &'static str,
+    logs: &'static str,
+    host_log: &'static str,
+    ollama_log: &'static str,
+    runtimes: &'static str,
+    /// Below `runtimes`: the runtime installs, one folder per runtime and identity.
+    installs: &'static str,
+    pi_home: &'static str,
+    hermes_data: &'static str,
+    workspace: &'static str,
+    /// Owner-only directory of the permission store, outside every runtime folder.
+    permissions: &'static str,
+    permissions_db: &'static str,
+    /// The staged runtime gates, outside every runtime folder: each launch names one of its
+    /// sealed, digest-named directories.
+    policies: &'static str,
+}
+
+static LAYOUT: LayoutNames = LayoutNames {
+    lock: "host.lock",
+    secret_key: "secret.key",
+    db: "evy.db",
+    sync_addr: "sync.addr",
+    logs: "logs",
+    host_log: "host.log",
+    ollama_log: "ollama.log",
+    runtimes: "runtimes",
+    installs: "installs",
+    pi_home: "home",
+    hermes_data: "data",
+    workspace: "workspace",
+    permissions: "permissions",
+    permissions_db: "permissions.sqlite3",
+    policies: "policies",
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataLayout {
     root: PathBuf,
@@ -659,64 +675,60 @@ impl DataLayout {
     }
 
     pub fn installs_dir(&self) -> PathBuf {
-        self.installs.clone().unwrap_or_else(|| {
-            self.root
-                .join(&HOST.layout.runtimes)
-                .join(&HOST.layout.installs)
-        })
+        self.installs
+            .clone()
+            .unwrap_or_else(|| self.root.join(LAYOUT.runtimes).join(LAYOUT.installs))
     }
 
     pub(crate) fn lock_file(&self) -> PathBuf {
-        self.root.join(&HOST.layout.lock)
+        self.root.join(LAYOUT.lock)
     }
 
     pub(crate) fn secret_key(&self) -> PathBuf {
-        self.root.join(&HOST.layout.secret_key)
+        self.root.join(LAYOUT.secret_key)
     }
 
     pub fn db(&self) -> PathBuf {
-        self.root.join(&HOST.layout.db)
+        self.root.join(LAYOUT.db)
     }
 
     pub fn sync_addr(&self) -> PathBuf {
-        self.root.join(&HOST.layout.sync_addr)
+        self.root.join(LAYOUT.sync_addr)
     }
 
     pub(crate) fn logs_dir(&self) -> PathBuf {
-        self.root.join(&HOST.layout.logs)
+        self.root.join(LAYOUT.logs)
     }
 
     pub fn host_log(&self) -> PathBuf {
-        self.logs_dir().join(&HOST.layout.host_log)
+        self.logs_dir().join(LAYOUT.host_log)
     }
 
     pub(crate) fn ollama_log(&self) -> PathBuf {
-        self.logs_dir().join(&HOST.layout.ollama_log)
+        self.logs_dir().join(LAYOUT.ollama_log)
     }
 
     pub(crate) fn runtime_dir(&self, kind: RuntimeKind) -> PathBuf {
-        self.root.join(&HOST.layout.runtimes).join(kind.as_str())
+        self.root.join(LAYOUT.runtimes).join(kind.as_str())
     }
 
     /// Pi's `HOME`; its config lives in `agent/` below it.
     pub fn pi_home(&self) -> PathBuf {
-        self.runtime_dir(RuntimeKind::Pi).join(&HOST.layout.pi_home)
+        self.runtime_dir(RuntimeKind::Pi).join(LAYOUT.pi_home)
     }
 
     pub fn pi_workspace(&self) -> PathBuf {
-        self.runtime_dir(RuntimeKind::Pi)
-            .join(&HOST.layout.workspace)
+        self.runtime_dir(RuntimeKind::Pi).join(LAYOUT.workspace)
     }
 
     /// Hermes' `HERMES_HOME`; the `evy` profile lives in `profiles/evy/`.
     pub fn hermes_data(&self) -> PathBuf {
         self.runtime_dir(RuntimeKind::Hermes)
-            .join(&HOST.layout.hermes_data)
+            .join(LAYOUT.hermes_data)
     }
 
     pub fn hermes_workspace(&self) -> PathBuf {
-        self.runtime_dir(RuntimeKind::Hermes)
-            .join(&HOST.layout.workspace)
+        self.runtime_dir(RuntimeKind::Hermes).join(LAYOUT.workspace)
     }
 
     /// The folders the runtimes write. Nothing private to the host may live in or above one of
@@ -733,17 +745,17 @@ impl DataLayout {
     /// `permissions/`: the permission store with SQLite's side files. Only the owner may enter
     /// it, and it is outside every runtime folder, chat storage and sync.
     pub(crate) fn permissions_dir(&self) -> PathBuf {
-        self.root.join(&HOST.layout.permissions)
+        self.root.join(LAYOUT.permissions)
     }
 
     pub fn permissions_db(&self) -> PathBuf {
-        self.permissions_dir().join(&HOST.layout.permissions_db)
+        self.permissions_dir().join(LAYOUT.permissions_db)
     }
 
     /// `policies/`: the staged runtime gates, one sealed, digest-named directory per gate version.
     /// A launch names only its own gate's directory.
     pub fn policies_dir(&self) -> PathBuf {
-        self.root.join(&HOST.layout.policies)
+        self.root.join(LAYOUT.policies)
     }
 
     pub(crate) fn create_dirs(&self) -> Result<()> {

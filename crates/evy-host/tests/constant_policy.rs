@@ -1,8 +1,10 @@
-//! Source policy: no hand-assigned application constants in handwritten code (see
-//! `README.md`, "Run tests"). A narrow set of high-confidence checks
-//! over every Rust source, shell script and Python script in the workspace, tests
-//! included. The examples in `config/fixtures/host/constant_policy.json` pin what each rule
-//! catches and what it deliberately leaves alone.
+//! Source policy: no setting typed into handwritten code (see `README.md`, "Run tests"). A
+//! setting is a value someone may tune: an endpoint, a duration, a queue size, a UI size, a
+//! command-line default or a fallback. A narrow set of high-confidence checks over every Rust
+//! source, shell script and Python script in the workspace, tests included. Names a Rust type
+//! owns (enum spellings, OS constants, protocol ids) are not settings and may be constants. The
+//! examples in `config/fixtures/host/constant_policy.json` pin what each rule catches and what
+//! it deliberately leaves alone.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -46,8 +48,6 @@ fn has(list: &[String], name: &str) -> bool {
 struct Checker<'p> {
     policy: &'p Policy,
     out: Vec<Violation>,
-    /// Inside a `const` or `static` initializer.
-    in_constant: bool,
 }
 
 impl Checker<'_> {
@@ -65,7 +65,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Literal tokens of a macro call: endpoints everywhere, any literal inside a constant.
+    /// Literal tokens of a macro call: endpoints.
     fn check_tokens(&mut self, tokens: TokenStream) {
         let mut previous_ident: Option<String> = None;
         for tree in tokens {
@@ -84,21 +84,11 @@ impl Checker<'_> {
                     if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&literal.to_string()) {
                         self.check_text_literal(literal.span(), &s.value());
                     }
-                    if self.in_constant {
-                        self.push(literal.span(), "named-constant", literal.to_string());
-                    }
                 }
                 TokenTree::Ident(ident) => previous_ident = Some(ident.to_string()),
                 TokenTree::Punct(_) => {}
             }
         }
-    }
-
-    fn check_constant(&mut self, expr: &syn::Expr) {
-        let outer = self.in_constant;
-        self.in_constant = true;
-        self.visit_expr(expr);
-        self.in_constant = outer;
     }
 }
 
@@ -136,6 +126,26 @@ fn is_constant(expr: &syn::Expr) -> bool {
         syn::Expr::Cast(c) => is_constant(&c.expr),
         syn::Expr::Group(g) => is_constant(&g.expr),
         _ => false,
+    }
+}
+
+/// A value fixed in the source: a constant expression, or a constant's name (`TIMEOUT_MS`), so
+/// a setting cannot hide behind a `const`.
+fn is_fixed(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Path(p) => p.path.segments.last().is_some_and(|segment| {
+            let name = segment.ident.to_string();
+            name.chars().any(|c| c.is_ascii_uppercase())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        }),
+        syn::Expr::Unary(u) => is_fixed(&u.expr),
+        syn::Expr::Binary(b) => is_fixed(&b.left) && is_fixed(&b.right),
+        syn::Expr::Paren(p) => is_fixed(&p.expr),
+        syn::Expr::Cast(c) => is_fixed(&c.expr),
+        syn::Expr::Group(g) => is_fixed(&g.expr),
+        other => is_constant(other),
     }
 }
 
@@ -188,53 +198,9 @@ impl<'ast> Visit<'ast> for Checker<'_> {
         visit::visit_attribute(self, attr);
     }
 
-    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        for attr in &item.attrs {
-            self.visit_attribute(attr);
-        }
-        self.check_constant(&item.expr);
-    }
-
-    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        for attr in &item.attrs {
-            self.visit_attribute(attr);
-        }
-        self.check_constant(&item.expr);
-    }
-
-    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
-        self.check_constant(&item.expr);
-    }
-
-    fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
-        if let Some((_, expr)) = &item.default {
-            self.check_constant(expr);
-        }
-    }
-
-    /// A closure in an initializer (`LazyLock::new(|| …)`) is code that runs later, not the
-    /// constant's value: its literals follow the ordinary rules, unless it just returns one.
-    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
-        if self.in_constant && is_constant(&closure.body) {
-            self.push(
-                closure.span(),
-                "named-constant",
-                closure.to_token_stream_string(),
-            );
-            return;
-        }
-        let outer = self.in_constant;
-        self.in_constant = false;
-        visit::visit_expr_closure(self, closure);
-        self.in_constant = outer;
-    }
-
     fn visit_lit(&mut self, lit: &'ast syn::Lit) {
         if let syn::Lit::Str(s) = lit {
             self.check_text_literal(s.span(), &s.value());
-        }
-        if self.in_constant && !matches!(lit, syn::Lit::Bool(_)) {
-            self.push(lit.span(), "named-constant", lit.to_token_stream_string());
         }
     }
 
@@ -251,21 +217,21 @@ impl<'ast> Visit<'ast> for Checker<'_> {
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let Some(name) = last_segment(&call.func) {
-            let constant_args = !call.args.is_empty() && call.args.iter().all(is_constant);
-            if constant_args {
-                let p = self.policy;
-                let rule = if has(&p.duration_calls, &name) {
-                    Some("duration")
-                } else if has(&p.capacity_calls, &name) {
-                    Some("capacity")
-                } else if has(&p.ui_calls, &name) {
-                    Some("ui-size")
-                } else {
-                    None
-                };
-                if let Some(rule) = rule {
-                    self.push(call.span(), rule, call.to_token_stream_string());
-                }
+            let all = |fixed: fn(&syn::Expr) -> bool| {
+                !call.args.is_empty() && call.args.iter().all(fixed)
+            };
+            let p = self.policy;
+            let rule = if has(&p.duration_calls, &name) && all(is_fixed) {
+                Some("duration")
+            } else if has(&p.capacity_calls, &name) && all(is_fixed) {
+                Some("capacity")
+            } else if has(&p.ui_calls, &name) && all(is_constant) {
+                Some("ui-size")
+            } else {
+                None
+            };
+            if let Some(rule) = rule {
+                self.push(call.span(), rule, call.to_token_stream_string());
             }
         }
         visit::visit_expr_call(self, call);
@@ -295,7 +261,6 @@ fn check_rust(policy: &Policy, source: &str) -> Result<Vec<Violation>, String> {
     let mut checker = Checker {
         policy,
         out: Vec::new(),
-        in_constant: false,
     };
     checker.visit_file(&file);
     Ok(checker.out)

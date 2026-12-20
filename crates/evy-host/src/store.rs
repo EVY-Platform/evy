@@ -29,7 +29,7 @@ use crate::record::{ConversationBody, Record, RecordBody, RecordKind, TurnBody, 
 use crate::runtime::RuntimeKind;
 use crate::schedule::RunState;
 
-mod schedules;
+pub(crate) mod schedules;
 
 /// Keys of the `settings` table (`settings_keys` in `config/contracts/storage.json`).
 pub mod settings_keys {
@@ -38,11 +38,6 @@ pub mod settings_keys {
     /// A runtime id (`RuntimeKind::as_str`).
     pub fn selected_runtime() -> &'static str {
         &STORAGE.settings_keys.selected_runtime
-    }
-
-    /// JSON array of allowlisted peer host IDs.
-    pub fn peers() -> &'static str {
-        &STORAGE.settings_keys.peers
     }
 
     pub fn name() -> &'static str {
@@ -454,6 +449,32 @@ impl Store {
             params![key, value],
         )
         .with_context(|| format!("saving setting {key}"))?;
+        Ok(())
+    }
+
+    /// The peers the owner added, sorted by ID.
+    pub fn peers(&self) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut rows = conn.prepare("SELECT id FROM peers ORDER BY id")?;
+        let ids = rows
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Save a peer. Saving one already saved changes nothing.
+    pub fn add_peer(&self, id: &str) -> Result<()> {
+        self.lock()
+            .execute("INSERT OR IGNORE INTO peers(id) VALUES (?1)", [id])
+            .context("saving the peer")?;
+        Ok(())
+    }
+
+    /// Forget a peer. Forgetting one that was never saved changes nothing.
+    pub fn remove_peer(&self, id: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM peers WHERE id = ?1", [id])
+            .context("forgetting the peer")?;
         Ok(())
     }
 

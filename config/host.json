@@ -14,23 +14,6 @@
     "hermes": ["files", "shell", "browser"]
   },
   "loopback": "127.0.0.1",
-  "layout": {
-    "lock": "host.lock",
-    "secret_key": "secret.key",
-    "db": "evy.db",
-    "sync_addr": "sync.addr",
-    "logs": "logs",
-    "host_log": "host.log",
-    "ollama_log": "ollama.log",
-    "runtimes": "runtimes",
-    "installs": "installs",
-    "pi_home": "home",
-    "hermes_data": "data",
-    "workspace": "workspace",
-    "permissions": "permissions",
-    "permissions_db": "permissions.sqlite3",
-    "policies": "policies"
-  },
   "tool_server": {
     "port": 0
   },
@@ -73,9 +56,7 @@
       "linux": {
         "source": "default_route",
         "routes": "/proc/net/route",
-        "interfaces": "/sys/class/net",
-        "up_flag": 1,
-        "reject_flag": 512
+        "interfaces": "/sys/class/net"
       }
     }
   },

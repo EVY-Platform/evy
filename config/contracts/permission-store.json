@@ -7,21 +7,6 @@
   "healthy": "ok",
   "migration_marker": "-- version:",
   "side_files": ["-wal", "-shm", "-journal"],
-  "states": [
-    "pending", "dispatching", "completed", "failed", "unknown", "expired", "cancelled", "revoked"
-  ],
-  "sources": ["owner_request", "prompt", "grant", "policy", "recovery"],
-  "check_sources": ["table", "classifier", "both"],
-  "outcomes": [
-    "requested", "allowed", "denied", "expired", "cancelled", "revoked", "dispatched",
-    "completed", "failed", "unknown"
-  ],
-  "reasons": [
-    "unknown_operation", "unknown_grant", "high_risk", "invalid_grant", "grant_mismatch",
-    "invalid_authority", "digest_changed", "policy_changed", "authority_expired",
-    "authority_consumed", "grant_revoked", "account_disconnected", "already_dispatched",
-    "cancelled", "not_dispatched", "not_recordable", "restart"
-  ],
   "history": {
     "subjects": {
       "accounts": "my accounts",

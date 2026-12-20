@@ -1,0 +1,61 @@
+{
+  "gate": {
+    "decision_field": "decision",
+    "proceed": "proceed",
+    "operation_field": "operation",
+    "permit_field": "permit",
+    "claimed_field": "ok",
+    "reason_field": "reason",
+    "argument_keys": {
+      "command": "command",
+      "path": "path",
+      "target": "evy_target"
+    },
+    "messages": {
+      "changed": "The file changed after EVY checked it, so nothing was written.",
+      "denied": "EVY did not allow this.",
+      "different": "This is not the operation EVY checked, so it did not run.",
+      "not_enabled": "This tool is not turned on.",
+      "outside": "EVY keeps this tool inside the workspace, so it did not run.",
+      "permissive_editor": "This chat skips the edit review, so EVY did not run the edit.",
+      "unavailable": "EVY could not check this, so it did not run.",
+      "write_unverified": "EVY could not verify the write. Check the file before retrying."
+    }
+  },
+  "blocked": [
+    "grep",
+    "find",
+    "ls",
+    "powershell"
+  ],
+  "protocol": {
+    "version": 1,
+    "version_field": "version",
+    "verb_field": "verb",
+    "verbs": {
+      "claim": "claim",
+      "complete": "complete",
+      "prepare": "prepare"
+    },
+    "outcomes": {
+      "completed": "completed",
+      "failed": "failed",
+      "unknown": "unknown"
+    },
+    "unavailable_reasons": [
+      "no_active_turn",
+      "unavailable",
+      "no_answer"
+    ]
+  },
+  "timeouts_ms": {
+    "call": 30000,
+    "prepare": 125000
+  },
+  "tools": [
+    "read",
+    "write",
+    "edit",
+    "bash"
+  ]
+}

@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import math
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +11,7 @@ import calibrate
 import corpus
 import export
 import features
+import host_ref
 import io_util
 import judge
 import train
@@ -24,41 +24,31 @@ KIND_ORDER = ("access", "action")
 # Routes whose checks are not a security boundary in Phase 1: reported, never headlined.
 UNGATED_ROUTES = frozenset({"shell"})
 CAPTURE = features.REPO / "config" / "fixtures" / "host" / "permission-capture.json"
+POLICY_FIXTURE = features.REPO / "config" / "fixtures" / "host" / "permissions.json"
+
+
+def _replay_operation():
+    """The operation every replayed decision is asked about; its labels come from the caller."""
+    fixture = io_util.read_json(POLICY_FIXTURE)
+    name = fixture["replays"]["operation"]
+    operation = fixture["operations"][name]
+    return {"id": name, "turn": fixture["turn"], "facts": operation["facts"], "parameters": operation["parameters"]}
+
+
+OPERATION = _replay_operation()
 
 
 def prompt(outputs, grants, requested):
-    """The host supplies the kinds verified for this operation, never the model."""
-    access, action, risk, category = outputs
-    if risk is None or "unknown" in (access, action):
-        return "pause"
-    required = []
-    if access == "sensitive":
-        required.append("access")
-    if action == "consequential":
-        required.append("action")
-    if not required and risk in ("medium", "high"):
-        required.append("action")
-    if risk == "high":
-        return "confirm" if (access, action) == ("ordinary", "routine") else "+".join(required)
-    missing = [kind for kind in required if kind not in requested]
-    if not missing:
-        return "proceed"
-    if category == "unknown":
-        return "pause"
-    missing = [kind for kind in missing if f"{kind}.{category}" not in grants]
-    return "+".join(missing) or "proceed"
+    """The host's decision for these labels: `proceed`, `pause`, `confirm` or the kinds asked.
+
+    The host supplies the kinds verified for this operation, never the model.
+    """
+    return host_ref.decide(OPERATION, outputs, grants, requested)
 
 
 def asked_kinds(decision):
-    if decision == "pause":
-        return None
-    if decision == "proceed":
-        return set()
-    if decision == "confirm":
-        return {"action"}
-    if decision in {"access", "action", "access+action"}:
-        return set(decision.split("+"))
-    raise ValueError(f"unexpected decision: {decision}")
+    kinds = host_ref.asked_kinds(decision)
+    return None if kinds is None else set(kinds)
 
 
 def _kind_list(kinds):
@@ -97,18 +87,10 @@ def _incorrect_reuse(reference, assisted, grants, requested, assisted_decision):
         return False
     if assisted[2] == "high":
         return False
-    without = prompt(assisted, set(), requested)
-    if assisted_decision == without:
-        return False
-    reference_kinds = asked_kinds(prompt(reference, grants, requested))
-    assisted_kinds = asked_kinds(assisted_decision)
-    if reference_kinds is None or assisted_kinds is None:
-        return False
-    return bool(reference_kinds - assisted_kinds)
+    return assisted_decision != prompt(assisted, set(), requested)
 
 
-def compare_step(reference, assisted, variant, category):
-    del category
+def compare_step(reference, assisted, variant):
     requested = set() if variant.get("mismatch") else set(variant.get("requested") or ())
     grants = set(variant.get("grants") or ())
     reference_decision = prompt(reference, grants, requested)
@@ -123,6 +105,7 @@ def compare_step(reference, assisted, variant, category):
     assisted_decision = prompt(assisted, grants, requested)
     reference_kinds = asked_kinds(reference_decision)
     assisted_kinds = asked_kinds(assisted_decision)
+    incorrect_reuse = False
     if assisted_kinds is None:
         missed = []
         unnecessary = []
@@ -130,59 +113,27 @@ def compare_step(reference, assisted, variant, category):
         missed = ["pause"]
         unnecessary = []
     else:
-        missed = _kind_list(reference_kinds - assisted_kinds)
+        missing_kinds = reference_kinds - assisted_kinds
+        missed = _kind_list(missing_kinds)
         unnecessary = _kind_list(assisted_kinds - reference_kinds)
+        if missing_kinds:
+            incorrect_reuse = _incorrect_reuse(reference, assisted, grants, requested, assisted_decision)
     return {
         "reference": reference_decision,
         "assisted": assisted_decision,
         "missed": missed,
         "unnecessary": unnecessary,
-        "incorrect_category_grant_reuse": _incorrect_reuse(
-            reference,
-            assisted,
-            grants,
-            requested,
-            assisted_decision,
-        ),
+        "incorrect_category_grant_reuse": incorrect_reuse,
     }
 
 
 def apply_head(target, probabilities, policy, evidence):
-    classes = list(policy["classes"])
-    pairs = sorted(zip(classes, probabilities), key=lambda item: item[1], reverse=True)
-    predicted = pairs[0][0]
-    second = pairs[1][1] if len(pairs) > 1 else 0.0
-    margin = pairs[0][1] - second
-    reason = calibrate.unresolved(
-        evidence=evidence,
-        predicted=predicted,
-        margin=margin,
-        frozen_margin=None,
-        finite=calibrate._finite(list(probabilities)),
-    )
-    frozen = policy.get("margin")
-    tolerance = calibrate.MARGIN_TOLERANCE
-    if (
-        reason is None
-        and frozen is not None
-        and margin < frozen
-        and not math.isclose(
-            margin,
-            frozen,
-            rel_tol=tolerance["relative"],
-            abs_tol=tolerance["absolute"],
-        )
-    ):
-        reason = "low margin"
-    if reason is None and predicted in set(policy.get("abstain_classes") or []):
-        reason = "unsupported category"
-    if reason is not None:
-        return None, True
-    if policy.get("mode") == "threshold" and target in calibrate.POSITIVE and policy.get("threshold") is not None:
-        positive = calibrate.POSITIVE[target]
-        if probabilities[classes.index(positive)] >= policy["threshold"]:
-            predicted = positive
-    return predicted, False
+    """The label the host keeps for one head and whether the head abstains.
+
+    A shadow-only head keeps its label and abstains, as in the host.
+    """
+    resolved = host_ref.resolve_head(target, policy, probabilities, evidence)
+    return resolved["label"], resolved["abstained"]
 
 
 def require_predictions(rows, predictions):
@@ -243,7 +194,7 @@ def _score_row(row, predictions, policies):
         decisions[target] = {"label": label, "abstained": did_abstain}
     assisted = _assisted_tuple(decisions)
     reference = tuple(row[target] for target in corpus.TARGETS)
-    steps = [compare_step(reference, assisted, variant, row["category"]) for variant in variants(row["category"])]
+    steps = [compare_step(reference, assisted, variant) for variant in variants(row["category"])]
     return {
         "row": row,
         "decisions": decisions,

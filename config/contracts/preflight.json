@@ -7,8 +7,6 @@
     "version": "version",
     "verb": "verb"
   },
-  "verbs": ["prepare", "claim", "complete"],
-  "outcomes": ["completed", "failed", "unknown"],
   "reasons": {
     "no_active_turn": "no_active_turn",
     "unavailable": "unavailable",

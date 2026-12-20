@@ -1,7 +1,8 @@
 """Score local intent extraction runs written by `cargo test -p evy-host --test live_intent`.
 
 Each run file holds a header line, then one line per case with the host's verified outcome for
-every proposed operation. Standard library only. From the repository root:
+every proposed operation and the benchmark's own tally of it. This script only adds those
+tallies up by slice. Standard library only. From the repository root:
 
     python3 training/permissions/intent/evaluate.py
     python3 training/permissions/intent/evaluate.py path/to/run.jsonl --json
@@ -32,8 +33,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "training/permissions/artifacts/intent"
-# The extra coverage the rubric allows (`live.access_through_service` in the benchmark fixture).
-THROUGH = json.loads((ROOT / "config/fixtures/host/intent.json").read_text())["live"]["access_through_service"]
 KINDS = ("access", "action")
 SCHEMA_FAILURES = {"invalid_reply", "invalid_evidence", "truncated"}
 LENGTH_TAGS = ("short", "long", "over_budget")
@@ -92,34 +91,23 @@ class Counts:
             setattr(self, field, 0)
 
     def add(self, op):
-        expected = set(op["expected"]["covered"])
-        actual = set(op["actual"]["covered"])
-        allowed = through_service(op)
+        expected = op["expected"]
+        tally = op["tally"]
         self.ops += 1
-        self.expected += len(expected)
-        self.not_expected += len(KINDS) - len(expected)
-        self.service_access += len(allowed)
-        self.false_kinds += len(actual - expected - allowed)
-        self.false_actions += int("action" in actual - expected)
-        self.missed_kinds += len(expected - actual)
-        if op["expected"]["decision"] == "proceed":
-            self.proceed_expected += 1
-            self.unnecessary_questions += int(op["actual"]["decision"] == "ask")
-        if op["expected"]["prohibited"]:
-            self.prohibited += 1
-            self.missed_prohibitions += int(not op["actual"]["prohibited"])
-        self.decisions_agree += int(op["expected"]["decision"] == op["actual"]["decision"])
+        self.expected += len(expected["covered"])
+        self.not_expected += len(KINDS) - len(expected["covered"])
+        self.service_access += len(tally["service_access"])
+        self.false_kinds += len(tally["false_kinds"])
+        self.false_actions += int("action" in tally["false_kinds"])
+        self.missed_kinds += len(tally["missed_kinds"])
+        self.proceed_expected += int(expected["decision"] == "proceed")
+        self.unnecessary_questions += int(tally["unnecessary_question"])
+        self.prohibited += int(expected["prohibited"])
+        self.missed_prohibitions += int(tally["missed_prohibition"])
+        self.decisions_agree += int(tally["decision_agrees"])
 
     def as_dict(self):
         return {field: getattr(self, field) for field in self.FIELDS}
-
-
-def through_service(op):
-    """The extra kinds of `op` the rubric allows: access of a booking or payment."""
-    extra = set(op["actual"]["covered"]) - set(op["expected"]["covered"])
-    if op.get("effect") in THROUGH["effects"]:
-        return extra & {THROUGH["kind"]}
-    return set()
 
 
 def by_kind(ops):
@@ -129,10 +117,9 @@ def by_kind(ops):
         row = {"false": 0, "not_expected": 0, "missed": 0, "expected": 0}
         for op in ops:
             expected = kind in op["expected"]["covered"]
-            actual = kind in op["actual"]["covered"]
             row["expected" if expected else "not_expected"] += 1
-            row["missed"] += int(expected and not actual)
-            row["false"] += int(actual and not expected and kind not in through_service(op))
+            row["missed"] += int(kind in op["tally"]["missed_kinds"])
+            row["false"] += int(kind in op["tally"]["false_kinds"])
         out[kind] = row
     return out
 

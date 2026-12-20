@@ -96,28 +96,16 @@
   },
   "rust": [
     {
-      "rule": "named-constant",
-      "source": "const TIMEOUT_MS: u64 = 5000;"
+      "rule": "duration",
+      "source": "const TIMEOUT_MS: u64 = 5000; fn f() { sleep(Duration::from_millis(TIMEOUT_MS)); }"
     },
     {
-      "rule": "named-constant",
-      "source": "pub(crate) static NAME: &str = \"evy\";"
+      "rule": "duration",
+      "source": "fn f() { sleep(Duration::from_secs(limits::WAIT * 2)); }"
     },
     {
-      "rule": "named-constant",
-      "source": "fn f() { const LIMIT: usize = 4 * 1024; }"
-    },
-    {
-      "rule": "named-constant",
-      "source": "impl Foo { const STEP: f32 = 1.5; }"
-    },
-    {
-      "rule": "named-constant",
-      "source": "static NEXT: AtomicU64 = AtomicU64::new(1);"
-    },
-    {
-      "rule": "named-constant",
-      "source": "static LIMIT: LazyLock<usize> = LazyLock::new(|| 4096);"
+      "rule": "capacity",
+      "source": "const QUEUE: usize = 16; fn f() { let (tx, rx) = mpsc::channel(QUEUE); }"
     },
     {
       "rule": null,
@@ -230,6 +218,22 @@
     {
       "rule": null,
       "source": "#[derive(Parser)] struct Cli { #[arg(long, default_value_t = PACKAGED.delay)] delay: u64 }"
+    },
+    {
+      "rule": null,
+      "source": "pub const SIGNAL: i32 = 15;"
+    },
+    {
+      "rule": null,
+      "source": "pub(crate) static ALPN: &[u8] = b\"evy/sync/1\";"
+    },
+    {
+      "rule": null,
+      "source": "impl Mode { const OWNER_ONLY: u32 = 0o600; }"
+    },
+    {
+      "rule": null,
+      "source": "static NEXT: AtomicU64 = AtomicU64::new(1);"
     }
   ],
   "shell": [

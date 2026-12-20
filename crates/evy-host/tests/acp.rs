@@ -1217,7 +1217,7 @@ async fn spawn_fails_cleanly() {
 async fn configured_initialize_timeout_bounds_a_silent_agent() {
     let (log, _logs) = LogSink::channel();
     let settings = evy_host::config::Settings::defaults_with(|o| {
-        o.timing.operation_timeout = FX.timeouts.initialize_timeout;
+        o.timing.acp.initialize_timeout = FX.timeouts.initialize_timeout;
     })
     .unwrap();
     let (program, args) = FX.commands.silent.split_first().unwrap();
@@ -1273,7 +1273,8 @@ async fn output_after_exit_is_read_only_within_the_drain_window() {
     let late = &FX.late_reply;
     assert!(late.within < late.drain && late.drain < late.after);
     let settings =
-        evy_host::config::Settings::defaults_with(|o| o.timing.cleanup_retry = late.drain).unwrap();
+        evy_host::config::Settings::defaults_with(|o| o.timing.acp.drain_after_exit = late.drain)
+            .unwrap();
     let acp = &settings.engine().acp;
     assert_eq!(acp.drain_after_exit, late.drain);
 

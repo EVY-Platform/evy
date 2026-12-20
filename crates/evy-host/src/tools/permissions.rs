@@ -84,16 +84,13 @@ pub(crate) enum ExecutorRequest {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Verb {
-    Prepare,
-    Claim,
-    Complete,
-}
-
-impl Verb {
-    pub(crate) const ALL: [Verb; 3] = [Verb::Prepare, Verb::Claim, Verb::Complete];
+crate::contracts::wire_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Verb {
+        Prepare => "prepare",
+        Claim => "claim",
+        Complete => "complete",
+    }
 }
 
 /// `prepare`: one native tool call the runtime is about to execute.
@@ -166,17 +163,14 @@ impl fmt::Debug for CompleteRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
-    Completed,
-    Failed,
-    /// It may have happened: the result never arrived. Never a reason to try again.
-    Unknown,
-}
-
-impl Outcome {
-    pub(crate) const ALL: [Outcome; 3] = [Outcome::Completed, Outcome::Failed, Outcome::Unknown];
+crate::contracts::wire_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Outcome {
+        Completed => "completed",
+        Failed => "failed",
+        /// It may have happened: the result never arrived. Never a reason to try again.
+        Unknown => "unknown",
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -222,6 +216,57 @@ pub(crate) enum ClaimReply {
     Claimed { idempotency_key: String },
     /// The arguments changed, the permit expired or was revoked, or it was already claimed.
     Refused { reason: String },
+}
+
+/// The names a gate reads the replies by, taken from the replies themselves.
+#[derive(Debug, Serialize)]
+pub(crate) struct ReplyNames {
+    decision_field: String,
+    proceed: String,
+    operation_field: String,
+    permit_field: String,
+    claimed_field: String,
+    reason_field: String,
+}
+
+pub(crate) fn reply_names() -> ReplyNames {
+    fn fields(reply: &impl Serialize) -> Map<String, Value> {
+        match serde_json::to_value(reply) {
+            Ok(Value::Object(fields)) => fields,
+            _ => unreachable!("a reply is a JSON object"),
+        }
+    }
+    fn holding(fields: &Map<String, Value>, value: impl Into<Value>) -> String {
+        let value = value.into();
+        (fields.iter())
+            .find(|(_, held)| **held == value)
+            .map(|(name, _)| name.clone())
+            .expect("the reply holds the value it was built with")
+    }
+    let (operation, permit, reason) = ("operation", "permit", "reason");
+    let proceed = fields(&PrepareReply::Proceed {
+        operation: operation.to_owned(),
+        permit: permit.to_owned(),
+    });
+    let operation_field = holding(&proceed, operation);
+    let permit_field = holding(&proceed, permit);
+    let (decision_field, word) = (proceed.iter())
+        .find(|(name, _)| **name != operation_field && **name != permit_field)
+        .expect("a prepare reply names its decision");
+    let claimed = fields(&ClaimReply::Claimed {
+        idempotency_key: String::new(),
+    });
+    let refused = fields(&ClaimReply::Refused {
+        reason: reason.to_owned(),
+    });
+    ReplyNames {
+        decision_field: decision_field.clone(),
+        proceed: word.as_str().unwrap_or_default().to_owned(),
+        claimed_field: holding(&claimed, true),
+        reason_field: holding(&refused, reason),
+        operation_field,
+        permit_field,
+    }
 }
 
 impl Serialize for ClaimReply {
@@ -704,8 +749,8 @@ mod tests {
         let declared: Vec<&str> = MCP.tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, declared);
         assert_eq!(listed["result"]["tools"], json!(crate::tools::tool_list()));
-        for verb in &PREFLIGHT.verbs {
-            assert!(!names.contains(&verb.as_str()));
+        for verb in Verb::ALL.map(Verb::as_str) {
+            assert!(!names.contains(&verb));
             let call = json!({
                 "jsonrpc": RPC.jsonrpc,
                 "method": MCP.methods.tools_call,

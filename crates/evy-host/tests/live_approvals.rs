@@ -50,8 +50,8 @@ fn message(name: &str) -> &'static str {
 
 fn verb(name: &str) -> &'static str {
     PREFLIGHT
-        .verbs
-        .iter()
+        .verbs()
+        .into_iter()
         .find(|verb| *verb == name)
         .unwrap_or_else(|| panic!("no verb {name}"))
 }
@@ -1026,6 +1026,7 @@ async fn hermes_gate_runs_only_the_command_evy_checked() {
         .env_clear()
         .envs(spec.env.iter().cloned())
         .env(&PROBE.home_variable, &home)
+        .env("EVY_GATE_FIXTURES", root.join("config/fixtures/gates"))
         .current_dir(&tests)
         .status()
         .unwrap();
@@ -1081,6 +1082,7 @@ async fn pi_publishes_only_complete_writes() {
     let status = std::process::Command::new(&spec.program)
         .arg("--test")
         .arg(&copied[1])
+        .env("EVY_GATE_FIXTURES", root.join("config/fixtures/gates"))
         .current_dir(dir.path())
         .status()
         .unwrap();

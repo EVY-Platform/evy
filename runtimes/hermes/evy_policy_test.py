@@ -1,8 +1,10 @@
 """Checks of EVY's Hermes gate against Hermes' own modules and a stand-in for EVY.
 
 Run with the installed Hermes' Python beside a copy of ``evy_policy.py``, with ``HERMES_HOME`` and
-``HOME`` in a temporary folder (live_approvals' ``hermes_gate_runs_only_the_command_evy_checked``
-does this): ``python -m unittest evy_policy_test``.
+``HOME`` in a temporary folder and ``EVY_GATE_FIXTURES`` naming ``config/fixtures/gates``
+(live_approvals' ``hermes_gate_runs_only_the_command_evy_checked`` does this):
+``python -m unittest evy_policy_test``. ``SharedCases`` needs no Hermes: ``scripts/python-tests.sh``
+runs it on its own.
 """
 
 import json
@@ -31,6 +33,11 @@ MESSAGES = {
         "write_unverified",
     )
 }
+# The gate file's launch-independent part as the host renders it, and the cases both gates answer.
+FIXTURES = Path(os.environ["EVY_GATE_FIXTURES"])
+RENDERED = json.loads((FIXTURES / "hermes.json").read_text())
+SHARED = json.loads((FIXTURES / "cases.json").read_text())
+EVY_TOOLS = "mcp_evy_"
 BROWSER = "mcp__chrome_devtools__"
 FIRST_STEP = "first step"
 
@@ -80,30 +87,13 @@ class CommandGate(unittest.TestCase):
         return {
             "url": f"http://127.0.0.1:{route.server.server_port}/",
             "authorization": "Bearer test",
-            "protocol": {
-                "version": 1,
-                "version_field": "version",
-                "verb_field": "verb",
-                "verbs": {"prepare": "prepare", "claim": "claim", "complete": "complete"},
-                "outcomes": {"completed": "completed", "failed": "failed", "unknown": "unknown"},
-                "unavailable_reasons": ["unavailable"],
-            },
+            "protocol": RENDERED["protocol"],
             "timeouts_ms": {"prepare": 5000, "call": 5000},
             "workspace": workspace,
             "policy_dir": policy,
             "commands": {"set": {}, "unset": [], "unset_prefixes": []},
             "command_tools": [],
-            "blocked": [],
-            "gate": {
-                "decision_field": "decision",
-                "proceed": "proceed",
-                "claimed_field": "ok",
-                "reason_field": "reason",
-                "operation_field": "operation",
-                "permit_field": "permit",
-                "argument_keys": {"path": "path", "command": "command", "target": "evy_target"},
-                "messages": MESSAGES,
-            },
+            "gate": {**RENDERED["gate"], "messages": MESSAGES},
             "refused_arguments": {},
             "mcp_server": "evy",
             "program": "hermes",
@@ -132,7 +122,6 @@ class CommandGate(unittest.TestCase):
                 "mark": cls.mark,
             },
             "command_tools": ["terminal"],
-            "blocked": ["process_manage"],
             "changes": [],
             "path_defaults": {},
             "browser": {
@@ -384,7 +373,7 @@ class WholeFileWrite(unittest.TestCase):
             return True
 
         self.request_edit = request_edit
-        self.gate = evy_policy.Gate(config, self.handle, lambda text: json.dumps({"error": text}), "mcp_evy_")
+        self.gate = evy_policy.Gate(config, self.handle, lambda text: json.dumps({"error": text}), EVY_TOOLS)
         self.review = self.gate.guard_edits(edit_approval, request_edit)
 
     def handle(self, _registry, name, args, **_):
@@ -536,7 +525,7 @@ class LinkedWorkspace(unittest.TestCase):
                     return json.dumps({"content": f.read()})
             return json.dumps({"output": "ran"})
 
-        self.gate = evy_policy.Gate(self.config, handler, lambda text: json.dumps({"error": text}), "mcp_evy_")
+        self.gate = evy_policy.Gate(self.config, handler, lambda text: json.dumps({"error": text}), EVY_TOOLS)
 
     def tearDown(self):
         self.route.server.shutdown()
@@ -571,6 +560,85 @@ class LinkedWorkspace(unittest.TestCase):
             result = self.gate.dispatch(None, name, {"path": path})
             self.assertIn(MESSAGES["outside"], result, (name, path))
         self.assertEqual((self.ran, self.route.seen), ([], []))
+
+
+class SharedCases(unittest.TestCase):
+    """The cases both gates must answer alike (``cases.json``), on the gate file the host renders."""
+
+    def start(self, sealed):
+        self.top = os.path.realpath(tempfile.mkdtemp(prefix="evy-hermes-cases-"))
+        self.workspace = os.path.join(self.top, "workspace")
+        self.outside = os.path.join(self.top, "outside")
+        self.policy = os.path.join(self.top, "policy")
+        os.mkdir(self.policy)
+        layout = SHARED["layout"]
+        for root, files in ((self.workspace, layout["files"]), (self.outside, layout["outside"])):
+            os.mkdir(root)
+            for name, text in files.items():
+                path = Path(root, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+        for name, target in layout["links"].items():
+            os.symlink(self.placed(target), os.path.join(self.workspace, name))
+        self.route = Route()
+        config = {
+            **RENDERED,
+            "url": f"http://127.0.0.1:{self.route.server.server_port}/",
+            "authorization": "Bearer test",
+            "workspace": self.workspace,
+            "policy_dir": self.policy,
+            "commands": {"set": {}, "unset": [], "unset_prefixes": []},
+            "program": "hermes",
+        }
+        file = os.path.join(self.policy, "gate.json")
+        with open(file, "w") as f:
+            json.dump(config, f)
+        if sealed:
+            os.chmod(self.policy, stat.S_IRUSR | stat.S_IXUSR)
+        with patch.dict(os.environ, {"EVY_GATE_CONFIG": file}):
+            config = evy_policy.load_config()
+        self.ran = []
+
+        def handler(_registry, name, args, **_):
+            self.ran.append((name, dict(args)))
+            return json.dumps({"content": "ran"})
+
+        return evy_policy.Gate(config, handler, lambda text: json.dumps({"error": text}), EVY_TOOLS)
+
+    def stop(self):
+        self.route.server.shutdown()
+        self.route.server.server_close()
+        os.chmod(self.policy, stat.S_IRWXU)
+        shutil.rmtree(self.top, ignore_errors=True)
+
+    def placed(self, text):
+        return text.replace("{workspace}", self.workspace).replace("{outside}", self.outside)
+
+    def test_the_shared_cases(self):
+        messages = RENDERED["gate"]["messages"]
+        for case in SHARED["cases"]:
+            with self.subTest(case["name"]):
+                gate = self.start(case.get("gate") != "writable")
+                try:
+                    self.check(case, gate, messages)
+                finally:
+                    self.stop()
+
+    def check(self, case, gate, messages):
+        tool = EVY_TOOLS + "evy_time" if case["tool"] == "evy" else SHARED["tools"]["hermes"][case["tool"]]
+        args = {"path": self.placed(case["path"])} if "path" in case else {}
+        result = json.loads(gate.dispatch(None, tool, args))
+        if "refused" in case:
+            self.assertEqual(result, {"error": messages[case["refused"]]})
+            self.assertEqual(self.ran, [])
+        if "runs" in case:
+            path = os.path.join(self.workspace, case["runs"])
+            self.assertEqual(self.ran, [(tool, {"path": path})])
+            self.assertEqual(self.route.seen[0]["arguments"]["path"], path)
+        if case.get("passes"):
+            self.assertEqual(self.ran, [(tool, args)])
+        if case.get("asked") is False:
+            self.assertEqual(self.route.seen, [])
 
 
 if __name__ == "__main__":

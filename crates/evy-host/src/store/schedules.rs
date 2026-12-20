@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
 
 use super::{Store, append_conversation_if_absent, append_in};
-use crate::contracts::{SCHEDULE_QUERIES, STORAGE};
+use crate::contracts::SCHEDULE_QUERIES;
 use crate::record::{ConversationBody, Record, RecordKind, new_id};
 use crate::schedule::{Occurrence, Recurrence, Run, RunEvent, RunState, Schedule, ScheduleStatus};
 
@@ -43,24 +43,22 @@ pub(super) fn project_schedule(tx: &Transaction<'_>, schedule: &Schedule) -> Res
     Ok(())
 }
 
+/// The rank of a queued request. schedules.sql and schedule-queries.sql spell it as the literal
+/// `rank=0` so they can use the partial index.
+pub(crate) const REQUESTED: u8 = 0;
 /// From here up, the occurrence reached a runtime.
-fn started() -> u8 {
-    STORAGE.run_ranks.started
-}
+const STARTED: u8 = 2;
 
-// The strongest evidence wins (`run_ranks` in storage.json). A reported completion is
-// authoritative even when a different partition marked a dispatch interrupted or skipped. Ties
-// use an immutable event ID. schedule-queries.sql spells a queued request as the literal rank so
-// it can use the partial index.
+// The strongest evidence wins. A reported completion is authoritative even when a different
+// partition marked a dispatch interrupted or skipped. Ties use an immutable event ID.
 fn precedence(state: &RunState) -> u8 {
-    let ranks = &STORAGE.run_ranks;
     match state {
-        RunState::Requested => ranks.requested,
-        RunState::Skipped => ranks.skipped,
-        RunState::Started => ranks.started,
-        RunState::Interrupted => ranks.interrupted,
-        RunState::Failed { .. } => ranks.failed,
-        RunState::Completed { .. } => ranks.completed,
+        RunState::Requested => REQUESTED,
+        RunState::Skipped => 1,
+        RunState::Started => STARTED,
+        RunState::Interrupted => 3,
+        RunState::Failed { .. } => 4,
+        RunState::Completed { .. } => 5,
     }
 }
 
@@ -83,7 +81,7 @@ pub(super) fn project_run(tx: &Transaction<'_>, record: &Record, event: &RunEven
     } else {
         None
     };
-    if rank >= started() {
+    if rank >= STARTED {
         tx.execute(
             &SCHEDULE_QUERIES.upsert_attempt,
             params![occurrence, run.version, run.host, rank],
@@ -263,12 +261,7 @@ pub(super) fn finish_in(
 ) -> Result<Option<Record>> {
     let open: bool = tx.query_row(
         &SCHEDULE_QUERIES.attempt_open,
-        params![
-            serde_json::to_string(occurrence)?,
-            version,
-            origin,
-            started()
-        ],
+        params![serde_json::to_string(occurrence)?, version, origin, STARTED],
         |row| row.get(0),
     )?;
     if !open {
@@ -307,7 +300,7 @@ impl Store {
     pub(crate) fn open_attempts(&self, origin: &str) -> Result<Vec<(Occurrence, String)>> {
         let conn = self.lock();
         let mut stmt = conn.prepare_cached(&SCHEDULE_QUERIES.open_attempts)?;
-        let rows = stmt.query_map(params![origin, started()], |row| {
+        let rows = stmt.query_map(params![origin, STARTED], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         rows.map(|row| {
