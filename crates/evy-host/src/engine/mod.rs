@@ -600,11 +600,6 @@ fn start_inner<T>(
 
 struct Running {
     conn: Arc<AcpConnection>,
-    /// Native sessions created or loaded in this connection (a fresh connection has none).
-    loaded: HashSet<String>,
-    /// The last address known for each browser page, by session (the browser's MCP server
-    /// lives as long as the runtime's process). Memory only.
-    pages: HashMap<String, hooks::SessionPages>,
 }
 
 enum Runtime {
@@ -673,8 +668,7 @@ enum TaskMsg {
     },
     Session {
         op: u64,
-        conn_id: u64,
-        result: Result<SessionReady>,
+        result: std::result::Result<SessionReady, turn::OpenFailed>,
     },
     /// What the owner asked for in the turn `generation`. Errors provide no coverage.
     Intent {
@@ -1058,11 +1052,7 @@ impl Core {
             }
             TaskMsg::Started { op, result } => self.on_started(op, result),
             TaskMsg::SwitchPrepared { op, result } => self.on_switch_prepared(op, result),
-            TaskMsg::Session {
-                op,
-                conn_id,
-                result,
-            } => self.on_session(op, conn_id, result),
+            TaskMsg::Session { op, result } => self.on_session(op, result),
             TaskMsg::Intent {
                 generation,
                 conn_id,
@@ -1349,8 +1339,6 @@ impl Core {
         self.snap.runtime.started_at_ms = Some(self.clock.now_ms());
         self.runtime = Runtime::Running(Running {
             conn: Arc::new(conn),
-            loaded: HashSet::new(),
-            pages: HashMap::new(),
         });
     }
 

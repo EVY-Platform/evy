@@ -4,9 +4,10 @@
 //! - **Launch.** Every start issues the runtime's hook a fresh token ([`Core::issue_hook`]).
 //!   A call is acted on only when it carries this launch ([`Core::hook_is`]); the token of an
 //!   earlier launch stopped opening the route when this one was issued (audit 1, review 7).
-//! - **Attach.** A session is prompted only after its hook attached on this launch. Attaches
-//!   arrive before the runtime answers `session/new` or `session/load`; a session about to be
-//!   loaded attaches again, so its earlier attach is forgotten first.
+//! - **Attach.** A session is loaded in this connection, and prompted, only once its hook
+//!   attached for the ACP open that admitted it. Each open is an attempt of its own: an attach
+//!   counts for the open in flight when the route authenticated it after that open started.
+//!   An open that is abandoned or fails admits nothing.
 //! - **Report.** A report counts only from the launch that was given the key, once. Its outcome
 //!   is recorded before anything is learned from it: the grants the owner asked to remember,
 //!   the open pages, whether the browser server could not reach the browser (the owner is then
@@ -46,15 +47,11 @@ use crate::tools::permissions::{AttachReply, Caller, Outcome, ReportReply, Repor
 pub(super) struct HookState {
     pub launch: u64,
     pub runtime: RuntimeKind,
-    /// What the hook attached on this launch: sessions admitted, and early attaches for the
-    /// open in flight. Bounded by `tools.max_attached_sessions`.
-    pub attached: HashMap<String, Attach>,
-    /// The open in flight: the attempt number the route's requests are compared with.
-    pub opening: Option<u64>,
-    /// The attempt each session was last forgotten at: an attach captured before it is stale.
-    pub forgotten: HashMap<String, u64>,
-    /// How many attaches were recorded: their age.
-    pub attaches: u64,
+    /// The sessions loaded in this connection, each admitted by an open its hook attached for,
+    /// oldest first. Bounded by `tools.max_attached_sessions`.
+    pub sessions: Vec<Session>,
+    /// The ACP open in flight.
+    pub opening: Option<Opening>,
     /// Allowed calls whose report has not arrived, by key. Bounded by
     /// `tools.max_unreported_calls`.
     pub dispatched: HashMap<String, Dispatched>,
@@ -89,17 +86,18 @@ pub(super) struct WriteReport {
     pub order: u64,
 }
 
-/// One attach of a session.
-pub(super) struct Attach {
-    /// The session was opened on this launch and the attach counted for it.
-    admitted: bool,
-    age: u64,
+/// One ACP open: the attempt the route's requests are compared with, and the sessions whose
+/// hook attached for it (bounded by `tools.max_attached_sessions`).
+pub(super) struct Opening {
+    attempt: u64,
+    attached: HashSet<String>,
 }
 
-/// The pages one session's browser has open, and the order of the allowed call they were
-/// last learned from (or of the last call allowed before the session was loaded again).
-#[derive(Default)]
-pub(super) struct SessionPages {
+/// A session loaded in this connection, with the pages its browser has open and the order of
+/// the allowed call they were last learned from (or of the last call allowed before the session
+/// was admitted).
+pub(super) struct Session {
+    id: String,
     since: u64,
     pages: facts::Pages,
 }
@@ -235,10 +233,8 @@ impl Core {
         self.hook = Some(HookState {
             launch,
             runtime: kind,
-            attached: HashMap::new(),
+            sessions: Vec::new(),
             opening: None,
-            forgotten: HashMap::new(),
-            attaches: 0,
             dispatched: HashMap::new(),
             own: HashSet::new(),
             commands: None,
@@ -271,9 +267,8 @@ impl Core {
             .is_some_and(|hook| hook.launch == caller.launch && hook.runtime == caller.runtime)
     }
 
-    /// An attach counts for an admitted session, or as early evidence for the open in flight
-    /// when it was authenticated after that open started and after the session was last
-    /// forgotten. Anything else is refused and kept nowhere.
+    /// An attach counts for a session loaded in this connection, or for the open in flight when
+    /// the route authenticated it after that open started. Anything else is refused.
     pub(super) fn on_attach(
         &mut self,
         caller: Caller,
@@ -282,138 +277,101 @@ impl Core {
     ) {
         let max = self.config.settings.tools().limits.max_attached_sessions;
         let current = self.hook_is(caller);
-        let live = self.turn_session().map(str::to_owned);
-        let Some(hook) = self.hook.as_mut().filter(|_| current) else {
+        let counted = (self.hook.as_mut().filter(|_| current)).is_some_and(|hook| {
+            if hook.sessions.iter().any(|s| s.id == session_id) {
+                return true;
+            }
+            match &mut hook.opening {
+                Some(open)
+                    if caller.opens >= open.attempt
+                        && (open.attached.len() < max || open.attached.contains(session_id)) =>
+                {
+                    open.attached.insert(session_id.to_owned());
+                    true
+                }
+                _ => false,
+            }
+        });
+        if !counted {
             let _ = reply.send(AttachReply::Refused);
             return;
-        };
-        let stale = hook
-            .forgotten
-            .get(session_id)
-            .is_some_and(|at| caller.opens < *at);
-        let admitted = hook.attached.get(session_id).is_some_and(|a| a.admitted);
-        let opening = hook.opening.filter(|attempt| caller.opens >= *attempt);
-        if stale || (!admitted && opening.is_none()) {
-            let _ = reply.send(AttachReply::Refused);
-            return;
-        }
-        if !admitted {
-            let mut evicted = None;
-            if !hook.attached.contains_key(session_id) && hook.attached.len() >= max {
-                // The oldest early attach goes first, then the oldest admitted session other
-                // than the live turn's, which is then loaded again when it is next used.
-                let oldest = (hook.attached.iter())
-                    .filter(|(id, _)| Some(id.as_str()) != live.as_deref())
-                    .min_by_key(|(_, attach)| (attach.admitted, attach.age))
-                    .map(|(id, _)| id.clone());
-                let Some(oldest) = oldest else {
-                    let _ = reply.send(AttachReply::Refused);
-                    return;
-                };
-                hook.attached.remove(&oldest);
-                evicted = Some(oldest);
-            }
-            hook.attaches += 1;
-            let age = hook.attaches;
-            hook.attached.insert(
-                session_id.to_owned(),
-                Attach {
-                    admitted: false,
-                    age,
-                },
-            );
-            if let Some(evicted) = evicted
-                && let Runtime::Running(running) = &mut self.runtime
-            {
-                running.loaded.remove(&evicted);
-            }
         }
         let _ = reply.send(AttachReply::Attached);
         self.on_session_attached(session_id);
     }
 
-    /// The session the live turn opened or prompted.
-    fn turn_session(&self) -> Option<&str> {
-        match &self.turn.as_ref()?.phase {
-            TurnPhase::Attaching { session_id, .. } | TurnPhase::Streaming { session_id, .. } => {
-                Some(session_id)
-            }
-            TurnPhase::Session { .. } => None,
-        }
-    }
-
-    /// The engine starts opening a session (`forgetting` one it loads again): attaches the
+    /// The engine starts an ACP open (`reloading` a session no longer loaded): attaches the
     /// route authenticates from now on count for it.
-    pub(super) fn start_open(&mut self, forgetting: Option<&str>) {
+    pub(super) fn begin_open(&mut self, reloading: Option<&str>) {
         let Some(launch) = self.hook.as_ref().map(|hook| hook.launch) else {
             return;
         };
         let attempt = self.tool_server.open_attempt(launch);
         if let Some(hook) = self.hook.as_mut() {
-            hook.opening = Some(attempt);
-            if let Some(session) = forgetting {
-                hook.attached.remove(session);
-                hook.forgotten.insert(session.to_owned(), attempt);
-            }
+            hook.opening = Some(Opening {
+                attempt,
+                attached: HashSet::new(),
+            });
         }
-        if let Some(session) = forgetting {
-            self.forget_pages(session);
+        if let Some(session) = reloading {
+            self.forget_session(session);
         }
     }
 
     /// Whether an attach counted for the open in flight.
     pub(super) fn open_attached(&self) -> bool {
-        (self.hook.as_ref()).is_some_and(|hook| hook.attached.values().any(|a| !a.admitted))
+        (self.hook.as_ref())
+            .and_then(|hook| hook.opening.as_ref())
+            .is_some_and(|open| !open.attached.is_empty())
     }
 
-    /// The open ended: `session` (if it succeeded) is admitted once its attach counted, the
-    /// session it replaced is forgotten, and every other early attach is dropped.
-    pub(super) fn end_open(&mut self, session: Option<&str>, replaced: Option<&str>) {
-        let Some(hook) = self.hook.as_mut() else {
-            return;
-        };
-        if session.is_none() {
+    /// The open in flight admits nothing any more.
+    pub(super) fn abandon_open(&mut self) {
+        if let Some(hook) = self.hook.as_mut() {
             hook.opening = None;
         }
-        hook.attached
-            .retain(|id, attach| attach.admitted || Some(id.as_str()) == session);
-        if let Some(replaced) = replaced {
-            hook.attached.remove(replaced);
-        }
     }
 
-    /// Admits `session` when an attach for the open in flight counted: the open is over.
+    pub(super) fn session_loaded(&self, session: &str) -> bool {
+        (self.hook.as_ref()).is_some_and(|hook| hook.sessions.iter().any(|s| s.id == session))
+    }
+
+    /// Whether `session` is loaded in this connection, or now admitted because its hook
+    /// attached for the open in flight (which then ends). The oldest session makes room.
     pub(super) fn admit(&mut self, session: &str) -> bool {
+        let max = self.config.settings.tools().limits.max_attached_sessions;
         let Some(hook) = self.hook.as_mut() else {
             return false;
         };
-        let Some(attach) = hook.attached.get_mut(session) else {
+        if hook.sessions.iter().any(|s| s.id == session) {
+            return true;
+        }
+        if !(hook.opening.as_ref()).is_some_and(|open| open.attached.contains(session)) {
             return false;
-        };
-        attach.admitted = true;
+        }
         hook.opening = None;
+        if hook.sessions.len() >= max {
+            hook.sessions.remove(0);
+        }
+        hook.sessions.push(Session {
+            id: session.to_owned(),
+            since: hook.dispatches,
+            pages: facts::Pages::default(),
+        });
         true
+    }
+
+    /// `session` is no longer loaded in this connection.
+    pub(super) fn forget_session(&mut self, session: &str) {
+        if let Some(hook) = self.hook.as_mut() {
+            hook.sessions.retain(|s| s.id != session);
+        }
     }
 
     /// The launch's connection is gone: its hook reaches nothing any more.
     pub(super) fn forget_hook(&mut self) {
         if let Some(hook) = self.hook.take() {
             self.tool_server.revoke_hook(hook.launch);
-        }
-    }
-
-    /// A session loaded again has no browser pages known until a call allowed after the load
-    /// lists them.
-    fn forget_pages(&mut self, session_id: &str) {
-        let since = self.hook.as_ref().map_or(0, |hook| hook.dispatches);
-        if let Runtime::Running(running) = &mut self.runtime {
-            running.pages.insert(
-                session_id.to_owned(),
-                SessionPages {
-                    since,
-                    pages: facts::Pages::default(),
-                },
-            );
         }
     }
 
@@ -531,13 +489,11 @@ impl Core {
     /// 9, review 11).
     fn learn_pages(&mut self, call: &Dispatched, completed: bool, result: Option<&str>) {
         let max = self.config.settings.tools().limits.max_result_bytes;
-        let Runtime::Running(running) = &mut self.runtime else {
+        let Some(known) = (self.hook.as_mut())
+            .and_then(|hook| hook.sessions.iter_mut().find(|s| s.id == call.session))
+        else {
             return;
         };
-        if running.conn.id() != call.connection {
-            return;
-        }
-        let known = running.pages.entry(call.session.clone()).or_default();
         if call.order <= known.since {
             return;
         }
@@ -559,7 +515,8 @@ impl Core {
     }
 
     pub(super) fn session_pages(&self, session: &str) -> Option<&facts::Pages> {
-        Some(&self.running()?.pages.get(session)?.pages)
+        let hook = self.hook.as_ref()?;
+        Some(&hook.sessions.iter().find(|s| s.id == session)?.pages)
     }
 
     /// EVY hashes the written file itself, off the loop, within `tools.observe_wait`: a file it

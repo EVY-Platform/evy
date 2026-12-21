@@ -33,7 +33,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -135,6 +135,8 @@ pub struct FakeSessionFiles {
     pub reply_release_extension: String,
     pub turn_hold_file: String,
     pub session_hold_file: String,
+    /// How the next session opens end ([`FakeOpen`]), first first.
+    pub opens_file: String,
     /// Each session the fake process received a prompt in, one line per prompt.
     pub prompted_file: String,
     pub corrupt: String,
@@ -400,6 +402,24 @@ pub fn session_hold_path(state_dir: &std::path::Path) -> PathBuf {
     state_dir.join(&FAKE.session_files.session_hold_file)
 }
 
+/// [`FakeSessionFiles::opens_file`].
+pub fn opens_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join(&FAKE.session_files.opens_file)
+}
+
+/// How the fake process ends one `session/new` or `session/load`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FakeOpen {
+    /// The hook attaches, then the agent fails inside.
+    Fail,
+    /// The agent fails inside before the hook attaches, as Pi does when the `pi` it starts for
+    /// the session exits because its hook did not load.
+    Die,
+    /// The agent refuses the open before the hook attaches, as for an unknown session.
+    Refuse,
+}
+
 type StopHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
@@ -417,8 +437,6 @@ struct Knobs {
     end_turn_after_cancel: bool,
     /// Agents started from now on open sessions without their hook attaching.
     skip_attach: bool,
-    /// Agents started from now on answer every session open with an internal error.
-    fail_sessions: bool,
     held_reply: Option<String>,
     on_stop: Option<StopHook>,
     imports: Vec<FakeImport>,
@@ -525,11 +543,12 @@ impl FakeAdapter {
         self.knobs().skip_attach = true;
     }
 
-    /// Agents started from now on answer every `session/new` and `session/load` with an
-    /// internal error, after their hook attached unless [`Self::skip_attach`]: with it, as Pi
-    /// does when the `pi` it starts for the session exits because its hook did not load.
-    pub fn fail_sessions(&self) {
-        self.knobs().fail_sessions = true;
+    /// The next session opens end as `opens` says, one each, in a running agent too. Opens
+    /// after them end normally.
+    pub fn script_opens(&self, opens: &[FakeOpen]) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(opens_path(&self.state_dir), serde_json::to_vec(opens)?)?;
+        Ok(())
     }
 
     /// From now on every prompt streams its reply, then stays open until
@@ -707,9 +726,6 @@ impl RuntimeAdapter for FakeAdapter {
             }
             if knobs.skip_attach {
                 cmd.arg("--no-attach");
-            }
-            if knobs.fail_sessions {
-                cmd.arg("--fail-sessions");
             }
             if let Some(reply) = &knobs.held_reply {
                 cmd.arg("--held-reply").arg(reply);

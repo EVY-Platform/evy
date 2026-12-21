@@ -103,7 +103,8 @@ use clap::Parser;
 use evy_host::contracts::{ACP, PREFLIGHT, RPC, fill};
 use evy_host::runtime::RuntimeKind;
 use evy_host::runtime::fake::{
-    FAKE, prompted_path, reply_release_path, session_hold_path, turn_hold_path,
+    FAKE, FakeOpen, opens_path, prompted_path, reply_release_path, session_hold_path,
+    turn_hold_path,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -148,9 +149,6 @@ struct Args {
     /// Create and load sessions without attaching them.
     #[arg(long)]
     no_attach: bool,
-    /// Answer every session open with an internal error, once the hook attached it.
-    #[arg(long)]
-    fail_sessions: bool,
     #[arg(long, env = PREFLIGHT.environment.url.as_str())]
     hook_url: Option<String>,
     #[arg(long, env = PREFLIGHT.environment.token.as_str(), hide_env_values = true)]
@@ -353,22 +351,32 @@ impl Agent {
                         tokio::time::sleep(Duration::from_millis(FAKE.agent.minimum_slow_delay_ms))
                             .await;
                     }
-                    match self.new_session(&message) {
-                        Ok(created) => {
-                            let id = created["sessionId"].as_str().unwrap_or_default();
-                            self.attach(id).await;
-                            self.opened(created)
+                    let scripted = self.next_open();
+                    if let Some(refusal) = self.refused(scripted) {
+                        Err(refusal)
+                    } else {
+                        match self.new_session(&message) {
+                            Ok(created) => {
+                                let id = created["sessionId"].as_str().unwrap_or_default();
+                                self.attach(id).await;
+                                self.opened(scripted, created)
+                            }
+                            Err(e) => Err(e),
                         }
-                        Err(e) => Err(e),
                     }
                 } else if method == m.session_load {
-                    let loaded = self.load_session(&message).await;
-                    if loaded.is_ok()
-                        && let Ok(request) = parse::<LoadSessionRequest>(&message)
-                    {
-                        self.attach(&request.session_id.0).await;
+                    let scripted = self.next_open();
+                    if let Some(refusal) = self.refused(scripted) {
+                        Err(refusal)
+                    } else {
+                        let loaded = self.load_session(&message).await;
+                        if loaded.is_ok()
+                            && let Ok(request) = parse::<LoadSessionRequest>(&message)
+                        {
+                            self.attach(&request.session_id.0).await;
+                        }
+                        loaded.and_then(|loaded| self.opened(scripted, loaded))
                     }
-                    loaded.and_then(|loaded| self.opened(loaded))
                 } else if method == m.session_list {
                     self.list_sessions(&message)
                 } else if method == m.session_close && !self.args.no_close {
@@ -414,13 +422,39 @@ impl Agent {
         }
     }
 
-    /// What a session open answers once the session exists and its hook had its chance to
-    /// attach.
-    fn opened(&self, result: Value) -> RpcResult {
-        if self.args.fail_sessions {
-            return Err((
+    /// How the test scripted this open to end (`FakeAdapter::script_opens`), taken off the
+    /// script.
+    fn next_open(&self) -> Option<FakeOpen> {
+        let path = opens_path(&self.args.state_dir);
+        let mut opens: Vec<FakeOpen> = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        let next = (!opens.is_empty()).then(|| opens.remove(0));
+        if let Err(e) = std::fs::write(&path, serde_json::to_vec(&opens).unwrap_or_default()) {
+            eprintln!("evy-fake-agent: updating the open script: {e}");
+        }
+        next
+    }
+
+    /// The error an open scripted to end before its hook attaches answers with.
+    fn refused(&self, scripted: Option<FakeOpen>) -> Option<(i64, String)> {
+        match scripted? {
+            FakeOpen::Die => Some((
                 RPC.codes.internal_error,
                 "the session's process exited".to_owned(),
+            )),
+            FakeOpen::Refuse => Some((
+                RPC.codes.invalid_params,
+                "the session is unknown".to_owned(),
+            )),
+            FakeOpen::Fail => None,
+        }
+    }
+
+    /// What an open answers once the session exists and its hook had its chance to attach.
+    fn opened(&self, scripted: Option<FakeOpen>, result: Value) -> RpcResult {
+        if scripted == Some(FakeOpen::Fail) {
+            return Err((
+                RPC.codes.internal_error,
+                "the session failed after it opened".to_owned(),
             ));
         }
         Ok(result)

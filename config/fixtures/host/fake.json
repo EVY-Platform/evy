@@ -7,6 +7,7 @@
     "reply_release_extension": "release-reply",
     "turn_hold_file": "turns.hold",
     "session_hold_file": "sessions.hold",
+    "opens_file": "opens.json",
     "prompted_file": "prompted",
     "corrupt": "{ this is not a session",
     "user_role": "user",

@@ -7,17 +7,20 @@
 //!    | --- | --- |
 //!    | none (or not clean), conversation has no turns | `session/new` |
 //!    | `seen_hash == history_hash(base)`, not dirty, loaded in this ACP connection | none |
-//!    | `seen_hash` matches, not dirty, not loaded (runtime restarted) | `session/load` (falls back to import if that fails) |
+//!    | `seen_hash` matches, not dirty, not loaded (runtime restarted) | `session/load`, then import if that fails |
 //!    | missing, `seen_hash` differs, or dirty | `import_history` under a fresh `evy-<uuid>`, then `session/load`; the mapping is saved only if the load succeeds, then the old session is discarded (best effort) |
 //!
 //!    The plan runs in a spawned [`SessionJob`]; a new or imported session's row is saved clean
 //!    (it holds exactly `base`). The turn's id is allocated here too: `TurnStarted`, the committed
 //!    turn and `TurnFinished` all carry it, so the UI can tell this turn's saved copy from others.
 //!
-//!    A session is prompted only once its hook attached on this launch ([`super::hooks`]): a
-//!    session about to be loaded forgets its earlier attach, and one whose hook does not attach
-//!    within `approvals.attach_wait_ms` stops the runtime. So does a Pi session that could not
-//!    be opened because its `pi` exited before the hook attached.
+//!    Each ACP open (`session/new`, `session/load`, the load of an import) is one attempt
+//!    ([`super::hooks`]): a session is loaded in this connection, and prompted, only once its
+//!    hook attached for the open that admitted it. An open that is abandoned leaves nothing, so
+//!    the chat opens again next time. A session whose hook does not attach within
+//!    `approvals.attach_wait_ms` stops the runtime, and so does a Pi open that failed with no
+//!    answer, or with the agent failing inside, before its hook attached: its `pi` did not get
+//!    as far as the hook.
 //! 2. **Mark dirty** (`Store::mark_runtime_session_dirty`) in the loop *before* sending the
 //!    prompt. If that write fails the prompt is not sent.
 //! 3. Send the prompt; forward chunks to the UI in order. For a covered write request, hold
@@ -29,7 +32,6 @@
 //!    whose permission questions were cancelled or expired, even if the runtime still ends it
 //!    normally ([`super::approval`]).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -160,16 +162,17 @@ pub(super) enum SessionPlan {
     Import { old: Option<String> },
 }
 
-/// `base_hash` is [`Store::history_hash`] of `base`.
+/// `base_hash` is [`Store::history_hash`] of `base`; `loaded` says whether a session is loaded
+/// in this connection.
 pub(super) fn plan_session(
     row: Option<&RuntimeSession>,
     base: &[String],
     base_hash: &str,
-    loaded: &HashSet<String>,
+    loaded: impl Fn(&str) -> bool,
 ) -> SessionPlan {
     match row {
         Some(r) if !r.dirty && r.seen_hash == base_hash => {
-            if loaded.contains(&r.session_id) {
+            if loaded(&r.session_id) {
                 SessionPlan::Reuse(r.session_id.clone())
             } else {
                 SessionPlan::Load(r.session_id.clone())
@@ -191,6 +194,39 @@ pub(super) struct SessionReady {
     pub discarded: Option<String>,
 }
 
+/// Why a session could not be opened.
+pub(super) struct OpenFailed {
+    pub error: anyhow::Error,
+    /// The ACP open got no answer, or the agent failed inside: the runtime's process for the
+    /// session may be gone. A refusal (of an unknown session, say) is not that.
+    pub died: bool,
+    /// The import that replaces a load that failed.
+    pub fallback: Option<Box<SessionJob>>,
+}
+
+impl OpenFailed {
+    /// The ACP open itself failed.
+    fn open(error: anyhow::Error) -> OpenFailed {
+        let answered = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<crate::acp::AgentError>());
+        OpenFailed {
+            died: answered.is_none_or(crate::acp::AgentError::is_internal),
+            error,
+            fallback: None,
+        }
+    }
+
+    /// Something around the open failed: an import or saving the mapping.
+    fn other(error: anyhow::Error) -> OpenFailed {
+        OpenFailed {
+            error,
+            died: false,
+            fallback: None,
+        }
+    }
+}
+
 /// Runs a [`SessionPlan`] outside the loop (import and load can take seconds).
 pub(super) struct SessionJob {
     pub adapter: Arc<dyn RuntimeAdapter>,
@@ -207,7 +243,8 @@ pub(super) struct SessionJob {
 }
 
 impl SessionJob {
-    pub async fn run(self) -> Result<SessionReady> {
+    /// One ACP open at most. A load that fails returns the import to try instead.
+    pub async fn run(mut self) -> Result<SessionReady, OpenFailed> {
         match self.plan.clone() {
             SessionPlan::Reuse(session_id) => Ok(SessionReady {
                 session_id,
@@ -220,22 +257,21 @@ impl SessionJob {
                         discarded: None,
                     }),
                     Err(e) => {
-                        self.log.warn(
-                            Component::Engine,
-                            format!("loading {session_id} failed ({e:#}); importing instead"),
-                        );
-                        self.import(Some(session_id)).await
+                        let mut failed =
+                            OpenFailed::open(e.context(format!("loading {session_id}")));
+                        self.plan = SessionPlan::Import {
+                            old: Some(session_id),
+                        };
+                        failed.fallback = Some(Box::new(self));
+                        Err(failed)
                     }
                 }
             }
             SessionPlan::Import { old } => self.import(old).await,
             SessionPlan::New { old } => {
-                let session_id = self
-                    .conn
-                    .new_session(&self.cwd)
-                    .await
-                    .context("starting a new session")?;
-                self.save(&session_id)?;
+                let session_id = (self.conn.new_session(&self.cwd).await)
+                    .map_err(|e| OpenFailed::open(e.context("starting a new session")))?;
+                self.save(&session_id).map_err(OpenFailed::other)?;
                 let discarded = self.discard(old, &session_id).await;
                 Ok(SessionReady {
                     session_id,
@@ -246,7 +282,7 @@ impl SessionJob {
     }
 
     /// Import under a fresh id, load it, and only then save the mapping.
-    async fn import(&self, old: Option<String>) -> Result<SessionReady> {
+    async fn import(&self, old: Option<String>) -> Result<SessionReady, OpenFailed> {
         let session_id = format!("{}{}", RUNTIMES.imported_session_prefix, new_id());
         self.log.info(
             Component::Engine,
@@ -257,15 +293,14 @@ impl SessionJob {
                 self.runtime
             ),
         );
-        self.adapter
+        (self
+            .adapter
             .import_history(&session_id, &self.history)
-            .await
-            .context("importing the conversation")?;
-        self.conn
-            .load_session(&session_id, &self.cwd)
-            .await
-            .context("loading the imported conversation")?;
-        self.save(&session_id)?;
+            .await)
+            .map_err(|e| OpenFailed::other(e.context("importing the conversation")))?;
+        (self.conn.load_session(&session_id, &self.cwd).await)
+            .map_err(|e| OpenFailed::open(e.context("loading the imported conversation")))?;
+        self.save(&session_id).map_err(OpenFailed::other)?;
         let discarded = self.discard(old, &session_id).await;
         Ok(SessionReady {
             session_id,
@@ -360,14 +395,14 @@ impl Core {
         };
         let base: Vec<String> = history.iter().map(|t| t.id.clone()).collect();
         let base_hash = Store::history_hash(&base);
-        let running = self.running().expect("admission checked Running");
-        let plan = plan_session(row.as_ref(), &base, &base_hash, &running.loaded);
-        let conn = running.conn.clone();
-        match &plan {
-            SessionPlan::Reuse(_) => {}
-            SessionPlan::Load(session_id) => self.start_open(Some(session_id)),
-            SessionPlan::New { .. } | SessionPlan::Import { .. } => self.start_open(None),
-        }
+        let conn = self
+            .running()
+            .expect("admission checked Running")
+            .conn
+            .clone();
+        let plan = plan_session(row.as_ref(), &base, &base_hash, |session| {
+            self.session_loaded(session)
+        });
         let conn_id = conn.id();
         self.log.info(
             Component::Engine,
@@ -399,20 +434,7 @@ impl Core {
             history: history.into_iter().map(HistoryTurn::from).collect(),
             base_hash,
         };
-        let op = self.next_op();
-        let work = async move {
-            let result = job.run().await;
-            TaskMsg::Session {
-                op,
-                conn_id,
-                result,
-            }
-        };
-        self.spawn_task(work, move |panic| TaskMsg::Session {
-            op,
-            conn_id,
-            result: Err(anyhow::anyhow!("panicked: {panic}")),
-        });
+        let op = self.open_session(job);
         let is_scheduled = scheduled.is_some();
         let title = title_from_prompt(&text, self.config.settings.engine().limits.title_chars);
         let _ = self.turn.insert(Turn {
@@ -446,17 +468,29 @@ impl Core {
             self.emit(event);
         }
     }
-    pub(super) fn on_session(&mut self, op: u64, conn_id: u64, result: Result<SessionReady>) {
-        // Track what the connection holds, whether or not the turn still wants it.
-        if let Ok(ready) = &result
-            && let Runtime::Running(running) = &mut self.runtime
-            && running.conn.id() == conn_id
-        {
-            if let Some(old) = &ready.discarded {
-                running.loaded.remove(old);
-            }
-            running.loaded.insert(ready.session_id.clone());
+    /// Runs `job` for the live turn, as an open of its own when it opens a session.
+    fn open_session(&mut self, job: SessionJob) -> u64 {
+        match &job.plan {
+            SessionPlan::Reuse(_) => {}
+            SessionPlan::Load(session_id) => self.begin_open(Some(session_id)),
+            SessionPlan::New { .. } | SessionPlan::Import { .. } => self.begin_open(None),
         }
+        let op = self.next_op();
+        let work = async move {
+            let result = job.run().await;
+            TaskMsg::Session { op, result }
+        };
+        self.spawn_task(work, move |panic| TaskMsg::Session {
+            op,
+            result: Err(OpenFailed::other(anyhow::anyhow!("panicked: {panic}"))),
+        });
+        if let Some(turn) = self.turn.as_mut() {
+            turn.phase = TurnPhase::Session { op };
+        }
+        op
+    }
+
+    pub(super) fn on_session(&mut self, op: u64, result: Result<SessionReady, OpenFailed>) {
         let wanted = self
             .turn
             .as_ref()
@@ -465,23 +499,32 @@ impl Core {
             return;
         }
         let attached = self.open_attached();
-        match &result {
-            Ok(ready) => self.end_open(Some(&ready.session_id), ready.discarded.as_deref()),
-            Err(_) => self.end_open(None, None),
-        }
         let ready = match result {
             Ok(ready) => ready,
-            Err(e) if !attached && self.died_opening(&e) => {
-                let kind = self.kind;
+            Err(failed) if failed.died && !attached && self.kind == RuntimeKind::Pi => {
+                let (kind, e) = (self.kind, failed.error);
                 self.log.warn(
                     Component::Engine,
-                    format!("{kind} exited opening the session before its hook attached ({e:#}); stopping {kind}"),
+                    format!("{kind} failed opening the session before its hook attached ({e:#}); stopping {kind}"),
                 );
                 let error = (turn_errors().not_attached).replace("{runtime}", kind.display_name());
                 self.stop_runtime_itself(&error, &runtime_stops().not_attached);
                 return;
             }
-            Err(e) => {
+            Err(OpenFailed {
+                error,
+                fallback: Some(job),
+                ..
+            }) if !self.turn.as_ref().is_some_and(|t| t.cancelling) => {
+                self.log.warn(
+                    Component::Engine,
+                    format!("{error:#}; importing the conversation instead"),
+                );
+                self.open_session(*job);
+                return;
+            }
+            Err(failed) => {
+                let e = failed.error;
                 self.log
                     .warn(Component::Engine, format!("turn not started: {e:#}"));
                 let kind = self.kind;
@@ -508,6 +551,9 @@ impl Core {
             });
             return;
         }
+        if let Some(old) = &ready.discarded {
+            self.forget_session(old);
+        }
         if self.admit(&ready.session_id) {
             self.prompt_session(ready.session_id);
         } else {
@@ -519,20 +565,6 @@ impl Core {
                 deadline,
             };
         }
-    }
-
-    /// Whether opening a session failed with `error` because the runtime's process for it
-    /// died. Pi starts a `pi` for every session it opens, and `pi` serves nothing before its
-    /// `session_start` handlers, the hook's attach among them, returned; the route answers an
-    /// attach only once it counted. So a Pi open the agent failed inside, with no attach, is a
-    /// `pi` that exited before its hook ran: the hook did not load, or `pi` could not start.
-    fn died_opening(&self, error: &anyhow::Error) -> bool {
-        self.kind == RuntimeKind::Pi
-            && error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<crate::acp::AgentError>()
-                    .is_some_and(crate::acp::AgentError::is_internal)
-            })
     }
 
     /// The hook of `session_id` attached: a turn waiting for it is prompted, unless its time
@@ -898,8 +930,7 @@ impl Core {
     /// Where a turn ends. The one exception is a scheduled turn withdrawn before its claim.
     pub(super) fn finish_turn(&mut self, end: TurnEnd) {
         self.cancel_approvals();
-        // Only sessions a turn was prompted in keep their attach.
-        self.end_open(None, None);
+        self.abandon_open();
         let Some(turn) = self.turn.take() else {
             return;
         };
@@ -949,7 +980,6 @@ impl Core {
     }
 }
 
-/// Every string in `value` without the exact `prefix` it starts with.
 fn stopped(error: Option<String>) -> TurnEnd {
     match error {
         Some(error) => TurnEnd::Failed {
@@ -965,6 +995,7 @@ fn stopped(error: Option<String>) -> TurnEnd {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::LazyLock;
 
     use super::*;
@@ -1000,8 +1031,10 @@ mod tests {
         let base: Vec<String> = vec![t1.into(), t2.into()];
         let loaded: HashSet<String> = [s1.to_string()].into();
         let none = HashSet::new();
-        let plan_session = |row: Option<&RuntimeSession>, base: &[String], loaded| {
-            plan_session(row, base, &Store::history_hash(base), loaded)
+        let plan_session = |row: Option<&RuntimeSession>, base: &[String], loaded: &HashSet<_>| {
+            plan_session(row, base, &Store::history_hash(base), |s| {
+                loaded.contains(s)
+            })
         };
 
         assert_eq!(

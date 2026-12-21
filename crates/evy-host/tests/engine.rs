@@ -35,7 +35,7 @@ use evy_host::model::{ModelManager, NoopModelManager};
 use evy_host::record::{
     ConversationBody, Record, RecordBody, RecordKind, TurnBody, format_utc_ms, new_id, now_ms,
 };
-use evy_host::runtime::fake::FAKE;
+use evy_host::runtime::fake::{FAKE, FakeOpen};
 use evy_host::runtime::policy::ToolGroup;
 use evy_host::runtime::{FakeAdapter, RuntimeAdapter, RuntimeKind};
 use evy_host::schedule::{Frequency, Recurrence, RunState, Schedule, ScheduleStatus};
@@ -5758,27 +5758,34 @@ async fn hooks_a_session_is_prompted_only_after_its_hook_attached() {
     host.shutdown().await;
 }
 
-/// A Pi session that cannot be opened because its `pi` exited before the hook attached (the
-/// hook did not load) stops the runtime as a hook that never attaches does. A session the agent
-/// fails to open after its hook attached is an ordinary failure: the runtime stays.
+/// Each ACP open is an attempt of its own. A Pi open that fails with the agent failing inside
+/// before its hook attached (its `pi` exited because the hook did not load) stops Pi as a hook
+/// that never attaches does. One that fails after its hook attached, or that the agent refuses
+/// (an unknown session), is an ordinary failure: Pi stays. A load that fails is replaced by an
+/// import, which must attach on its own: the failed load's attach does not vouch for it.
 #[tokio::test]
-async fn hooks_a_pi_session_whose_process_exits_before_attaching_stops_pi() {
+async fn hooks_a_pi_open_that_fails_before_its_hook_attached_stops_pi() {
     let pi = RuntimeKind::Pi;
-    let fixture = HostFixture::new();
-    fixture.fakes.pi.fail_sessions();
-    let mut host = fixture.ready().await;
-    let failed = host.prompt(None, &FX.prompts.greeting).await;
-    assert!(failed.turn_id.is_none(), "{failed:?}");
-    assert_ne!(
-        failed.error.as_deref(),
-        Some(turn_error("not_attached", pi).as_str())
-    );
-    assert_eq!(host.snap().runtime.state, RuntimeState::Ready);
-    host.shutdown().await;
+    for ordinary in [FakeOpen::Fail, FakeOpen::Refuse] {
+        let fixture = HostFixture::new();
+        fixture.fakes.pi.script_opens(&[ordinary]).unwrap();
+        let mut host = fixture.ready().await;
+        let failed = host.prompt(None, &FX.prompts.greeting).await;
+        assert!(failed.turn_id.is_none(), "{ordinary:?}: {failed:?}");
+        assert_ne!(
+            failed.error.as_deref(),
+            Some(turn_error("not_attached", pi).as_str())
+        );
+        assert_eq!(
+            host.snap().runtime.state,
+            RuntimeState::Ready,
+            "{ordinary:?}"
+        );
+        host.shutdown().await;
+    }
 
     let fixture = HostFixture::new();
-    fixture.fakes.pi.fail_sessions();
-    fixture.fakes.pi.skip_attach();
+    fixture.fakes.pi.script_opens(&[FakeOpen::Die]).unwrap();
     let mut host = fixture.ready().await;
     let failed = host.prompt(None, &FX.prompts.greeting).await;
     assert_eq!(
@@ -5787,6 +5794,55 @@ async fn hooks_a_pi_session_whose_process_exits_before_attaching_stops_pi() {
     );
     stopped_for(&mut host, "not_attached", pi).await;
     assert!(fixture.fakes.pi.prompted().is_empty());
+    host.shutdown().await;
+
+    // The chat's session is loaded again after a restart. A load refused as unknown, or one
+    // that failed after attaching, is replaced by an import that attaches; one that failed
+    // after attaching is replaced by an import whose `pi` exits before attaching: Pi stops.
+    for (opens, commits) in [
+        (&[FakeOpen::Refuse][..], true),
+        (&[FakeOpen::Fail][..], true),
+        (&[FakeOpen::Fail, FakeOpen::Die][..], false),
+    ] {
+        let fixture = HostFixture::new();
+        let mut host = fixture.ready().await;
+        let first = host.prompt(None, &FX.prompts.greeting).await;
+        assert!(first.turn_id.is_some(), "{first:?}");
+        restart(&mut host, pi).await;
+        fixture.fakes.pi.script_opens(opens).unwrap();
+        let again = host
+            .prompt(Some(&first.conversation_id), &FX.prompts.greeting)
+            .await;
+        if commits {
+            assert!(again.turn_id.is_some(), "{opens:?}: {again:?}");
+            assert_eq!(fixture.fakes.pi.imports().len(), 1, "{opens:?}");
+        } else {
+            assert_eq!(
+                again.error.as_deref(),
+                Some(turn_error("not_attached", pi).as_str()),
+                "{opens:?}"
+            );
+            stopped_for(&mut host, "not_attached", pi).await;
+        }
+        host.shutdown().await;
+    }
+}
+
+/// An open the owner stopped admits nothing, though its hook attached: the next prompt in the
+/// chat opens its session again, and that open's attach lets it run.
+#[tokio::test]
+async fn hooks_a_stopped_open_leaves_nothing_and_the_chat_opens_again() {
+    let fixture = HostFixture::new();
+    let mut host = fixture.ready().await;
+    fixture.fakes.pi.hold_sessions().unwrap();
+    let chat = host.begin(None, &FX.prompts.greeting).await;
+    host.send(Command::CancelTurn);
+    host.wait_logged("cancelling the turn").await;
+    fixture.fakes.pi.release_sessions().unwrap();
+    assert!(host.finish(&chat).await.cancelled);
+    let again = host.prompt(Some(&chat), &FX.prompts.greeting).await;
+    assert!(again.turn_id.is_some(), "{again:?}");
+    assert_eq!(host.snap().runtime.state, RuntimeState::Ready);
     host.shutdown().await;
 }
 
